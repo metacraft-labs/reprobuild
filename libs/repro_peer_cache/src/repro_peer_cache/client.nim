@@ -156,8 +156,9 @@ type
     peerKeyByPeerId*: Table[PeerId, PublicKeyBytes]
       ## Peer-Cache-BearSSL M3: TLS-validated remote pubkey per peer ID.
     signatureRejectedCount*: int
-      ## Peer-Cache-Scale M3: signed advertisement frames the client's
-      ## receiver path rejected.
+      ## Peer-Cache-Scale M3: advertisement frames the client's receiver
+      ## path refused under `tmTls` because they carried no signature or
+      ## one that failed verification. Bumped once per peer per session.
     signatureRejectedPeers: HashSet[PeerId]
     tlsHandshakeRejectedCount*: int
       ## Peer-Cache-BearSSL M3: outbound dials whose TLS handshake
@@ -761,7 +762,7 @@ proc handshakePeer(client: PeerCacheClient;
   let adv = await client.readGatedPlain(sock,
     client.peerOf(helloOk.peerId, endpoint.host), OutboundContext())
   if adv.ok and adv.frame.messageKind == mkAdvertise:
-    client.registry.applyAdvertise(helloOk.peerId,
+    discard await client.registry.applyAdvertiseAsync(helloOk.peerId,
       decodeAdvertise(adv.frame.payload))
   return helloOk.peerId
 
@@ -958,13 +959,17 @@ proc dispatchReply(client: PeerCacheClient; peerId: PeerId; frame: Frame;
   client.noteReply(peerId, frame.messageKind)
   case frame.messageKind
   of mkAdvertise:
-    client.registry.applyAdvertise(peerId, decodeAdvertise(frame.payload))
+    # Applied in slices, returning to the event loop between two
+    # (`applyAdvertiseAsync`).
+    discard await client.registry.applyAdvertiseAsync(peerId,
+      decodeAdvertise(frame.payload))
   of mkAdvertiseV2:
     let ad = decodeAdvertiseV2(frame.payload)
     # Peer-Cache-BearSSL M3: signed-advertisement enforcement when
     # `tmTls`. The pubkey was bound to `peerId` at TLS-handshake
-    # time via `peerKeyByPeerId`.
-    if client.trustMode == tmTls and ad.signature.len > 0:
+    # time via `peerKeyByPeerId`; an advertisement without a signature
+    # is refused like one whose signature fails to verify.
+    if client.trustMode == tmTls:
       var verified = false
       if ad.signature.len == 64 and client.peerKeyByPeerId.hasKey(peerId):
         var sig: SignatureBytes
@@ -977,7 +982,7 @@ proc dispatchReply(client: PeerCacheClient; peerId: PeerId; frame: Frame;
           client.signatureRejectedPeers.incl(peerId)
           inc client.signatureRejectedCount
         return true
-    client.registry.applyAdvertiseV2(peerId, ad)
+    discard await client.registry.applyAdvertiseV2Async(peerId, ad)
   of mkPing:
     await send(mkPong, encodePong(Pong()))
   of mkPong:
@@ -1147,7 +1152,7 @@ proc handshakePeerTls(client: PeerCacheClient;
     inc client.metrics.advertisementsSentTotal
   let adv = await client.readGatedTls(conn, peer, OutboundContext())
   if adv.ok and adv.frame.messageKind == mkAdvertise:
-    client.registry.applyAdvertise(helloOk.peerId,
+    discard await client.registry.applyAdvertiseAsync(helloOk.peerId,
       decodeAdvertise(adv.frame.payload))
   elif not adv.ok:
     raise newException(PeerCacheClientError,
@@ -1430,7 +1435,7 @@ proc fetchBlobFrom*(client: PeerCacheClient;
       if not advFrame.ok:
         raise newException(PeerCacheClientError, "no admissible advertisement")
       if advFrame.frame.messageKind == mkAdvertise:
-        client.registry.applyAdvertise(peerId,
+        discard await client.registry.applyAdvertiseAsync(peerId,
           decodeAdvertise(advFrame.frame.payload))
       conn.hasHandshaked = true
     await sendFrame(conn.socket, mkFetchRequest, encodeFetchRequest(req))

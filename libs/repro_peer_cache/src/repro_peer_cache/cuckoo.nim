@@ -37,10 +37,22 @@
 ## The bit packing is straightforward: fingerprints are concatenated
 ## bit-by-bit, low-bit-first within each byte. The total body length is
 ## `ceil(numBuckets * bucketSize * fingerprintBits / 8)` bytes.
+##
+## A serialised filter arrives from a peer, so its header is input.
+## `deserialize` (and `startReading`, its sliced form) checks the header
+## against absolute limits — `MaxFilterBuckets`, derived from the
+## advertisement frame limit, and `MaxFilterSlots` — and checks that the
+## body the header declares is present, before it allocates anything: a
+## received filter costs at most two bytes of storage per slot, for slots
+## whose body was actually sent. The `maxKicks` a header carries is read
+## and ignored; how much work one insertion may do is the receiver's
+## decision (`DefaultMaxKicks`).
 
 import std/[math, random]
 
 import blake3
+
+import ./types
 
 const
   EmptySlot* = 0'u16
@@ -51,6 +63,24 @@ const
   DefaultFingerprintBits* = 8'u8
   DefaultMaxKicks* = 500'u16
   DefaultFalsePositiveRate* = 0.01
+
+  MinFingerprintBits* = 4'u8
+    ## The narrowest fingerprint `newCuckooFilter` builds.
+  MaxFingerprintBits* = 16'u8
+    ## Fingerprints are stored in `uint16` slots.
+  MaxBucketSize* = 16'u8
+    ## The widest bucket a received filter may declare.
+
+  MaxFilterBuckets* = uint32(uint64(MaxAdvertisePayloadBytes) * 8'u64 div
+    (uint64(DefaultBucketSize) * uint64(MinFingerprintBits)))
+    ## The most buckets a received filter may declare: those of the
+    ## largest filter `newCuckooFilter` builds (`DefaultBucketSize` slots
+    ## per bucket, `MinFingerprintBits` per slot) whose body still fits in
+    ## one advertisement frame — 2^24 for the 32 MiB frame limit.
+  MaxFilterSlots* = int(MaxFilterBuckets) * int(DefaultBucketSize)
+    ## The most slots (buckets times bucket size) a received filter may
+    ## declare, whatever its bucket size. At two bytes of storage a slot,
+    ## a received filter never takes more than 128 MiB.
 
   NonZeroFingerprintNudge = 0x55'u16
     ## XOR constant applied when the raw fingerprint hashes to zero.
@@ -64,11 +94,13 @@ type
     bucketSize*: uint8
     fingerprintBits*: uint8
     maxKicks*: uint16
-    buckets*: seq[seq[uint16]]
-      ## `numBuckets` rows, each holding `bucketSize` slots. Empty
-      ## slots carry `EmptySlot`; occupied slots carry a non-zero
-      ## fingerprint masked to `fingerprintBits` bits.
+    slots: seq[uint16]
+      ## `numBuckets * bucketSize` slots, bucket after bucket, in one
+      ## allocation. Empty slots carry `EmptySlot`; occupied slots carry a
+      ## non-zero fingerprint masked to `fingerprintBits` bits.
     count*: uint32
+    hashCount: int
+      ## BLAKE3 evaluations made so far (`hashesComputed`).
     rng: Rand
 
   CuckooFilterError* = object of CatchableError
@@ -118,8 +150,8 @@ proc newCuckooFilter*(capacity: uint32;
   # Bits needed per fingerprint: log2(2b / eps).
   let bitsFloat = log2(2.0 * float(bs) / falsePositiveRate)
   var fpBits = uint8(ceil(bitsFloat))
-  if fpBits < 4: fpBits = 4
-  if fpBits > 16: fpBits = 16
+  if fpBits < MinFingerprintBits: fpBits = MinFingerprintBits
+  if fpBits > MaxFingerprintBits: fpBits = MaxFingerprintBits
 
   let rawBuckets = uint32(ceil(float(capacity) / float(bs) / 0.95))
   let nb = nextPowerOfTwo(max(rawBuckets, 1'u32))
@@ -129,10 +161,8 @@ proc newCuckooFilter*(capacity: uint32;
     bucketSize: bs,
     fingerprintBits: fpBits,
     maxKicks: DefaultMaxKicks,
-    buckets: newSeq[seq[uint16]](nb.int),
+    slots: newSeq[uint16](int(nb) * int(bs)),
     count: 0'u32)
-  for i in 0 ..< nb.int:
-    result.buckets[i] = newSeq[uint16](bs.int)
   if seed != 0:
     result.rng = initRand(seed)
   else:
@@ -185,12 +215,14 @@ proc altIndex(cf: CuckooFilter; idx: uint32; fp: uint16): uint32 =
   var fpBytes: array[2, byte]
   fpBytes[0] = byte(fp and 0xff'u16)
   fpBytes[1] = byte((fp shr 8) and 0xff'u16)
+  inc cf.hashCount
   let fpDigest = blake3.digest(fpBytes)
   let fpHash = readLE64(fpDigest, 0)
   uint32((uint64(idx) xor fpHash) and uint64(cf.numBuckets - 1'u32))
 
 proc indexAndFingerprint(cf: CuckooFilter; item: openArray[byte]):
     tuple[i1: uint32; i2: uint32; fp: uint16] =
+  inc cf.hashCount
   let digest = blake3.digest(item)
   let h = readLE64(digest, 0)
   let fp = cf.fingerprintOf(digest)
@@ -202,11 +234,14 @@ proc indexAndFingerprint(cf: CuckooFilter; item: openArray[byte]):
 # Insert / query / delete.
 # ---------------------------------------------------------------------------
 
+template slotAt(cf: CuckooFilter; bucketIdx: uint32; slot: int): untyped =
+  cf.slots[int(bucketIdx) * int(cf.bucketSize) + slot]
+
 proc tryInsertAt(cf: CuckooFilter; bucketIdx: uint32; fp: uint16): bool =
   ## If the bucket has an empty slot, place `fp` there and return true.
   for slot in 0 ..< cf.bucketSize.int:
-    if cf.buckets[bucketIdx.int][slot] == EmptySlot:
-      cf.buckets[bucketIdx.int][slot] = fp
+    if cf.slotAt(bucketIdx, slot) == EmptySlot:
+      cf.slotAt(bucketIdx, slot) = fp
       return true
   false
 
@@ -224,8 +259,8 @@ proc insert*(cf: CuckooFilter; item: openArray[byte]): bool =
   var fp = fpInitial
   for _ in 0 ..< cf.maxKicks.int:
     let slot = cf.rng.rand(cf.bucketSize.int - 1)
-    let evicted = cf.buckets[idx.int][slot]
-    cf.buckets[idx.int][slot] = fp
+    let evicted = cf.slotAt(idx, slot)
+    cf.slotAt(idx, slot) = fp
     fp = evicted
     idx = cf.altIndex(idx, fp)
     if cf.tryInsertAt(idx, fp):
@@ -235,7 +270,7 @@ proc insert*(cf: CuckooFilter; item: openArray[byte]): bool =
 
 proc bucketContains(cf: CuckooFilter; bucketIdx: uint32; fp: uint16): bool =
   for slot in 0 ..< cf.bucketSize.int:
-    if cf.buckets[bucketIdx.int][slot] == fp:
+    if cf.slotAt(bucketIdx, slot) == fp:
       return true
   false
 
@@ -245,8 +280,8 @@ proc query*(cf: CuckooFilter; item: openArray[byte]): bool =
 
 proc removeOne(cf: CuckooFilter; bucketIdx: uint32; fp: uint16): bool =
   for slot in 0 ..< cf.bucketSize.int:
-    if cf.buckets[bucketIdx.int][slot] == fp:
-      cf.buckets[bucketIdx.int][slot] = EmptySlot
+    if cf.slotAt(bucketIdx, slot) == fp:
+      cf.slotAt(bucketIdx, slot) = EmptySlot
       return true
   false
 
@@ -262,6 +297,13 @@ proc delete*(cf: CuckooFilter; item: openArray[byte]): bool =
   false
 
 proc count*(cf: CuckooFilter): uint32 = cf.count
+
+proc hashesComputed*(cf: CuckooFilter): int =
+  ## BLAKE3 evaluations this filter has made: placing, querying or
+  ## deleting an item hashes twice, and every eviction during an
+  ## insertion hashes once more. A caller that bounds the work it does on
+  ## a peer's behalf charges the difference across a call.
+  cf.hashCount
 
 proc capacity*(cf: CuckooFilter): uint32 =
   ## Effective declared capacity. Reverses the constructor's
@@ -346,55 +388,96 @@ proc serialize*(cf: CuckooFilter): seq[byte] =
     result[i] = 0'u8
   var bitOffset = 0
   var body = newSeq[byte](bodyLen)
-  for bucket in 0 ..< cf.numBuckets.int:
-    for slot in 0 ..< cf.bucketSize.int:
-      writeBits(body, bitOffset, cf.buckets[bucket][slot], cf.fingerprintBits.int)
+  for fp in cf.slots:
+    writeBits(body, bitOffset, fp, cf.fingerprintBits.int)
   for i in 0 ..< bodyLen:
     result[headerLen + i] = body[i]
 
-proc deserialize*(bytes: openArray[byte]): CuckooFilter =
-  ## Reverse of `serialize`. Raises `CuckooFilterError` on truncated
-  ## input or out-of-range header fields. The deserialised filter
-  ## carries its own freshly-seeded RNG — the on-wire format does not
-  ## include RNG state because future eviction decisions are
-  ## independent of past inserts.
+type
+  FilterReader* = object
+    ## A received filter being read a run of slots at a time
+    ## (`startReading`, `readSlots`), so a caller can return to its event
+    ## loop between runs; `deserialize` reads it whole.
+    filter*: CuckooFilter
+      ## The filter, its storage allocated; complete once `finished`.
+    bodyStart: int
+      ## Where the body starts in the serialised bytes.
+    nextSlot: int
+      ## Slots read so far.
+
+proc startReading*(bytes: openArray[byte]): FilterReader =
+  ## Checks the header of a serialised filter and allocates the storage
+  ## it declares; `readSlots` then fills it from the same `bytes`.
+  ## Raises `CuckooFilterError`, before anything is allocated, on a
+  ## truncated header, on a field out of its range, on more buckets than
+  ## `MaxFilterBuckets` or more slots than `MaxFilterSlots`, and when
+  ## `bytes` holds less body than the header declares. The header's
+  ## `maxKicks` is read and ignored: the filter gets the receiver's
+  ## `DefaultMaxKicks`. The filter carries its own freshly-seeded RNG —
+  ## the on-wire format does not include RNG state because future
+  ## eviction decisions are independent of past inserts.
   var pos = 0
   let nb = readU32LE(bytes, pos)
   let bs = readU8(bytes, pos)
   let fpBits = readU8(bytes, pos)
-  let mk = readU16LE(bytes, pos)
+  discard readU16LE(bytes, pos) # the sender's maxKicks
   let cnt = readU32LE(bytes, pos)
   if nb == 0:
     raise newException(CuckooFilterError,
       "cuckoo filter header reports zero buckets")
-  if bs == 0 or bs > 16:
+  if nb > MaxFilterBuckets:
+    raise newException(CuckooFilterError,
+      "cuckoo filter header declares " & $nb & " buckets; at most " &
+      $MaxFilterBuckets & " are accepted")
+  if bs == 0 or bs > MaxBucketSize:
     raise newException(CuckooFilterError,
       "cuckoo filter bucketSize out of supported range: " & $bs)
-  if fpBits == 0 or fpBits > 16:
+  if fpBits == 0 or fpBits > MaxFingerprintBits:
     raise newException(CuckooFilterError,
       "cuckoo filter fingerprintBits out of supported range: " & $fpBits)
-  let cf = CuckooFilter(
-    numBuckets: nb,
-    bucketSize: bs,
-    fingerprintBits: fpBits,
-    maxKicks: mk,
-    buckets: newSeq[seq[uint16]](nb.int),
-    count: cnt,
-    rng: initRand())
-  for i in 0 ..< nb.int:
-    cf.buckets[i] = newSeq[uint16](bs.int)
-  let bodyLen = cf.bodyByteLen()
+  # Both factors are bounded above, so neither product can overflow.
+  let slots = int(nb) * int(bs)
+  if slots > MaxFilterSlots:
+    raise newException(CuckooFilterError,
+      "cuckoo filter header declares " & $slots & " slots; at most " &
+      $MaxFilterSlots & " are accepted")
+  let bodyLen = (slots * int(fpBits) + 7) div 8
   if bytes.len - pos < bodyLen:
     raise newException(CuckooFilterError,
       "cuckoo filter body truncated: need " & $bodyLen &
       " bytes, have " & $(bytes.len - pos))
-  # Copy body slice so the bit reader sees a self-contained openArray.
-  var body = newSeq[byte](bodyLen)
-  for i in 0 ..< bodyLen:
-    body[i] = bytes[pos + i]
-  inc pos, bodyLen
-  var bitOffset = 0
-  for bucket in 0 ..< cf.numBuckets.int:
-    for slot in 0 ..< cf.bucketSize.int:
-      cf.buckets[bucket][slot] = readBits(body, bitOffset, cf.fingerprintBits.int)
-  cf
+  result = FilterReader(
+    filter: CuckooFilter(
+      numBuckets: nb,
+      bucketSize: bs,
+      fingerprintBits: fpBits,
+      maxKicks: DefaultMaxKicks,
+      slots: newSeq[uint16](slots),
+      count: cnt,
+      rng: initRand()),
+    bodyStart: pos,
+    nextSlot: 0)
+
+proc finished*(reader: FilterReader): bool =
+  reader.nextSlot >= reader.filter.slots.len
+
+proc readSlots*(reader: var FilterReader; bytes: openArray[byte];
+                maxSlots: int): int =
+  ## Reads up to `maxSlots` more slots of the body from `bytes`, the
+  ## bytes `startReading` checked. Returns how many it read: zero once
+  ## the reader is `finished`.
+  let cf = reader.filter
+  let remaining = cf.slots.len - reader.nextSlot
+  let n = if maxSlots >= remaining: remaining else: max(maxSlots, 0)
+  let width = int(cf.fingerprintBits)
+  var bitOffset = reader.bodyStart * 8 + reader.nextSlot * width
+  for i in reader.nextSlot ..< reader.nextSlot + n:
+    cf.slots[i] = readBits(bytes, bitOffset, width)
+  reader.nextSlot += n
+  n
+
+proc deserialize*(bytes: openArray[byte]): CuckooFilter =
+  ## Reverse of `serialize`, bounded as `startReading` describes.
+  var reader = startReading(bytes)
+  discard reader.readSlots(bytes, high(int))
+  reader.filter

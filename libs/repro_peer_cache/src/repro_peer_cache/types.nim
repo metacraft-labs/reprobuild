@@ -582,6 +582,12 @@ const
     ## conflicts) on the admin-scope group `239.255.42.42`.
   DefaultAdvertiseIntervalMs* = 5_000
   DefaultPingIntervalMs* = 15_000
+  MaxAdvertisePayloadBytes* = 32'u32 * 1024'u32 * 1024'u32
+    ## The payload limit of an advertisement frame (`mkAdvertise`,
+    ## `mkAdvertiseV2`), received on either kind of connection
+    ## (`boundary.nim`). A serialised cuckoo filter travels inside one,
+    ## so this limit also bounds the filters a node accepts
+    ## (`cuckoo.MaxFilterBuckets`).
 
   # SWIM defaults — Peer-Cache-Scale milestone M0.
   DefaultSwimProbePeriodMs* = 1_000

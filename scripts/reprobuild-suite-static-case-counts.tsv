@@ -1026,6 +1026,8 @@ libs/repro_peer_cache/tests/t_n7_multicast_windows_smoke.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_action_cache_reader_consults_peer_on_miss.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_admin_cli_status.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_advertise_v1_decoded_as_v2.nim	nim	1
+libs/repro_peer_cache/tests/t_peer_cache_advertise_work_is_budgeted.nim	nim	6
+libs/repro_peer_cache/tests/t_peer_cache_advertised_filter_bounds.nim	nim	5
 libs/repro_peer_cache/tests/t_peer_cache_bearssl_200_peer_tls_convergence.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_bearssl_tls_context_smoke.nim	nim	2
 libs/repro_peer_cache/tests/t_peer_cache_bearssl_tls_partition_recovery.nim	nim	1
@@ -1067,6 +1069,7 @@ libs/repro_peer_cache/tests/t_peer_cache_tls_handshake_rejects_unknown_cert.nim	
 libs/repro_peer_cache/tests/t_peer_cache_tls_handshake_round_trip.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_tls_handshake_validates_cert_chain.nim	nim	2
 libs/repro_peer_cache/tests/t_peer_cache_tls_mixed_mode_compat.nim	nim	1
+libs/repro_peer_cache/tests/t_peer_cache_tls_node_refuses_unsigned_filter_advertisements.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_tls_per_tenant_ca_isolation.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_tls_per_tenant_isolation.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_tls_signed_advertisement_round_trip.nim	nim	1

@@ -12,8 +12,24 @@
 ## v2 deserialises the wire bytes. `findPeersWithBlob` becomes
 ## probabilistic — false positives are bounded by the filter's
 ## configured FPR (default 1%), false negatives are impossible.
+##
+## An advertisement is a peer's input, and applying one costs this node
+## CPU: every digest placed is hashed, and an insertion into a full pair
+## of buckets evicts up to `maxKicks` times, hashing once per eviction.
+## So applying one frame is bounded:
+##
+##   * a digest repeated within the frame is applied once;
+##   * the eviction bound is this node's (`DefaultMaxKicks`; a received
+##     filter's own value is ignored, see `cuckoo.startReading`);
+##   * the frame has a step budget, `advertiseStepBudget`; a frame that
+##     reaches it, or whose filter refuses an insertion, stops there, and
+##     the peer needs a fresh snapshot (`needsSnapshot`);
+##   * the work runs in slices of `AdvertiseSliceSteps` steps, and the
+##     asynchronous forms (`applyAdvertiseAsync`, `applyAdvertiseV2Async`)
+##     return to the event loop between two, so one large advertisement
+##     does not hold up the node's other connections.
 
-import std/[algorithm, monotimes, sets, tables]
+import std/[algorithm, asyncdispatch, monotimes, sets, tables]
 
 import ./types
 import ./cuckoo
@@ -28,7 +44,50 @@ const
     ## working set and grow lazily if necessary). v2 frames carry an
     ## explicit `filterCapacity`.
 
+  AdvertiseStepsPerDigest* = 8
+    ## What one digest an advertisement carries may cost, in steps (a step
+    ## is a hash, or a look at a digest to drop a repeat): a look, two
+    ## hashes to place or remove it, and room for five evictions — about
+    ## five times the average when a filter is filled to the 95% load
+    ## `newCuckooFilter` sizes for (measured: 0.9 evictions per insertion).
+  AdvertiseStepsFloor* = 2 * int(DefaultMaxKicks)
+    ## Added to every frame's budget: room for one insertion that runs its
+    ## whole eviction chain, however few digests the frame carries.
+  AdvertiseSliceSteps* = 4096
+    ## Steps between two returns to the event loop.
+  FilterSlotsPerStep* = 16
+    ## Slots of a received filter's body read per step.
+
 type
+  AdvertiseOutcome* = enum
+    advApplied = "applied"
+      ## The advertisement is in the registry.
+    advUnknownPeer = "unknown-peer"
+      ## From a peer this registry does not know: dropped.
+    advSequenceGap = "sequence-gap"
+      ## A delta whose sequence does not follow the last one: dropped, and
+      ## the peer needs a fresh snapshot.
+    advFilterFull = "filter-full"
+      ## The peer's filter refused an insertion: the rest of the frame was
+      ## not applied, and the peer needs a fresh snapshot.
+    advOverBudget = "over-budget"
+      ## The frame reached its step budget: the rest of it was not applied,
+      ## and the peer needs a fresh snapshot.
+    advSuperseded = "superseded"
+      ## The peer was removed, or another advertisement of its began, while
+      ## this one ran in slices: dropped. A delta already partly applied
+      ## leaves the peer needing a fresh snapshot.
+
+  AdvertiseReport* = object
+    outcome*: AdvertiseOutcome
+    steps*: int
+      ## Work spent on the frame.
+    budget*: int
+      ## The frame's step budget.
+    slices*: int
+      ## Slices the work ran in. The asynchronous forms return to the
+      ## event loop between two consecutive slices.
+
   PeerEntry* = object
     endpoint*: Endpoint
     advertised*: CuckooFilter
@@ -67,6 +126,9 @@ type
       ## from the remote's `Hello` / `HelloOk`. Set when this peer is
       ## a tier-2 cache node so `requestFetch` can sort tier-2
       ## candidates ahead of ordinary peers.
+    advertiseGeneration*: uint64
+      ## Which advertisement began last for this peer. One running in
+      ## slices stops when it is no longer the latest (`advSuperseded`).
 
   PeerRegistry* = ref object
     entries*: Table[PeerId, PeerEntry]
@@ -77,6 +139,9 @@ type
       ## own digests exactly and only converts to a `CuckooFilter`
       ## when emitting an `AdvertiseV2` snapshot.
     selfSequence*: uint64
+    advertiseGenerations: uint64
+      ## Advertisements begun so far, across every peer: the source of
+      ## `PeerEntry.advertiseGeneration`.
 
 proc newPeerRegistry*(selfPeerId: PeerId; selfEndpoint: Endpoint):
     PeerRegistry =
@@ -136,104 +201,293 @@ proc hasPeer*(reg: PeerRegistry; peerId: PeerId): bool =
 
 proc digestBytes(d: BlobDigest): array[32, byte] = bytes(d)
 
-proc buildFilterFromDigests(digests: openArray[BlobDigest];
-                            capacity: uint32): CuckooFilter =
-  ## Helper: builds a fresh cuckoo filter sized for `capacity` and
-  ## inserts every digest. Used for v1 → in-memory routing and as the
-  ## reset path inside `applyAdvertise(...amSnapshot)`.
-  let sized =
-    if capacity < uint32(digests.len): uint32(digests.len)
-    else: capacity
-  result = newCuckooFilter(max(sized, 1'u32))
-  for d in digests:
-    let raw = digestBytes(d)
-    discard result.insert(raw)
+proc advertiseStepBudget*(ad: Advertise): int =
+  ## The steps applying `ad` may take: `AdvertiseStepsPerDigest` for every
+  ## digest it carries, plus `AdvertiseStepsFloor`.
+  AdvertiseStepsPerDigest * (ad.added.len + ad.removed.len) +
+    AdvertiseStepsFloor
 
-proc applyAdvertiseV2*(reg: PeerRegistry; peerId: PeerId; ad: AdvertiseV2) =
-  ## Peer-Cache-Scale M1: applies a v2 cuckoo-filter advertisement.
-  ## Snapshot deserialises and replaces the peer's filter; delta is
-  ## not defined for v2 (the wire shape carries the full filter on
-  ## every snapshot; deltas would need a separate "insert this
-  ## fingerprint" payload, which is deferred to a follow-up). For the
-  ## v2-snapshot path we ignore the `filterCount` field after
-  ## deserialisation — the deserialised filter already carries the
-  ## same count.
+# ---------------------------------------------------------------------------
+# Applying an advertisement, a slice at a time.
+# ---------------------------------------------------------------------------
+
+type
+  ApplyPhase = enum
+    phRemoved
+      ## v1: going through `removed` (a snapshot collects them, a delta
+      ## deletes them).
+    phAdded
+      ## v1: going through `added` (a snapshot collects the live ones, a
+      ## delta inserts them).
+    phPlace
+      ## v1 snapshot: inserting the collected digests into a new filter.
+    phRead
+      ## v2: reading the received filter's body.
+    phDone
+
+  AdvertiseApplication = ref object
+    reg: PeerRegistry
+    peerId: PeerId
+    generation: uint64
+    sequence: uint64
+    mode: AdvertiseMode
+    removed: seq[BlobDigest]
+    added: seq[BlobDigest]
+    index: int
+    seen: HashSet[BlobDigest]
+      ## Snapshot: every digest removed or already collected. Delta: the
+      ## digests of the list being gone through that were already applied.
+    live: seq[BlobDigest]
+    filter: CuckooFilter
+      ## v1 snapshot: the filter being built. v1 delta: the peer's filter,
+      ## changed in place. v2: the received filter (`reader.filter`).
+    filterBytes: seq[byte]
+    reader: FilterReader
+    touched: bool
+      ## A v1 delta has changed the peer's filter.
+    phase: ApplyPhase
+    report: AdvertiseReport
+
+proc doneWith(app: AdvertiseApplication; outcome: AdvertiseOutcome):
+    AdvertiseApplication =
+  app.report.outcome = outcome
+  app.phase = phDone
+  app
+
+proc ended(outcome: AdvertiseOutcome; budget: int): AdvertiseApplication =
+  ## An application decided before any of it ran.
+  AdvertiseApplication(phase: phDone,
+    report: AdvertiseReport(outcome: outcome, budget: budget))
+
+proc touch(reg: PeerRegistry; peerId: PeerId): bool =
+  ## Notes that `peerId` advertised; false when the peer is unknown.
   if not reg.entries.hasKey(peerId):
-    return
-  var entry = reg.entries[peerId]
-  entry.lastSeen = getMonoTime()
-  case ad.mode
-  of amSnapshot:
-    entry.advertised = deserialize(ad.filterBytes)
-    entry.lastAdvertiseSequence = ad.sequence
-    entry.hasAdvertiseSequence = true
-    entry.suspect = false
-  of amDelta:
-    # Sequence-gap detection mirrors the v1 path.
-    let expected =
-      if entry.hasAdvertiseSequence: entry.lastAdvertiseSequence + 1
-      else: ad.sequence
-    if entry.hasAdvertiseSequence and ad.sequence != expected:
-      entry.suspect = true
-      reg.entries[peerId] = entry
-      return
-    # v2 delta carries a replacement filter; merge by deserialising
-    # into a temporary and unioning into the existing one. The wire
-    # shape currently only ships full-replacement filters, so deltas
-    # arrive as either an empty filter (no-op) or a new filter (treat
-    # as a snapshot at the v2 layer). We deserialise + replace; a
-    # future M1.x can wire a richer "add these fingerprints" payload.
-    entry.advertised = deserialize(ad.filterBytes)
-    entry.lastAdvertiseSequence = ad.sequence
-    entry.hasAdvertiseSequence = true
-  reg.entries[peerId] = entry
+    return false
+  reg.entries[peerId].lastSeen = getMonoTime()
+  true
 
-proc applyAdvertise*(reg: PeerRegistry; peerId: PeerId; ad: Advertise) =
+proc sequenceFollows(reg: PeerRegistry; peerId: PeerId;
+                     sequence: uint64): bool =
+  ## A delta must carry the sequence after the last one applied. A gap
+  ## marks the peer as needing a fresh snapshot.
+  let entry = reg.entries[peerId]
+  if entry.hasAdvertiseSequence and
+      sequence != entry.lastAdvertiseSequence + 1:
+    reg.entries[peerId].suspect = true
+    return false
+  true
+
+proc begin(reg: PeerRegistry; peerId: PeerId; sequence: uint64;
+           mode: AdvertiseMode; budget: int): AdvertiseApplication =
+  ## Starts applying one advertisement from the known peer `peerId`. It
+  ## becomes the peer's latest: one still running in slices stops.
+  inc reg.advertiseGenerations
+  reg.entries[peerId].advertiseGeneration = reg.advertiseGenerations
+  AdvertiseApplication(reg: reg, peerId: peerId,
+    generation: reg.advertiseGenerations, sequence: sequence, mode: mode,
+    seen: initHashSet[BlobDigest](), phase: phRemoved,
+    report: AdvertiseReport(outcome: advApplied, budget: budget))
+
+proc beginAdvertise(reg: PeerRegistry; peerId: PeerId; ad: sink Advertise;
+                    budget: int): AdvertiseApplication =
+  ## A v1 advertisement: a snapshot replaces the peer's filter with one
+  ## built from `added` minus `removed`; a delta deletes `removed` from
+  ## it and inserts `added`.
+  let budget = if budget < 0: advertiseStepBudget(ad) else: budget
+  if not reg.touch(peerId):
+    return ended(advUnknownPeer, budget)
+  if ad.mode == amDelta and not reg.sequenceFollows(peerId, ad.sequence):
+    return ended(advSequenceGap, budget)
+  result = reg.begin(peerId, ad.sequence, ad.mode, budget)
+  if ad.mode == amDelta:
+    if reg.entries[peerId].advertised.isNil:
+      reg.entries[peerId].advertised =
+        newCuckooFilter(DefaultPeerFilterCapacity)
+    result.filter = reg.entries[peerId].advertised
+  result.removed = move ad.removed
+  result.added = move ad.added
+
+proc beginAdvertiseV2(reg: PeerRegistry; peerId: PeerId;
+                      ad: sink AdvertiseV2): AdvertiseApplication =
+  ## A v2 advertisement: the received filter replaces the peer's. Raises
+  ## `CuckooFilterError`, before the filter's storage is allocated, when
+  ## its header is out of bounds or its body is short (`startReading`).
+  if not reg.touch(peerId):
+    return ended(advUnknownPeer, 0)
+  if ad.mode == amDelta and not reg.sequenceFollows(peerId, ad.sequence):
+    return ended(advSequenceGap, 0)
+  var filterBytes = move ad.filterBytes
+  let reader = startReading(filterBytes)
+  let slots = int(reader.filter.numBuckets) * int(reader.filter.bucketSize)
+  result = reg.begin(peerId, ad.sequence, ad.mode,
+    (slots + FilterSlotsPerStep - 1) div FilterSlotsPerStep +
+      AdvertiseStepsFloor)
+  result.filterBytes = move filterBytes
+  result.reader = reader
+  result.filter = reader.filter
+  result.phase = phRead
+
+proc current(app: AdvertiseApplication): bool =
+  ## The peer is still known, and this is still its latest advertisement.
+  app.reg.entries.hasKey(app.peerId) and
+    app.reg.entries[app.peerId].advertiseGeneration == app.generation
+
+proc stop(app: AdvertiseApplication; outcome: AdvertiseOutcome) =
+  ## Ends the application short of applying all of it. What the registry
+  ## holds for the peer is then incomplete or stale until its next
+  ## snapshot: when this was the peer's latest advertisement, or when it
+  ## changed the filter the peer still has in place.
+  let wasCurrent = app.current()
+  discard app.doneWith(outcome)
+  if app.reg.entries.hasKey(app.peerId) and (wasCurrent or
+      (app.touched and app.reg.entries[app.peerId].advertised == app.filter)):
+    app.reg.entries[app.peerId].suspect = true
+
+proc install(app: AdvertiseApplication) =
+  var entry = app.reg.entries[app.peerId]
+  entry.advertised = app.filter
+  if app.mode == amSnapshot:
+    entry.suspect = false
+  entry.lastAdvertiseSequence = app.sequence
+  entry.hasAdvertiseSequence = true
+  app.reg.entries[app.peerId] = entry
+  discard app.doneWith(advApplied)
+
+proc charge(app: AdvertiseApplication; hashesBefore: int) =
+  app.report.steps += app.filter.hashesComputed() - hashesBefore
+
+proc runSlice(app: AdvertiseApplication; maxSteps: int): bool =
+  ## Runs up to `maxSteps` more steps; an insertion is never split, so a
+  ## slice can run over by one eviction chain. Returns true once the
+  ## application is finished (`app.report`).
+  if app.phase == phDone:
+    return true
+  inc app.report.slices
+  if not app.current():
+    app.stop(advSuperseded)
+    return true
+  let sliceEnd = app.report.steps + max(maxSteps, 1)
+  while app.phase != phDone and app.report.steps < sliceEnd:
+    if app.report.steps >= app.report.budget:
+      app.stop(advOverBudget)
+      break
+    case app.phase
+    of phRemoved:
+      if app.index >= app.removed.len:
+        app.phase = phAdded
+        app.index = 0
+        if app.mode == amDelta:
+          app.seen.clear()
+        continue
+      let d = app.removed[app.index]
+      inc app.index
+      inc app.report.steps
+      if app.seen.containsOrIncl(d) or app.mode == amSnapshot:
+        continue
+      let before = app.filter.hashesComputed()
+      discard app.filter.delete(digestBytes(d))
+      app.touched = true
+      app.charge(before)
+    of phAdded:
+      if app.index >= app.added.len:
+        if app.mode == amSnapshot:
+          app.seen = initHashSet[BlobDigest]()
+          app.filter = newCuckooFilter(
+            max(uint32(app.live.len), DefaultPeerFilterCapacity))
+          app.phase = phPlace
+          app.index = 0
+        else:
+          app.install()
+        continue
+      let d = app.added[app.index]
+      inc app.index
+      inc app.report.steps
+      if app.seen.containsOrIncl(d):
+        continue
+      if app.mode == amSnapshot:
+        app.live.add d
+        continue
+      let before = app.filter.hashesComputed()
+      let placed = app.filter.insert(digestBytes(d))
+      app.touched = true
+      app.charge(before)
+      if not placed:
+        app.stop(advFilterFull)
+    of phPlace:
+      if app.index >= app.live.len:
+        app.install()
+        continue
+      let before = app.filter.hashesComputed()
+      let placed = app.filter.insert(digestBytes(app.live[app.index]))
+      inc app.index
+      app.charge(before)
+      if not placed:
+        app.stop(advFilterFull)
+    of phRead:
+      if app.reader.finished():
+        app.install()
+        continue
+      let slots = app.reader.readSlots(app.filterBytes,
+        (sliceEnd - app.report.steps) * FilterSlotsPerStep)
+      app.report.steps += (slots + FilterSlotsPerStep - 1) div
+        FilterSlotsPerStep
+    of phDone:
+      discard
+  app.phase == phDone
+
+proc runAll(app: AdvertiseApplication): AdvertiseReport =
+  while not app.runSlice(AdvertiseSliceSteps):
+    discard
+  app.report
+
+proc runYielding(app: AdvertiseApplication): Future[AdvertiseReport]
+    {.async.} =
+  while not app.runSlice(AdvertiseSliceSteps):
+    # Let the event loop serve the node's other connections.
+    await sleepAsync(0)
+  return app.report
+
+proc applyAdvertiseV2*(reg: PeerRegistry; peerId: PeerId;
+                       ad: AdvertiseV2): AdvertiseReport {.discardable.} =
+  ## Peer-Cache-Scale M1: applies a v2 cuckoo-filter advertisement. The
+  ## received filter replaces the peer's, for a snapshot and for a delta
+  ## alike: the wire shape carries the full filter either way, and a delta
+  ## must also follow the last sequence. The `filterCount` field is not
+  ## consulted; the deserialised filter carries its own count. Raises
+  ## `CuckooFilterError`, before allocating the filter, when its header is
+  ## out of bounds or its body is short. Runs to completion;
+  ## `applyAdvertiseV2Async` returns to the event loop between slices.
+  reg.beginAdvertiseV2(peerId, ad).runAll()
+
+proc applyAdvertiseV2Async*(reg: PeerRegistry; peerId: PeerId;
+                            ad: AdvertiseV2): Future[AdvertiseReport]
+    {.async.} =
+  ## `applyAdvertiseV2`, returning to the event loop between slices.
+  return await reg.beginAdvertiseV2(peerId, ad).runYielding()
+
+proc applyAdvertise*(reg: PeerRegistry; peerId: PeerId; ad: Advertise;
+                     budget = -1): AdvertiseReport {.discardable.} =
   ## Applies a v1 snapshot or delta advertisement from `peerId`. The
   ## v1 wire shape (raw digest lists) is converted to the v2 in-memory
   ## shape (cuckoo filter) before storage so `findPeersWithBlob` only
   ## needs to query the filter. Snapshot rebuilds the filter from the
-  ## `added` list; delta inserts/deletes against the existing filter.
-  ## Sequence-gap detection mirrors the v1 semantics — the suspect
-  ## flag is set on a detected gap and the gap-causing delta is
-  ## dropped so the receiver can request a fresh snapshot.
-  if not reg.entries.hasKey(peerId):
-    return
-  var entry = reg.entries[peerId]
-  entry.lastSeen = getMonoTime()
-  case ad.mode
-  of amSnapshot:
-    # Build a fresh filter from the snapshot. The `removed` list is
-    # honoured for symmetry with the v1 semantics — a snapshot with
-    # an explicit removal list collapses to (added minus removed).
-    var live = newSeq[BlobDigest]()
-    var removedSet = initHashSet[BlobDigest]()
-    for d in ad.removed:
-      removedSet.incl(d)
-    for d in ad.added:
-      if d notin removedSet:
-        live.add(d)
-    entry.advertised = buildFilterFromDigests(live, DefaultPeerFilterCapacity)
-    entry.lastAdvertiseSequence = ad.sequence
-    entry.hasAdvertiseSequence = true
-    entry.suspect = false
-  of amDelta:
-    let expected =
-      if entry.hasAdvertiseSequence: entry.lastAdvertiseSequence + 1
-      else: ad.sequence
-    if entry.hasAdvertiseSequence and ad.sequence != expected:
-      entry.suspect = true
-      reg.entries[peerId] = entry
-      return
-    if entry.advertised.isNil:
-      entry.advertised = newCuckooFilter(DefaultPeerFilterCapacity)
-    for d in ad.removed:
-      discard entry.advertised.delete(digestBytes(d))
-    for d in ad.added:
-      discard entry.advertised.insert(digestBytes(d))
-    entry.lastAdvertiseSequence = ad.sequence
-    entry.hasAdvertiseSequence = true
-  reg.entries[peerId] = entry
+  ## `added` list minus `removed`; delta deletes `removed` from the
+  ## existing filter and inserts `added`. A digest repeated within a list
+  ## is applied once.
+  ##
+  ## Sequence-gap detection mirrors the v1 semantics — the suspect flag is
+  ## set on a detected gap and the gap-causing delta is dropped so the
+  ## receiver can request a fresh snapshot. When the frame reaches its step
+  ## `budget` (`advertiseStepBudget(ad)` unless given), or the filter
+  ## refuses an insertion, the rest of the frame is not applied and the
+  ## suspect flag is set the same way. Runs to completion;
+  ## `applyAdvertiseAsync` returns to the event loop between slices.
+  reg.beginAdvertise(peerId, ad, budget).runAll()
+
+proc applyAdvertiseAsync*(reg: PeerRegistry; peerId: PeerId; ad: Advertise;
+                          budget = -1): Future[AdvertiseReport] {.async.} =
+  ## `applyAdvertise`, returning to the event loop between slices.
+  return await reg.beginAdvertise(peerId, ad, budget).runYielding()
 
 proc needsSnapshot*(reg: PeerRegistry; peerId: PeerId): bool =
   ## Returns `true` if the registry believes this peer's advertised

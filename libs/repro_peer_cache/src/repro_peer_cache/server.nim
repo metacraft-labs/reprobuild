@@ -123,9 +123,10 @@ type
       ## pubkey per authenticated peer ID. Used to verify subsequent
       ## `mkAdvertiseV2` signatures.
     signatureRejectedCount*: int
-      ## Peer-Cache-Scale M3: number of signed `mkAdvertiseV2` frames
-      ## that failed signature verification. Bumped exactly once per
-      ## tampered frame on the receive path.
+      ## Peer-Cache-Scale M3: number of `mkAdvertiseV2` frames refused
+      ## under `tmTls` because they carried no signature or one that
+      ## failed verification. Bumped once per peer per session (see
+      ## `signatureRejectedPeers`).
     signatureRejectedPeers: HashSet[PeerId]
       ## Per-session dedup index: each peer ID enters once after its
       ## first rejected frame so the "log once per peer per session"
@@ -791,17 +792,20 @@ proc serveConnection(server: PeerCacheServer; io: FrameIo;
           if not server.metrics.isNil:
             inc server.metrics.advertisementsSentTotal
         of mkAdvertise:
-          server.registry.applyAdvertise(caller.hostId,
+          # Applied in slices, returning to the event loop between two
+          # (`applyAdvertiseAsync`); this connection's next frame waits.
+          discard await server.registry.applyAdvertiseAsync(caller.hostId,
             decodeAdvertise(frame.payload))
           if not server.metrics.isNil:
             inc server.metrics.advertisementsReceivedTotal
         of mkAdvertiseV2:
           let ad = decodeAdvertiseV2(frame.payload)
-          # Peer-Cache-BearSSL M3 semantics: under `tmTls` a signed
-          # advertisement must verify under the TLS-bound key and an unsigned
-          # one is accepted; `tmCidr` has no key to check against.
+          # Peer-Cache-BearSSL M3 semantics: under `tmTls` an advertisement
+          # must carry a signature that verifies under the TLS-bound key of
+          # the authenticated host; an unsigned one is refused like one that
+          # fails to verify. `tmCidr` has no key to check against.
           var verified = true
-          if server.trustMode == tmTls and ad.signature.len > 0:
+          if server.trustMode == tmTls:
             verified = false
             if ad.signature.len == 64 and
                 server.peerKeyByPeerId.hasKey(caller.hostId):
@@ -817,7 +821,8 @@ proc serveConnection(server: PeerCacheServer; io: FrameIo;
             if not server.metrics.isNil:
               inc server.metrics.signatureRejectionsTotal
             continue
-          server.registry.applyAdvertiseV2(caller.hostId, ad)
+          discard await server.registry.applyAdvertiseV2Async(caller.hostId,
+            ad)
           if not server.metrics.isNil:
             inc server.metrics.advertisementsReceivedTotal
         of mkWant:
@@ -1113,7 +1118,7 @@ proc dialAnnouncedPeer(server: PeerCacheServer;
     try:
       let adv = await server.readGatedFrame(sock, peer, OutboundContext())
       if adv.isSome and adv.get().messageKind == mkAdvertise:
-        server.registry.applyAdvertise(helloOk.peerId,
+        discard await server.registry.applyAdvertiseAsync(helloOk.peerId,
           decodeAdvertise(adv.get().payload))
     except CatchableError:
       discard
