@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
-    "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3518,
-    "pureUnitConsolidationGroups": 103,
-    "pureUnitTests": 884,
+    "graphOwnedHelperArtifacts": 38,
+    "nimTestBinaries": 3536,
+    "pureUnitConsolidationGroups": 106,
+    "pureUnitTests": 895,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3583
+    "testEntries": 3601
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -761,6 +761,21 @@
       "targetOs": "soAny"
     },
     {
+      "count": 4,
+      "defines": [],
+      "dependencyShape": [
+        "repro_multihash"
+      ],
+      "owner": "libs/repro_multihash",
+      "sources": [
+        "libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim",
+        "libs/repro_multihash/tests/t_multihash_git_object_ids.nim",
+        "libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim",
+        "libs/repro_multihash/tests/t_multihash_typed_tree_frames.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
       "count": 2,
       "defines": [
         "ssl"
@@ -939,7 +954,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 2,
+      "count": 3,
       "defines": [],
       "dependencyShape": [
         "repro_infra",
@@ -949,6 +964,7 @@
       "owner": "libs/repro_profile_compile",
       "sources": [
         "libs/repro_profile_compile/tests/t_compiled_profile_keeps_secrets_and_credentials.nim",
+        "libs/repro_profile_compile/tests/t_system_profile_adapter_refusals_and_targets.nim",
         "libs/repro_profile_compile/tests/t_system_unit_state_directories.nim"
       ],
       "targetOs": "soAny"
@@ -966,6 +982,20 @@
       "sources": [
         "libs/repro_profile_compile/tests/t_system_profile_text_quoting.nim",
         "libs/repro_profile_compile/tests/t_systemd_unit_restart_on_change.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_profile",
+        "repro_profile_intent"
+      ],
+      "owner": "libs/repro_profile_intent",
+      "sources": [
+        "libs/repro_profile_intent/tests/t_rbpi_wire_contract.nim",
+        "libs/repro_profile_intent/tests/t_smoke_repro_profile_intent.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1297,7 +1327,21 @@
       "targetOs": "soAny"
     },
     {
-      "count": 2,
+      "count": 3,
+      "defines": [],
+      "dependencyShape": [
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "sources": [
+        "libs/repro_tool_profiles/tests/t_bootstrap_toolchain_provisioned_in_every_mode.nim",
+        "libs/repro_tool_profiles/tests/t_declared_executable_accepts_only_safe_runnable_paths.nim",
+        "libs/repro_tool_profiles/tests/t_executable_evidence_detects_any_stat_change.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 3,
       "defines": [],
       "dependencyShape": [
         "repro_interface_artifacts",
@@ -1306,7 +1350,8 @@
       "owner": "libs/repro_tool_profiles",
       "sources": [
         "libs/repro_tool_profiles/tests/t_path_sidecar_batches.nim",
-        "libs/repro_tool_profiles/tests/t_realization_selection.nim"
+        "libs/repro_tool_profiles/tests/t_realization_selection.nim",
+        "libs/repro_tool_profiles/tests/t_tarball_arm_matching_reads_catalog_spellings.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1975,10 +2020,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2024,
-      "platform/destructive": 217,
-      "pure unit": 884,
-      "unclassified": 425
+      "integration": 2027,
+      "platform/destructive": 218,
+      "pure unit": 895,
+      "unclassified": 428
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2006,7 +2051,19 @@
         "source": "libs/ct_test_unittest_parallel/tests/fixtures/"
       },
       {
+        "actionId": "reprobuild.test_fixtures.ct_shim_fixture_protocol_entry_cases",
+        "kind": "test-fixture",
+        "output": "dynamic",
+        "source": "libs/ct_test_unittest_parallel/tests/fixtures/"
+      },
+      {
         "actionId": "reprobuild.test_fixtures.ct_shim_fixture_protocol_three_tests",
+        "kind": "test-fixture",
+        "output": "dynamic",
+        "source": "libs/ct_test_unittest_parallel/tests/fixtures/"
+      },
+      {
+        "actionId": "reprobuild.test_fixtures.ct_shim_fixture_protocol_unlistable_name",
         "kind": "test-fixture",
         "output": "dynamic",
         "source": "libs/ct_test_unittest_parallel/tests/fixtures/"
@@ -2198,9 +2255,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3518,
+    "nimTestBinaryCount": 3536,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3583
+    "testEntryCount": 3601
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10052,6 +10109,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_history_reporter_records_what_it_observed",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "ct_test_history",
+        "repro_test_support"
+      ],
+      "owner": "libs/ct_test_history",
+      "requiresReproBinary": false,
+      "source": "libs/ct_test_history/tests/t_history_reporter_records_what_it_observed.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 19,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_smoke_ct_test_interface",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -10272,7 +10347,25 @@
       "requiresReproBinary": false,
       "source": "libs/ct_test_unittest_parallel/tests/t_test_binary_run_one_writes_result_file.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_tests_entry_lists_and_selects_exactly",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/ct_test_unittest_parallel",
+      "requiresReproBinary": false,
+      "source": "libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -27416,6 +27509,74 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_multihash_blake3_and_tree_hash",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_multihash"
+      ],
+      "owner": "libs/repro_multihash",
+      "requiresReproBinary": false,
+      "source": "libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_multihash_git_object_ids",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_multihash"
+      ],
+      "owner": "libs/repro_multihash",
+      "requiresReproBinary": false,
+      "source": "libs/repro_multihash/tests/t_multihash_git_object_ids.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_multihash_grammar_and_validation",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_multihash"
+      ],
+      "owner": "libs/repro_multihash",
+      "requiresReproBinary": false,
+      "source": "libs/repro_multihash/tests/t_multihash_grammar_and_validation.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_multihash_typed_tree_frames",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_multihash"
+      ],
+      "owner": "libs/repro_multihash",
+      "requiresReproBinary": false,
+      "source": "libs/repro_multihash/tests/t_multihash_typed_tree_frames.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_gzip_member_is_checked_whole",
       "class": "unclassified",
       "classificationReason": "creates threads (through `libs/repro_nimble_fetch/tests/fetch_fixtures.nim`)",
@@ -30238,6 +30399,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_addon_and_home_adapter_carry_declarations",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_home_intent",
+        "repro_infra",
+        "repro_profile",
+        "repro_profile_compile"
+      ],
+      "owner": "libs/repro_profile_compile",
+      "requiresReproBinary": false,
+      "source": "libs/repro_profile_compile/tests/t_addon_and_home_adapter_carry_declarations.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_addon_apt_closure_system_unit",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -30336,6 +30517,27 @@
       "sourceSuiteCount": 2,
       "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_build_action_identity_and_broker_translation",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_elevation",
+        "repro_hash",
+        "repro_profile",
+        "repro_profile_compile"
+      ],
+      "owner": "libs/repro_profile_compile",
+      "requiresReproBinary": false,
+      "source": "libs/repro_profile_compile/tests/t_build_action_identity_and_broker_translation.nim",
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 20,
+      "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
     {
@@ -30553,6 +30755,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_profile_sources_probes_and_data_rows",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_home_intent",
+        "repro_profile",
+        "repro_profile_compile",
+        "repro_profile_intent"
+      ],
+      "owner": "libs/repro_profile_compile",
+      "requiresReproBinary": false,
+      "source": "libs/repro_profile_compile/tests/t_profile_sources_probes_and_data_rows.nim",
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 17,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_smoke_apply_integration",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -30728,6 +30950,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_system_profile_adapter_refusals_and_targets",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_infra",
+        "repro_profile",
+        "repro_profile_compile"
+      ],
+      "owner": "libs/repro_profile_compile",
+      "requiresReproBinary": false,
+      "source": "libs/repro_profile_compile/tests/t_system_profile_adapter_refusals_and_targets.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_system_profile_text_quoting",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -30804,6 +31045,24 @@
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_rbpi_wire_contract",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_profile",
+        "repro_profile_intent"
+      ],
+      "owner": "libs/repro_profile_intent",
+      "requiresReproBinary": false,
+      "source": "libs/repro_profile_intent/tests/t_rbpi_wire_contract.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 30,
+      "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
     {
@@ -31152,8 +31411,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/dsl_port/t_dsl_fetch_action_emission.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -31565,8 +31824,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/dsl_port/t_dsl_package_name_that_is_a_nim_keyword.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32125,8 +32384,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_canonical_work_key.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32159,8 +32418,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_completion_files.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32531,8 +32790,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_dsl_pinned_siblings.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 11,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32740,8 +32999,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_engine_recipe_skew.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32838,13 +33097,14 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_project_dsl"
       ],
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_install_mirror_target_root.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -32960,8 +33220,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_library_source_gitlinks.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -33193,8 +33453,8 @@
       "owner": "libs/repro_project_dsl",
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_source_cache_identity_target.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 5,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35487,6 +35747,41 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_standard_provider_identifiers",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_standard_provider_protocol"
+      ],
+      "owner": "libs/repro_standard_provider_protocol",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider_protocol/tests/t_standard_provider_identifiers.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_standard_provider_manifest_is_accepted_by_the_engine",
+      "class": "unclassified",
+      "classificationReason": "re-enters its own executable",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_provider_runtime",
+        "repro_standard_provider_protocol"
+      ],
+      "owner": "libs/repro_standard_provider_protocol",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider_protocol/tests/t_standard_provider_manifest_is_accepted_by_the_engine.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_b1_dsl_composition",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -35883,6 +36178,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_declared_executable_accepts_only_safe_runnable_paths",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_declared_executable_accepts_only_safe_runnable_paths.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_elf_relocation_points_programs_at_the_archive_loader",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -35920,6 +36232,23 @@
       "source": "libs/repro_tool_profiles/tests/t_environment_prefix_provisioning.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_executable_evidence_detects_any_stat_change",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_executable_evidence_detects_any_stat_change.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36131,8 +36460,8 @@
       "owner": "libs/repro_tool_profiles",
       "requiresReproBinary": false,
       "source": "libs/repro_tool_profiles/tests/t_realization_selection.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 30,
+      "sourceSuiteCount": 9,
+      "staticCaseCount": 46,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36176,6 +36505,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_tarball_arm_matching_reads_catalog_spellings",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_tarball_arm_matching_reads_catalog_spellings.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_tool_archive_missing_decompressor_is_named",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -36207,8 +36554,8 @@
       "owner": "libs/repro_tool_profiles",
       "requiresReproBinary": false,
       "source": "libs/repro_tool_profiles/tests/t_tool_prefix_identity_and_leak_scan.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 10,
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -65361,6 +65708,28 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_store_daemon_dev_daemon_serves_its_protocol",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_local_store",
+        "repro_store_daemon",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_store_daemon_dev_daemon_serves_its_protocol.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 16,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_store_daemon_m66_dev",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -74015,6 +74384,26 @@
       "source": "tests/unit/t_stats_store_status_names_why_capture_is_off.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_daemon_frames_paths_and_requests",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts",
+        "repro_store_daemon",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_store_daemon_frames_paths_and_requests.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 27,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
