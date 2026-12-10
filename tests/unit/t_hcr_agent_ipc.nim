@@ -1,4 +1,4 @@
-import std/[envvars, options, os, strutils, unittest]
+import std/[envvars, json, net, options, os, streams, strutils, unittest]
 import repro_test_support/reasoned_skip
 when defined(posix):
   import std/posix
@@ -221,3 +221,93 @@ suite "HCR agent IPC":
       check not fileExists(socketPath)
     else:
       skip("Windows HCR agents use named pipes, which have no sun_path limit; the bound is POSIX-only")
+
+# ---------------------------------------------------------------------------
+# Socket-path derivation, listener lifecycle and raw-frame fidelity.
+# ---------------------------------------------------------------------------
+
+proc framedWithExtraHeader(message: HcrAgentMessage): string =
+  ## A frame as a foreign peer may write it: a lowercase header name and an
+  ## extra header line the codec does not interpret.
+  let body = $agentMessageJson(message)
+  "content-length: " & $body.len & "\r\nX-Trace: 7\r\n\r\n" & body
+
+suite "HCR agent IPC paths and frames":
+  test "a derived socket path is stable, private to this user, and keyed on the whole path":
+    when defined(posix):
+      let root = getTempDir() / ("repro-hcr-derive-" & $getCurrentProcessId())
+      let privateDir = hcrAgentPrivateSocketDir(root)
+      check privateDir == root / ("repro-hcr-" & $int(geteuid()))
+      let derived = hcrAgentDerivedSocketPath("/work/game/ab", root)
+      check derived == hcrAgentDerivedSocketPath("/work/game/ab", root)
+      check derived.parentDir == privateDir
+      check derived.endsWith(".sock")
+      # The same characters in another order are another target.
+      check derived != hcrAgentDerivedSocketPath("/work/game/ba", root)
+      check hcrAgentDerivedSocketPath("/work/game/a", root) !=
+        hcrAgentDerivedSocketPath("/work/game/b", root)
+    else:
+      skip()
+
+  test "closing a listener removes its socket file":
+    when defined(posix):
+      let socketPath = getTempDir() /
+        ("repro-hcr-agent-close-" & $getCurrentProcessId() & ".sock")
+      var listener = listenHcrAgentUnixSocket(socketPath)
+      # Present while listening (getFileInfo raises for a missing path)…
+      discard getFileInfo(socketPath)
+      listener.close()
+      # …and gone once closed.
+      expect OSError:
+        discard getFileInfo(socketPath)
+    else:
+      skip()
+
+  test "a stale socket file left by a crashed session is replaced on listen":
+    when defined(posix):
+      let socketPath = getTempDir() /
+        ("repro-hcr-agent-stale-" & $getCurrentProcessId() & ".sock")
+      writeFile(socketPath, "")
+      defer:
+        try: removeFile(socketPath) except OSError: discard
+      # The control: asked to keep what is there, the bind fails on it.
+      expect OSError:
+        var kept = listenHcrAgentUnixSocket(socketPath, removeExisting = false)
+        kept.close()
+      writeFile(socketPath, "")
+      var listener = listenHcrAgentUnixSocket(socketPath)
+      defer: listener.close()
+      var connection = connectHcrAgentUnixSocket(socketPath)
+      defer: connection.close()
+      var accepted = listener.acceptHcrAgentConnection()
+      defer: accepted.close()
+      discard connection.writeAgentMessage(agentHello())
+      check accepted.readAgentMessage().kind == hmkHello
+    else:
+      skip()
+
+  test "the raw frame read from a socket is the frame the peer wrote":
+    when defined(posix):
+      var sockets = openSocketPair()
+      var listener = sockets.listener
+      defer: listener.close()
+      var coordinatorConnection = sockets.coordinator
+      defer: coordinatorConnection.close()
+      var agentConnection = sockets.agent
+      defer: agentConnection.close()
+
+      let sent = framedWithExtraHeader(agentHello())
+      agentConnection.socket.send(sent)
+      let (frame, message) = coordinatorConnection.readAgentMessageWithFrame()
+      check message.kind == hmkHello
+      check message.hello.supportProfile == SupportProfile
+      check frame == sent
+    else:
+      skip()
+
+  test "the raw frame read from a stream is the frame the peer wrote":
+    let sent = framedWithExtraHeader(agentHello())
+    let stream = newStringStream(sent)
+    let (frame, message) = stream.readAgentMessageWithFrame()
+    check message.kind == hmkHello
+    check frame == sent
