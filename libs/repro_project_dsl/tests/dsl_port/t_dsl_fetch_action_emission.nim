@@ -173,3 +173,32 @@ suite "DSL-port M9.K — fetch action emission from registry":
     check isCommitId(commit)
     check not isCommitId("v1.2.3")
     check not isCommitId("23960db5e22b46357ffb93c71db141e3414bbd6g")
+
+suite "shell fetch: revision shape and tool references":
+
+  test "a commit id is exactly 40 hex digits, in either case":
+    let commit = repeat("a1", 20)
+    check isCommitId(commit)
+    check isCommitId(commit.toUpperAscii())
+    check not isCommitId(commit & "0")
+    check not isCommitId(commit[0 ..< 39])
+
+  test "the decompressor follows the archive suffix, not its query or fragment":
+    let base = @["sh", "rm", "mkdir", "curl", "mv", "sha256sum", "tar"]
+    proc refsFor(url: string): seq[string] =
+      shellFetchToolIdentityRefs(["sha256sum"], archiveUrl = url)
+    check refsFor("https://example.invalid/a.tar.gz#frag") == base & @["gzip"]
+    check refsFor("https://example.invalid/a.TAR.XZ?x=1") == base & @["xz"]
+    check refsFor("https://example.invalid/serde-1.0.0.crate") ==
+      base & @["gzip"]
+    check refsFor("https://example.invalid/a.tbz") == base & @["bzip2"]
+    check refsFor("https://example.invalid/a.tar.zst") == base & @["zstd"]
+    check refsFor("https://example.invalid/a.tzst") == base & @["zstd"]
+    check refsFor("https://example.invalid/a.tar") == base
+
+  test "a data file is copied, not extracted; hash tools are listed once":
+    check shellFetchToolIdentityRefs(["sha256sum"], copiesDataFile = true) ==
+      @["sh", "rm", "mkdir", "curl", "mv", "sha256sum", "cp"]
+    check shellFetchToolIdentityRefs(["", "b3sum", "sha256sum", "b3sum"],
+        archiveUrl = "https://example.invalid/a.tar") ==
+      @["sh", "rm", "mkdir", "curl", "mv", "b3sum", "sha256sum", "tar"]

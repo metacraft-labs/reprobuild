@@ -67,3 +67,23 @@ suite "source cache identity under --target":
     check native.packageName == cross.packageName
     check native.providerRevision == cross.providerRevision
     check native.platform != cross.platform
+
+suite "target platform mapping: every spelling it names":
+
+  test "each CPU family spelling maps to its family":
+    for (spelling, family) in [("x86_64", "x86_64"), ("amd64", "x86_64"),
+        ("x64", "x86_64"), ("aarch64", "aarch64"), ("arm64", "aarch64"),
+        ("arm", "armv7"), ("armv7l", "armv7"), ("armhf", "armv7"),
+        ("i386", "i686"), ("i686", "i686"), ("x86", "i686"),
+        ("riscv64", "riscv64")]:
+      checkpoint(spelling)
+      check targetTripleCpu(spelling & "-unknown-linux-gnu") == family
+
+  test "the OS is found wherever the triple puts it, in any case":
+    check targetTripleOs("aarch64-apple-macos") == "darwin"
+    check targetTripleOs("x86_64-apple-macosx") == "darwin"
+    check targetTripleOs("x86_64-w64-mingw32") == "windows"
+    check targetTripleOs("aarch64-unknown-Linux-gnu") == "linux"
+    let rv = consumerPlatformForTarget("riscv64-unknown-linux-gnu")
+    check (rv.cpu, rv.os, rv.abi, rv.libcVariant) ==
+      ("riscv64", "linux", "gnu", "")
