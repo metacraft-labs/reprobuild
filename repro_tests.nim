@@ -10861,6 +10861,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_lock_files_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_lock_files/tests/t_designation_propagation_rules.nim",
+    binary: "build/test-bin/t_designation_propagation_rules",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_lock_files_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_lock_files/tests/t_lock_file_registry_and_diagnostics.nim",
     binary: "build/test-bin/t_lock_file_registry_and_diagnostics",
     defines: @[],

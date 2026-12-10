@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 36,
-    "nimTestBinaries": 3518,
+    "nimTestBinaries": 3519,
     "pureUnitConsolidationGroups": 104,
-    "pureUnitTests": 886,
+    "pureUnitTests": 887,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3582
+    "testEntries": 3583
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -760,7 +760,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 3,
+      "count": 4,
       "defines": [],
       "dependencyShape": [
         "repro_lock_files"
@@ -768,6 +768,7 @@
       "owner": "libs/repro_lock_files",
       "sources": [
         "libs/repro_lock_files/tests/t_compile_time_lock_file_registry.nim",
+        "libs/repro_lock_files/tests/t_designation_propagation_rules.nim",
         "libs/repro_lock_files/tests/t_lock_file_registry_and_diagnostics.nim",
         "libs/repro_lock_files/tests/t_lock_flag_parsing_edges.nim"
       ],
@@ -1990,7 +1991,7 @@
       "graph-fixture": 33,
       "integration": 2023,
       "platform/destructive": 216,
-      "pure unit": 886,
+      "pure unit": 887,
       "unclassified": 424
     },
     "graphOwnedTestArtifacts": [
@@ -2211,9 +2212,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3518,
+    "nimTestBinaryCount": 3519,
     "pythonTestFileCount": 64,
-    "testEntryCount": 3582
+    "testEntryCount": 3583
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -26891,6 +26892,23 @@
       "source": "libs/repro_lock_files/tests/t_declarations_are_emitted_eagerly.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_designation_propagation_rules",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock_files"
+      ],
+      "owner": "libs/repro_lock_files",
+      "requiresReproBinary": false,
+      "source": "libs/repro_lock_files/tests/t_designation_propagation_rules.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
