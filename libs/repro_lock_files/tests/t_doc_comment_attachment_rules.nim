@@ -121,6 +121,26 @@ lockFile hostTools
     let doc = attachLeadDoc(src, 1)
     check doc.text == "  indented continuation"
 
+  test "the position is the first `##` line's, with ITS column":
+    # An indented declaration: the column is where the run's `#` sits, not 0.
+    let src = @["proc setup() =",
+      "  ## Tools that run on the build machine.",
+      "  ## Second line.",
+      "  lockFile hostTools"]
+    let doc = attachLeadDoc(src, 3)
+    check doc.line == 2
+    check doc.column == 3
+
+  test "a plain `#` comment is not a doc comment, and it breaks the run":
+    let src = linesOf("""
+## An unrelated paragraph.
+# an ordinary comment
+lockFile hostTools
+""")
+    let doc = attachLeadDoc(src, 2)
+    check doc.text == ""
+    check doc.line == 0
+
   test "a declaration at the top of a file has no run above it":
     let src = linesOf("""
 lockFile hostTools

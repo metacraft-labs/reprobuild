@@ -101,6 +101,37 @@ suite "NLF-M8 lock-file declarations are emitted eagerly":
     check "secondEagerly" in names
     check readFile(emitPath).count("# repro lock files v1") == 1
 
+  test "re-declaring a well-known name rewrites the document too":
+    # `lockFile default, path = "…"` updates the predeclared entry instead of
+    # adding one, and the listing has to show the update: a reader of the
+    # document would otherwise report `default` unbound.
+    discard declareLockFile(DefaultLockFileName, path = "locks/aarch64.lock")
+    check fileExists(emitPath)
+    var path = "(missing)"
+    for d in parseLockFileDeclarations(readFile(emitPath)):
+      if d.name == DefaultLockFileName: path = d.path
+    check path == "locks/aarch64.lock"
+
+  test "positions, backslashes and the predeclared mark round-trip":
+    # A description may carry a literal backslash followed by `n` (a Windows
+    # path, say). Escaping only newlines would read it back as a line break.
+    let windowsish = "Lives under C:\\new\\tools.\nSecond line."
+    discard declareLockFile(Ship, path = "locks/ship.lock",
+      description = windowsish, sourceFile = "workspace.nim",
+      sourceLine = 16, sourceColumn = 5)
+    var ship = LockFileDecl()
+    var defaultPredeclared = false
+    for d in parseLockFileDeclarations(readFile(emitPath)):
+      if d.name == Ship: ship = d
+      if d.name == DefaultLockFileName: defaultPredeclared = d.predeclared
+    check ship.description == windowsish
+    check ship.path == "locks/ship.lock"
+    check ship.sourceFile == "workspace.nim"
+    check ship.sourceLine == 16
+    check ship.sourceColumn == 5
+    check not ship.predeclared
+    check defaultPredeclared
+
   test "with the variable unset, nothing is written":
     # The emission must be invisible to an ordinary run. It is on a path every
     # recipe takes at module init now, so a version that wrote unconditionally
