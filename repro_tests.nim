@@ -2749,6 +2749,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let sh = findExe(\"sh\")"),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_level2_loss_on_a_failed_action_disables_session_hits.nim",
+    binary: "build/test-bin/t_level2_loss_on_a_failed_action_disables_session_hits",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_build_engine_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_m4_publisher_path_stores_output_blobs.nim",
     binary: "build/test-bin/t_m4_publisher_path_stores_output_blobs",
     defines: @[],
@@ -2926,7 +2938,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_libs_repro_build_engine_tests_g01",
+    group: "t_group_libs_repro_build_engine_tests_g02",
     singleReason: ""),
   TestSpec(
     source: "libs/repro_build_engine/tests/t_output_removal_check_folds_case.nim",
