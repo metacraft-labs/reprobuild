@@ -10075,8 +10075,8 @@
       "owner": "libs/ct_test_interface",
       "requiresReproBinary": false,
       "source": "libs/ct_test_interface/tests/t_ct_test_interface_contract.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 8,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
