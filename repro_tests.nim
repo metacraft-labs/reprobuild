@@ -7033,6 +7033,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_dsl_stdlib_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_catalog_piper_linux_x86_64_has_a_nix_arm.nim",
+    binary: "build/test-bin/t_catalog_piper_linux_x86_64_has_a_nix_arm",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_dsl_stdlib_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_certificate_policy_builder.nim",
     binary: "build/test-bin/t_certificate_policy_builder",
     defines: @[],
