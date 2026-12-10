@@ -35,7 +35,9 @@
 ##   start of a regular expression literal -- it cannot tell from the token
 ##   before it (after ``}``, ``++``, ``--``, a ``do``'s ``while (...)``,
 ##   ``break``/``continue`` or a contextual word such as ``of``); a word
-##   after ``.`` is a property name, never a keyword (F7). A literal is
+##   after ``.`` is a property name, never a keyword (F7); and so does
+##   ES2015+ syntax no polkit rule needs (``class``, ``extends``,
+##   ``super``, ``import``, ``export``, ``await``, ``yield``, F9). A literal is
 ##   read whole, classes and escapes included, so a quote or ``/*`` inside
 ##   one starts no string or comment (A13 review round 17, F6); and so
 ##   does a stray ``)`` or ``]`` in a block, or statements nested deeper
@@ -166,6 +168,14 @@ const
     "delete", "void", "throw", "case", "do", "else"]
     ## Words after which a ``/`` begins a regular expression literal
     ## (ECMA-262 §12.9.5 and the "InputElementRegExp" goal symbol, §12).
+  ModernSyntaxWords = ["class", "extends", "super", "import", "export",
+    "await", "yield"]
+    ## ES2015+ declarations and operators no polkit rule needs (polkit(8)'s
+    ## examples are ES5), whose operands this reader does not follow:
+    ## ``class A extends /"/.constructor {}`` puts a literal where a ``/``
+    ## would otherwise divide (A13 review round 17, F9). A rules file that
+    ## uses one, other than as a property name (``o.class``), names the
+    ## account, and a ``/`` after one is not classified.
   AmbiguousSlashWords = ["of", "yield", "await", "let", "async", "get",
     "set", "static"]
     ## Contextual words: whether a ``/`` after one divides or begins a
@@ -218,6 +228,8 @@ proc slashRole(prev: seq[Tok]; closes: ParenKind): SlashRole =
         return srUnknown
     if t.text in RegexAfterWords: srRegex
     elif t.text in AmbiguousSlashWords: srUnknown
+    elif DaemonMutation != "polkit-modern-syntax-read" and
+        t.text in ModernSyntaxWords: srUnknown
     else: srDivide
   of tkPunct:
     case t.text
@@ -864,6 +876,11 @@ proc polkitRulesNames*(src: string; a: AccountNames): string =
   var ok: bool
   let toks = lexJs(src, ok)
   if not ok: return "a rules file this check cannot read"
+  when DaemonMutation != "polkit-modern-syntax-read":
+    for j, k in toks:
+      if k.kind == tkIdent and k.text in ModernSyntaxWords and
+          not isPropertyName(toks, j):
+        return "a rules file using " & k.text & " (F9)"
   let binding = subjectBindingProblem(toks)
   if binding.len > 0: return binding
   for k in toks:
