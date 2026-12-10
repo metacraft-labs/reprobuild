@@ -122,7 +122,6 @@ import repro_core/c_compiler
 import repro_core/c_compiler_probe
 import repro_core/recipe_compiler_requirement
 export c_compiler_probe.CCompilerProbe, c_compiler_probe.cCompilerUnusableMessage
-import repro_core/nix_store_roots
 import repro_core/nim_configuration_trust
 export nim_configuration_trust
 import repro_core/portable_release_launch
@@ -5648,6 +5647,42 @@ proc recipeCompilePathEnvForModule*(modulePath = ""): seq[string] =
   ## (`recipeCompileToolPath(modulePath)`).
   recipeCompilePathEnv(recipeCompileToolPath(modulePath))
 
+const ProviderCompilerNixStore* = "/nix/store"
+  ## The one store layout a provider compile's C compiler is recognised in
+  ## (`providerCompilerNixStore`).
+
+proc providerCompilerNixStore*(cc: string): string =
+  ## The `NIX_STORE` value the provider compile declares for the C compiler
+  ## `cc`: `/nix/store` when `cc` -- followed through symlinks, so that a
+  ## profile's `bin/cc` counts -- is a file inside a `/nix/store/<entry>/`
+  ## directory, else "" (no declaration). Windows never gets one.
+  ##
+  ## A function of the selected compiler ALONE. It used to test membership
+  ## against `nixStoreDir()`, which prefers the caller's `NIX_STORE_DIR` and
+  ## `NIX_STORE`: a caller with `NIX_STORE=/opt/x` made a Nix compiler look
+  ## like a host one and the declaration vanished (the caller's value then
+  ## reached the ld-wrapper through inheritance); `NIX_STORE=/nix` was
+  ## declared as `/nix`; and a host compiler under a caller-chosen
+  ## `NIX_STORE=/usr` got a store it does not live in. Each of those also
+  ## moved the edge's environment key without the compiler changing. The
+  ## `/nix/store` layout is the only one recognised: a Nix built with
+  ## another store directory is not supported here.
+  result = ""
+  when not defined(windows):
+    if cc.len == 0 or not cc.isAbsolute:
+      return
+    let resolvedCc =
+      try: expandFilename(cc)
+      except OSError: cc
+    let prefix = ProviderCompilerNixStore & "/"
+    if resolvedCc.startsWith(prefix):
+      let entry = resolvedCc[prefix.len .. ^1]
+      let sep = entry.find('/')
+      # `/nix/store/<entry>/...`: a file inside a store object, never the
+      # store directory itself or a bare top-level entry.
+      if sep > 0 and sep < entry.high:
+        result = ProviderCompilerNixStore
+
 proc providerCompileLaunchEnv*(homeDir: string; modulePath = "";
                                cacheHome = ""): seq[string] =
   ## The environment values the provider-compile edge DECLARES, so that the
@@ -5684,7 +5719,9 @@ proc providerCompileLaunchEnv*(homeDir: string; modulePath = "";
   ##   * the selected shared provider nimcache: carry its stable user-cache
   ##     root across the isolated HOME. Putting it under this action's temp
   ##     would discard incremental objects on every recipe edit;
-  ##   * `NIX_STORE`: the store directory, when the C compiler lives in it.
+  ##   * `NIX_STORE=/nix/store`, when the C compiler lives in `/nix/store`
+  ##     (`providerCompilerNixStore`: decided by the compiler, never by the
+  ##     caller's `NIX_STORE`).
   ##     Nix's ld-wrapper turns every `-L<dir>` holding a library the link
   ##     uses into `-rpath <dir>`, skipping only directories outside
   ##     `$NIX_STORE`; with the variable unset that test matches every
@@ -5713,12 +5750,11 @@ proc providerCompileLaunchEnv*(homeDir: string; modulePath = "";
     result.add("REPRO_NIM_COMPILER=" & nim)
   if cc.len > 0 and cc.isAbsolute:
     result.add(bootstrapCCompilerEnv & "=" & cc)
-    # A profile symlink (`~/.nix-profile/bin/cc`) names a store wrapper too.
-    let store = nixStoreDir()
-    let resolvedCc =
-      try: expandFilename(cc)
-      except OSError: cc
-    if cc.startsWith(store & "/") or resolvedCc.startsWith(store & "/"):
+    # From the compiler alone, never from the caller's `NIX_STORE`
+    # (`providerCompilerNixStore`). A profile symlink
+    # (`~/.nix-profile/bin/cc`) names a store wrapper too.
+    let store = providerCompilerNixStore(cc)
+    if store.len > 0:
       result.add("NIX_STORE=" & store)
   let sdk = getEnv(bootstrapSdkRootEnv)
   if sdk.len > 0:
