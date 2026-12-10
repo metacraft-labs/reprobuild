@@ -1445,10 +1445,12 @@ libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim	nim	8
 libs/repro_workspace_vcs/tests/t_nested_checkouts_are_found_and_excluded_by_exact_pattern.nim	nim	6
 libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim	nim	1
 libs/repro_workspace_vcs/tests/t_remote_identity_folds_only_what_names_one_repository.nim	nim	4
+libs/repro_workspace_vcs/tests/t_repo_relocation_verifies_the_copy_before_setting_the_source_aside.nim	nim	10
 libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim	nim	3
 libs/repro_workspace_vcs/tests/t_sibling_ignore_block_renders_and_reads_back.nim	nim	4
 libs/repro_workspace_vcs/tests/t_vcs_argv_values_refuse_what_committed_content_cannot_be.nim	nim	7
 libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	7
+libs/repro_workspace_vcs/tests/t_workspace_vcs_evidence_round_trips_and_refuses_malformed_envelopes.nim	nim	4
 recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim	nim	5
 recipes/packages/source/alsa-lib/test_alsa_lib_source.nim	nim	9
 recipes/packages/source/at-spi2-core/test_at_spi2_core_source.nim	nim	3

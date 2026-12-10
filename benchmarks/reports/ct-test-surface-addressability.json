@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23582,
-      "suite": 5542
+      "case": 23596,
+      "suite": 5544
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28089,
+      "nim-unittest": 28105,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29124,
+    "itemsTotal": 29140,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -528,22 +528,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23582,
-    "casesAddressableThroughTheSurface": 22254,
+    "caseCoveragePercent": 98.17,
+    "caseItemsInCatalog": 23596,
+    "casesAddressableThroughTheSurface": 22268,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23550,
+    "distinctCaseIdentities": 23564,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3551,
-      "compared": 3560,
+      "agree": 3553,
+      "compared": 3562,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3560,
+    "sourcesAddressableThroughTheSurface": 3562,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3568,
-    "trackedStaticCaseCount": 22670
+    "trackedNimSuiteSources": 3570,
+    "trackedStaticCaseCount": 22684
   },
   "schemaVersion": 2,
   "surface": {
@@ -1984,10 +1984,12 @@
     "libs/repro_workspace_vcs/tests/t_nested_checkouts_are_found_and_excluded_by_exact_pattern.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
     "libs/repro_workspace_vcs/tests/t_remote_identity_folds_only_what_names_one_repository.nim",
+    "libs/repro_workspace_vcs/tests/t_repo_relocation_verifies_the_copy_before_setting_the_source_aside.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
     "libs/repro_workspace_vcs/tests/t_sibling_ignore_block_renders_and_reads_back.nim",
     "libs/repro_workspace_vcs/tests/t_vcs_argv_values_refuse_what_committed_content_cannot_be.nim",
     "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",
+    "libs/repro_workspace_vcs/tests/t_workspace_vcs_evidence_round_trips_and_refuses_malformed_envelopes.nim",
     "recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim",
     "recipes/packages/source/alsa-lib/test_alsa_lib_source.nim",
     "recipes/packages/source/at-spi2-core/test_at_spi2_core_source.nim",
