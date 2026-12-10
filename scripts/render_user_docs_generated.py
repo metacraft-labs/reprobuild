@@ -35,6 +35,7 @@ LLMS_TXT = ROOT / "llms.txt"
 
 DOCS_ORIGIN = "https://docs.reprobuild.com"
 AGENT_INTRO = ROOT / "docs/agents/Repro-Intro-for-Agents.md"
+DOCS_CONFIG = ROOT / "docs/users/src/docs_config.nim"
 
 # Canonical topic-based agent guides (single source of truth in docs/agents/ and docs/user-guide/).
 # Each tuple is: (repo_rel_path, web_md_path, title, description)
@@ -638,8 +639,38 @@ def _strip_frontmatter(md_text: str) -> str:
     return md_text.strip()
 
 
+def section_entry_pages(pages: list[DocPageMeta]) -> list[DocPageMeta]:
+    """The entry page (`<section>/index.md`) of each top-level documentation section.
+
+    Ordered as the site's sidebar orders its sections (`sectionOrder` in
+    `docs/users/src/docs_config.nim`); a section that list does not name
+    follows, alphabetically, as the site would sort it.
+    """
+    entries = {
+        p.rel_path.split("/", 1)[0]: p
+        for p in pages
+        if p.rel_path.count("/") == 1 and p.rel_path.endswith("/index.md")
+    }
+    order = _declared_section_order()
+    ranked = sorted(entries, key=lambda name: (order.index(name) if name in order else len(order), name))
+    return [entries[name] for name in ranked]
+
+
+def _declared_section_order() -> list[str]:
+    if not DOCS_CONFIG.exists():
+        return []
+    match = re.search(r"sectionOrder:\s*@\[([^\]]*)\]", DOCS_CONFIG.read_text(encoding="utf-8"))
+    return re.findall(r'"([^"]+)"', match.group(1)) if match else []
+
+
 def render_llms_txt(pages: list[DocPageMeta], version: str, *, local_repo: bool) -> str:
-    """Render the topic-based `llmstxt.org` router from canonical docs/agents/ + docs/users/ sources."""
+    """Render the `llmstxt.org` entry point from canonical docs/agents/ + docs/users/ sources.
+
+    It links the entry page of each documentation section and `llms-full.txt`,
+    not every page, so it grows with the number of sections and stays under the
+    2,500-token entry-point budget (characters / 4). `llms-full.txt` is where
+    every page is linked (`render_page_index`).
+    """
     by_rel = {p.rel_path: p for p in pages}
     intro_text = AGENT_INTRO.read_text(encoding="utf-8")
     arch_body = _extract_h2_section(intro_text, "Architecture & Grepable Keywords")
@@ -653,19 +684,14 @@ def render_llms_txt(pages: list[DocPageMeta], version: str, *, local_repo: bool)
         loc_note = f" (local checkout: `{repo_rel}`)" if local_repo else ""
         return f"- [{title}]({DOCS_ORIGIN}{web_md}): {desc}{loc_note}"
 
-    def group(prefix: str) -> list[DocPageMeta]:
-        matched = [
-            p for p in pages
-            if p.rel_path.startswith(prefix)
-            and p.rel_path != f"{prefix}index.md"
-            and not (p.rel_path.endswith("/index.md") and p.rel_path != "reference/commands/index.md")
-        ]
-        return sorted(matched, key=lambda x: (x.order, x.rel_path))
+    getting_started = [by_rel["index.md"], by_rel["install.md"], by_rel["tutorials/first-build.md"]]
+    if "reference/commands/index.md" in by_rel:
+        getting_started.append(by_rel["reference/commands/index.md"])
 
     lines: list[str] = [
         "# Reprobuild",
         "",
-        f"> Reprobuild (`repro`, v{version}, Apache-2.0) combines BuildXL's monitored automatic dependency tracking, Nix's pinned toolchains in a content-addressed store with atomic generations, and Terraform's plan-and-apply state reconciliation into one compile-time-checked Nim DSL (`repro.nim`, `home.nim`, `system.nim`) across Linux, macOS and Windows. Every link below resolves to a standalone Markdown (`.md`) topic file so an agent can load only the topic its current task requires.",
+        f"> Reprobuild (`repro`, v{version}, Apache-2.0) combines BuildXL's monitored automatic dependency tracking, Nix's pinned toolchains in a content-addressed store with atomic generations, and Terraform's plan-and-apply state reconciliation into one compile-time-checked Nim DSL (`repro.nim`, `home.nim`, `system.nim`) across Linux, macOS and Windows. Every link below resolves to a standalone Markdown (`.md`) topic file so an agent can load only the topic its current task requires; `llms-full.txt` links every documentation page.",
         "",
         arch_body,
         "",
@@ -679,34 +705,30 @@ def render_llms_txt(pages: list[DocPageMeta], version: str, *, local_repo: bool)
         "",
         "## Getting Started",
         "",
-        item(by_rel["index.md"]),
-        item(by_rel["install.md"]),
-        item(by_rel["tutorials/first-build.md"]),
+        *[item(p) for p in getting_started],
         "",
-        "## Concepts and Architecture",
+        "## Documentation Sections",
         "",
-        *[item(p) for p in group("concepts/")],
-        "",
-        "## How-To Guides",
-        "",
-        *[item(p) for p in group("guides/")],
-        "",
-        "## Coming From Other Tools",
-        "",
-        *[item(p) for p in group("coming-from/")],
-        "",
-        "## Reference",
-        "",
-        *[item(p) for p in group("reference/")],
+        *[item(p) for p in section_entry_pages(pages)],
+        f"- [Every Documentation Page (llms-full.txt)]({DOCS_ORIGIN}/llms-full.txt): An annotated link to every documentation page, followed by the assembled text of all agent topic guides and user documentation pages.",
         "",
         "## Optional",
         "",
-        f"- [Complete Assembled Corpus (llms-full.txt)]({DOCS_ORIGIN}/llms-full.txt): Build-generated concatenation of all agent topic guides and user documentation pages for offline RAG indexers.",
         "- [Product & Commercial Offerings (reprobuild.com/llms.txt)](https://reprobuild.com/llms.txt): Hosted Binary Cache, CI Runners, Build Cloud, and EU Cyber Resilience Act (CRA) compliance solutions.",
         "- [GitHub Repository](https://github.com/metacraft-labs/reprobuild): Source code, release archives, issue tracker and Apache-2.0 licence.",
         "",
     ]
     return "\n".join(lines)
+
+
+def render_page_index(pages: list[DocPageMeta]) -> list[str]:
+    """`llms-full.txt`'s index: an annotated link to every agent topic guide and documentation page."""
+    lines = ["## Page Index", "", "### Agent Topic Guides", ""]
+    lines.extend(f"- [{title}]({DOCS_ORIGIN}{web_md}): {desc}" for _, web_md, title, desc in AGENT_TOPIC_GUIDES)
+    lines.extend(["", "### Documentation Pages", ""])
+    lines.extend(f"- [{p.title}]({p.url}): {p.description or p.title}" for p in pages)
+    lines.append("")
+    return lines
 
 
 def _rewrite_agent_guide_links_for_web(md_text: str, repo_rel: str, pages: list[DocPageMeta]) -> str:
@@ -745,6 +767,7 @@ def emit_web_llms_bundle(public_dir: pathlib.Path, staged_content_dir: pathlib.P
         "",
         f"> Generated at build time from canonical Markdown sources (`v{version}`). Prefer `{DOCS_ORIGIN}/llms.txt` to fetch individual `.md` topic files on demand.",
         "",
+        *render_page_index(pages),
     ]
 
     for repo_rel, web_md, title, desc in AGENT_TOPIC_GUIDES:

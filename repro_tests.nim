@@ -37261,6 +37261,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g17",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_user_docs_llms_txt_links_sections_and_llms_full_links_pages.nim",
+    binary: "build/test-bin/t_user_docs_llms_txt_links_sections_and_llms_full_links_pages",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g17",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_uses_refuses_a_package_declared_for_another_platform.nim",
     binary: "build/test-bin/t_uses_refuses_a_package_declared_for_another_platform",
     defines: @[],
