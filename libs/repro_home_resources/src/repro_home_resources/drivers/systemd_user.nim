@@ -2,8 +2,9 @@
 ##
 ## Manages a systemd user unit:
 ##   - apply:   write `~/.config/systemd/user/<name>`, then
-##              `systemctl --user daemon-reload`, then optionally
-##              `systemctl --user enable --now <name>`.
+##              `systemctl --user daemon-reload`, then converge
+##              `enable`/`disable` and `start`/`stop`; a declared
+##              running unit whose file changed is restarted.
 ##   - destroy: `systemctl --user disable --now <name>`, remove the
 ##              unit file, then `systemctl --user daemon-reload`.
 ##   - observe: read the unit file + `systemctl --user is-enabled`.
@@ -125,9 +126,21 @@ proc applyUserUnit*(homeDir, name, unitContent: string;
   ## stopped) or `enabled = false, state = "Running"` (transient
   ## one-shot started by hand) — every combination of the two
   ## fields is now reachable.
+  ##
+  ## A declared running unit whose file this apply changed is
+  ## `restart`ed, not `start`ed: `daemon-reload` only replaces the
+  ## manager's copy of the definition, and `start` does nothing to a
+  ## unit that is already active, so the running process would keep
+  ## the old `ExecStart`, environment and limits while the apply
+  ## reported success. `restart` starts an inactive unit, so it is
+  ## also right for a unit that was stopped or new. An unchanged file
+  ## keeps `start`, which leaves a running process alone.
   when defined(linux):
     let path = userUnitPath(homeDir, name)
     enforceTestHomeFence(path, "systemd.userUnit apply")
+    let fileChanged =
+      not fileExists(extendedPath(path)) or
+      readFile(extendedPath(path)) != unitContent
     createDir(extendedPath(parentDir(path)))
     writeFile(extendedPath(path), unitContent)
     let (reloadOut, reloadCode) = execCmdEx("systemctl --user daemon-reload")
@@ -152,11 +165,12 @@ proc applyUserUnit*(homeDir, name, unitContent: string;
       discard execCmd("systemctl --user disable " & qname)
     case state
     of susRunning:
+      let verb = if fileChanged: "restart" else: "start"
       let (startOut, startCode) = execCmdEx(
-        "systemctl --user start " & qname)
+        "systemctl --user " & verb & " " & qname)
       if startCode != 0:
         raiseResourceDriver("systemd:user:" & name, "systemd.userUnit",
-          "systemctl --user start",
+          "systemctl --user " & verb,
           "exit " & $startCode & ": " & startOut.strip())
     of susStopped:
       let (stopOut, stopCode) = execCmdEx(

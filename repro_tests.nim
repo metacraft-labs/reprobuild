@@ -9097,6 +9097,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_home_resources_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_home_resources/tests/t_systemd_user_unit_restart.nim",
+    binary: "build/test-bin/t_systemd_user_unit_restart",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_home_resources_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_home_rollback/tests/t_home_managed_blocks_share_the_one_writer.nim",
     binary: "build/test-bin/t_home_managed_blocks_share_the_one_writer",
     defines: @[],
