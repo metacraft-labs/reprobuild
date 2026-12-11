@@ -5,13 +5,16 @@
 ## sits (`when true: import m`, `discard 0; import m`, `else: import m`), its
 ## keyword is compared like an identifier (`im_port`), and its module path can
 ## be spelled several ways (`d / m`, `d.m`, `d/[m as n]`, `"d" / "m"`,
-## `"$config/m"`, `M` found on the search path, `"rules.inc"`). Each case
-## allows a project whose recipe loads a local module in one of the forms the
-## Nim compiler accepts, edits only that module, and expects the directory to
-## need a new `repro allow`. Real files under a temp project root and a temp
-## XDG config dir.
+## `"$config/m"`, `M` found on the search path, `"rules.inc"`). The compiler
+## configuration next to the recipe counts too: what it imports or includes,
+## and the modules on the search path it adds. Each case allows a project
+## whose recipe loads a local module in one of the forms the Nim compiler
+## accepts, edits only that module, and expects the directory to need a new
+## `repro allow`. The scan stays linear in its input, and a recipe that names
+## more modules than it follows is never trusted. Real files under a temp
+## project root and a temp XDG config dir.
 
-import std/[os, tempfiles, unittest]
+import std/[os, strutils, tempfiles, unittest]
 
 import repro_dev_env_engine/directory_trust
 
@@ -165,6 +168,58 @@ suite "dev-env directory trust follows every local module the recipe imports":
     check trustAfterEdit("import std/macros\n" &
       "macro load(): untyped = parseStmt(\"import d / m\")\nload()\n",
       "d/m.nim") == dtRecipeChanged
+
+  test "a module the project configuration imports or includes revokes trust":
+    check trustAfterEdit("discard 0\n", "nimble.paths", sources = [
+      ("config.nims",
+       "when withDir(thisDir(), system.fileExists(\"nimble.paths\")):\n" &
+       "  include \"nimble.paths\"\n")]) == dtRecipeChanged
+    check trustAfterEdit("discard 0\n", "tools/helpers.nim", sources = [
+      ("config.nims", "import \"tools/helpers\"\n")]) == dtRecipeChanged
+
+  test "a module on a search path the configuration adds revokes trust":
+    check trustAfterEdit("import m\n", "src/m.nim", sources = [
+      ("config.nims", "switch(\"path\", \"src\")\n")]) == dtRecipeChanged
+    check trustAfterEdit("import m\n", "lib/m.nim", sources = [
+      ("nim.cfg", "--path:\"$projectdir/lib\"\n")]) == dtRecipeChanged
+    check trustAfterEdit("import m\n", "lib/m.nim", sources = [
+      ("config.nims", "switch(\"path\", thisDir() & \"/lib\")\n")]) ==
+      dtRecipeChanged
+
+  test "the recipe's own configuration file revokes trust":
+    check trustAfterEdit("discard 0\n", "repro.nim.cfg") == dtRecipeChanged
+    check trustAfterEdit("discard 0\n", "repro.nimcfg") == dtRecipeChanged
+    check trustAfterEdit("discard 0\n", "helpers.nim", sources = [
+      ("repro.nim.cfg", "--import:\"helpers\"\n")]) == dtRecipeChanged
+
+  test "a `pkg/` module and an absolute include path revoke trust":
+    check trustAfterEdit("import pkg/helpers\n", "helpers.nim") ==
+      dtRecipeChanged
+    check trustAfterEdit("include \"/rules.inc\"\n", "rules.inc") ==
+      dtRecipeChanged
+
+  test "a chained bracket group is read in time linear in its length":
+    # The compiler expands one group per item. A line that chains four
+    # must not make the scan spell every combination of their elements.
+    let group = "[" & repeat("x,", 200) & "x]"
+    check trustAfterEdit("import d / m\n# import d/" & group & group &
+      group & group & "\n", "d/m.nim") == dtRecipeChanged
+
+  test "blank lines inside an import statement are read in linear time":
+    check trustAfterEdit("import a\n" & repeat("\n", 300_000) & ", m\n",
+      "m.nim", ["a.nim"]) == dtRecipeChanged
+
+  test "a recipe that names more modules than the scan follows is never trusted":
+    var recipe = "import d/["
+    for n in 0 ..< 30_000: recipe.add "m" & $n & ", "
+    recipe.add "m]\n"
+    removeDir(project)
+    removeDir(root / "xdg")
+    createDir(project / "d")
+    writeFile(project / "repro.nim", recipe)
+    writeFile(project / "d" / "m.nim", "proc x*() = discard\n")
+    writeAllowRecord(project)
+    check directoryTrustState(project) == dtRecipeChanged
 
   test "editing a module the recipe does not import keeps trust":
     check trustAfterEdit("when true: import m\n", "other.nim", ["m.nim"]) ==

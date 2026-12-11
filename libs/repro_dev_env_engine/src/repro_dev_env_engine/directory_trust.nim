@@ -3,7 +3,9 @@
 ## An allow record binds a project root to a digest of its *recipe closure*:
 ## the project file, the local files it imports or includes, wherever the
 ## statement sits (found textually, transitively, below the project root),
-## the dev-env lock slice and the develop-overrides file. Pulling or checking
+## the compiler configuration next to it with the local files that imports
+## or includes and the search path it adds below the root, the dev-env lock
+## slice and the develop-overrides file. Pulling or checking
 ## out a change to any of them makes the root untrusted again until
 ## `repro allow` is re-run, the way direnv blocks a changed `.envrc`.
 ##
@@ -63,6 +65,39 @@ const
   ImportKeywords = ["import", "include", "from"]
   MaxCodePoint = 0x10FFFF
   MaxPathLen = 4096
+  MaxNames = 20_000
+    ## The most distinct module names one file of the closure may name. A
+    ## recipe with a file that names more is never trusted
+    ## (`UnscannableDigest`), so no name past the limit is left out.
+  MaxNameBytes = 64 * 1024 * 1024
+    ## The most bytes of module names one closure scan spells, over all its
+    ## files and repeats included: what bounds its time and memory on any
+    ## input.
+  MaxSearchDirs = 128
+    ## The most search path directories the configuration may add below the
+    ## root before the recipe is treated as naming too many modules.
+
+type
+  ScanNames = object
+    ## The module names found in one file, each once, and the bytes the
+    ## closure scan has spelled so far; `full` once a limit was reached.
+    list: seq[string]
+    seen: HashSet[string]
+    bytes: int
+    full: bool
+
+proc add(names: var ScanNames; name: string) =
+  if names.full or name.len == 0: return
+  names.bytes += name.len
+  if names.bytes > MaxNameBytes:
+    names.full = true
+    return
+  if name in names.seen: return
+  if names.list.len >= MaxNames:
+    names.full = true
+    return
+  names.seen.incl name
+  names.list.add name
 
 proc keywordOf(word: string): string =
   ## The Nim keyword `word` spells, or "". Keywords compare like
@@ -299,6 +334,10 @@ proc moduleList(toks: seq[Tok]; k: int): seq[Tok] =
         if n >= toks.len or not (toks[n].kind == tkOp or
             toks[n].isPunct({','})):
           break
+        # Past the blank lines in one step, so a long run of them is walked
+        # once.
+        j = n
+        continue
     of tkWord:
       if keywordOf(t.text) in ImportKeywords: break
       result.add t
@@ -338,12 +377,10 @@ proc spell(path: seq[Tok]; dotsAsSlashes: bool): string =
     if dotsAsSlashes and t.kind == tkOp and t.text == ".": result.add '/'
     else: result.add t.text
 
-proc addModuleNames(item: seq[Tok]; names: var seq[string]; nesting = 0) =
-  ## Adds the module names one item of an import list names. A pragma
-  ## (`{.all.}`) and everything from a keyword on (`as n`, `except x`) are
-  ## no part of the path; a bracket group (`d/[a, m as n]`) names one
-  ## module per element.
-  var path: seq[Tok]
+proc pathPart(item: seq[Tok]): seq[Tok] =
+  ## The module path of one item of an import list: a pragma (`{.all.}`)
+  ## and everything from a keyword on (`as n`, `except x`) are no part of
+  ## it.
   var braces = 0
   var brackets = 0
   for t in item:
@@ -357,13 +394,20 @@ proc addModuleNames(item: seq[Tok]; names: var seq[string]; nesting = 0) =
       elif brackets == 0 and t.kind == tkWord and
           keywordOf(t.text).len > 0:
         break
-      path.add t
+      result.add t
+
+proc addModuleNames(item: seq[Tok]; names: var ScanNames) =
+  ## Adds the module names one item of an import list names. A bracket
+  ## group (`d/[a, m as n]`) names one module per element. The compiler
+  ## expands one group and no element again, and so does this: the names an
+  ## item yields grow with its length, not with a power of it.
+  let path = pathPart(item)
   var open = -1
   for idx, t in path:
     if t.isPunct({'['}):
       open = idx
       break
-  if open < 0 or nesting >= 4:
+  if open < 0:
     if path.len > 0:
       names.add spell(path, dotsAsSlashes = false)
       names.add spell(path, dotsAsSlashes = true)
@@ -376,36 +420,53 @@ proc addModuleNames(item: seq[Tok]; names: var seq[string]; nesting = 0) =
       dec depth
       if depth == 0: break
     inc close
-  let prefix = path[0 ..< open]
-  let suffix =
+  let before = path[0 ..< open]
+  let after =
     if close + 1 < path.len: path[close + 1 .. ^1] else: newSeq[Tok]()
-  if spell(prefix, false).len + spell(suffix, false).len > MaxPathLen:
+  # Spelled once, whatever the number of elements.
+  let prefix = [spell(before, false), spell(before, true)]
+  let suffix = [spell(after, false), spell(after, true)]
+  if prefix[0].len + suffix[0].len > MaxPathLen:
     # No file has a longer path; expanding the group would only cost time.
     names.add spell(path, dotsAsSlashes = false)
     return
   for element in splitAtCommas(path[open + 1 ..< min(close, path.len)]):
-    addModuleNames(prefix & element & suffix, names, nesting + 1)
+    let part = pathPart(element)
+    for dots in [false, true]:
+      names.add prefix[ord(dots)] & spell(part, dots) & suffix[ord(dots)]
+    if names.full: return
 
-proc addImportedNames(src: string; asCode: bool; names: var seq[string];
+proc addImportedNames(src: string; asCode: bool; names: var ScanNames;
                       literalDepth = 0) =
   let toks = nimTokens(src, asCode)
   for k, t in toks:
+    if names.full: return
     if t.kind == tkWord and keywordOf(t.text) in ImportKeywords:
       for item in splitAtCommas(moduleList(toks, k)):
+        var item = item
+        # The value of `--import:x` or `--include:x` in a configuration
+        # file: the separator is no part of the path.
+        if item.len > 0 and item[0].kind == tkOp and
+            item[0].text[0] in {':', '='}:
+          item[0].text = item[0].text.strip(trailing = false,
+                                            chars = {':', '='})
+          if item[0].text.len == 0: item.delete(0)
         addModuleNames(item, names)
     elif t.kind == tkStr and literalDepth < 2:
       # Text that a macro turns into code (`parseStmt("import m")`).
       addImportedNames(t.text, false, names, literalDepth + 1)
 
-proc importedNames(src: string): seq[string] =
-  ## Module names the `import`, `include` and `from` statements of `src`
-  ## name, wherever a statement sits: after `when ...:` or `else:`, after
-  ## `;`, in a parenthesized statement list, in a template, with comments or
-  ## pragmas inside it. The file is read a second time with comments and
-  ## literals as code, which also finds statements that a source filter or
-  ## a macro turns into code.
-  addImportedNames(src, false, result)
-  addImportedNames(src, true, result)
+proc importedNames(src: string; names: var ScanNames) =
+  ## Sets `names.list` to the module names the `import`, `include` and
+  ## `from` statements of `src` name, wherever a statement sits: after
+  ## `when ...:` or `else:`, after `;`, in a parenthesized statement list,
+  ## in a template, with comments or pragmas inside it. The file is read a
+  ## second time with comments and literals as code, which also finds
+  ## statements that a source filter or a macro turns into code.
+  names.list.setLen(0)
+  names.seen.clear()
+  addImportedNames(src, false, names)
+  addImportedNames(src, true, names)
 
 proc quotedOrPathTokens(source: string): seq[string] =
   ## Every path-shaped token in the file, of any length: a backstop for the
@@ -428,15 +489,28 @@ proc localFile(projectRoot, path: string): string =
   # Files outside the root are not part of what a checkout can change.
   if norm.startsWith(projectRoot & DirSep): norm else: ""
 
-proc resolveLocalModule(baseDir, projectRoot, name: string): string =
-  ## A path token as a local `.nim` file next to the scanned file or at the
-  ## root.
-  for dir in [baseDir, projectRoot]:
-    for cand in [dir / name, dir / (name & ".nim")]:
-      if cand.endsWith(".nim"):
-        let found = localFile(projectRoot, cand)
-        if found.len > 0: return found
-  ""
+proc localDir(projectRoot, path: string): string =
+  ## `path`, normalized, when it is a directory below the project root;
+  ## else "".
+  if not dirExists(path): return ""
+  let norm = os.normalizedPath(absolutePath(path))
+  if norm.startsWith(projectRoot & DirSep): norm else: ""
+
+proc resolveLocalModule(baseDir, projectRoot, name: string;
+                        searchDirs: openArray[string]): seq[string] =
+  ## A path token as a local `.nim` file next to the scanned file, at the
+  ## root or in `searchDirs`; a dotted token (`d.m`) is also read as a path
+  ## (`d/m`).
+  var spellings = @[name]
+  if '.' in name: spellings.add name.replace('.', '/')
+  for spelled in spellings:
+    for dir in @[baseDir, projectRoot] & @searchDirs:
+      for cand in [dir / spelled, dir / (spelled & ".nim")]:
+        if cand.endsWith(".nim"):
+          let found = localFile(projectRoot, cand)
+          if found.len > 0:
+            result.add found
+            break
 
 proc substitutePathVars(name, baseDir, projectRoot: string): string =
   ## `name` with `$config` (the importing file's directory) and
@@ -466,58 +540,143 @@ proc substitutePathVars(name, baseDir, projectRoot: string): string =
     result.add name[i]
     inc i
 
-proc importedFiles(baseDir, projectRoot, name: string): seq[string] =
+proc importedFiles(baseDir, projectRoot, name: string;
+                   searchDirs: openArray[string]): seq[string] =
   ## The local files the compiler can load for the module name `name`
   ## (`findModule`): next to the importing file, then on the search path,
-  ## which holds the project root and is searched again in lower case. A
-  ## name gets `.nim` unless it has an extension, which names the file
-  ## itself (`include "rules.inc"`); such a name is tried with `.nim` too.
+  ## which holds the project root and the directories the configuration
+  ## adds below it, and is searched again in lower case. A `pkg/` name is
+  ## looked up on the search path without that prefix. A name gets `.nim`
+  ## unless it has an extension, which names the file itself (`include
+  ## "rules.inc"`); such a name is tried with `.nim` too. An absolute name
+  ## is tried as it is and below the directory, where the compiler's path
+  ## join puts it (`include "/rules.inc"`).
   if name.len == 0: return
+  var spellings = @[name, substitutePathVars(name, baseDir, projectRoot)]
+  if name.startsWith("pkg/"): spellings.add name[4 .. ^1]
   var tried = initHashSet[string]()
-  for spelled in [name, substitutePathVars(name, baseDir, projectRoot)]:
-    for dir in [baseDir, projectRoot]:
+  for spelled in spellings:
+    for dir in @[baseDir, projectRoot] & @searchDirs:
       for rel in [spelled, spelled.toLowerAscii]:
-        let path = if isAbsolute(rel): rel else: dir / rel
-        let files =
-          if splitFile(path).ext.len > 0: @[path, path & ".nim"]
-          else: @[path & ".nim"]
-        for file in files:
-          if tried.containsOrIncl(file): continue
-          let found = localFile(projectRoot, file)
-          if found.len > 0: result.add found
+        var paths = @[dir / rel]
+        if isAbsolute(rel): paths.add rel
+        for path in paths:
+          let files =
+            if splitFile(path).ext.len > 0: @[path, path & ".nim"]
+            else: @[path & ".nim"]
+          for file in files:
+            if tried.containsOrIncl(file): continue
+            let found = localFile(projectRoot, file)
+            if found.len > 0: result.add found
+
+const RecipeConfigNames = ["config.nims", "nim.cfg",
+                           "repro.nims", "repro.nimcfg", "repro.nim.cfg",
+                           "reprobuild.nims", "reprobuild.nimcfg",
+                           "reprobuild.nim.cfg"]
+  ## The configuration Nim reads next to the recipe for a compile whose
+  ## main module is `repro.nim` or `reprobuild.nim` (`loadConfigs`; for one
+  ## recipe, the list `recipeConfigProjectFiles` in
+  ## `repro_core/nim_configuration_trust` builds).
+
+proc addSearchDirs(src, baseDir, projectRoot: string;
+                   dirs: var seq[string]; names: var ScanNames) =
+  ## Adds the directories below the root that a configuration file puts on
+  ## the search path (`--path:src`, `-p:src`, `path = "src"`,
+  ## `switch("path", thisDir() & "/src")`): the string literals after each
+  ## such key on its line, and the path spelled there, relative to the file
+  ## or to the root. A candidate that names no directory below the root is
+  ## no entry, and a path the configuration computes is not seen.
+  const Window = 64
+  let toks = nimTokens(src, false)
+  for k, t in toks:
+    if t.kind notin {tkWord, tkStr} or
+        t.text.toLowerAscii.replace("_", "") notin ["path", "p"]:
+      continue
+    var candidates: seq[string]
+    var run = ""
+    var j = k + 1
+    while j < toks.len and j <= k + Window and toks[j].kind != tkLine:
+      let u = toks[j]
+      if u.kind == tkStr: candidates.add u.text
+      if u.kind != tkPunct: run.add u.text
+      inc j
+    candidates.add run.strip(trailing = false, chars = {':', '='})
+    for c in candidates:
+      if c.len == 0 or c.len > MaxPathLen: continue
+      let spelled = substitutePathVars(c, baseDir, projectRoot)
+      for rel in [spelled, spelled.strip(trailing = false, chars = {'/'})]:
+        var paths = @[baseDir / rel, projectRoot / rel]
+        if isAbsolute(rel): paths.add rel
+        for path in paths:
+          let found = localDir(projectRoot, path)
+          if found.len > 0 and found notin dirs:
+            if dirs.len >= MaxSearchDirs:
+              names.full = true
+              return
+            dirs.add found
+
+proc closureScan(projectRoot: string):
+    tuple[files: seq[string], complete: bool] =
+  ## The recipe's local source files, sorted, and whether the scan followed
+  ## every module name it found (`MaxNames`). The configuration next to the
+  ## recipe is read first: it runs at compile time too, whatever it imports
+  ## or includes runs with it (`include "nimble.paths"`), and the
+  ## directories it adds to the search path are searched for the recipe's
+  ## modules.
+  var names = ScanNames()
+  var seen = initHashSet[string]()
+  var searchDirs: seq[string]
+  proc follow(start: seq[string]; configuration: bool) =
+    var work = start
+    while work.len > 0 and not names.full:
+      let f = work.pop()
+      if f in seen: continue
+      seen.incl f
+      var src = ""
+      try: src = readFile(f)
+      except CatchableError: continue
+      let dir = parentDir(f)
+      if configuration:
+        addSearchDirs(src, dir, projectRoot, searchDirs, names)
+      importedNames(src, names)
+      var found: seq[string]
+      for name in names.list:
+        found.add importedFiles(dir, projectRoot, name, searchDirs)
+      # The backstop looks next to the file and at the root only: a search
+      # path entry would multiply its lookups for little gain. Configuration
+      # names many paths it does not load (per-file flags, outputs), so what
+      # it and its modules load is taken from their statements alone.
+      if not configuration:
+        for tok in toHashSet(quotedOrPathTokens(src)):
+          found.add resolveLocalModule(dir, projectRoot, tok, [])
+      for m in found:
+        if m.len > 0 and m notin seen: work.add(m)
+  var configs: seq[string]
+  for cfg in RecipeConfigNames:
+    if fileExists(projectRoot / cfg): configs.add(projectRoot / cfg)
+  follow(configs, configuration = true)
+  let pf = canonicalProjectFilePath(projectRoot)
+  if pf.len > 0: follow(@[pf], configuration = false)
+  for f in seen: result.files.add(f)
+  result.files.sort()
+  result.complete = not names.full
 
 proc recipeClosureFiles*(projectRoot: string): seq[string] =
   ## Sorted absolute paths of the recipe's local source files.
-  var seen = initHashSet[string]()
-  var work: seq[string]
-  let pf = canonicalProjectFilePath(projectRoot)
-  if pf.len > 0: work.add(pf)
-  while work.len > 0:
-    let f = work.pop()
-    if f in seen: continue
-    seen.incl f
-    var src = ""
-    try: src = readFile(f)
-    except CatchableError: continue
-    let dir = parentDir(f)
-    var found: seq[string]
-    for name in toHashSet(importedNames(src)):
-      found.add importedFiles(dir, projectRoot, name)
-    for tok in toHashSet(quotedOrPathTokens(src)):
-      found.add resolveLocalModule(dir, projectRoot, tok)
-    for m in found:
-      if m.len > 0 and m notin seen: work.add(m)
-  # Compiler configuration next to the recipe runs code at compile time too.
-  for cfg in ["config.nims", "nim.cfg", "repro.nims", "reprobuild.nims"]:
-    if fileExists(projectRoot / cfg): seen.incl(projectRoot / cfg)
-  for f in seen: result.add(f)
-  result.sort()
+  closureScan(projectRoot).files
+
+const UnscannableDigest = "unscannable"
+  ## The closure digest of a recipe that names more modules than the scan
+  ## follows: it matches no allow record, so such a directory is never
+  ## trusted, rather than trusted with files left out of its closure.
 
 proc recipeClosureDigest*(projectRoot: string): string =
   ## Hex BLAKE3 over the closure's relative paths and contents. Contents are
   ## length-prefixed so file boundaries cannot be shifted.
+  let scan = closureScan(projectRoot)
+  if not scan.complete: return UnscannableDigest
   var buf = ""
-  for f in recipeClosureFiles(projectRoot):
+  for f in scan.files:
     let rel = relativePath(f, projectRoot)
     let body = try: readFile(f) except CatchableError: "<unreadable>"
     buf.add("file\n" & rel & "\n" & $body.len & "\n" & body & "\n")
@@ -541,7 +700,9 @@ proc directoryTrustState*(projectRoot: string): DirectoryTrust =
   if lines.len < 2 or lines[0].strip() != projectRoot or
       not lines[1].startsWith(RecipeKey):
     return dtUntrusted
-  if lines[1][RecipeKey.len .. ^1].strip() == recipeClosureDigest(projectRoot):
+  let digest = recipeClosureDigest(projectRoot)
+  if digest != UnscannableDigest and
+      lines[1][RecipeKey.len .. ^1].strip() == digest:
     dtTrusted
   else:
     dtRecipeChanged

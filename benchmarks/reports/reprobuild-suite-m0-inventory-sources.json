@@ -70398,7 +70398,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_dev_env_directory_trust_import_forms.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 24,
+      "staticCaseCount": 31,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
