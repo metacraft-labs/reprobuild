@@ -21765,7 +21765,8 @@ proc runDevEnvDeactivateCommand(conf: ReproCommandLineDevEnvDeactivate):
   ##   0 — success
   ##   1 — engine error (manifest / artifact missing or corrupt)
   ##   2 — usage error (unknown shell; the parser reports a missing argument)
-  ##   3 — tamper detected (activation hash mismatch)
+  ##   3 — env left as-is: tamper detected (activation hash mismatch), or
+  ##       a variable the activation set was changed in the shell since
   var parsed: ParsedDevEnvDeactivate
   try:
     parsed = ParsedDevEnvDeactivate(manifestPath: conf.manifest,
@@ -21830,6 +21831,34 @@ proc runDevEnvDeactivateCommand(conf: ReproCommandLineDevEnvDeactivate):
     stdout.write(emitNoOpScript(parsed.shell))
     return 3
 
+  # A variable the user changed in this shell after the activation set it
+  # (``export PATH="$PATH:..."`` inside the project) is theirs now: rolling
+  # it back to its pre-activation value would silently throw the edit away.
+  # So, as on a broken seal, the environment is left as it is: a no-op
+  # script, a diagnostic that names the changed variables, and exit 3.
+  #
+  # The caller's environment is compared only when it IS the activated
+  # shell -- it still names this manifest as the active one, as the shell
+  # hook's deactivation and a user's ``repro dev-env deactivate
+  # "$__REPRO_ACTIVE_MANIFEST"`` do -- and only for an activation made in
+  # bash or zsh, whose script ``activatedValues`` replays exactly. Not on
+  # Windows, where this process's PATH is not the shell's: the CLI puts its
+  # own directory on it at startup. Run from anywhere else, deactivation
+  # rolls everything back as it always has.
+  when not defined(windows):
+    if manifest.activationShell in {skBash, skZsh} and
+        getEnv(ReproActiveManifestMarkerName) == parsed.manifestPath:
+      let changed = varsChangedSinceActivation(manifest,
+        proc (name: string): ActivatedValue =
+          if existsEnv(name): (isSet: true, value: getEnv(name))
+          else: (isSet: false, value: ""))
+      if changed.len > 0:
+        stderr.writeLine("repro dev-env deactivate: " & changed.join(", ") &
+          (if changed.len == 1: " was" else: " were") &
+          " changed after the activation set it, and rolling back would " &
+          "discard that edit. Env left as-is.")
+        stdout.write(emitNoOpScript(parsed.shell))
+        return 3
   stdout.write(formatDeactivate(manifest, parsed.shell))
   0
 
@@ -119621,8 +119650,9 @@ proc runReproCommandLine(programName: string; args: seq[string];
     of ReproCommandLineDevEnvCommand.deactivate:
       # M75 — ``repro dev-env deactivate <rollback-manifest>``: the rollback
       # script of the matching ``export``, or exit 3 with a no-op script when
-      # the activation was tampered with (the hook then leaves the
-      # environment as it is).
+      # the activation was tampered with, or when the shell changed a
+      # variable the activation set (the hook then leaves the environment as
+      # it is).
       return runDevEnvDeactivateCommand(conf.devEnv.deactivate)
   of ReproCommandLineCommand.up, ReproCommandLineCommand.dev:
     let isDev = conf.command == ReproCommandLineCommand.dev

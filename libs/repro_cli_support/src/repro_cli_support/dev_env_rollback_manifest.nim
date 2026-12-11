@@ -512,6 +512,55 @@ proc formatDeactivateNushell*(manifest: RollbackManifest): string =
       records.add(nuonRecord({"op": "unset", "name": v.name}))
   nuonList(records)
 
+# ---------------------------------------------------------------------
+# Variables the shell changed after the activation
+# ---------------------------------------------------------------------
+
+type ActivatedValue* = tuple[isSet: bool; value: string]
+
+proc activatedValues*(manifest: RollbackManifest):
+    OrderedTable[string, ActivatedValue] =
+  ## The value each variable the activation touched had right after it ran:
+  ## the pre-activation value the manifest recorded, with the activation's
+  ## operations replayed in order the way the bash and zsh activation script
+  ## applies them (``formatBash``: a prepend or append onto an empty or unset
+  ## variable leaves the segment alone). Markers are left out: they are
+  ## reprobuild's own and deactivation always unsets them.
+  for v in manifest.vars:
+    if v.op == rokMarker:
+      continue
+    var current: ActivatedValue =
+      if v.name in result: result[v.name]
+      else: (isSet: v.wasSet, value: v.previous)
+    case v.op
+    of rokSet:
+      current = (isSet: true, value: v.value)
+    of rokUnset:
+      current = (isSet: false, value: "")
+    of rokPrepend:
+      current = (isSet: true, value:
+        if current.isSet and current.value.len > 0:
+          v.segment & v.separator & current.value
+        else: v.segment)
+    of rokAppend:
+      current = (isSet: true, value:
+        if current.isSet and current.value.len > 0:
+          current.value & v.separator & v.segment
+        else: v.segment)
+    of rokMarker:
+      discard
+    result[v.name] = current
+
+proc varsChangedSinceActivation*(manifest: RollbackManifest;
+    current: proc (name: string): ActivatedValue): seq[string] =
+  ## The variables whose value now (``current``) is not the one the
+  ## activation left (``activatedValues``), in the order the activation
+  ## first touched them: the ones the user changed afterwards. Meaningful
+  ## only when ``current`` reads the activated shell's own environment.
+  for name, activated in activatedValues(manifest):
+    if current(name) != activated:
+      result.add(name)
+
 proc formatDeactivate*(manifest: RollbackManifest;
                       shell: ShellKind): string =
   case shell

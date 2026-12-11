@@ -2900,7 +2900,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "The shell: `bash`, `zsh`, `fish`, `nushell` (also `nu`) " &
             "or `pwsh` (also `powershell`, `ps`, `ps1`)"
       subcmd "deactivate", help = "Print the script that rolls an " &
-          "activation back (exit 3 when the activation was tampered with)":
+          "activation back (exit 3, leaving the environment as it is, when " &
+          "the activation was tampered with or the shell changed a variable " &
+          "it set)":
         flag shell is Option[string],
           help = "The shell of the script (default: `bash`)"
         pos manifest is string,
