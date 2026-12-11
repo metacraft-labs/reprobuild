@@ -13,10 +13,19 @@
 ## Rules (System-Profile-And-Infra-Apply.md, validation criteria):
 ##
 ## * **One path per host**: ``/run/repro-apply.lock`` on Linux and macOS,
-##   ``%ProgramData%\repro-apply.lock`` on Windows. It is deliberately NOT
-##   under ``/run/repro``: that directory is an add-on root, and the add-on
-##   preflight refuses anything in it but ``secrets``. A lock file there made
-##   every preflight after the first apply incompatible.
+##   ``%ProgramData%\repro\locks\host-apply.lock`` on Windows. It is
+##   deliberately NOT under ``/run/repro``: that directory is an add-on root,
+##   and the add-on preflight refuses anything in it but ``secrets``. A lock
+##   file there made every preflight after the first apply incompatible.
+## * **Only administrators can touch it.** On Windows the lock lives in a
+##   directory created owned by Administrators that SYSTEM and
+##   Administrators alone may use (``AdminOnlyDirSddl``), and the file is
+##   created the same way (``AdminOnlyFileSddl``); not in ``%ProgramData%``
+##   itself, where every user may create files. A lock, or a directory above
+##   it, that another account owns or can change is refused
+##   (``requireHostLockAdminOnly``). The holder records itself
+##   beside the lock (``HostLockHolder``), so a refusal at the deadline names
+##   it on Windows too.
 ## * **Every privileged mutation runs under it**: ``runInfraApply`` and the
 ##   in-process privileged set, the privileged broker session (Windows), the
 ##   infra and add-on rollbacks, the add-on apply, bootstrap and switch
@@ -45,6 +54,11 @@
 import std/[os, strutils]
 import ./file_lock
 import ./process_privilege
+from ./windows_acl import PathAcl, PathAclReader, adminOnlyReason,
+  AdminOnlyFileSddl, AdminOnlyDirSddl, AdminOwnedUsersReadDirSddl
+when defined(windows):
+  from ./windows_acl import readPathAcl, createDirWithSddl
+  from ./process_liveness import processStartTime
 
 export process_privilege.processIsPrivileged
 
@@ -52,7 +66,9 @@ const
   HostApplyLockEnvVar* = "REPRO_HOST_APPLY_LOCK"
   HostApplyLockWaitEnvVar* = "REPRO_HOST_APPLY_LOCK_WAIT_SECONDS"
   SystemHostApplyLockPath* = "/run/repro-apply.lock"
-  WindowsHostApplyLockName* = "repro-apply.lock"
+  WindowsHostApplyLockName* = "host-apply.lock"
+  HostLockHolderSuffix* = ".holder"
+    ## The holder's record, beside the lock (Windows).
   DefaultHostApplyLockWaitSeconds* = 600
     ## A deploy-agent tick that meets an operator apply waits this long,
     ## then refuses (the next tick retries).
@@ -62,9 +78,120 @@ type
   HostApplyLock* = object
     held: bool
 
+  EHostApplyLockRefused* = object of IOError
+    ## The host apply lock, or a directory above it, is owned or can be
+    ## changed by an account other than SYSTEM or an administrator.
+
+  HostLockHolder* = object
+    ## What the holder of the host apply lock records beside it.
+    pid*: int
+    started*: int64   ## the holder's process start time, as the OS reports it
+    what*: string     ## the command holding it
+
 var
   hostLock: ReproFileLock
   hostLockDepth = 0
+  hostLockAclReader*: PathAclReader = nil
+    ## A stand-in for `readPathAcl` a test sets, to run the check
+    ## (`requireHostLockAdminOnly`) on any platform and for any lock path.
+    ## Nil in production, where Windows reads the host lock's own.
+
+proc windowsHostApplyLockPath*(programData: string): string =
+  ## Pure: the Windows host apply lock,
+  ## ``%ProgramData%\repro\locks\host-apply.lock``.
+  (if programData.len > 0: programData else: "C:\\ProgramData") / "repro" /
+    "locks" / WindowsHostApplyLockName
+
+proc hostLockEntries*(lockPath: string; reproRoot = ""): seq[string] =
+  ## What `requireHostLockAdminOnly` examines, each parent before what is in
+  ## it: `reproRoot` when given, the lock's directory, the lock.
+  if reproRoot.len > 0:
+    result.add reproRoot
+  result.add parentDir(lockPath)
+  result.add lockPath
+
+proc requireHostLockAdminOnly*(lockPath, what: string; reader: PathAclReader;
+                               reproRoot = "") =
+  ## Refuse the host apply lock at `lockPath` when it, its directory or
+  ## `reproRoot` exists and is owned by, or can be changed by, an account
+  ## other than SYSTEM or an administrator, or is a junction or symbolic
+  ## link (`adminOnlyReason`). Raises `EHostApplyLockRefused` naming the
+  ## entry and why; nothing is changed.
+  for path in hostLockEntries(lockPath, reproRoot):
+    var facts: PathAcl
+    try:
+      facts = reader(path)
+    except OSError as e:
+      raise newException(EHostApplyLockRefused, what &
+        ": refusing to take the host apply lock " & lockPath &
+        ": cannot read who owns " & path & " (" & e.msg & ")")
+    if not facts.exists:
+      continue
+    let why = adminOnlyReason(facts)
+    if why.len > 0:
+      raise newException(EHostApplyLockRefused, what &
+        ": refusing to take the host apply lock " & lockPath & ": " & path &
+        ": " & why & ", and only SYSTEM and Administrators may own or " &
+        "change it; if no administrator made it so, remove it and run again")
+
+proc formatHostLockHolder*(h: HostLockHolder): string =
+  "pid=" & $h.pid & "\nstarted=" & $h.started & "\nwhat=" &
+    h.what.replace('\n', ' ').replace('\r', ' ') & "\n"
+
+proc parseHostLockHolder*(text: string): HostLockHolder =
+  ## The record `formatHostLockHolder` wrote; pid 0 when `text` holds none.
+  for line in text.splitLines():
+    let eq = line.find('=')
+    if eq <= 0:
+      continue
+    let value = line[eq + 1 .. ^1]
+    case line[0 ..< eq]
+    of "pid":
+      try: result.pid = parseInt(value)
+      except ValueError: return HostLockHolder()
+    of "started":
+      try: result.started = parseBiggestInt(value)
+      except ValueError: return HostLockHolder()
+    of "what":
+      result.what = value
+    else:
+      discard
+
+proc describeHostLockHolder*(h: HostLockHolder; liveStart: int64): string =
+  ## Who holds the lock, for the refusal at the deadline: `liveStart` is the
+  ## start time process `h.pid` has now (0 when no such process runs). A
+  ## different start time means the pid now names another process, so the
+  ## recorded holder has exited.
+  if h.pid <= 0:
+    return "its holder recorded nothing"
+  if liveStart != 0 and liveStart == h.started:
+    return "held by process " & $h.pid & " (" & h.what & ")"
+  "the last recorded holder, process " & $h.pid & " (" & h.what &
+    "), has exited; the holder now is a process that did not record itself"
+
+when defined(windows):
+  proc recordHostLockHolder(lockPath, what: string) =
+    let pid = getCurrentProcessId()
+    try:
+      writeFile(lockPath & HostLockHolderSuffix, formatHostLockHolder(
+        HostLockHolder(pid: pid, started: processStartTime(pid), what: what)))
+    except IOError, OSError:
+      discard   # the record only names the holder; the lock is held
+
+  proc recordedHolder(lockPath: string): string =
+    var h: HostLockHolder
+    try:
+      h = parseHostLockHolder(readFile(lockPath & HostLockHolderSuffix))
+    except IOError, OSError:
+      discard
+    describeHostLockHolder(h, if h.pid > 0: processStartTime(h.pid) else: 0)
+
+  proc prepareWindowsHostLockDir(lockPath: string) =
+    ## Create ``%ProgramData%\repro`` and its ``locks`` owned by
+    ## Administrators when missing; what exists is judged, not changed.
+    let locks = parentDir(lockPath)
+    discard createDirWithSddl(parentDir(locks), AdminOwnedUsersReadDirSddl)
+    discard createDirWithSddl(locks, AdminOnlyDirSddl)
 
 
 proc hostApplyLockPathFor*(privileged: bool; env: string;
@@ -73,8 +200,7 @@ proc hostApplyLockPathFor*(privileged: bool; env: string;
   if env.len > 0 and (not privileged or RootMayOverrideHostLock):
     return env
   when defined(windows):
-    (if programData.len > 0: programData else: "C:\\ProgramData") /
-      WindowsHostApplyLockName
+    windowsHostApplyLockPath(programData)
   else:
     discard programData
     SystemHostApplyLockPath
@@ -106,11 +232,28 @@ proc acquireHostApplyLock*(what: string; waitMs = hostApplyLockWaitMs();
   if not privileged and override.len == 0:
     return HostApplyLock(held: false)
   let path = hostApplyLockPathFor(privileged, override, getEnv("ProgramData"))
+  let isHostLock = override.len == 0 or path != override
+  if hostLockAclReader != nil:
+    requireHostLockAdminOnly(path, what, hostLockAclReader)
+  else:
+    when defined(windows):
+      if isHostLock:
+        prepareWindowsHostLockDir(path)
+        requireHostLockAdminOnly(path, what, readPathAcl,
+          parentDir(parentDir(path)))
   try:
-    hostLock = acquireExclusiveLockWithin(path, waitMs, mode = 0o600)
+    hostLock = acquireExclusiveLockWithin(path, waitMs, mode = 0o600,
+      windowsSddl = AdminOnlyFileSddl)
   except ELockTimeout as e:
-    e.msg = what & ": another apply is changing this host (" & e.msg & ")"
+    var holder = ""
+    when defined(windows):
+      holder = "; " & recordedHolder(path)
+    e.msg = what & ": another apply is changing this host (" & e.msg &
+      holder & ")"
     raise
+  when defined(windows):
+    recordHostLockHolder(path, what)
+  discard isHostLock
   hostLockDepth = 1
   HostApplyLock(held: true)
 

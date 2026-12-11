@@ -54,6 +54,17 @@ const
     0x0000_0004'u32 or                                     # FILE_APPEND_DATA
     0x4000_0000'u32                                        # GENERIC_WRITE
   AceInheritOnly* = 0x08'u8
+  AdminOnlyDirSddl* = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    ## A directory owned by Administrators that SYSTEM and Administrators
+    ## alone may use, handed down to what is created in it. Protected
+    ## (`P`): nothing its parent hands down applies, so the right to create
+    ## files and folders `%PROGRAMDATA%` gives every user does not.
+  AdminOwnedUsersReadDirSddl* =
+    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    ## As `AdminOnlyDirSddl`, and Users may read and traverse it.
+  AdminOnlyFileSddl* = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)"
+    ## A file owned by Administrators that SYSTEM and Administrators alone
+    ## may open.
 
 type AceView* = object
   ## One ACE of a DACL, reduced to what the trust rules read.
@@ -262,6 +273,17 @@ when defined(windows):
     result.hasDacl = dacl != nil
     result.aces = readDaclAces(dacl)
 
+  proc sddlDescriptor*(sddl: string): pointer =
+    ## The binary form of the owner and DACL `sddl` describes, for a
+    ## `SECURITY_ATTRIBUTES`; release it with `freeSddlDescriptor`.
+    if aclConvertStringSdToSd(newWideCString(sddl), SddlRevision1, addr result,
+        nil) == 0:
+      raiseOSError(osLastError(), "SDDL " & sddl)
+
+  proc freeSddlDescriptor*(sd: pointer) =
+    if sd != nil:
+      discard aclLocalFree(sd)
+
   proc createDirWithSddl*(path, sddl: string): bool =
     ## Create the directory `path` with the owner and DACL `sddl`
     ## describes, not those its parent would hand down. False when
@@ -269,11 +291,8 @@ when defined(windows):
     ## caller to judge (`readPathAcl`). Raises `OSError` otherwise --
     ## `ERROR_INVALID_OWNER` when `sddl` names an owner this process may not
     ## assign, such as Administrators from a process that is not elevated.
-    var sd: pointer = nil
-    if aclConvertStringSdToSd(newWideCString(sddl), SddlRevision1, addr sd,
-        nil) == 0:
-      raiseOSError(osLastError(), "SDDL " & sddl)
-    defer: discard aclLocalFree(sd)
+    let sd = sddlDescriptor(sddl)
+    defer: freeSddlDescriptor(sd)
     var sa = SECURITY_ATTRIBUTES(nLength: int32(sizeof(SECURITY_ATTRIBUTES)),
       lpSecurityDescriptor: sd, bInheritHandle: 0)
     if createDirectoryW(newWideCString(path), addr sa) != 0:

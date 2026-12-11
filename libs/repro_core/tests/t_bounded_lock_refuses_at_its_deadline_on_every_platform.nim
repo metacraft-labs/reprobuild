@@ -3,7 +3,8 @@
 ##
 ## `file_lock.acquireExclusiveLockWithin` backs the host-wide apply lock
 ## (`repro_core/host_apply_lock`), which Windows takes too: the elevated
-## broker session holds it, and it lives at `%ProgramData%\repro-apply.lock`.
+## broker session holds it, and it lives at
+## `%ProgramData%\repro\locks\host-apply.lock`.
 ## The first Windows branch of that procedure ignored the deadline and the
 ## busy hook and blocked until the holder let go, so the zero-wait
 ## `tryAcquireHostApplyLock` that switch recovery relies on could never

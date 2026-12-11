@@ -2,6 +2,9 @@
 ## One owned, noninheritable OS handle; acquisition errors never grant access.
 import std/[os, strutils, times]
 from ./paths import extendedPath
+when defined(windows):
+  from std/winlean import SECURITY_ATTRIBUTES
+  from ./windows_acl import sddlDescriptor, freeSddlDescriptor
 
 when defined(windows):
   type
@@ -91,16 +94,29 @@ proc acquireExclusiveFileLock*(lockPath: string): ReproFileLock =
     return ReproFileLock(held: true, fd: fd)
 
 proc tryAcquireExclusiveFileLock*(lockPath: string;
-                                lock: var ReproFileLock): bool =
+                                lock: var ReproFileLock;
+                                windowsSddl = ""): bool =
   ## Non-blocking `acquireExclusiveFileLock`: true and `lock` held when the
-  ## lock was free, false (nothing held) when another holder has it.
+  ## lock was free, false (nothing held) when another holder has it. On
+  ## Windows, a lock file this call creates gets the owner and DACL
+  ## `windowsSddl` describes when one is given (an existing file keeps its
+  ## own), not the ones its directory hands down.
   createDir(extendedPath(parentDir(lockPath)))
   when defined(windows):
+    var sd: pointer = nil
+    var sa: SECURITY_ATTRIBUTES
+    var saPtr: pointer = nil
+    if windowsSddl.len > 0:
+      sd = sddlDescriptor(windowsSddl)
+      sa = SECURITY_ATTRIBUTES(nLength: int32(sizeof(SECURITY_ATTRIBUTES)),
+        lpSecurityDescriptor: sd, bInheritHandle: 0)
+      saPtr = addr sa
+    defer: freeSddlDescriptor(sd)
     let handle = providerLockCreateFileW(
       newWideCString(lockPath),
       ProviderLockGenericRead or ProviderLockGenericWrite,
       0,
-      nil,
+      saPtr,
       ProviderLockOpenAlways,
       ProviderLockFileAttributeNormal,
       nil)
@@ -113,6 +129,7 @@ proc tryAcquireExclusiveFileLock*(lockPath: string;
         "CreateFileW(" & lockPath & ") failed, GetLastError=" & $error)
     false
   else:
+    discard windowsSddl
     # Close-on-exec: a lock fd inherited by a child keeps the flock held for
     # as long as that child lives, so a long-lived process spawned while the
     # lock is held (a daemon started inside a build) would hold it forever.
@@ -269,7 +286,8 @@ when not defined(windows):
 proc acquireExclusiveLockWithin*(lockPath: string; deadlineMs: int;
                                  directory = false;
                                  onBusy: LockBusyHook = nil;
-                                 mode = 0o600): ReproFileLock =
+                                 mode = 0o600;
+                                 windowsSddl = ""): ReproFileLock =
   ## Take an exclusive ``flock`` on ``lockPath`` (a lock file created with
   ## ``mode``, never through a symbolic link, or with ``directory`` the
   ## directory itself, so no file is added to it), retrying non-blocking
@@ -282,8 +300,10 @@ proc acquireExclusiveLockWithin*(lockPath: string; deadlineMs: int;
   ## share-mode-0 handle (``tryAcquireExclusiveFileLock``), where a
   ## sharing violation is the "held" answer. Windows has no ``/proc/locks``,
   ## so ``ELockTimeout.holderPids`` is empty there. ``mode`` is a POSIX
-  ## permission and has no Windows meaning; the file inherits its
-  ## directory's ACL. ``directory`` locks are refused by name: only the
+  ## permission and has no Windows meaning; there a lock file this call
+  ## creates gets the owner and DACL ``windowsSddl`` describes when one
+  ## is given, and otherwise inherits its directory's ACL (an existing file
+  ## keeps its own). ``directory`` locks are refused by name: only the
   ## apt realisation (Linux-only) takes them, and ``CreateFileW`` opens a
   ## directory only with ``FILE_FLAG_BACKUP_SEMANTICS``, which the lock
   ## handle does not use, so it would fail anyway, less legibly.
@@ -296,7 +316,7 @@ proc acquireExclusiveLockWithin*(lockPath: string; deadlineMs: int;
     var told = false
     while true:
       var lock: ReproFileLock
-      if tryAcquireExclusiveFileLock(lockPath, lock):
+      if tryAcquireExclusiveFileLock(lockPath, lock, windowsSddl):
         return lock
       if not told:
         told = true
@@ -309,6 +329,7 @@ proc acquireExclusiveLockWithin*(lockPath: string; deadlineMs: int;
         raise e
       sleep(100)
   else:
+    discard windowsSddl
     if not directory:
       createDir(extendedPath(parentDir(lockPath)))
     let flags = if directory: O_RDONLY or O_CLOEXEC or ProviderLockNoFollow or

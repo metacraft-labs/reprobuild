@@ -43,7 +43,8 @@ when defined(posix):
   import std/posix
 from repro_core/paths import extendedPath
 from repro_core/private_state import ensurePrivateStateDir
-from repro_core/windows_acl import PathAcl, PathAclReader, adminOnlyReason
+from repro_core/windows_acl import PathAcl, PathAclReader, adminOnlyReason,
+  AdminOnlyDirSddl, AdminOwnedUsersReadDirSddl
 when defined(windows):
   from repro_core/windows_acl import readPathAcl, createDirWithSddl
 when defined(windows):
@@ -67,15 +68,14 @@ const
   PointerFileName* = "pointer.bin"
   PlanFileSuffix* = ".rbip"
   SystemProfileName* = "system.nim"
-  ProtectedStateDirSddl* = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+  ProtectedStateDirSddl* = AdminOnlyDirSddl
     ## The owner and DACL the Windows system state directory and each
     ## directory of its layout are created with: owned by Administrators,
     ## full control for SYSTEM and Administrators, handed down to whatever is
     ## created in it, and nothing for anyone else. Protected (`P`), so the
     ## right to create files and folders `%PROGRAMDATA%` hands every user is
     ## not inherited.
-  ProtectedReproRootSddl* =
-    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+  ProtectedReproRootSddl* = AdminOwnedUsersReadDirSddl
     ## `%PROGRAMDATA%\repro`, which holds the default state directory and
     ## host-wide configuration: as `ProtectedStateDirSddl`, and Users may
     ## read and traverse it.
