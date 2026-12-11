@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3562,
+    "nimTestBinaries": 3563,
     "pureUnitConsolidationGroups": 107,
-    "pureUnitTests": 914,
+    "pureUnitTests": 915,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3627
+    "testEntries": 3628
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -687,7 +687,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 16,
+      "count": 17,
       "defines": [],
       "dependencyShape": [
         "repro_core",
@@ -706,6 +706,7 @@
         "libs/repro_local_store/tests/t_sqlite_smoke.nim",
         "libs/repro_local_store/tests/t_store_maintenance_stays_inside_the_store_root.nim",
         "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
+        "libs/repro_local_store/tests/t_store_reads_a_digest_blob_of_the_wrong_length_as_a_corrupt_row.nim",
         "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
         "libs/repro_local_store/tests/t_store_sweeps_unlink_links_without_following_them.nim",
         "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
@@ -2051,7 +2052,7 @@
       "graph-fixture": 33,
       "integration": 2031,
       "platform/destructive": 218,
-      "pure unit": 914,
+      "pure unit": 915,
       "unclassified": 431
     },
     "graphOwnedTestArtifacts": [
@@ -2284,9 +2285,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3562,
+    "nimTestBinaryCount": 3563,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3627
+    "testEntryCount": 3628
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -26696,6 +26697,24 @@
       "source": "libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_reads_a_digest_blob_of_the_wrong_length_as_a_corrupt_row",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_store_reads_a_digest_blob_of_the_wrong_length_as_a_corrupt_row.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

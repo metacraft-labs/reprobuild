@@ -1812,9 +1812,15 @@ proc verifyCasBlob*(s: Store; digest: PrefixIdBytes) =
 # store root can write `index.db`, and a `realized_path` that is not
 # `prefixes/<package>/<directory>` names a path the store must never act on:
 # `/` folds `..` away, so `root / "../../elsewhere"` is a directory outside
-# the root. Such a row is corrupt. Every reader below skips it, so no caller
-# is ever handed its path, and reports it once per process
-# (`corruptRowLogHook`); `recover` drops it (`dropCorruptPrefixRows`).
+# the root. Such a row is corrupt. So is one whose `prefix_id` or
+# `receipt_digest` is not exactly 32 bytes: a reader that copied a fixed 32
+# bytes out of a shorter blob read past its end, and the `IndexDefect` that
+# raised stopped every command that read the row. Every reader below skips a
+# corrupt row, so no caller is ever handed its path or a partial id, and
+# reports it once per process (`corruptRowLogHook`); `recover` drops it
+# (`dropCorruptPrefixRows`). An id column of `root_holds_prefix` or
+# `prefix_references` that is not 32 bytes is skipped the same way
+# (`idColumn`).
 
 const PrefixRowColumns =
   "prefix_id, package_name, version, realized_path, adapter, " &
@@ -1854,6 +1860,19 @@ proc reportCorruptRow(s: Store; row: CorruptPrefixRow) =
   else:
     try: stderr.writeLine(message) except IOError: discard
 
+proc copyDigestBlob(blob: seq[byte]; digest: var PrefixIdBytes): bool =
+  ## Copy a 32-byte id or digest column into ``digest``. False, with
+  ## ``digest`` untouched, for a blob of any other length (an empty one is
+  ## what a NULL reads as): such a row is corrupt, and copying a fixed 32
+  ## bytes out of it would read past its end.
+  if blob.len != digest.len:
+    return false
+  for i in 0 ..< digest.len: digest[i] = blob[i]
+  true
+
+proc digestBlobLengthError(blob: seq[byte]): string =
+  "it is " & $blob.len & " bytes, not 32"
+
 proc readPrefixRow(stmt: Statement; row: var PrefixRow): string =
   ## Fill `row` from a statement whose columns start with
   ## `PrefixRowColumns`. Returns "" for a usable row, otherwise why it is
@@ -1863,12 +1882,14 @@ proc readPrefixRow(stmt: Statement; row: var PrefixRow): string =
   if shape.len > 0:
     return "realized_path: " & shape
   let pid = stmt.columnBlob(0)
-  for i in 0 ..< 32: row.prefixId[i] = pid[i]
+  if not copyDigestBlob(pid, row.prefixId):
+    return "prefix_id: " & digestBlobLengthError(pid)
   row.packageName = stmt.columnText(1)
   row.version = stmt.columnText(2)
   row.adapter = stmt.columnText(4)
   let rd = stmt.columnBlob(5)
-  for i in 0 ..< 32: row.receiptDigest[i] = rd[i]
+  if not copyDigestBlob(rd, row.receiptDigest):
+    return "receipt_digest: " & digestBlobLengthError(rd)
   row.createdAtUnix = stmt.columnInt(6)
   ""
 
@@ -3297,14 +3318,15 @@ proc prefixesHeldByRoot*(s: Store; rootId: string): seq[PrefixIdBytes] =
   defer: stmt.finalize()
   stmt.bindText(1, rootId)
   while stmt.step() == SqliteRow:
-    let blob = stmt.columnBlob(0)
     var id: PrefixIdBytes
-    for i in 0 ..< 32: id[i] = blob[i]
-    result.add(id)
+    if copyDigestBlob(stmt.columnBlob(0), id):
+      result.add(id)
 
-proc idColumn(stmt: Statement; idx: int): PrefixIdBytes =
-  let blob = stmt.columnBlob(idx)
-  for i in 0 ..< 32: result[i] = blob[i]
+proc idColumn(stmt: Statement; idx: int; id: var PrefixIdBytes): bool =
+  ## A prefix id column; false for one that is not 32 bytes, which the
+  ## caller skips (``copyDigestBlob``). The prefix row it would name is
+  ## corrupt too, and its readers report it.
+  copyDigestBlob(stmt.columnBlob(idx), id)
 
 # ---------------------------------------------------------------------------
 # References between prefixes
@@ -3390,7 +3412,9 @@ proc prefixReferrers*(s: Store; referencedId: PrefixIdBytes):
   defer: q.finalize()
   q.bindBlob(1, referencedId)
   while q.step() == SqliteRow:
-    result.add(q.idColumn(0))
+    var id: PrefixIdBytes
+    if q.idColumn(0, id):
+      result.add(id)
 
 proc prefixReferences*(s: Store; prefixId: PrefixIdBytes):
     seq[PrefixIdBytes] =
@@ -3400,7 +3424,9 @@ proc prefixReferences*(s: Store; prefixId: PrefixIdBytes):
   defer: q.finalize()
   q.bindBlob(1, prefixId)
   while q.step() == SqliteRow:
-    result.add(q.idColumn(0))
+    var id: PrefixIdBytes
+    if q.idColumn(0, id):
+      result.add(id)
 
 proc listPrefixReferences*(s: Store):
     seq[tuple[prefixId, referencedId: PrefixIdBytes]] =
@@ -3409,7 +3435,9 @@ proc listPrefixReferences*(s: Store):
     "FROM prefix_references ORDER BY prefix_id, referenced_id")
   defer: q.finalize()
   while q.step() == SqliteRow:
-    result.add((q.idColumn(0), q.idColumn(1)))
+    var referrer, referenced: PrefixIdBytes
+    if q.idColumn(0, referrer) and q.idColumn(1, referenced):
+      result.add((referrer, referenced))
 
 proc referrerPaths(s: Store; referencedId: PrefixIdBytes): seq[string] =
   ## `prefixReferrers` as store-relative paths, for a refusal to name.
@@ -3454,9 +3482,8 @@ proc listAudit*(s: Store): seq[GcAuditRow] =
     row.timestampUnix = stmt.columnInt(1)
     row.action = stmt.columnText(2)
     if not stmt.columnIsNull(3):
-      let pid = stmt.columnBlob(3)
-      for i in 0 ..< 32: row.prefixId[i] = pid[i]
-      row.hasPrefixId = true
+      # An id of any other length is not one: the row reads as naming none.
+      row.hasPrefixId = copyDigestBlob(stmt.columnBlob(3), row.prefixId)
     row.reason = stmt.columnText(4)
     result.add(row)
 
