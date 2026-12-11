@@ -1101,33 +1101,51 @@ TRACKED_ENVIRONMENT: dict[str, str] = {
 }
 
 # The shape a value of each copying kind must have to be recorded. A path is
-# ``/`` or a drive letter followed by ordinary path characters: no
-# ``scheme://``, no ``user:secret@``, no whitespace or control characters.
+# absolute (``/``, ``\``, ``~/`` or a drive letter first) and holds no
+# control character and no ``=``, ``@`` or ``:`` past the drive letter: no
+# ``scheme://``, no ``user:secret@``, no ``name = value``. An empty value is
+# recorded as it is, whatever the kind.
 ENVIRONMENT_VALUE_SHAPES: dict[str, re.Pattern[str]] = {
     "count": re.compile(r"[0-9]{1,6}"),
     "flag": re.compile(r"0|1|true|false|yes|no|on|off", re.IGNORECASE),
-    "path": re.compile(r"(?:[A-Za-z]:)?[/\\][\w.+~/\\-]*"),
+    "path": re.compile(r"(?:[A-Za-z]:|~)?[/\\][^\x00-\x1f\x7f-\x9f  =@:]*"),
 }
 
 # A Nix setting name: lowercase words joined by hyphens (``access-tokens``,
 # ``extra-substituters``, ``http2``). Text of any other shape in the name
 # position of a line is not recorded.
 NIX_SETTING_NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+# The two directives that read another file instead of setting a value.
+NIX_CONFIG_DIRECTIVES = ("include", "!include")
+# Nix ends a line only at ``\n`` and splits it only at these.
+NIX_CONFIG_TOKEN_SEPARATORS_RE = re.compile(r"[ \t\r]+")
+
+
+def is_recordable_nix_setting_name(text: str) -> bool:
+    """Whether ``text`` may stand in a ``settingNames`` record."""
+    return text in NIX_CONFIG_DIRECTIVES or bool(NIX_SETTING_NAME_RE.fullmatch(text))
 
 
 def nix_setting_names(text: str) -> list[str]:
     """The setting names in ``nix.conf``-syntax ``text``, never their values.
 
-    The line grammar is the one Nix applies to ``NIX_CONFIG``: ``#`` starts a
-    comment, a setting is ``name = value``, and ``include`` / ``!include``
-    read another file. The directive is recorded, not the file it names.
+    The line grammar is the one Nix applies to ``NIX_CONFIG``: a line ends at
+    ``\\n`` only, ``#`` starts a comment, tokens are separated by spaces, tabs
+    and carriage returns, a setting is ``name = value``, and ``include`` /
+    ``!include`` read another file. The directive is recorded, not the file
+    it names. Splitting anywhere Nix does not would turn part of a value into
+    a "name" (``access-tokens = x\\r<token> = y`` is ONE setting to Nix).
     """
     names: set[str] = set()
-    for line in text.splitlines():
-        tokens = line.split("#", 1)[0].split()
+    for line in text.split("\n"):
+        tokens = [
+            token
+            for token in NIX_CONFIG_TOKEN_SEPARATORS_RE.split(line.split("#", 1)[0])
+            if token
+        ]
         if not tokens:
             continue
-        if tokens[0] in ("include", "!include"):
+        if tokens[0] in NIX_CONFIG_DIRECTIVES:
             names.add(tokens[0])
         elif (
             len(tokens) >= 2
@@ -1147,9 +1165,9 @@ def recorded_environment(environ: Mapping[str, Any]) -> dict[str, Any]:
 
     ``environ`` is a process environment, or the ``environment`` record of a
     run read back from an earlier inventory (``load_previous_timing``). A
-    record this function wrote passes through unchanged, and a value an
-    earlier version of this script copied verbatim is reduced here, so a run
-    carried forward cannot bring one back.
+    record this function wrote passes through unchanged, and anything else
+    found there is reduced by the same rules, so a run carried forward
+    never brings a value back.
     """
     record: dict[str, Any] = {}
     for name, kind in TRACKED_ENVIRONMENT.items():
@@ -1165,11 +1183,15 @@ def recorded_environment(environ: Mapping[str, Any]) -> dict[str, Any]:
                     {
                         item
                         for item in (earlier if isinstance(earlier, list) else [])
-                        if isinstance(item, str) and NIX_SETTING_NAME_RE.fullmatch(item)
+                        if isinstance(item, str) and is_recordable_nix_setting_name(item)
                     }
                 )
             record[name] = {"set": True, "settingNames": names}
-        elif isinstance(value, str) and ENVIRONMENT_VALUE_SHAPES[kind].fullmatch(value):
+            continue
+        shape = ENVIRONMENT_VALUE_SHAPES.get(kind)
+        if isinstance(value, str) and (
+            value == "" or (shape is not None and shape.fullmatch(value))
+        ):
             record[name] = value
         else:
             record[name] = {"set": True, "valueWithheld": f"not a {kind}"}
@@ -1181,7 +1203,7 @@ def describe_recorded_environment_value(value: Any) -> str:
     if not isinstance(value, dict):
         return str(value)
     if "settingNames" in value:
-        names = ", ".join(value["settingNames"]) or "none"
+        names = ", ".join(value.get("settingNames") or []) or "none"
         return f"set; value not recorded; settings: {names}"
     return f"set; value not recorded ({value.get('valueWithheld', 'withheld')})"
 
@@ -1199,11 +1221,16 @@ def runtime_metadata(
         try:
             output = subprocess.check_output(
                 command,
-                stderr=subprocess.STDOUT,
+                # The version is the first line on stdout. Diagnostics go to
+                # stderr and may quote the configuration the tool started
+                # with: Nix warns about a mangled NIX_CONFIG by repeating
+                # part of it, credential included.
+                stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=10,
             )
-            tools[name] = output.splitlines()[0].strip()
+            lines = output.splitlines()
+            tools[name] = lines[0].strip() if lines else "unavailable"
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
             tools[name] = "unavailable"
     # ``argv``, ``cwd`` and ``pythonExecutable`` are deliberately absent.
@@ -5662,9 +5689,10 @@ def load_previous_timing(root: Path, json_path: Path, append: bool) -> dict[str,
     if isinstance(timing, dict) and isinstance(timing.get("runs"), list):
         if timing.get("sourceFingerprint") != source_fingerprint(root):
             return None
-        # These runs are written out again. One recorded by an earlier
-        # version of this script may hold a value copied verbatim, so its
-        # environment is recorded afresh under today's rules.
+        # These runs are written out again, so their environment goes
+        # through the same rules as a fresh run's: whatever the document
+        # holds, nothing is written back that `recorded_environment` would
+        # not write.
         for run in timing["runs"]:
             if isinstance(run, dict) and "environment" in run:
                 earlier = run["environment"]
