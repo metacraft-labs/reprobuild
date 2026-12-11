@@ -559,12 +559,30 @@ proc systemUserOfUid*(uid: int): string =
   if not found: return ""
   f[0]
 
+const DynamicUids* = 61184 .. 65519
+  ## The uids systemd allocates dynamic users from (systemd's
+  ## ``uid_is_dynamic``; docs/UIDS-GIDS.md).
+
+proc systemDynamicUserOf*(uid: int): string =
+  ## The name systemd's record of the dynamic user ``uid`` holds, "" when
+  ## systemd has allocated no dynamic user with that uid: one file per
+  ## allocated uid in ``/run/systemd/dynamic-uid/``, holding the user's
+  ## name (systemd ``src/core/dynamic-user.c``).
+  if uid notin DynamicUids: return ""
+  try:
+    readFile("/run/systemd/dynamic-uid/" & $uid).strip(
+      chars = {'\0', '\n', ' '})
+  except IOError, OSError:
+    ""
+
 proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
                       unit: string;
                       uidOf: proc (name: string): int;
                       groupsOf: proc (name: string): seq[string];
                       gidOf: proc (group: string): int;
-                      userOfUid: proc (uid: int): string = systemUserOfUid):
+                      userOfUid: proc (uid: int): string = systemUserOfUid;
+                      dynamicUserOf: proc (uid: int): string =
+                        systemDynamicUserOf):
                       seq[string] =
   ## Why the account ``unit`` runs with these settings (as ``systemctl
   ## show`` prints them) breaks the floor, one line each: it runs as uid 0,
@@ -620,6 +638,31 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
   if a.uid == 0:
     result.add("runs as root (User=" & user & ", DynamicUser=" &
                dynamicUser & ")")
+  if dynamicUser == "yes":
+    # DynamicUser=yes never combines with an existing account or a
+    # privileged group (``service_account.dynamicUserAccountProblems``),
+    # judged here over the host's own databases: a host account of the
+    # configured name, which the profile alone cannot show, is refused
+    # however unprivileged it is, and so is every group of
+    # ``DynamicUserRefusedGroups`` by name or gid. The dynamic user itself
+    # is not such an account: while a unit holds it, getent knows it
+    # through nss-systemd, at a uid systemd's own record
+    # (``dynamicUserOf``) gives that name.
+    var dl: AccountLookup
+    dl.uidOf = proc (n: string): int =
+      result = uidOf(n)
+      when not mutated("dynamic-user-allocated-is-existing"):
+        if result in DynamicUids and dynamicUserOf(result) == n:
+          result = UnknownId
+    dl.gidOf = gidOf
+    dl.authoritative = true
+    try:
+      for p in dynamicUserAccountProblems(user, group, supplementaryGroups,
+                                          unit, dl):
+        result.add(p)
+    except AccountLookupFailed as x:
+      result.add("the account databases cannot be read (" & x.msg &
+                 "); the account is unknown and refused")
   var privileged = initHashSet[int]()
   privileged.incl(0)
   for n in PrivilegedGroups:

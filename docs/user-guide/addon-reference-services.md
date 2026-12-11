@@ -316,6 +316,28 @@ group such as `adm` or `shadow`, needs the whole-floor waiver
 waived, because a PAM session can run code as root outside the unit's
 sandbox.
 
+`DynamicUser=yes` promises a fresh account that holds nothing, so two
+rules hold for it that no exception lifts, the whole-floor waiver
+included:
+
+- the account systemd picks (`User=`, or the unit's name when `User=` is
+  empty) may not already exist: not root, not a uid, not an account the
+  profile creates, and not one the host already has. systemd would run
+  the service as that account;
+- `Group=`, `SupplementaryGroups=` and, when `Group=` is empty, the group
+  systemd names like the account may not be a privileged group or a
+  group given by number. Besides the floor's privileged groups, this
+  covers the groups that reach devices and shared files: `video`,
+  `render`, `input`, `audio`, `dialout`, `uucp`, `lp`, `cdrom`, `floppy`,
+  `tape`, `tss`, `utmp`, `mail` and `crontab`.
+
+The profile is refused for what it shows itself. An account that only the
+host has is refused when the switch checks the units, before any of them
+starts. The dynamic user systemd has already allocated to a running unit
+is not such an account, so a switch while the unit runs is not refused
+for it. A service that needs an existing account or one of these groups
+names a static `User=` and no `DynamicUser=yes`.
+
 ## Weakening the floor is an operator's apply
 
 The deploy agent never applies a generation that loosens the

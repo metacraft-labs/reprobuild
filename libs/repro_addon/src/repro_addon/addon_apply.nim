@@ -723,6 +723,52 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
             "floored unit may not (only \"serviceFloor: <why>\" allows it)"
   ""
 
+proc dynamicUserRefusal*(p: SystemProfile; r: SystemResource): string =
+  ## Why the unit ``r`` of ``p`` combines ``DynamicUser=yes`` with an
+  ## existing account or a privileged group, as far as the profile alone
+  ## says, or "" (``service_account.dynamicUserAccountProblems``). Every unit
+  ## the add-on admits is judged -- floored, with exceptions, or with its
+  ## whole floor waived: no exception lifts this, since ``DynamicUser=yes``
+  ## stands for a fresh, unprivileged account and a waiver only takes the
+  ## floor's settings off the unit. The values are the last ``User=``,
+  ## ``Group=`` and ``DynamicUser=`` and the accumulated
+  ## ``SupplementaryGroups=`` of the unit as the add-on renders it (the
+  ## floor's own ``DynamicUser=yes`` included) and of the profile's drop-ins
+  ## onto it (``unitAccountSettings``). An existing account here is ``root``,
+  ## a uid or an account the profile creates (``profileAccountLookup``), so
+  ## a profile parses the same on every host; the host's own accounts are
+  ## judged by the effective-unit check over its databases
+  ## (``effective_floor.accountProblems``). A ``passwd.group`` whose
+  ## ``members`` name the dynamic account gives it that group as well
+  ## (systemd initialises its groups by name).
+  let (user, group, dynamic, supplementary) = unitAccountSettings(p, r)
+  if dynamic notin ["yes", "true", "1", "on"]: return ""
+  when mutated("dynamic-user-waiver-covers-groups"):
+    # Falsifying build: a waiver -- the whole floor's, or an exception
+    # naming the account's settings -- covers DynamicUser=yes's account
+    # rules.
+    if floorWaivedWhole(r): return ""
+    for e in r.suFloorExceptions:
+      if e.split(':', 1)[0].strip() in ["User", "DynamicUser",
+                                         "SupplementaryGroups"]:
+        return ""
+  const NoWaiver = "; no exception allows it, the whole-floor waiver " &
+    "\"serviceFloor: <why>\" included (a unit that needs an existing " &
+    "account or such a group names a static User= instead)"
+  let problems = dynamicUserAccountProblems(user, group,
+    supplementary.join(" "), r.suName, profileAccountLookup(p))
+  if problems.len > 0:
+    return problems[0] & NoWaiver
+  var ok: bool
+  let name = dynamicUserName(user, r.suName, ok)
+  for o in p.resources:
+    if o.kind == srkPasswdGroup and name in o.pgMembers and
+        o.pgName in DynamicUserRefusedGroups:
+      return "DynamicUser=yes with the account " & name & ", which the " &
+        "profile puts in the privileged group " & o.pgName & " (" &
+        o.address & ")" & NoWaiver
+  ""
+
 proc parseAddOnUserProfile*(text: string): SystemProfile =
   ## A user profile as the add-on realises it: parsed with the add-on's
   ## defaults (``parseSystemProfile(..., addOnDefaults = true)``), so every
@@ -748,6 +794,14 @@ proc parseAddOnUserProfile*(text: string): SystemProfile =
     if r.kind == srkSystemdSystemUnit and r.suCollision != "dropIn" and
         effectiveFloor(r).len > 0:
       let why = floorAccountRefusal(result, r)
+      if why.len > 0:
+        raiseSystemProfileInvalid("systemd.systemUnit '" & r.suName &
+          "': " & why)
+  # DynamicUser=yes never combines with an existing account or a privileged
+  # group, whatever the unit's floor, exceptions or waiver.
+  for r in result.resources:
+    if r.kind == srkSystemdSystemUnit and r.suCollision != "dropIn":
+      let why = dynamicUserRefusal(result, r)
       if why.len > 0:
         raiseSystemProfileInvalid("systemd.systemUnit '" & r.suName &
           "': " & why)
@@ -3801,6 +3855,47 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
                               "Before", "--", n])
       (rs.exitCode == 0, parseShow(rs.output)),
     orderedBeforeOf))
+  # DynamicUser=yes never combines with an existing account or a privileged
+  # group, whatever the unit's waiver (``dynamicUserRefusal`` decides it at
+  # parse time from the profile). A unit the floor does not judge -- its
+  # whole floor waived -- that the profile runs with DynamicUser=yes is
+  # judged here for its account alone, as systemd loaded it and over the
+  # host's own databases (``effective_floor.accountProblems``): an account
+  # of the configured name that only the host has is refused as well.
+  when not mutated("dynamic-user-waiver-covers-groups"):
+    let prof = SystemProfile(resources: @resources)
+    for r in resources:
+      if r.kind != srkSystemdSystemUnit or r.suCollision == "dropIn" or
+          r.suName in judged:
+        continue
+      if unitAccountSettings(prof, r).dynamic notin ["yes", "true", "1", "on"]:
+        continue
+      var names: seq[string]
+      if r.suName.contains("@."):
+        names.add(templateObservationName(r.suName))
+        names.add(floorInstancesOf(r.suName, resources))
+      else:
+        names = @[r.suName]
+      for name in names:
+        var show: ShowProps
+        try:
+          show = showUnit(name)
+        except CatchableError as ex:
+          result.add(refusalLine(name, "show", "-", ex.msg))
+          continue
+        let dyn = show.getOrDefault("DynamicUser")
+        if dyn != "yes": continue
+        try:
+          for p in accountProblems(show.getOrDefault("User"),
+              show.getOrDefault("Group"),
+              show.getOrDefault("SupplementaryGroups"), dyn, name,
+              systemUid, systemGroups, systemGid, systemUserOfUid):
+            result.add(refusalLine(name, "account",
+              "User,Group,DynamicUser,SupplementaryGroups", p))
+        except AccountLookupFailed as x:
+          result.add(refusalLine(name, "account",
+            "User,Group,DynamicUser,SupplementaryGroups",
+            "the account databases cannot be read (" & x.msg & "); refused"))
 
 proc retargetedAddresses*(previous, wanted: openArray[SystemResource]):
     seq[tuple[address, was, now: string]] =

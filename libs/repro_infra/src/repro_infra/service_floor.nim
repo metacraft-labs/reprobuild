@@ -295,6 +295,33 @@ const
     ## to every terminal) (A9 review round 5, finding 4). Matched by gid at
     ## run time: a second name for one of these gids is the same group.
 
+  DynamicUserExtraGroups* = ["video", "render", "input", "audio", "dialout",
+    "uucp", "lp", "cdrom", "floppy", "tape", "tss", "utmp", "mail",
+    "crontab"]
+    ## The groups a ``DynamicUser=yes`` unit may not hold besides
+    ## ``PrivilegedGroups`` (``DynamicUserRefusedGroups``). Each is the
+    ## owning group of something a fresh, unprivileged account must not
+    ## reach, on a Debian or Ubuntu base (base-passwd's
+    ## ``users-and-groups``; udev's default device rules): video (the
+    ## framebuffer, the display and cameras: ``/dev/fb*``,
+    ## ``/dev/dri/card*``, ``/dev/video*``), render (the GPU's render
+    ## nodes and their memory), input (every keystroke and pointer event
+    ## of the console, ``/dev/input``), audio (the microphone), dialout
+    ## and uucp (serial ports and modems: a BMC's or another host's serial
+    ## console; uucp is their group where dialout does not exist), lp
+    ## (printer devices), cdrom, floppy and tape (removable and backup
+    ## media as raw devices), tss (the TPM, which unseals what is sealed to
+    ## this machine's state), utmp (the login records every other program
+    ## trusts), mail (every user's mailbox under ``/var/mail``) and crontab
+    ## (the setgid group of the crontab spool).
+
+  DynamicUserRefusedGroups* = @PrivilegedGroups & @DynamicUserExtraGroups
+    ## Every group ``DynamicUser=yes`` never combines with, in ``Group=``,
+    ## ``SupplementaryGroups=`` or the group systemd names like the user,
+    ## whatever the unit's exceptions or waiver: ``DynamicUser=yes`` stands
+    ## for a fresh, unprivileged account (``service_account``'s
+    ## ``dynamicUserAccountProblems``).
+
   ProtectedRoots* = ["/usr", "/etc", "/boot", "/repro", "/bin", "/sbin",
                      "/lib", "/lib64", "/var/lib/repro", "/run/repro"]
     ## Paths a unit under the floor may never make writable, nor any

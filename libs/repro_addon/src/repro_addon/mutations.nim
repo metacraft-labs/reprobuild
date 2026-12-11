@@ -1645,6 +1645,22 @@
 ## ``check-ignores-controls``                 the off-host check never
 ##                                            judges a positive control
 ##                                            (DET-4)
+## ``dynamic-user-waiver-covers-groups``      a waiver -- the whole floor's,
+##                                            or an exception naming User,
+##                                            DynamicUser or
+##                                            SupplementaryGroups -- lets a
+##                                            DynamicUser=yes unit hold a
+##                                            privileged group or an
+##                                            existing account, at parse
+##                                            time and in the effective
+##                                            check
+## ``dynamic-user-allocated-is-existing``     the dynamic user systemd has
+##                                            allocated for a running unit
+##                                            (getent knows it through
+##                                            nss-systemd) counts as an
+##                                            existing account, and the
+##                                            effective check refuses the
+##                                            unit it belongs to
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -2867,7 +2883,17 @@ const
                           # `repro system rollback --accept-booting` on a host
                           # that is not an add-on host is not refused (§13
                           # decision 201; t_system_rollback_accept_booting).
-                          "system-rollback-accept-booting-not-refused"]
+                          "system-rollback-accept-booting-not-refused",
+                          # A waiver covers DynamicUser=yes's account rules:
+                          # a privileged group or an existing account is let
+                          # in under the whole-floor waiver or an account
+                          # exception (t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-waiver-covers-groups",
+                          # The dynamic user systemd allocated for a running
+                          # unit counts as an existing account: a re-apply
+                          # while such a unit runs is refused
+                          # (t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-allocated-is-existing"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

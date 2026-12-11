@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23754,
-      "suite": 5600
+      "case": 23767,
+      "suite": 5604
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28318,
+      "nim-unittest": 28335,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29354,
+    "itemsTotal": 29371,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,28 +563,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23754,
-    "casesAddressableThroughTheSurface": 22425,
+    "caseItemsInCatalog": 23767,
+    "casesAddressableThroughTheSurface": 22438,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23719,
+    "distinctCaseIdentities": 23732,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3571,
-      "compared": 3580,
+      "agree": 3572,
+      "compared": 3581,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3580,
+    "sourcesAddressableThroughTheSurface": 3581,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3588,
-    "trackedStaticCaseCount": 22841
+    "trackedNimSuiteSources": 3589,
+    "trackedStaticCaseCount": 22854
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
-    "provenance": "",
+    "provenance": "metacraft-labs/codetracer a7cddd8bce554f5d73a7636e2bad15605b71963c (the flake's pinned revision), compiled with the flags of flake.nix ctTestTools",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "f6edaa64bb1f1a3b25b97d98276efb9f867ed70adc3c5f4c3a2d57d6aa5d467c"
+    "sha256": "e5c1e11d771b0aa3c2a8ec7671a7bbd96eea730f24c869fdb0d1066ebdb360b5"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -627,6 +627,7 @@
     "libs/repro_addon/tests/t_addon_detector_controls_run_on_the_host.nim",
     "libs/repro_addon/tests/t_addon_diagnostic_names_are_defined_once.nim",
     "libs/repro_addon/tests/t_addon_drill_findings.nim",
+    "libs/repro_addon/tests/t_addon_dynamic_user_never_privileged.nim",
     "libs/repro_addon/tests/t_addon_egress_control_proves_the_observer.nim",
     "libs/repro_addon/tests/t_addon_egress_drop_round26.nim",
     "libs/repro_addon/tests/t_addon_egress_observer.nim",

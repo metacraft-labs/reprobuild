@@ -36,6 +36,7 @@
 import std/[json, os, posix, sets, strutils, tables]
 
 import ./profile
+from ./service_floor import DynamicUserRefusedGroups
 
 const AccountMutation {.strdefine: "reproAddonMutation".} = ""
   ## ``account-as-written`` (falsifying build, ``repro_addon/mutations``):
@@ -305,6 +306,81 @@ proc resolveServiceAccount*(user, group, supplementaryGroups: string;
         name = if result.uid >= 0: lookup.userOfUid(result.uid) else: ""
       if name.len > 0:
         for gid in lookup.groupsOf(name): result.memberGids.add(gid)
+
+proc dynamicUserName*(user, unitName: string; ok: var bool): string =
+  ## The account name systemd gives ``unitName`` under ``DynamicUser=yes``:
+  ## ``User=`` with its specifiers expanded, or the unit's prefix when it is
+  ## empty (``user_from_unit_name()``). ``ok`` is false when a specifier
+  ## does not resolve.
+  let u = expandSpecifiers(user.strip(), unitName, ok)
+  if u.len > 0: u else: unitParts(unitName).prefix
+
+proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
+                                 unitName: string;
+                                 lookup: AccountLookup): seq[string] =
+  ## Why a unit that runs with ``DynamicUser=yes`` and these settings (their
+  ## values after systemd's last-assignment-wins, unexpanded) does not get
+  ## a fresh, unprivileged account, one line each; empty when it does.
+  ## ``DynamicUser=yes`` reads as "an account of its own, holding nothing",
+  ## but systemd uses a static user or group of the configured name when
+  ## one exists (see the module header), and grants ``Group=`` and
+  ## ``SupplementaryGroups=`` to the dynamic account as written. So under
+  ## it:
+  ##
+  ## - the user systemd picks -- ``User=``, or the unit's prefix when it is
+  ##   empty -- may not be an existing account: ``root``, a uid, or any
+  ##   name ``lookup`` knows;
+  ## - ``Group=`` (or, when it is empty, the group named like the user) and
+  ##   every ``SupplementaryGroups=`` entry may not be a group of
+  ##   ``DynamicUserRefusedGroups``, by name or by a gid ``lookup`` gives
+  ##   one of them, nor a group by number;
+  ## - a specifier that does not resolve is refused, since it may name
+  ##   either.
+  ##
+  ## The caller decides that ``DynamicUser=yes`` applies. No exception
+  ## lifts these, the whole-floor waiver included: a waiver takes the
+  ## floor's settings off a unit, and a unit that needs an existing account
+  ## or one of these groups names a static ``User=`` instead.
+  var ok: bool
+  let name = dynamicUserName(user, unitName, ok)
+  if not ok:
+    return @["DynamicUser=yes with User=" & user & ": a specifier systemd " &
+      "cannot resolve for " & unitName & " may name an existing account"]
+  let shown = if user.strip().len > 0: "User=" & user
+              else: "no User= (systemd names the account " & name & ")"
+  if name == "root" or isNumericId(name) or lookup.uidOf(name) != UnknownId:
+    result.add("DynamicUser=yes with " & shown & " runs as the existing " &
+      "account " & name & ", not a dynamic one")
+  var refusedGids = initHashSet[int]()
+  refusedGids.incl(0)
+  for n in DynamicUserRefusedGroups:
+    let gid = if isNumericId(n): parseInt(n) else: lookup.gidOf(n)
+    if gid >= 0: refusedGids.incl(gid)
+  proc judge(what, g: string; res: var seq[string]) =
+    ## ``g``: the group's name, specifiers expanded.
+    if isNumericId(g):
+      res.add("DynamicUser=yes with " & what & ": a group by number is a " &
+        "static group, which may be a privileged one")
+    elif g in DynamicUserRefusedGroups or lookup.gidOf(g) in refusedGids:
+      res.add("DynamicUser=yes with " & what & " holds the privileged " &
+        "group " & g)
+  proc judgeSetting(key, value: string; res: var seq[string]) =
+    var okG: bool
+    let g = expandSpecifiers(value, unitName, okG)
+    if not okG:
+      res.add("DynamicUser=yes with " & key & "=" & value & ": a specifier " &
+        "systemd cannot resolve for " & unitName & " may name a privileged " &
+        "group")
+    else:
+      judge(key & "=" & g, g, res)
+  if group.strip().len > 0:
+    judgeSetting("Group", group.strip(), result)
+  else:
+    # systemd names the group like the user, and uses a static group of
+    # that name when one exists.
+    judge("no Group= (systemd names the group " & name & ")", name, result)
+  for w in supplementaryGroups.splitWhitespace():
+    judgeSetting("SupplementaryGroups", w, result)
 
 # ---------------------------------------------------------------------------
 # The lookup of a host, and of the accounts a profile creates on it.
