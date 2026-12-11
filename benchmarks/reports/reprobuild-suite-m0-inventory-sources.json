@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3588,
+    "nimTestBinaries": 3589,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 930,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3653
+    "testEntries": 3654
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2107,7 +2107,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2037,
+      "integration": 2038,
       "platform/destructive": 218,
       "pure unit": 930,
       "unclassified": 435
@@ -2342,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3588,
+    "nimTestBinaryCount": 3589,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3653
+    "testEntryCount": 3654
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -43505,6 +43505,25 @@
       "source": "tests/e2e/dev-env/t_e2e_shell_hook_realistic_workload.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_shell_hook_refused_deactivation_keeps_markers",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/dev-env/t_e2e_shell_hook_refused_deactivation_keeps_markers.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

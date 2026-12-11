@@ -12,6 +12,7 @@ verifies:
     - tests/integration/t_dev_env_allow.nim
     - tests/unit/t_dev_env_directory_trust_binds_recipe.nim
     - tests/e2e/dev-env/t_e2e_shell_hook_noop_latency.nim
+    - tests/e2e/dev-env/t_e2e_shell_hook_refused_deactivation_keeps_markers.nim
 unverified:
   - claim: "The hook looks upwards from the current directory, stopping at your home directory, for repro.nim, reprobuild.nim or .repro/dev-env.lock."
     reason: "From the shell-hook design; no test is cited yet."
@@ -107,6 +108,23 @@ repro deny
 
 The hook no longer activates the environment there. `repro allow` and
 `repro deny` also take a directory as an argument.
+
+## When leaving a project does not switch its environment off
+
+`repro dev-env deactivate` refuses to undo an activation when the script
+that activation ran no longer matches what this `repro` would produce, for
+example after an upgrade changed it. The project's environment then stays
+applied after you leave the directory, and while it does, the hook activates
+no other project in that shell. Entering one prints:
+
+```text
+repro: <other project> not activated: the environment of <project> is still applied, because repro dev-env deactivate refused to undo it.
+repro: open a new terminal to start from a clean environment.
+```
+
+Open a new terminal. A shell started from this one inherits the environment
+that is still applied. Returning to the project's own directory keeps working
+with its environment as before.
 
 ## Skip the trust check where no one can answer it
 

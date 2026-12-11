@@ -182,9 +182,11 @@ proc runFullScenario(bash: string) =
   check snapAfterRepeats.getOrDefault("FIXTURE_MODE") == "dev"
 
   # === After cd-out: deactivate spawn fires, markers cleared ===
-  # The hook UNCONDITIONALLY unsets the __REPRO_* markers on cd-out
-  # (independent of whether ``repro dev-env deactivate`` succeeded),
-  # so we assert at least those clear. The FIXTURE_MODE / AUX_VALUE
+  # The hook unsets the __REPRO_* markers on cd-out unless ``repro
+  # dev-env deactivate`` refuses (exit 3, which keeps them; see
+  # t_e2e_shell_hook_refused_deactivation_keeps_markers.nim). A
+  # deactivation that fails in any other way still clears them, so we
+  # assert at least those clear. The FIXTURE_MODE / AUX_VALUE
   # rollback depends on M75's deactivate emitter actually executing,
   # which on Windows requires the dev-env edge to find its sqlite3
   # runtime DLL via the PATH that bash captured. That cross-OS PATH

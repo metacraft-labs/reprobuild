@@ -1812,6 +1812,7 @@ tests/e2e/dev-env/t_e2e_shell_hook_noop_latency.nim	nim	2
 tests/e2e/dev-env/t_e2e_shell_hook_nushell_activates.nim	nim	2
 tests/e2e/dev-env/t_e2e_shell_hook_prompt_key_sees_flake_inputs.nim	nim	1
 tests/e2e/dev-env/t_e2e_shell_hook_realistic_workload.nim	nim	1
+tests/e2e/dev-env/t_e2e_shell_hook_refused_deactivation_keeps_markers.nim	nim	8
 tests/e2e/dev-env/t_e2e_shell_hook_templates.nim	nim	10
 tests/e2e/dev-env/t_e2e_unknown_activity_selector_is_refused.nim	nim	1
 tests/e2e/dotfiles-replacement/t_e2e_dotfiles_replacement_on_real_host.nim	nim	2
