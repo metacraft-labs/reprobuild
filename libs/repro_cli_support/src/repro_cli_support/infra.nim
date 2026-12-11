@@ -454,7 +454,7 @@ proc infraFlagsOf[T](c: T): InfraCliFlags =
 # GM10: the host registry gate.
 # ---------------------------------------------------------------------------
 
-proc gateHostSystemManagement(flags: InfraCliFlags; host, profilePath,
+proc gateHostSystemManagement*(flags: InfraCliFlags; host, profilePath,
                               stateDir, command: string;
                               verdict: var HostRegistryVerdict;
                               target: var SystemPlanTarget): bool =
@@ -469,6 +469,16 @@ proc gateHostSystemManagement(flags: InfraCliFlags; host, profilePath,
   ## printing why) when the command must stop. `host` is the command's
   ## resolved identity (`resolveInfraHost`), the name the plan and the
   ## generation record too.
+  ##
+  ## First of all, the system state directory must be one only
+  ## administrators can change (`requireSystemStateProtected`): the Windows
+  ## system profile, and the `home.nim` read as its registry, live in it.
+  try:
+    requireSystemStateProtected(stateDir)
+  except ESystemStateDirInvalid as e:
+    stderr.writeLine(command & ": " & e.msg)
+    stderr.writeLine("  Nothing was compiled, planned or changed.")
+    return false
   try:
     let registry = resolveHostRegistryPath(flags.homeProfileDir, profilePath)
     verdict = readHostRegistry(registry, host, stateDir)

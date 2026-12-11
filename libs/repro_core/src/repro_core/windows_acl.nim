@@ -12,9 +12,16 @@
 ##   given account an ACE lets use some rights; the Windows rule for the
 ##   files a profile compile reads (`repro_core/nim_configuration_trust`)
 ##   is built on it.
+## * `adminOnlyReason` -- an object only administrators own and can change:
+##   owned by SYSTEM, Administrators or TrustedInstaller, and no other
+##   principal may change its bytes, create entries in it (a directory) or
+##   take it over. What the system state directory and the files read from
+##   it are held to (`repro_infra/state_dir`).
 ##
 ## `readPathAcl` (Windows) reads the facts of one path, opening a junction or
-## symbolic link at the path as itself rather than following it.
+## symbolic link at the path as itself rather than following it;
+## `createDirWithSddl` creates a directory with the owner and DACL it is
+## given rather than the ones its parent hands down.
 ##
 ## References: ACE_HEADER
 ## <https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-ace_header>,
@@ -127,6 +134,22 @@ type
   PathAclReader* = proc (path: string): PathAcl {.gcsafe.}
     ## `readPathAcl`, or a stand-in a test supplies.
 
+proc adminOnlyReason*(facts: PathAcl): string =
+  ## "" when `facts` describe an object only administrators own and can
+  ## change; otherwise why not. The owner must be SYSTEM, Administrators or
+  ## TrustedInstaller, and no other principal may hold an allow ACE that
+  ## changes the object's bytes -- for a directory, creates an entry in it
+  ## -- or takes it over (`ContentWriteRights`). A junction or symbolic link
+  ## is refused: what it names lies somewhere else. Pure, so the rule is
+  ## tested on every platform.
+  if facts.reparsePoint:
+    return "it is a junction or symbolic link"
+  if facts.ownerSid notin AdminSids:
+    return "it is owned by " & facts.ownerSid & ", not by an administrator"
+  if not facts.hasDacl:
+    return "it has no DACL, which grants everyone full control"
+  foreignGrant(facts.aces, ContentWriteRights, "")
+
 when defined(windows):
   type
     ByHandleInfo {.pure.} = object
@@ -160,6 +183,9 @@ when defined(windows):
     DaclSecurityInformation = 0x4'u32
     ErrorFileNotFound = 2'i32
     ErrorPathNotFound = 3'i32
+    ErrorAlreadyExists = 183'i32
+    ErrorInvalidOwner = 1307'i32
+    SddlRevision1 = 1'u32
 
   proc aclGetFileInformationByHandle(h: Handle; info: var ByHandleInfo): WINBOOL
     {.stdcall, dynlib: "kernel32", importc: "GetFileInformationByHandle".}
@@ -171,6 +197,10 @@ when defined(windows):
     {.stdcall, dynlib: "advapi32", importc: "ConvertSidToStringSidW".}
   proc aclLocalFree(p: pointer): pointer
     {.stdcall, dynlib: "kernel32", importc: "LocalFree".}
+  proc aclConvertStringSdToSd(sddl: WideCString; revision: uint32;
+                              sd: ptr pointer; size: ptr uint32): WINBOOL
+    {.stdcall, dynlib: "advapi32",
+      importc: "ConvertStringSecurityDescriptorToSecurityDescriptorW".}
 
   proc aclSidString(sid: pointer): string =
     if sid == nil:
@@ -231,3 +261,27 @@ when defined(windows):
     result.ownerSid = aclSidString(owner)
     result.hasDacl = dacl != nil
     result.aces = readDaclAces(dacl)
+
+  proc createDirWithSddl*(path, sddl: string): bool =
+    ## Create the directory `path` with the owner and DACL `sddl`
+    ## describes, not those its parent would hand down. False when
+    ## something is already at `path`: it is left exactly as it is, for the
+    ## caller to judge (`readPathAcl`). Raises `OSError` otherwise --
+    ## `ERROR_INVALID_OWNER` when `sddl` names an owner this process may not
+    ## assign, such as Administrators from a process that is not elevated.
+    var sd: pointer = nil
+    if aclConvertStringSdToSd(newWideCString(sddl), SddlRevision1, addr sd,
+        nil) == 0:
+      raiseOSError(osLastError(), "SDDL " & sddl)
+    defer: discard aclLocalFree(sd)
+    var sa = SECURITY_ATTRIBUTES(nLength: int32(sizeof(SECURITY_ATTRIBUTES)),
+      lpSecurityDescriptor: sd, bInheritHandle: 0)
+    if createDirectoryW(newWideCString(path), addr sa) != 0:
+      return true
+    let err = osLastError()
+    if err.int32 == ErrorAlreadyExists:
+      return false
+    if err.int32 == ErrorInvalidOwner:
+      raiseOSError(err, "create " & path & " owned by Administrators: " &
+        "only an elevated process can")
+    raiseOSError(err, "create " & path)

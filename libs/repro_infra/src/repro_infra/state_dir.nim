@@ -25,19 +25,34 @@
 ##     plans/<plan-id>.rbip         # RBIP plan envelopes
 ##     current / current.txt
 ##     locks/apply.lock
+##     keys/generation.key          # `generation_key`
 ##     system.nim                   # Windows intent layer lives here
+##
+## Who may change it: on POSIX the state directory and its layout are 0700
+## (`ensureSystemStateDir`). On Windows they are created owned by
+## Administrators with a protected DACL that gives SYSTEM and Administrators
+## full control and no one else anything (`ProtectedStateDirSddl`; the
+## default location's parent, `%PROGRAMDATA%\repro`, also lets Users read:
+## `ProtectedReproRootSddl`), and an existing one is used only while that
+## still holds (`requireProtectedSystemState`): `%PROGRAMDATA%` lets every
+## user create files and folders in what is created below it. A state
+## directory named by override is the operator's to protect.
 
 import std/[os]
 when defined(posix):
   import std/posix
 from repro_core/paths import extendedPath
 from repro_core/private_state import ensurePrivateStateDir
+from repro_core/windows_acl import PathAcl, PathAclReader, adminOnlyReason
+when defined(windows):
+  from repro_core/windows_acl import readPathAcl, createDirWithSddl
 when defined(windows):
   # POSIX writes these markers itself, with temp names add-on recovery knows.
   from repro_core/durable_replace import replaceFileDurably,
     removeStaleDurableTemps
 
 import ./errors
+from ./generation_key import GenerationKeyDirName, generationKeyPath
 
 const
   StateDirEnvVar* = "REPRO_INFRA_STATE_DIR"
@@ -52,6 +67,18 @@ const
   PointerFileName* = "pointer.bin"
   PlanFileSuffix* = ".rbip"
   SystemProfileName* = "system.nim"
+  ProtectedStateDirSddl* = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+    ## The owner and DACL the Windows system state directory and each
+    ## directory of its layout are created with: owned by Administrators,
+    ## full control for SYSTEM and Administrators, handed down to whatever is
+    ## created in it, and nothing for anyone else. Protected (`P`), so the
+    ## right to create files and folders `%PROGRAMDATA%` hands every user is
+    ## not inherited.
+  ProtectedReproRootSddl* =
+    "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)"
+    ## `%PROGRAMDATA%\repro`, which holds the default state directory and
+    ## host-wide configuration: as `ProtectedStateDirSddl`, and Users may
+    ## read and traverse it.
 
 var cliStateDirOverride: string
 
@@ -151,17 +178,146 @@ proc currentPath*(stateDir: string): string =
   else:
     stateDir / CurrentSymlinkName
 
+var stateAclReader*: PathAclReader = nil
+  ## A stand-in for `readPathAcl` that a test sets, to run the Windows check
+  ## (`requireSystemStateProtected`) on any platform and for any directory.
+  ## Nil in production, where Windows reads the default location's owners
+  ## and DACLs with `readPathAcl`.
+
+proc reproRootOf*(stateDir: string): string =
+  ## `%PROGRAMDATA%\repro` when `stateDir` is the default Windows state
+  ## directory below it, so it is held to the rule too; "" otherwise (an
+  ## override's parents are the operator's to choose).
+  when defined(windows):
+    try:
+      let default = osDefaultSystemStateDir()
+      if cmpPaths(normalizePathEnd(absolutePath(stateDir)),
+          normalizePathEnd(default)) == 0:
+        return parentDir(default)
+    except ESystemStateDirInvalid:
+      discard
+  ""
+
+proc protectedStateEntries*(stateDir: string; reproRoot = ""): seq[string] =
+  ## What `requireProtectedSystemState` examines, each parent before what is
+  ## in it: `reproRoot` when given, the state directory, the directories of
+  ## its layout, and the files whose contents decide what is applied or who
+  ## holds the apply (`current`, the generation key, the apply lock). A
+  ## generation's own files are not listed: what is in a directory only
+  ## administrators can change was written by an administrator, and a
+  ## generation is used only when its tag verifies (`gen_envelope`).
+  if reproRoot.len > 0:
+    result.add reproRoot
+  result.add stateDir
+  result.add generationsRoot(stateDir)
+  result.add plansRoot(stateDir)
+  result.add locksDir(stateDir)
+  result.add stateDir / GenerationKeyDirName
+  result.add currentPath(stateDir)
+  result.add generationKeyPath(stateDir)
+  result.add applyLockPath(stateDir)
+
+proc protectedStateRemedy(path: string; isRoot: bool): string =
+  let grants =
+    if dirExists(path) or path.splitFile.ext.len == 0:
+      "*S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F" &
+        (if isRoot: " *S-1-5-32-545:(OI)(CI)RX" else: "")
+    else:
+      "*S-1-5-18:F *S-1-5-32-544:F"
+  "if no administrator made it so, remove it; otherwise, from an elevated " &
+    "shell, give it to Administrators and remove every other account's " &
+    "access (icacls \"" & path & "\" /setowner *S-1-5-32-544 /T /C, then " &
+    "icacls \"" & path & "\" /inheritance:r /grant:r " & grants &
+    " /T /C), and run again"
+
+proc requireProtectedSystemState*(stateDir: string; reader: PathAclReader;
+                                  reproRoot = "") =
+  ## Refuse the system state directory `stateDir` when an entry of
+  ## `protectedStateEntries` that exists is owned by, or can be changed by,
+  ## an account other than SYSTEM, Administrators or TrustedInstaller, or is
+  ## a junction or symbolic link (`adminOnlyReason`): what is in it decides
+  ## what an elevated apply does. Raises `ESystemStateDirInvalid` naming the
+  ## entry, why, and how an administrator puts it right; nothing is changed
+  ## here. `reader` is `readPathAcl` in production
+  ## (`requireSystemStateProtected`); a test passes stand-in facts.
+  for path in protectedStateEntries(stateDir, reproRoot):
+    var facts: PathAcl
+    try:
+      facts = reader(path)
+    except OSError as e:
+      raiseSystemStateDirInvalid("refusing to use the system state " &
+        "directory " & stateDir & ": cannot read who owns " & path &
+        " and who may change it (" & e.msg & "); the system state is " &
+        "kept for administrators, so run this command from an elevated " &
+        "shell")
+    if not facts.exists:
+      continue
+    let why = adminOnlyReason(facts)
+    if why.len > 0:
+      raiseSystemStateDirInvalid("refusing to use the system state " &
+        "directory " & stateDir & ": " & path & ": " & why & ", and only " &
+        "SYSTEM and Administrators may own or change the system state; " &
+        protectedStateRemedy(path, isRoot = path == reproRoot))
+
+proc requireSystemStateProtected*(stateDir: string) =
+  ## `requireProtectedSystemState`, for a command about to read the system
+  ## state (the host registry beside the system profile, the generations)
+  ## or write it. On Windows it judges the default location,
+  ## `%PROGRAMDATA%\repro\system`, and `%PROGRAMDATA%\repro` above it; a
+  ## state directory named by override (`$REPRO_INFRA_STATE_DIR`,
+  ## `--state-dir`) is a place the operator chose, and its access is theirs
+  ## to set. On POSIX the modes `ensureSystemStateDir` sets say the same.
+  ## With `stateAclReader` set, that reader judges any directory.
+  let reader = stateAclReader
+  if reader != nil:
+    requireProtectedSystemState(stateDir, reader, reproRootOf(stateDir))
+  else:
+    when defined(windows):
+      let root = reproRootOf(stateDir)
+      if root.len > 0:
+        requireProtectedSystemState(stateDir, readPathAcl, root)
+
+when defined(windows):
+  proc createProtectedStateDirs(stateDir, root: string) =
+    ## Create what is missing of the default layout with
+    ## `ProtectedStateDirSddl` (`%PROGRAMDATA%\repro`, `root`, with
+    ## `ProtectedReproRootSddl`); what exists is left for
+    ## `requireProtectedSystemState` to judge.
+    try:
+      discard createDirWithSddl(extendedPath(root), ProtectedReproRootSddl)
+      for dir in [stateDir, generationsRoot(stateDir), plansRoot(stateDir),
+                  locksDir(stateDir)]:
+        discard createDirWithSddl(extendedPath(dir), ProtectedStateDirSddl)
+    except OSError as e:
+      raiseSystemStateDirInvalid("cannot create the system state " &
+        "directory " & stateDir & ": " & e.msg & "; the system state is " &
+        "kept for administrators, so run this command from an elevated " &
+        "shell")
+
 proc ensureSystemStateDir*(stateDir: string) =
-  ## Create the on-disk layout if missing. The state directory and each
-  ## directory of the layout are private to the account that owns them
-  ## (0700, set explicitly; an existing state directory left wider by an
-  ## earlier `repro` is narrowed): they hold the applied profile text, which
-  ## can carry the bytes of files the host keeps from ordinary accounts
-  ## (`repro_core/private_state`).
-  ensurePrivateStateDir(extendedPath(stateDir))
-  ensurePrivateStateDir(extendedPath(generationsRoot(stateDir)))
-  ensurePrivateStateDir(extendedPath(plansRoot(stateDir)))
-  ensurePrivateStateDir(extendedPath(locksDir(stateDir)))
+  ## Create the on-disk layout if missing, then require that only
+  ## administrators can change it (`requireSystemStateProtected`). On POSIX
+  ## the state directory and each directory of the layout are private to
+  ## the account that owns them (0700, set explicitly; an existing state
+  ## directory left wider by an earlier `repro` is narrowed): they hold the
+  ## applied profile text, which can carry the bytes of files the host keeps
+  ## from ordinary accounts (`repro_core/private_state`). On Windows what is
+  ## missing of the default location is created owned by Administrators
+  ## with `ProtectedStateDirSddl`; an override is created as before.
+  when defined(windows):
+    let root = reproRootOf(stateDir)
+    if root.len > 0:
+      createProtectedStateDirs(stateDir, root)
+    else:
+      for dir in [stateDir, generationsRoot(stateDir), plansRoot(stateDir),
+                  locksDir(stateDir)]:
+        createDir(extendedPath(dir))
+  else:
+    ensurePrivateStateDir(extendedPath(stateDir))
+    ensurePrivateStateDir(extendedPath(generationsRoot(stateDir)))
+    ensurePrivateStateDir(extendedPath(plansRoot(stateDir)))
+    ensurePrivateStateDir(extendedPath(locksDir(stateDir)))
+  requireSystemStateProtected(stateDir)
 
 # ---------------------------------------------------------------------------
 # `current` reader / writer (file form on Windows, symlink on POSIX).
