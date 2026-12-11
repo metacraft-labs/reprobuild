@@ -23,6 +23,8 @@ when defined(windows):
   from repro_core/windows_acl import readPathAcl
   from repro_core/peer_identity import currentUserSid
   from repro_core/nim_configuration_trust import requireTrustedProfileFilesAcls
+  from repro_core/process_privilege import processIsPrivileged,
+    EPrivilegeQuery
 from repro_core/nim_configuration_trust import
   RecipeConfigurationRefusedError, requireTrustedRecipeConfiguration
 export RecipeConfigurationRefusedError
