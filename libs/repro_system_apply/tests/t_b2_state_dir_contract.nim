@@ -1,0 +1,251 @@
+## B2: the on-disk side of plan-apply-record, the GRUB menu inputs and
+## the apply lock.
+##
+## `t_b2_pipeline.nim` drives the happy path on the sample fixture. This
+## file pins the documented edges around it: the rendered `/etc` files,
+## `skipRealize`, the cmdline-only skeleton, what a no-op apply returns
+## and leaves behind, the repair sweep (including `dryRun`), crash
+## recovery before the next generation number is chosen, the shapes
+## `readCurrentGeneration` accepts, the GRUB menu titles, and the
+## apply lock's mutual exclusion, timeout and release.
+
+import std/[os, strutils, tempfiles, unittest]
+
+import repro_system_apply
+
+proc freshState(label: string): string =
+  createTempDir("b2-state-", "-" & label)
+
+proc writeCfg(dir, body: string): SystemConfig =
+  createDir(dir)
+  let p = dir / "configuration.nim"
+  writeFile(p, body)
+  parseSystemConfigFile(p)
+
+proc optsFor(state: string; ts: int64 = 1_700_000_000): ApplyOptions =
+  result.stateDir = state
+  result.bootDir = state / "boot"
+  result.runtimeDir = state / "run"
+  result.activationTimestamp = ts
+
+const
+  OneUser = "system s:\n  kernel = k\n  users:\n    user \"bob\":\n      shell = bash\n"
+  TwoUsers = OneUser & "    user \"amy\":\n      shell = bash\n"
+
+suite "B2 apply: rendered files":
+
+  test "passwd, group and fstab are rendered sorted, with documented defaults":
+    let state = freshState("etc")
+    let cfg = writeCfg(state / "cfg", """
+system s:
+  users:
+    user "root":
+      shell = bash
+      uid = 0
+    user "bob":
+      shell = zsh
+      groups = ["wheel", "audio"]
+    user "alice":
+      shell = bash
+      groups = ["wheel"]
+  mounts:
+    mount "/var", source = "LABEL=var", fstype = "xfs", options = "nodev,noatime", pass = 2
+    mount "/", source = "LABEL=root", fstype = "ext4"
+""")
+    let rec = planApplyRecord(cfg, optsFor(state))
+    let etc = rec.generationDir / "etc"
+    check readFile(etc / "passwd") ==
+      "alice:x:::/home/alice:/usr/bin/bash\n" &
+      "bob:x:::/home/bob:/usr/bin/zsh\n" &
+      "root:x:0::/root:/usr/bin/bash\n"
+    check readFile(etc / "group") ==
+      "audio:x::bob\n" &
+      "wheel:x::alice,bob\n"
+    check readFile(etc / "fstab") ==
+      "LABEL=root\t/\text4\tdefaults\t0\t0\n" &
+      "LABEL=var\t/var\txfs\tnoatime,nodev\t0\t2\n"
+    removeDir(state)
+
+  test "a config whose only /etc input is the cmdline still writes the skeleton":
+    let state = freshState("cmdline-only")
+    let cfg = writeCfg(state / "cfg", "system s:\n  kernel_cmdline = [\"rw\", \"quiet\"]\n")
+    let rec = planApplyRecord(cfg, optsFor(state))
+    check readFile(rec.generationDir / "etc" / "kernel-cmdline.parts") == "rw\nquiet\n"
+    check readFile(rec.cmdlinePath) == "rw quiet\n"
+    removeDir(state)
+
+  test "skipRealize lists the packages without writing their placeholders":
+    let state = freshState("skip-realize")
+    let cfg = writeCfg(state / "cfg", "system s:\n  packages = [ coreutils ]\n")
+    var opts = optsFor(state)
+    opts.skipRealize = true
+    let ctx = resolveApplyContext(cfg, opts)
+    let desired = buildDesiredManifest(cfg, ctx)
+    let res = applyTransitions(planTransitions(ctx.previousManifest, cfg), ctx, desired)
+    check res.realizedPackages == @["coreutils"]
+    check not fileExists(ctx.nextGenerationDir / "packages" / "coreutils")
+    removeDir(state)
+
+  test "an empty diff is a no-op that writes nothing":
+    let state = freshState("empty-diff")
+    let cfg = writeCfg(state / "cfg", OneUser)
+    let ctx = resolveApplyContext(cfg, optsFor(state))
+    let res = applyTransitions(SystemConfigDiff2(), ctx, buildDesiredManifest(
+        cfg, ctx))
+    check res.isNoOp
+    check res.transitionsExecuted == 0
+    check not dirExists(ctx.nextGenerationDir)
+    removeDir(state)
+
+suite "B2 record: no-op applies and confirmation":
+
+  test "a no-op apply returns the current generation and stages nothing":
+    let state = freshState("noop")
+    let cfg = writeCfg(state / "cfg", OneUser)
+    let rec1 = planApplyRecord(cfg, optsFor(state))
+    check confirmStagedGeneration(state).promoted
+    let rec2 = planApplyRecord(cfg, optsFor(state, 1_700_000_100))
+    check rec2.manifest.generationNumber == 1
+    check rec2.generationDir == rec1.generationDir
+    check rec2.manifestPath == rec1.manifestPath
+    check not fileExists(stagedNextPathFor(state))
+    removeDir(state)
+
+  test "confirm refuses a staged generation whose directory is gone":
+    let state = freshState("confirm-missing")
+    let cfg = writeCfg(state / "cfg", OneUser)
+    discard planApplyRecord(cfg, optsFor(state))
+    discard confirmStagedGeneration(state)
+    writeFile(stagedNextPathFor(state), "5\n")
+    let outcome = confirmStagedGeneration(state)
+    check not outcome.promoted
+    check readCurrentGeneration(state) == 1
+    check not fileExists(stagedNextPathFor(state))
+    removeDir(state)
+
+  test "a staged generation 0 is never promoted":
+    let state = freshState("confirm-zero")
+    createDir(generationDirFor(state, 0))
+    writeFile(stagedNextPathFor(state), "0\n")
+    check not confirmStagedGeneration(state).promoted
+    check readCurrentGeneration(state) == 0
+    removeDir(state)
+
+  test "a text-file current pointer is read by its last path component":
+    let state = freshState("text-pointer")
+    writeFile(currentPathFor(state), generationDirFor(state, 3) & "\n")
+    check readCurrentGeneration(state) == 3
+    removeDir(state)
+
+suite "B2 state dir: generations on disk and repair":
+
+  test "only directories count as generations":
+    let state = freshState("highest")
+    createDir(generationDirFor(state, 2))
+    writeFile(generationsRoot(state) / "9", "not a generation\n")
+    check highestExistingGeneration(state) == 2
+    removeDir(state)
+
+  test "the newest generation without a manifest loads as the empty manifest":
+    let state = freshState("load-partial")
+    createDir(generationDirFor(state, 4))
+    check loadPreviousManifest(state).isEmptyManifest
+    removeDir(state)
+
+  test "repair dryRun reports a partial generation but leaves it in place":
+    let state = freshState("repair-dry")
+    createDir(generationDirFor(state, 1))
+    writeFile(stagedNextPathFor(state), "1\n")
+    let r = repairPartialApply(state, dryRun = true)
+    check r.removedCount == 0
+    var kinds: seq[RepairKind]
+    for f in r.findings:
+      kinds.add f.kind
+      check not f.removed
+    check rrkPartial in kinds
+    check rrkOrphanStaged in kinds
+    check dirExists(generationDirFor(state, 1))
+    check fileExists(stagedNextPathFor(state))
+    removeDir(state)
+
+  test "repair removes a generation whose manifest does not parse":
+    let state = freshState("repair-malformed")
+    let g = generationDirFor(state, 1)
+    createDir(g)
+    writeFile(g / ManifestFileName, "this is not a manifest\n")
+    let r = repairPartialApply(state)
+    check r.findings.len == 1
+    check r.findings[0].kind == rrkMalformed
+    check r.findings[0].removed
+    check not dirExists(g)
+    removeDir(state)
+
+  test "a crashed half-written generation does not bias the next number":
+    let state = freshState("crash")
+    discard planApplyRecord(writeCfg(state / "cfg1", OneUser), optsFor(state))
+    createDir(generationDirFor(state, 2)) # crashed before manifest.txt
+    let rec = planApplyRecord(writeCfg(state / "cfg2", TwoUsers), optsFor(state))
+    check rec.manifest.generationNumber == 2
+    check fileExists(generationDirFor(state, 2) / ManifestFileName)
+    check parseManifest(readFile(generationDirFor(state, 1) /
+        ManifestFileName)).users.len == 1
+    removeDir(state)
+
+suite "B2 GRUB menu: titles and inputs":
+
+  test "titles carry the label, a readable timestamp and the boot-prev suffix":
+    let gens = @[
+      GrubGenerationInput(number: 1, activationTimeIso: "2023-11-14T22:13:20Z",
+        kernelPath: "/g1/vmlinuz", initrdPath: "/g1/initrd.img",
+        cmdline: "rw quiet"),
+      GrubGenerationInput(number: 2, kernelPath: "/g2/vmlinuz",
+        initrdPath: "/g2/initrd.img", cmdline: "rw", label: "Custom")]
+    let menu = generateGrubMenu(gens, 2)
+    # Newest first, with the fallback directive naming boot-prev.
+    check menu.find("--id 'reproos-gen-2'") < menu.find("--id 'reproos-gen-1'")
+    check "set fallback=\"reproos-boot-prev\"\n" in menu
+    check "menuentry 'Custom generation 2' --id 'reproos-gen-2' {" in menu
+    check "menuentry 'ReproOS generation 1 — 2023-11-14 22:13:20' --id 'reproos-gen-1' {" in menu
+    check "menuentry 'ReproOS generation 1 — 2023-11-14 22:13:20 (boot-prev fallback)' --id 'reproos-boot-prev' {" in menu
+    check "    linux  /g1/vmlinuz rw quiet\n" in menu
+    check "    linux  /g2/vmlinuz rw\n" in menu
+
+  test "enumerateGenerations skips directories without a manifest":
+    let state = freshState("enumerate")
+    let cfg = writeCfg(state / "cfg",
+      "system s:\n  kernel = k\n  kernel_cmdline = [\"rw\", \"quiet\"]\n")
+    discard planApplyRecord(cfg, optsFor(state))
+    createDir(generationDirFor(state, 2))
+    let gens = enumerateGenerations(state)
+    check gens.len == 1
+    check gens[0].number == 1
+    check gens[0].cmdline == "rw quiet"
+    removeDir(state)
+
+suite "B2 apply lock":
+
+  test "a held lock makes a second acquisition time out with ESystemApplyBusy":
+    let state = freshState("lock-busy")
+    var first = acquireApplyLock(state)
+    check first.held
+    var raised = false
+    try:
+      var second = acquireApplyLock(state, timeoutSeconds = 1)
+      releaseApplyLock(second)
+    except ESystemApplyBusy as e:
+      raised = true
+      check e.timeoutSeconds == 1
+      check e.lockPath == applyLockPath(state)
+    check raised
+    releaseApplyLock(first)
+    removeDir(state)
+
+  test "a released lock can be taken again at once":
+    let state = freshState("lock-release")
+    var first = acquireApplyLock(state)
+    releaseApplyLock(first)
+    check not first.held
+    var second = acquireApplyLock(state, timeoutSeconds = 0)
+    check second.held
+    releaseApplyLock(second)
+    removeDir(state)

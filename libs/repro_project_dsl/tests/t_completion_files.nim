@@ -101,3 +101,15 @@ suite "t_completion_files":
     check not validCompletionProgram("..")
     check not validCompletionProgram("a\\b")
     check validCompletionProgram("csm14-describe")
+
+suite "t_completion_files: program names and required arguments":
+
+  test "`.` and a name holding NUL are not program names":
+    check not validCompletionProgram(".")
+    check not validCompletionProgram("tool\0x")
+
+  test "an empty --program is a usage error even when --out-dir is given":
+    let dir = scratchDir()
+    defer: removeDir(dir)
+    check runProducer(["--program=", "--out-dir=" & dir / "e"]) == 2
+    check not dirExists(dir / "e")

@@ -154,3 +154,10 @@ package pinnedAndUsed:
     checkpoint rejected.output
     check not rejected.ok
     check rejected.mentions("pinned: 'codetracer' is also a `uses:` dependency")
+
+suite "pinned: the rest of the name rules":
+
+  test "a negation, and whitespace only `strip` sees, are refused":
+    for name in ["a!b", "!codetracer", "\vcodetracer", "codetracer\f"]:
+      checkpoint("name: " & repr(name))
+      check pinnedSiblingNameProblem(name).len > 0

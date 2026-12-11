@@ -20,7 +20,7 @@
 ## The convention-level tests run only when ``rustc`` and ``cargo`` are
 ## on PATH — same skip pattern as ``test_rust_convention.nim``.
 
-import std/[os, strutils, unittest]
+import std/[algorithm, os, strutils, tables, unittest]
 import repro_test_support
 
 import repro_core
@@ -175,3 +175,133 @@ suite "crude fallback M6":
       check not conv.recognize(RustBinaryRoot, request)
     else:
       check conv.recognize(RustBinaryRoot, request)
+
+# ---------------------------------------------------------------------------
+# The input enumeration, the action ids and the fragment's declared shape,
+# checked against what ``crude.nim`` documents for each of them.
+# ---------------------------------------------------------------------------
+
+proc crudeScratchRoot(): string =
+  ## This process's scratch directory (one per test case under the
+  ## binary-runner protocol).
+  getTempDir() / "test_crude_fallback_contract" / testCaseScratchSlug()
+
+proc crudeProject(caseName: string; files: openArray[string]): string =
+  ## A fresh scratch project holding ``files`` (forward-slash relative
+  ## paths), each with a one-line body.
+  result = crudeScratchRoot() / caseName
+  if dirExists(result):
+    removeDir(result)
+  createDir(result)
+  for rel in files:
+    let path = result / rel
+    createDir(path.parentDir)
+    writeFile(path, rel & "\n")
+
+proc relInputs(root: string; inputs: openArray[string]): seq[string] =
+  ## ``inputs`` relative to ``root`` with forward slashes, in their order.
+  for path in inputs:
+    result.add(path.relativePath(root).replace('\\', '/'))
+
+proc decodedActions(fragment: GraphFragment): seq[BuildActionDef] =
+  for node in fragment.nodes:
+    if node.kind == gnkAction:
+      result.add(decodeBuildActionPayload(toBytes(node.payload)))
+
+suite "crude fallback: inputs, ids and declared shape":
+
+  test "an excluded directory prunes itself, not a sibling sharing its prefix":
+    let root = crudeProject("prefix", [
+      "out/artifact.bin", "outx/kept.txt", "build/obj.o",
+      "buildinfo/kept.txt", "node_modules/dep/index.js", "src/main.c"])
+    let rels = relInputs(root,
+      collectCrudeInputs(root, ["out"], ["**/*"]))
+    check rels == @["buildinfo/kept.txt", "outx/kept.txt", "src/main.c"]
+
+  test "an empty output-dir entry prunes nothing":
+    let root = crudeProject("empty-exclude", ["a.txt", "src/b.txt"])
+    let rels = relInputs(root, collectCrudeInputs(root, [""], ["**/*"]))
+    check rels == @["a.txt", "src/b.txt"]
+
+  test "inputs come back sorted, whatever order the walk yields":
+    let names = ["m.txt", "b.txt", "z.txt", "a.txt", "q.txt", "c.txt",
+                 "y.txt", "k.txt", "d/e.txt", "d/a.txt", "x/0.txt"]
+    let root = crudeProject("sorted", names)
+    let inputs = collectCrudeInputs(root, [], ["**/*"])
+    check inputs.len == names.len
+    check inputs == sorted(inputs)
+
+  test "an empty glob list means every file":
+    let root = crudeProject("no-glob", ["a.rs", "src/b.toml"])
+    let rels = relInputs(root, collectCrudeInputs(root, [], []))
+    check rels == @["a.rs", "src/b.toml"]
+
+  test "glob forms: basename, ?, path with /, and a leading **/":
+    let root = crudeProject("globs", [
+      "Cargo.toml", "src/main.rs", "src/lib.rs", "lib/other.rs",
+      "docs/readme.md", "nested/deep/Inner.toml"])
+    check relInputs(root, collectCrudeInputs(root, [], ["?ain.rs"])) ==
+      @["src/main.rs"]
+    check relInputs(root, collectCrudeInputs(root, [], ["src/*.rs"])) ==
+      @["src/lib.rs", "src/main.rs"]
+    check relInputs(root, collectCrudeInputs(root, [], ["**/*.toml"])) ==
+      @["Cargo.toml", "nested/deep/Inner.toml"]
+
+  test "action ids keep - _ . and replace anything else":
+    check crudeActionIdFor("my.pkg-1_x") == "crude-build-my.pkg-1_x"
+    check crudeActionIdFor("a b/c") == "crude-build-a_b_c"
+    check crudeActionIdFor("") == "crude-build-package"
+    check crudeTestActionIdFor("my.pkg") == "crude-test-my.pkg"
+    check crudeTestActionIdFor("") == "crude-test-package"
+
+  test "an empty native build command is refused":
+    let root = crudeProject("no-argv", ["a.txt"])
+    var argv: seq[string] = @[]
+    expect ValueError:
+      discard emitCrudeFragment(root, dummyRequest(root), "pkg", argv,
+        outputDirs = ["out"])
+
+  test "a test command without a stamp path is refused":
+    let root = crudeProject("no-stamp", ["a.txt"])
+    expect ValueError:
+      discard emitCrudeFragment(root, dummyRequest(root), "pkg",
+        ["tool", "build"], outputDirs = ["out"],
+        testArgv = ["tool", "test"])
+
+  test "outputs are anchored at the root; tool caches are pruned, not declared":
+    let root = crudeProject("outputs", [
+      "src/a.c", "cache/state.bin", "out/old.o"])
+    let absoluteOut = crudeScratchRoot() / "elsewhere" / "result.bin"
+    let fragment = emitCrudeFragment(root, dummyRequest(root), "pkg",
+      ["tool", "build"], outputDirs = ["out"],
+      toolCacheDirs = ["cache"],
+      outputFiles = ["report.json", absoluteOut])
+    let actions = decodedActions(fragment)
+    check actions.len == 1
+    let action = actions[0]
+    check action.id == crudeActionIdFor("pkg")
+    check action.outputs == @[root / "out", root / "report.json",
+                              absoluteOut]
+    check relInputs(root, action.inputs) == @["src/a.c"]
+
+  test "a test command becomes a run action after the build, and its stamp":
+    let root = crudeProject("test-target", ["src/a.c"])
+    let stamp = root / ".repro" / "pkg-tests.stamp"
+    let fragment = emitCrudeFragment(root, dummyRequest(root), "pkg",
+      ["tool", "build"], outputDirs = ["out"],
+      testArgv = ["tool", "test"], testStampPath = stamp)
+    var byId: Table[string, BuildActionDef]
+    for action in decodedActions(fragment):
+      byId[action.id] = action
+    let build = crudeActionIdFor("pkg")
+    let run = crudeTestActionIdFor("pkg")
+    check build in byId
+    check run in byId
+    if run in byId:
+      check inlineArgvOf(byId[run]) == @["tool", "test"]
+      check build in byId[run].deps
+    var stampDeps: seq[string] = @[]
+    for id, action in byId:
+      if stamp in action.outputs:
+        stampDeps = action.deps
+    check run in stampDeps

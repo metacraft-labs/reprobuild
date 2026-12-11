@@ -653,7 +653,19 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
     var lastHookControl = none(tuple[seq: uint64; control: string])
       ## DET-AO-6's control, on the latest ``hook-run`` record.
     var containment: seq[tuple[seq: uint64; ms: int64; contained: bool;
-                               operator, reason: string]]
+                               operator, reason: string; reissue: bool]]
+      ## Accepted containment records only. For a re-issue (decision 51,
+      ## 2026-12-09) ``seq``/``ms`` are its ORIGINAL's sink sequence and
+      ## receipt, so liveness and a tick after it are judged there.
+    var originals: seq[tuple[sequence: uint64; atMs: int64; digest: string;
+                             sinkSeq: uint64; ms: int64; operator, reason: string]]
+      ## Contain statements this host sent that verified against the
+      ## enrolled key and were either honoured or refused only as stale:
+      ## the only ones a re-issue may cite.
+    var releasedAfterSeq = none(uint64)
+      ## The host sequence of the newest release this host signed for its
+      ## credential, honoured or not (refused as stale or replayed): no
+      ## re-issue may cite an original older than it (A11 round 32, F2).
     var probe = none(tuple[seq: uint64; ms: int64; verbs: int; seen: uint8])
       ## The open self-test window, if one is open: the announcement, and
       ## the bit set of the documented verbs it has absorbed.
@@ -811,14 +823,28 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
         when mutated("containment-unbound"):
           containment.add((e.seq, e.receivedAtMs,
             r.trigger == "operator-contained", r.field("operator"),
-            r.field("reason")))
+            r.field("reason"), false))
         else:
           let v = verifyContainment(r.field("containment"),
             r.field("containmentSignature"), key)
           let action = if r.trigger == "operator-contained": "contain"
                        elif r.trigger == "operator-released": "release" else: ""
+          when not mutated("reissue-stale-release-ignored"):
+            # A release the host signed for this credential ends every
+            # containment before it, whether this sink honoured it or
+            # refused it only as stale or replayed: a re-issue citing an
+            # original older than it is refused (A11 round 32, F2).
+            if v.ok and action == "release" and v.c.action == action and
+                v.c.credentialHost == h.hostId and
+                (releasedAfterSeq.isNone or v.c.sequence > releasedAfterSeq.get):
+              releasedAfterSeq = some(v.c.sequence)
           if not v.ok:
             alert("DET-AO-9", "containment-invalid", e.seq, v.why)
+            when mutated("reissue-counts-when-refused"):
+              # FALSIFYING BUILD: a refused statement (a re-issue on a sink
+              # that does not know v2) displaces the honoured containment.
+              containment.add((e.seq, e.receivedAtMs,
+                r.trigger == "operator-contained", "", "", false))
           elif v.c.credentialHost != h.hostId or v.c.action != action:
             alert("DET-AO-9", "containment-invalid", e.seq, "the statement " &
               "is for " & v.c.credentialHost & " / " & v.c.action)
@@ -834,14 +860,77 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
               "sequence " & $v.c.sequence & " is not newer than " &
               $lastContainSeq.get)
           elif abs(e.receivedAtMs - v.c.atMs) > ContainmentClockSkewMs and
+              not (v.c.isReissue and mutated("reissue-staleness-skipped")) and
               not mutated("containment-skew-ignored"):
             alert("DET-AO-9", "containment-stale", e.seq, "made at " &
-              $v.c.atMs & ", received at " & $e.receivedAtMs)
+              $v.c.atMs & ", received at " & $e.receivedAtMs &
+              (if action == "contain": "; re-run `repro system addon contain` " &
+                 "on the host once its clock and the sink are right: the " &
+                 "re-issue cites this record and is judged at its receipt"
+               else: ""))
+            if action == "contain" and not v.c.isReissue:
+              # Refused only as stale: still an original a re-issue may cite.
+              originals.add((v.c.sequence, v.c.atMs,
+                containmentDigest(r.field("containment")), e.seq,
+                e.receivedAtMs, v.c.operator, v.c.reason))
+          elif v.c.isReissue:
+            # A re-issue (decision 51, 2026-12-09): it must cite, by its
+            # sequence, time and statement digest, an original this sink
+            # received from this host under the same key, the newest such
+            # original, and none a release came after.
+            let cite = v.c.reissues
+            var found = -1
+            # The newest original is the one with the highest host sequence,
+            # not the last to arrive: shipping is at least once, so an older
+            # original can be delivered again after a newer one (A11 round
+            # 32, F2).
+            var newest = 0'u64
+            for o in originals: newest = max(newest, o.sequence)
+            when mutated("reissue-cites-unchecked"):
+              found = (if originals.len > 0: originals.len - 1 else: -1)
+            else:
+              for i, o in originals:
+                if o.sequence == cite.sequence and o.atMs == cite.atMs and
+                    o.digest == cite.digest:
+                  found = i
+            if found < 0:
+              alert("DET-AO-9", "containment-reissue-unknown", e.seq,
+                "the re-issue cites containment sequence " & $cite.sequence &
+                ", which this sink never received from the host with that digest")
+            elif (when mutated("reissue-newest-by-arrival"):
+                    found != originals.len - 1
+                  else: originals[found].sequence != newest) and
+                not mutated("reissue-cites-unchecked"):
+              alert("DET-AO-9", "containment-reissue-unknown", e.seq,
+                "the re-issue cites containment sequence " & $cite.sequence &
+                ", not the host's newest original containment")
+            elif releasedAfterSeq.isSome and
+                releasedAfterSeq.get > cite.sequence and
+                not mutated("reissue-after-release-accepted"):
+              alert("DET-AO-9", "containment-reissue-after-release", e.seq,
+                "the host released after containment sequence " &
+                $cite.sequence & " (release sequence " & $releasedAfterSeq.get & ")")
+            else:
+              let o = originals[found]
+              lastContainSeq = some(v.c.sequence)
+              lastContainStatement = r.field("containment")
+              if mutated("reissue-liveness-at-reissue"):
+                containment.add((e.seq, e.receivedAtMs, true, v.c.operator,
+                                 v.c.reason, true))
+              else:
+                containment.add((o.sinkSeq, o.ms, true, v.c.operator,
+                                 v.c.reason, true))
           else:
             lastContainSeq = some(v.c.sequence)
             lastContainStatement = r.field("containment")
             containment.add((e.seq, e.receivedAtMs, action == "contain",
-              v.c.operator, v.c.reason))
+              v.c.operator, v.c.reason, false))
+            if action == "contain":
+              originals.add((v.c.sequence, v.c.atMs,
+                containmentDigest(r.field("containment")), e.seq,
+                e.receivedAtMs, v.c.operator, v.c.reason))
+            elif releasedAfterSeq.isNone or v.c.sequence > releasedAfterSeq.get:
+              releasedAfterSeq = some(v.c.sequence)
       let a = parseStatement(stmt)
       if det == "addon-agent-tick":
         applied = int64(a.sequence)
@@ -923,6 +1012,12 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
           if tickBeats.anyIt(it.seq > c.seq):
             alert("DET-AO-8", "ticked-while-contained", c.seq, "the deploy " &
               "agent ticked after the operator contained the host")
+        elif c.reissue:
+          # A re-issue counts only for an original made while the agent was
+          # live; it cannot make a stop that came first read as contained.
+          alert("DET-AO-9", "containment-reissue-not-live", c.seq, "the " &
+            "re-issued containment's original (sink sequence " & $c.seq &
+            ") came after the deploy agent had already gone silent")
       elif "addon-agent-tick" in lastBeat and
           lastBeat["addon-agent-tick"].ms < c.ms:
         # Released: the silence clock starts at the release.

@@ -3233,6 +3233,28 @@ package reprobuild:
       extraEnv = sourceOnlyEnv,
       nimcache = "build/nimcache/ct_shim_fixture_protocol_abort_paths",
       actionId = "reprobuild.test_fixtures.ct_shim_fixture_protocol_abort_paths"))
+    # The tests entry (``--entrypoint=tests``) and the result-file details the
+    # three-tests fixture does not reach: a test outside any suite, a skip with
+    # a reason, an exception out of a body. It fails on purpose too.
+    reprobuildTestFixturesActions.add(nim.c(
+      source = "libs/ct_test_unittest_parallel/tests/fixtures/" &
+        "fixture_protocol_entry_cases.nim",
+      binary = ctShimFixtureDir & "/fixture_protocol_entry_cases",
+      paths = sourceOnlyNimPaths,
+      extraEnv = sourceOnlyEnv,
+      nimcache = "build/nimcache/ct_shim_fixture_protocol_entry_cases",
+      actionId = "reprobuild.test_fixtures.ct_shim_fixture_protocol_entry_cases"))
+    # A test whose name holds a line break, which the tests entry's ``--list``
+    # must refuse as a whole; on its own so the other fixtures stay listable.
+    reprobuildTestFixturesActions.add(nim.c(
+      source = "libs/ct_test_unittest_parallel/tests/fixtures/" &
+        "fixture_protocol_unlistable_name.nim",
+      binary = ctShimFixtureDir & "/fixture_protocol_unlistable_name",
+      paths = sourceOnlyNimPaths,
+      extraEnv = sourceOnlyEnv,
+      nimcache = "build/nimcache/ct_shim_fixture_protocol_unlistable_name",
+      actionId =
+        "reprobuild.test_fixtures.ct_shim_fixture_protocol_unlistable_name"))
     # ``--threads:on`` matches what the two ct-test-runner tests passed by
     # hand; the parity assertion compares this binary under two different
     # runners, so its compile flags have to stay pinned rather than inherited.

@@ -127,3 +127,17 @@ suite "library sourceGitlinks (§4.2a.2a)":
       checkpoint tag & ": " & rejected.output
       check not rejected.ok
       check rejected.mentions(expected)
+
+suite "library sourceGitlinks: the rest of the lexical path rule":
+
+  test "Git metadata, a control character and a bare drive are refused":
+    check gitlinkRequirementPathProblem("src/.git/modules").contains(
+      "Git metadata")
+    check gitlinkRequirementPathProblem(".git").contains("Git metadata")
+    check gitlinkRequirementPathProblem("src/ya\tml").contains("control")
+    check gitlinkRequirementPathProblem("C:").contains("drive")
+    # The positive control: a component that merely starts with `.git`.
+    check gitlinkRequirementPathProblem("src/.github") == ""
+
+  test "the portable case key folds every ASCII capital":
+    check gitlinkPortableCaseKey("ZLIB/Zstd-AZ") == "zlib/zstd-az"

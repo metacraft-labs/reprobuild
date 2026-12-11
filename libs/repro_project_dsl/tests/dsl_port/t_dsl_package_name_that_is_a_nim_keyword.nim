@@ -170,3 +170,13 @@ suite "package names that are Nim keywords":
       if edge.package == "method":
         deps.add edge.dependency
     check deps == @["nil", "type"]
+
+suite "selector module names: the documented spellings":
+
+  test "a leading digit is escaped; a name with no letter or digit is `package`":
+    check selectorModuleName("7zip") == "pkg_7zip"
+    check selectorModuleName("2to3") == "pkg_2to3"
+    check isNimIdentifier(selectorModuleName("7zip"))
+    check selectorModuleName("---") == "package"
+    check selectorModuleName("") == "package"
+    check selectorModuleName("my-7zip") == "my_7zip"

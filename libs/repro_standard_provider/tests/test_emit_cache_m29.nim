@@ -201,6 +201,45 @@ suite "tool version fingerprinting (M29 Part A)":
     let withSubcmd = toolVersionFingerprint(probePath, ["version"])
     check "VERSION-SUBCMD-OK" in withSubcmd
 
+  test "the probe cache keeps one slot per (tool, args), not per tool":
+    # Cached "per (exe, args) tuple": probing the same tool with other
+    # arguments runs it again, with no cache reset in between.
+    let scratch = setupScratch()
+    defer: teardownScratch()
+    when defined(windows):
+      let path = scratch / "slotprobe.cmd"
+      writeFile(path,
+        "@echo off\r\n" &
+        "if \"%1\"==\"version\" (\r\n" &
+        "  echo SLOT-SUBCMD\r\n" &
+        "  exit /b 0\r\n" &
+        ")\r\n" &
+        "echo SLOT-DASHDASH\r\n" &
+        "exit /b 0\r\n")
+    else:
+      let path = scratch / "slotprobe"
+      writeFile(path,
+        "#!/usr/bin/env bash\n" &
+        "if [ \"$1\" = \"version\" ]; then echo 'SLOT-SUBCMD'; exit 0; fi\n" &
+        "echo 'SLOT-DASHDASH'\n" &
+        "exit 0\n")
+      discard execShellCmd("chmod +x " & quoteShell(path))
+    check "SLOT-DASHDASH" in toolVersionFingerprint(path)
+    check "SLOT-SUBCMD" in toolVersionFingerprint(path, ["version"])
+    check "SLOT-DASHDASH" in toolVersionFingerprint(path, ["--version"])
+
+  test "the version label names the tool by basename, not by its path":
+    # ``tool-version:<basename>``: the label does not carry the exe path
+    # (the convention records that separately).
+    let scratch = setupScratch()
+    defer: teardownScratch()
+    let toolPath = writeFakeTool(scratch, "pathprobe", "PathProbe 3.1")
+    let input = toolVersionInput(toolPath)
+    check input.kind == eckText
+    check input.value.startsWith("tool-version:pathprobe")
+    check scratch notin input.value
+    check "PathProbe 3.1" in input.value
+
 suite "tool version fingerprint integrates with M18 emit-cache version":
 
   test "EmitCacheVersion advanced past v1 (sidecar layout change)":

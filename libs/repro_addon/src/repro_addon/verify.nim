@@ -76,7 +76,10 @@ proc runAddonVerify*(stateDir = DefaultStateDir;
   # never reloaded.
   result.notes.add(readOnlyMustNotReload(l))
   for e in l.entries:
-    let d = try: observeDrift(e) except CatchableError as ex: ex.msg
+    # A copy's declared mode and group too (spec §7.2): a widened mode on
+    # a ``0640 root:<service>`` copy is a confidentiality change.
+    let d = try: observeDrift(e, declared = true)
+            except CatchableError as ex: ex.msg
     if d.len > 0:
       result.findings.add($e.class & " " & e.path & ": " & d)
     if e.class == lcUnit and e.collision == "replace":

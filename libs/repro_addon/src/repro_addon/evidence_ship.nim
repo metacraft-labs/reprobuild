@@ -278,8 +278,10 @@ proc harvestDropEntries*(dropDir, outbox: string; stateDir = "";
         "left: " & escapeControl(e.msg) & "\n")
 
 proc dropLeft(stateDir: string): int =
-  try: parseInt(readFile(dropLeftPath(stateDir)).strip())
-  except CatchableError: 0
+  ## Read without following a link or blocking (``readDelegatedCount``);
+  ## anything but a count is 0 here: it only spaces this run's restarts.
+  let c = readDelegatedCount(stateDir, "harvest", DropLeftName)
+  if c.ok: c.value else: 0
 
 const LegacyLeftName* = "legacy-left"
   ## Under ``<shipping state>/harvest``: how many legacy outbox entries the
@@ -295,8 +297,23 @@ proc legacyLeftPath*(stateDir: string): string =
   stateDir / "harvest" / LegacyLeftName
 
 proc legacyLeft*(stateDir: string): int =
-  try: parseInt(readFile(legacyLeftPath(stateDir)).strip())
-  except CatchableError: 0
+  ## The mark (``LegacyLeftName``), read by root on every harvest and by the
+  ## shipping run. The harvest directory and the mark are in the shipping
+  ## user's state, so that user can put anything there: it is read through
+  ## ``readDelegatedCount`` (no link followed, a FIFO never waited on, at
+  ## most a few bytes read; A11 round 30, F1). Absent is 0; a count is that
+  ## count; anything else counts as 1, so the move runs again and nothing
+  ## it handed over ships until the move has rewritten the mark.
+  when mutated("legacy-left-read-by-path"):
+    # FALSIFYING BUILD: round 29's read, by path, following a link and
+    # blocking on a FIFO.
+    try: parseInt(readFile(legacyLeftPath(stateDir)).strip())
+    except CatchableError: 0
+  else:
+    let c = readDelegatedCount(stateDir, "harvest", LegacyLeftName)
+    if c.absent: 0
+    elif c.ok: c.value
+    else: 1
 
 type
   LegacyMove* = object
@@ -362,6 +379,26 @@ proc repairShipLock*(site: ShipSite) =
     let name = extractFilename(shipLockPath(site))
     if delegatedStateFileExists(site.stateDir, name):
       ensureDelegatedStateFile(site.stateDir, name)
+
+proc lockShipping*(site: ShipSite; waitMs: int): ReproFileLock =
+  ## The shipping lock, taken from outside a shipping run: ``contain``
+  ## holds it while it lists the queued containment records, writes its
+  ## own and drops those it supersedes, so no shipping run reads an entry
+  ## in between (A11 round 32, F1). As root, the lock file is made, or
+  ## repaired, as the shipping user's own before and after it is taken, as
+  ## ``moveLegacyShipState`` does. Raises ``ELockTimeout`` when a shipping
+  ## run holds it past ``waitMs``, ``IOError``/``OSError`` when it cannot
+  ## be taken at all.
+  let name = extractFilename(shipLockPath(site))
+  if geteuid() == 0:
+    ensureDelegatedStateFile(site.stateDir, name)
+  result = acquireExclusiveLockWithin(shipLockPath(site), waitMs)
+  if geteuid() == 0:
+    try:
+      ensureDelegatedStateFile(site.stateDir, name)
+    except CatchableError:
+      releaseExclusiveFileLock(result)
+      raise
 
 proc moveLegacyShipState*(site: ShipSite;
                           lockWaitMs = ShipLockWaitSec * 1000): LegacyMove =
@@ -448,6 +485,10 @@ proc moveLegacyShipState*(site: ShipSite;
       result.skipped = "a shipping run holds " & shipLockPath(site) & ": " & e.msg
       return
     except IOError, OSError:
+      # The second ``ensureDelegatedStateFile`` can raise with the lock
+      # already held: release it here, as the ``defer`` below is not yet
+      # registered (A11 round 30, F2).
+      releaseExclusiveFileLock(confinedLock)
       result.skipped = "cannot take this engine's shipping lock " &
         shipLockPath(site) & ": " & getCurrentExceptionMsg()
       return

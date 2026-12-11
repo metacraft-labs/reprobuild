@@ -476,8 +476,13 @@ fi
 
 # Strips comments and blank lines, emitting one `name=ref` or bare `name` per
 # line. Takes the file so the self-test below can run it over a fixture.
+# Read as the shared clone-siblings action reads it
+# (metacraft-github-actions clone-siblings/clone-siblings.sh): a `#` comment
+# runs to the end of its line wherever it starts, and what is left splits on
+# whitespace, so one line may hold several entries. The engine's reader is
+# `siblingReposEntries` (libs/repro_core/src/repro_core/sibling_source_policy.nim).
 sibling_repo_entries() {
-  sed -E 's/#.*$//; s/[[:space:]]+$//; s/^[[:space:]]+//' "$1" | grep -v '^$' || true
+  sed -E 's/#.*$//' "$1" | tr -s '[:space:]' '\n' | grep -v '^$' || true
 }
 
 # Emits `<name> <ref>` for each entry carrying an explicit non-SHA ref -- the
@@ -818,10 +823,13 @@ plain-branch=dev
 acknowledged-override!=dev
 commit-pinned=0123456789abcdef0123456789abcdef01234567
   indented-branch=main   # trailing comment
+first-of-two=dev second-of-two=main#comment, no space before it
 PARSEFIX
 expected_parse='plain-branch dev
 acknowledged-override dev
-indented-branch main'
+indented-branch main
+first-of-two dev
+second-of-two main'
 actual_parse="$(sibling_repo_branch_pins "${sibling_parse_fixture}/sibling-repos")"
 if [ "${actual_parse}" != "${expected_parse}" ]; then
   echo "FAIL: the sibling-repos parser does not read the format it claims to." >&2
@@ -833,7 +841,7 @@ if [ "${actual_parse}" != "${expected_parse}" ]; then
   echo "      a clean run." >&2
   exit 1
 fi
-echo "ok: sibling-repos parser handles bare, =ref, !=ref, SHA and comments"
+echo "ok: sibling-repos parser handles bare, =ref, !=ref, SHA, comments and two entries on a line"
 
 # The test-certificates-spec sibling is pinned to the exact revision the
 # content-id conformance test reads its vectors at. clone-siblings clones

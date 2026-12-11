@@ -29,7 +29,30 @@
 ## - an ``addAdminRule`` result, an array of ``"unix-user:<n>"`` and
 ##   ``"unix-group:<n>"`` identities, names an account it lists;
 ## - any other result expression, a ``polkit.Result`` used any other way,
-##   a template string, and anything this reader cannot parse, names it.
+##   a template string, and anything this reader cannot parse, names it;
+## - so does a file this lexer cannot read: a template literal (its
+##   ``${...}`` holds code), and a ``/`` whose role -- division or the
+##   start of a regular expression literal -- it cannot tell from the token
+##   before it (after ``}``, ``++``, ``--``, a ``do``'s ``while (...)``,
+##   ``break``/``continue`` or a contextual word such as ``of``); a word
+##   after ``.`` is a property name, never a keyword (F7); and so does
+##   ES2015+ syntax no polkit rule needs (``class``, ``extends``,
+##   ``super``, ``import``, ``export``, ``await``, ``yield``, ``async``,
+##   F9; spread ``...``, ``**``, ``?.``, ``??``, ``#``, ``@``, an
+##   identifier escape, Annex B's ``<!--``/``-->`` and non-ASCII outside
+##   strings, F10; arrow functions are read, as their bodies are judged
+##   and their ``subject`` parameter checked). A literal is
+##   read whole, classes and escapes included, so a quote or ``/*`` inside
+##   one starts no string or comment (A13 review round 17, F6); and so
+##   does a stray ``)`` or ``]`` in a block, or statements nested deeper
+##   than ``MaxStatementDepth`` (F8);
+## - so does a statement this reader would not judge: a statement keyword
+##   (``return``, ``if``, ``else``, ``var``, ...) past the first token of
+##   an expression or of a ``return``'s value, and a label. JavaScript
+##   inserts a ``;`` at a line break, so ``var x = 1`` and ``return "yes"``
+##   on the next line are two statements, the second granting every caller;
+##   read to its ``;`` it would be one expression (A13 review round 17,
+##   finding 1).
 ##
 ## Any string literal in a rules file equal to the account's name, one of
 ## its groups' names, or ``unix-user:``/``unix-group:`` of them, names it.
@@ -139,14 +162,105 @@ proc literalNames(a: AccountNames; lit: string): bool =
 # --- polkit JavaScript rules ------------------------------------------------
 
 type
-  TokKind = enum tkIdent, tkString, tkTemplate, tkNumber, tkPunct
+  TokKind = enum tkIdent, tkString, tkTemplate, tkNumber, tkPunct, tkRegex
   Tok = object
     kind: TokKind
     text: string
 
+const
+  RegexAfterWords = ["return", "typeof", "instanceof", "in", "new",
+    "delete", "void", "throw", "case", "do", "else"]
+    ## Words after which a ``/`` begins a regular expression literal
+    ## (ECMA-262 §12.9.5 and the "InputElementRegExp" goal symbol, §12).
+  ModernSyntaxWords = ["class", "extends", "super", "import", "export",
+    "await", "yield", "async"]
+    ## ES2015+ declarations and operators no polkit rule needs (polkit(8)'s
+    ## examples are ES5), whose operands this reader does not follow:
+    ## ``class A extends /"/.constructor {}`` puts a literal where a ``/``
+    ## would otherwise divide (A13 review round 17, F9). A rules file that
+    ## uses one, other than as a property name (``o.class``), names the
+    ## account, and a ``/`` after one is not classified.
+  AmbiguousSlashWords = ["of", "yield", "await", "let", "async", "get",
+    "set", "static"]
+    ## Contextual words: whether a ``/`` after one divides or begins a
+    ## literal depends on how the word is parsed, which this lexer does not
+    ## do, so such a ``/`` makes the file unreadable (fail closed).
+  ControlHeaderWords = ["if", "for", "with"]
+    ## A ``)`` that closes the parenthesised header of one of these ends an
+    ## expression and begins a statement: a ``/`` after it is a literal.
+    ## After ``while (...)`` it is one only when the ``while`` begins a loop,
+    ## not when it ends a ``do``, which this lexer does not tell apart.
+
+proc isPropertyName(t: seq[Tok]; j: int): bool =
+  ## ``t[j]`` follows a single ``.`` (a member access): a property name,
+  ## never a keyword. A ``.`` that follows another ``.`` is part of a
+  ## spread (``...typeof``), after which the word is an operator, not a
+  ## property (A13 review round 17, F10; ``lexJs`` also refuses ``...``).
+  j > 0 and t[j - 1].kind == tkPunct and t[j - 1].text == "." and
+    (DaemonMutation == "polkit-es5-gate-unread" or
+     not (j > 1 and t[j - 2].kind == tkPunct and t[j - 2].text == "."))
+
+type
+  SlashRole = enum srDivide, srRegex, srUnknown
+  ParenKind = enum pkGroup, pkHeader, pkWhile
+    ## What an open ``(`` is: a group or call, a control header, or
+    ## ``while``'s header (a loop's, or a ``do``'s end).
+
+proc slashRole(prev: seq[Tok]; closes: ParenKind): SlashRole =
+  ## What a ``/`` (not ``//`` or ``/*``) after the tokens ``prev`` is
+  ## (A13 review round 17, F6). Read as division where JavaScript reads a
+  ## literal, a quote or a comment opener inside the literal starts a
+  ## string or a comment this lexer then reads, and a ``return`` behind it
+  ## is never seen; read as a literal where JavaScript divides, the code up
+  ## to the next ``/`` is swallowed. So a ``/`` whose role this lexer cannot
+  ## tell is neither: ``srUnknown`` makes the file unreadable.
+  if prev.len == 0: return srRegex
+  let t = prev[^1]
+  case t.kind
+  of tkString, tkTemplate, tkNumber, tkRegex: srDivide
+  of tkIdent:
+    when DaemonMutation != "polkit-property-name-as-keyword":
+      # A word after ``.`` (``o.do``, ``o?.return``) is a property name,
+      # never a keyword, and a value: a ``/`` after it divides (A13 review
+      # round 17, F7). Comments never reach the token stream, so one
+      # between the ``.`` and the word changes nothing here.
+      if isPropertyName(prev, prev.high): return srDivide
+      # ``break``/``continue``, and a label after one, end the statement
+      # at a line break (automatic semicolon insertion), after which a
+      # ``/`` begins a literal; without one it would divide a label. This
+      # lexer keeps no line breaks, so it cannot tell.
+      if t.text in ["break", "continue"] or (prev.len >= 2 and
+          prev[^2].kind == tkIdent and
+          prev[^2].text in ["break", "continue"] and
+          not isPropertyName(prev, prev.high - 1)):
+        return srUnknown
+    if t.text in RegexAfterWords: srRegex
+    elif t.text in AmbiguousSlashWords: srUnknown
+    elif DaemonMutation != "polkit-modern-syntax-read" and
+        t.text in ModernSyntaxWords: srUnknown
+    else: srDivide
+  of tkPunct:
+    case t.text
+    of ")":
+      case closes
+      of pkGroup: srDivide
+      of pkHeader: srRegex
+      of pkWhile: srUnknown
+    of "]": srDivide
+    of "}": srUnknown       # a block (literal follows) or an object (divides)
+    of "+", "-":
+      # ``a++ / b`` divides, ``a + /x/`` does not: a doubled sign is a
+      # postfix (or prefix) increment this lexer does not tell apart.
+      if prev.len >= 2 and prev[^2].kind == tkPunct and
+          prev[^2].text == t.text: srUnknown
+      else: srRegex
+    else: srRegex
+
 proc lexJs(src: string; ok: var bool): seq[Tok] =
   ok = true
   var i = 0
+  var parens: seq[ParenKind]  ## what each open ``(`` is
+  var closed = pkGroup        ## what the last token closed, when a ``)``
   while i < src.len:
     let c = src[i]
     if c in Whitespace: inc i; continue
@@ -158,6 +272,64 @@ proc lexJs(src: string; ok: var bool): seq[Tok] =
       if e < 0: ok = false; return
       i = e + 2
       continue
+    when DaemonMutation != "polkit-es5-gate-unread":
+      # ES5 only (A13 review round 17, F10). Outside strings, comments and
+      # regular expression literals, ES2015+ punctuation this lexer does
+      # not read -- spread ``...``, ``**``, optional chaining ``?.`` and
+      # ``??``, a private ``#name``, a decorator ``@`` -- an identifier
+      # escape (``r\u0065turn``), Annex B's HTML-like comments ``<!--``
+      # and ``-->``, and any non-ASCII byte (U+2028 ends a line, U+00A0 is
+      # whitespace, to JavaScript and not to this lexer) make the file
+      # unreadable: it names the account.
+      if ord(c) >= 0x80 or c in {'#', '@', '\\'} or
+          src.continuesWith("...", i) or src.continuesWith("**", i) or
+          src.continuesWith("??", i) or src.continuesWith("<!--", i) or
+          src.continuesWith("-->", i) or
+          (src.continuesWith("?.", i) and
+           not (i + 2 < src.len and src[i + 2] in Digits)):
+        ok = false
+        return
+    let wasClosed = closed
+    closed = pkGroup
+    when DaemonMutation != "polkit-regex-hides-return":
+      if c == '/':
+        case slashRole(result, wasClosed)
+        of srUnknown:
+          ok = false
+          return
+        of srRegex:
+          # A regular expression literal (ECMA-262 §12.9.5): up to the
+          # first ``/`` outside a class and not escaped, then its flags. A
+          # line break inside it is a syntax error.
+          var s = ""
+          var inClass = false
+          inc i
+          while true:
+            if i >= src.len or src[i] in {'\n', '\r'}: ok = false; return
+            let x = src[i]
+            if x == '\\':
+              if i + 1 >= src.len or src[i + 1] in {'\n', '\r'}:
+                ok = false
+                return
+              s.add(src[i .. i + 1])
+              i += 2
+              continue
+            if x == '[': inClass = true
+            elif x == ']': inClass = false
+            elif x == '/' and not inClass: break
+            s.add(x)
+            inc i
+          inc i
+          while i < src.len and src[i] in IdentChars: inc i   # flags
+          result.add(Tok(kind: tkRegex, text: s))
+          continue
+        of srDivide: discard
+      if c == '`':
+        # A template literal: its ``${...}`` substitutions hold code, and
+        # strings and templates nest inside them, which this lexer does not
+        # follow; the file is unreadable (fail closed).
+        ok = false
+        return
     if c in {'"', '\''}:
       var s = ""
       inc i
@@ -197,6 +369,18 @@ proc lexJs(src: string; ok: var bool): seq[Tok] =
       if src.continuesWith(cand, i):
         op = cand
         break
+    if op == "(":
+      # ``o.if(1)`` calls a method named ``if``: a header only when the
+      # word is a keyword, not a property name (F7).
+      let w = if result.len > 0 and result[^1].kind == tkIdent and
+                 (DaemonMutation == "polkit-property-name-as-keyword" or
+                  not isPropertyName(result, result.high)):
+                result[^1].text else: ""
+      parens.add(if w in ControlHeaderWords: pkHeader
+                 elif w == "while": pkWhile
+                 else: pkGroup)
+    elif op == ")":
+      if parens.len > 0: closed = parens.pop()
     result.add(Tok(kind: tkPunct, text: op))
     i += op.len
 
@@ -205,6 +389,12 @@ type JsReader = object
   i: int
   a: AccountNames
   why: string           ## set: the rules name the account (or uncertain)
+  depth: int            ## statements being read, one inside another
+
+const MaxStatementDepth = 200
+  ## Statements nested deeper than this are not read (the file names the
+  ## account): the reader recurses once per level, and a file of nothing
+  ## but ``{`` must not exhaust its stack.
 
 proc at(r: JsReader; s: string): bool =
   r.i < r.t.len and r.t[r.i].kind in {tkPunct, tkIdent} and r.t[r.i].text == s
@@ -387,7 +577,15 @@ proc block0(r: var JsReader; guards: seq[seq[Tok]]) =
   ## ``{`` statements ``}``.
   inc r.i
   while r.i < r.t.len and not r.at("}") and r.why.len == 0:
+    let before = r.i
     r.statement(guards)
+    when DaemonMutation != "polkit-block-no-progress":
+      if r.i == before and r.why.len == 0:
+        # A stray ``)`` or ``]``: no statement starts there, and reading
+        # it again would never end (A13 review round 17, F8).
+        r.fail("a rules file this check cannot parse")
+        return
+  if r.why.len > 0: return
   if r.i >= r.t.len:
     r.fail("unbalanced {}")
     return
@@ -409,13 +607,50 @@ proc functionBody(r: var JsReader) =
       inc r.i
     r.judgeReturn(expr, @[])
 
+const StatementKeywords = ["return", "if", "else", "for", "while", "do",
+  "switch", "case", "default", "try", "catch", "finally", "throw", "break",
+  "continue", "var", "let", "const", "with", "debugger", "class", "import",
+  "export"]
+  ## Words that begin a statement, or a clause of one (ECMA-262,
+  ## "Statements and Declarations"). This reader takes an expression to run
+  ## until ``;`` or ``}``, but JavaScript inserts a ``;`` at a line break
+  ## (automatic semicolon insertion, ECMA-262 §12.10), and a label or a
+  ## method body puts statements inside what reads as one expression. One of
+  ## these words past an expression's first token is therefore a statement
+  ## this reader did not judge -- ``var x = 1\n return "yes"`` grants every
+  ## caller -- and names the account (§13 decision 58, A13 review round 17).
+
+proc keywordInExpression(t: seq[Tok]; j, start: int): bool =
+  ## ``t[j]`` is a statement keyword that is not the expression's first
+  ## token (``start``) and not a property name (``x.return``).
+  when DaemonMutation == "polkit-statement-in-expression-unread":
+    # FALSIFYING MUTATION: round 16's reading -- an expression is skipped
+    # to its ``;`` or ``}`` whatever statements it swallows.
+    return false
+  t[j].kind == tkIdent and t[j].text in StatementKeywords and j != start and
+    not (j > 0 and t[j - 1].kind == tkPunct and t[j - 1].text == ".")
+
 proc expression(r: var JsReader; stops: openArray[string]) =
   ## Skip an expression up to a stop token at depth 0, reading every
-  ## function literal inside it.
+  ## function literal inside it. A statement keyword after its first token,
+  ## or a ``:`` at depth 0 that closes no ``?`` (a label), names the
+  ## account: it is a statement this reader does not judge.
   var depth = 0
+  var ternaries = 0
+  let start = r.i
   while r.i < r.t.len and r.why.len == 0:
     let k = r.t[r.i]
     if depth == 0 and k.kind == tkPunct and k.text in stops: return
+    if keywordInExpression(r.t, r.i, start):
+      r.fail("a statement (" & k.text & ") inside an expression")
+      return
+    if depth == 0 and k.kind == tkPunct and k.text == "?": inc ternaries
+    if depth == 0 and k.kind == tkPunct and k.text == ":":
+      when DaemonMutation != "polkit-statement-in-expression-unread":
+        if ternaries == 0:
+          r.fail("a labelled statement")
+          return
+      dec ternaries
     if k.kind == tkTemplate:
       r.fail("a template string")
       return
@@ -448,7 +683,18 @@ proc expression(r: var JsReader; stops: openArray[string]) =
 
 proc statement(r: var JsReader; guards: seq[seq[Tok]]) =
   if r.i >= r.t.len: return
+  if r.depth >= MaxStatementDepth:
+    r.fail("statements nested deeper than this check reads")
+    return
+  inc r.depth
+  defer: dec r.depth
   let k = r.t[r.i]
+  when DaemonMutation != "polkit-statement-in-expression-unread":
+    if k.kind == tkIdent and k.text notin ["case", "default"] and
+        r.i + 1 < r.t.len and r.t[r.i + 1].kind == tkPunct and
+        r.t[r.i + 1].text == ":":
+      r.fail("a labelled statement")
+      return
   if k.kind == tkPunct and k.text == "{":
     r.block0(guards)
   elif k.kind == tkPunct and k.text == ";":
@@ -481,6 +727,9 @@ proc statement(r: var JsReader; guards: seq[seq[Tok]]) =
       if x.kind == tkIdent and x.text in ["function"] or
           (x.kind == tkPunct and x.text == "=>"):
         r.fail("a rule returns a function")
+        return
+      if keywordInExpression(r.t, r.i, -1):
+        r.fail("a statement (" & x.text & ") inside a return")
         return
       expr.add(x)
       inc r.i
@@ -652,6 +901,11 @@ proc polkitRulesNames*(src: string; a: AccountNames): string =
   var ok: bool
   let toks = lexJs(src, ok)
   if not ok: return "a rules file this check cannot read"
+  when DaemonMutation != "polkit-modern-syntax-read":
+    for j, k in toks:
+      if k.kind == tkIdent and k.text in ModernSyntaxWords and
+          not isPropertyName(toks, j):
+        return "a rules file using " & k.text & " (F9)"
   let binding = subjectBindingProblem(toks)
   if binding.len > 0: return binding
   for k in toks:

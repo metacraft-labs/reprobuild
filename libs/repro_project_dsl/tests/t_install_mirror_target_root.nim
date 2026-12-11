@@ -14,6 +14,7 @@
 
 import std/[os, strutils, unittest]
 
+import repro_core/target_object_check
 import repro_project_dsl/install_mirror_resolver
 
 const
@@ -81,3 +82,13 @@ suite "install mirror root keyed by the target":
         check installMirrorSubpath() == ".repro/output/install@aarch64-unknown-linux-musl"
       check installMirrorSubpathFor("") == ".repro/output/install"
       check installMirrorSubpathFor(Triple) == ".repro/output/install@" & Triple)
+
+suite "install mirror root: what counts as native":
+
+  test "a triple naming the build host, and `native` in any case, are native":
+    withVariants("targetTriple=" & hostTriple(), proc() =
+      check activeTargetTripleTag() == ""
+      check installMirrorSubpath() == ".repro/output/install")
+    withVariants("targetTriple=NATIVE", proc() =
+      check activeTargetTripleTag() == ""
+      check installMirrorSubpath() == ".repro/output/install")

@@ -261,6 +261,17 @@ suite "go convention: Go's own path.Match and embed resolution":
     expect ValueError:
       discard renderEmbedcfg("/pkg", ["static"], ["other/c.txt"])
 
+  test "renderEmbedcfg is byte-stable whatever order the patterns come in":
+    # "Keys and lists are sorted so the document is byte-stable": the
+    # same patterns in another order render the same document, with the
+    # patterns in sorted order.
+    let files = ["b/two.txt", "a/one.txt"]
+    let forward = renderEmbedcfg("/pkg", ["a", "b"], files)
+    let backward = renderEmbedcfg("/pkg", ["b", "a"], files)
+    check forward == backward
+    check forward.find("\"a\"") < forward.find("\"b\"")
+    check forward.find("a/one.txt") < forward.find("b/two.txt")
+
 suite "go convention M5 + M14":
 
   test "recognize: positive — canonical fixture":

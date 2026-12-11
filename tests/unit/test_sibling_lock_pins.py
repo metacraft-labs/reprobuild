@@ -83,8 +83,7 @@ class SiblingLockPinFixtures(unittest.TestCase):
                            (f'adapter!={self.old}', self.old),
                            (f'adapter={self.current.upper()}', self.current.upper()),
                            (f'adapter!={self.current}', self.current),
-                           ('adapter=agents', 'agents'),
-                           (' adapter != dev  # why', 'dev')):
+                           ('adapter=agents', 'agents')):
             with self.subTest(entry=entry):
                 errors = self.errors_for(entry + '\n')
                 self.assertEqual(len(errors), 1, errors)
@@ -102,6 +101,22 @@ class SiblingLockPinFixtures(unittest.TestCase):
                 self.assertIn('flake.lock', errors[0])
                 self.assertIn(self.old, errors[0])
                 self.assertIn(self.current, errors[0])
+
+    def test_entries_are_read_as_clone_siblings_reads_them(self):
+        # A trailing comment is not part of a revision, and a line may hold
+        # several entries, as clone-siblings reads them.
+        self.assertEqual(self.errors_for(f'queue={self.current}  # why it is pinned\n'), [])
+        errors = self.errors_for(f'other=dev queue={self.old}#stale\n')
+        self.assertEqual(len(errors), 1)
+        self.assertIn(f'.github/sibling-repos:1: queue={self.old} conflicts with flake.lock', errors[0])
+
+    def test_an_entry_spaced_around_its_equals_sign_is_refused(self):
+        # clone-siblings reads `adapter != dev` as the tokens `adapter`, `!=`
+        # and `dev`: a bare `adapter` and two entries that clone nothing
+        # meant. The gate names the token rather than accept the line.
+        errors = self.errors_for(' adapter != dev  # why\n')
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('.github/sibling-repos:1: `!=` names no sibling', errors[0])
 
     def test_branch_ref_of_a_flake_only_repo_is_allowed(self):
         self.assertEqual(self.errors_for('queue=dev\n'), [])

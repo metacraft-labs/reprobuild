@@ -490,6 +490,81 @@ proc isValidSiblingPin*(value: string; branchAllowed: bool): bool =
       return false
   true
 
+type SiblingReposEntry* = object
+  ## One entry of a `.github/sibling-repos` file (`siblingReposEntries`).
+  name*: string
+    ## The sibling directory's name, without the `!` of `name!=ref`.
+  hasRef*: bool
+    ## The entry is `name=ref` or `name!=ref`; false for a bare `name`,
+    ## which clone-siblings resolves from the consumer's `repro.lock`.
+  acknowledged*: bool
+    ## The entry is `name!=ref`: an explicit ref that acknowledges it
+    ## overrides a revision the workspace lock pins.
+  reference*: string
+    ## The ref after the `=` (a commit id or a branch / tag name); "" for a
+    ## bare entry, and for a `name=` with nothing after it.
+  line*: int
+    ## The 1-based line of the file the entry is on.
+  refStart*: int
+    ## The byte offset of ``reference`` in the text, so a writer can replace
+    ## the ref and carry every other byte through; -1 for a bare entry.
+
+const SiblingReposSpace = {' ', '\t', '\r', '\v', '\f'}
+  ## What separates entries on a line. `\r` is included so a file checked
+  ## out with CRLF line endings reads like the LF original, as clone-siblings
+  ## also arranges (it strips the `\r` before tokenising).
+
+proc siblingReposEntries*(text: string): seq[SiblingReposEntry] =
+  ## The entries of a `.github/sibling-repos` file, read exactly as its
+  ## reference reader reads them: the shared `clone-siblings` action
+  ## (metacraft-github-actions `clone-siblings/clone-siblings.sh`, the single
+  ## approved mechanism for sibling revisions,
+  ## CI-Dev-Env-Actions-And-Workspace-Alignment.md §Sibling-revision
+  ## resolution). That reader
+  ##
+  ##   * drops everything from a `#` to the end of its line, so a comment may
+  ##     follow an entry (`name=<sha>  # why`) as well as fill a line;
+  ##   * splits what is left on whitespace, so one line may hold several
+  ##     entries (`a b=dev c`);
+  ##   * reads each token as a bare `name`, `name=ref`, or `name!=ref`.
+  ##
+  ## Every reader of the file in this repository goes through this routine,
+  ## so none of them can disagree with clone-siblings about what a line says
+  ## (once a trailing comment was read as part of the pinned revision). A token
+  ## with nothing before its `=` names no sibling and is skipped. Pure and
+  ## free of anything NimScript lacks, because `config.nims` calls it through
+  ## `pinnedSiblingRevisionIn`.
+  var lineStart = 0
+  var lineNo = 0
+  while lineStart <= text.len:
+    inc lineNo
+    var lineEnd = text.find('\n', lineStart)
+    if lineEnd < 0: lineEnd = text.len
+    var stop = text.find('#', lineStart)
+    if stop < 0 or stop > lineEnd: stop = lineEnd
+    var i = lineStart
+    while i < stop:
+      while i < stop and text[i] in SiblingReposSpace: inc i
+      if i >= stop: break
+      let tokenStart = i
+      while i < stop and text[i] notin SiblingReposSpace: inc i
+      let token = text[tokenStart ..< i]
+      let eq = token.find('=')
+      var entry = SiblingReposEntry(line: lineNo, refStart: -1)
+      if eq < 0:
+        entry.name = token
+      else:
+        entry.name = token[0 ..< eq]
+        entry.hasRef = true
+        entry.reference = token[eq + 1 .. ^1]
+        entry.refStart = tokenStart + eq + 1
+        if entry.name.endsWith('!'):
+          entry.acknowledged = true
+          entry.name = entry.name[0 ..< entry.name.len - 1]
+      if entry.name.len > 0:
+        result.add(entry)
+    lineStart = lineEnd + 1
+
 proc pinnedSiblingRevisionCheckedIn*(lockText: string;
     flakePins: openArray[FlakeLockPin]; siblingReposText, name: string):
     tuple[pin, rejected, source: string] =
@@ -504,8 +579,9 @@ proc pinnedSiblingRevisionCheckedIn*(lockText: string;
   ##      `flakeLockDirectPins` reads it) for a sibling `repro.lock` does not
   ##      pin: the revision the development shell exports as `$<PKG>_SRC`,
   ##      and so the tree every in-shell compile of this repository reads;
-  ##   3. a `name=<sha>` / `name!=<sha>` line of `.github/sibling-repos`
-  ##      (``siblingReposText``). Last, because its value may be a branch
+  ##   3. a `name=<sha>` / `name!=<sha>` entry of `.github/sibling-repos`
+  ##      (``siblingReposText``, read by `siblingReposEntries`: a trailing
+  ##      `# comment` is not part of the value). Last, because its value may be a branch
   ##      (`codetracer=dev`) where the other two hold revisions, and a commit
   ##      id it does hold must equal flake.lock's
   ##      (`scripts/check_sibling_lock_pins.py`).
@@ -546,14 +622,9 @@ proc pinnedSiblingRevisionCheckedIn*(lockText: string;
   let flakePin = pinnedFlakeInputRevisionIn(flakePins, name)
   if flakePin.len > 0:
     return take(flakePin, "flake.lock", false)
-  for raw in siblingReposText.splitLines():
-    let line = raw.strip()
-    if line.len == 0 or line[0] == '#': continue
-    for sep in ["!=", "="]:
-      let at = line.find(sep)
-      if at > 0 and line[0 ..< at] == name:
-        return take(line[at + sep.len .. ^1].strip(),
-          ".github/sibling-repos", true)
+  for entry in siblingReposEntries(siblingReposText):
+    if entry.hasRef and entry.name == name:
+      return take(entry.reference, ".github/sibling-repos", true)
   ("", "", "")
 
 proc pinnedSiblingRevisionIn*(lockText: string;

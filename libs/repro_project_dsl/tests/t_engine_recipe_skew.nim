@@ -102,3 +102,31 @@ suite "engine recipe skew":
       siblingRoot: "/ws/reprobuild", selector: "reprobuild"))
     check "engine unknown, revision unknown" in message
     check "(revision unknown)" in message
+
+suite "engine recipe skew: reading versions":
+
+  test "build metadata is ignored; two pre-releases are ordered by their text":
+    # `MAJOR.MINOR.PATCH[-pre][+build]`: the build part takes no part in
+    # the order, and pre-releases of one release compare by their text.
+    check compareVersions("1.0.0+build.5", "1.0.0") == (true, 0)
+    check compareVersions("0.2.31+abc", "0.2.27") == (true, 1)
+    check compareVersions("1.0.0-rc1", "1.0.0-rc2") == (true, -1)
+    check compareVersions("1.0.0-rc2", "1.0.0-rc1") == (true, 1)
+    check compareVersions("1.0.0-rc1", "1.0.0-rc1") == (true, 0)
+    # A release is newer than its own pre-release, whichever side it is on.
+    check compareVersions("1.0.0", "1.0.0-rc1") == (true, 1)
+
+  test "the nimble's version is its `version` key, not a key that starts so":
+    check nimbleVersionLiteral("versionSuffix = \"9.9.9\"\n" &
+      "version = \"0.5.0\"\n") == "0.5.0"
+    check nimbleVersionLiteral("  version   =   \"0.6.1\"\n") == "0.6.1"
+    check nimbleVersionLiteral("name = \"reprobuild\"\n") == ""
+
+  test "a record line that does not name both versions is not a skew":
+    let noVersions = engineOlderThanSiblingRecipeMessage(EngineRecipeSkew(
+      selector: "reprobuild", siblingRoot: "/ws/reprobuild"))
+    check EngineRecipeSkewRecordPrefix in noVersions
+    check not parseEngineRecipeSkew(noVersions).found
+    let engineOnly = engineOlderThanSiblingRecipeMessage(EngineRecipeSkew(
+      engineVersion: "0.2.27", selector: "reprobuild"))
+    check not parseEngineRecipeSkew(engineOnly).found

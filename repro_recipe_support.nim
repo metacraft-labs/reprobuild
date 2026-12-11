@@ -214,6 +214,13 @@ const
   ctShimProtocolAbortPaths = TestGraphArtifact(
     path: ctShimFixtureRoot & "/fixture_protocol_abort_paths",
     actionId: "reprobuild.test_fixtures.ct_shim_fixture_protocol_abort_paths")
+  ctShimProtocolEntryCases = TestGraphArtifact(
+    path: ctShimFixtureRoot & "/fixture_protocol_entry_cases",
+    actionId: "reprobuild.test_fixtures.ct_shim_fixture_protocol_entry_cases")
+  ctShimProtocolUnlistableName = TestGraphArtifact(
+    path: ctShimFixtureRoot & "/fixture_protocol_unlistable_name",
+    actionId:
+      "reprobuild.test_fixtures.ct_shim_fixture_protocol_unlistable_name")
   ctShimM4ParitySuite = TestGraphArtifact(
     path: ctShimFixtureRoot & "/fixture_m4_parity_suite",
     actionId: "reprobuild.test_fixtures.ct_shim_fixture_m4_parity_suite")
@@ -566,7 +573,13 @@ const
     TestGraphArtifacts(
       source: "libs/ct_test_unittest_parallel/tests/" &
         "t_test_binary_run_one_writes_result_file.nim",
-      artifacts: @[ctShimProtocolThreeTests, ctShimProtocolAbortPaths]),
+      artifacts: @[ctShimProtocolThreeTests, ctShimProtocolAbortPaths,
+        ctShimProtocolEntryCases]),
+    TestGraphArtifacts(
+      source: "libs/ct_test_unittest_parallel/tests/" &
+        "t_tests_entry_lists_and_selects_exactly.nim",
+      artifacts: @[ctShimProtocolEntryCases, ctShimProtocolUnlistableName,
+        ctShimM4ParitySuite]),
     # SHARED likewise: one parity fixture behind the parity test and the
     # partition-file test.
     TestGraphArtifacts(

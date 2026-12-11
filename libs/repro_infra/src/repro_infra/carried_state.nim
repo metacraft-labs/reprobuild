@@ -218,11 +218,60 @@ proc sha256File*(path: string): string =
   result = toLowerAscii($ctx.finish())
   ctx.clear()
 
+proc c_lgetxattr(path, name: cstring; value: pointer; size: csize_t): int {.
+  importc: "lgetxattr", header: "<sys/xattr.h>".}
+
+const PosixAclXattrs = ["system.posix_acl_access", "system.posix_acl_default"]
+
+proc extendedAclOf*(full: string): string =
+  ## The POSIX ACL ``full`` carries beyond its mode -- the name of its
+  ## ``system.posix_acl_access`` or ``system.posix_acl_default`` attribute
+  ## -- or "". Linux keeps an access ACL as that attribute only when it is
+  ## not equivalent to the mode (``posix_acl_equiv_mode``), so its presence
+  ## is an extended ACL; any default ACL refuses too. A file system without
+  ## ACLs answers ``ENOTSUP``, a link or a file without one ``ENODATA``;
+  ## any other error refuses (fail closed). Not followed through a link.
+  when CarriedMutation == "acls-unchecked":
+    # FALSIFYING MUTATION: the digest before A13 review round 17 -- an
+    # ACL is neither covered nor refused.
+    return ""
+  for name in PosixAclXattrs:
+    let n = c_lgetxattr(full.cstring, name.cstring, nil, 0)
+    if n >= 0: return name
+    let e = errno
+    if e in [ENODATA, ENOTSUP, EOPNOTSUPP]: continue
+    raise newException(StateSetError, "cannot read the ACL of " & full &
+      ": " & $strerror(e))
+  ""
+
+proc refuseExtendedAcl(full: string) =
+  ## Spec §11.1, "The digest": with an extended ACL the group bits of the
+  ## mode hold the ACL mask, not the owning group's access, so restoring
+  ## the mode alone would grant the owning group what the ACL denied.
+  let acl = extendedAclOf(full)
+  if acl.len > 0:
+    raise newException(StateSetError, full & " has an extended POSIX ACL (" &
+      acl & "), which a state directory cannot carry: the archive keeps " &
+      "only the mode, whose group bits are then the ACL's mask (remove " &
+      "it with setfacl -b, or keep the directory instead)")
+
+proc refuseExtendedAcls*(dir: string) =
+  ## Refuse when ``dir`` or anything below it has an extended POSIX ACL,
+  ## naming the path; links are not followed. A backup runs it before it
+  ## writes anything.
+  refuseExtendedAcl(dir)
+  var st: Stat
+  if lstat(dir.cstring, st) != 0 or not S_ISDIR(st.st_mode): return
+  for kind, path in walkDir(dir, checkDir = true):
+    if kind == pcDir: refuseExtendedAcls(path)
+    else: refuseExtendedAcl(path)
+
 proc entryLine(full, rel: string; idMap: proc (isUid: bool; id: int): int): string =
   var st: Stat
   if lstat(full.cstring, st) != 0:
     raise newException(StateSetError, "cannot stat " & full & ": " &
       $strerror(errno))
+  refuseExtendedAcl(full)
   let perm = toOct(int(st.st_mode) and 0o7777, 4)
   var uid = int(st.st_uid)
   var gid = int(st.st_gid)

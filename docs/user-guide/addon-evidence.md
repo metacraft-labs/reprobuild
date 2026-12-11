@@ -214,9 +214,24 @@ did:
 
    It first stops the deploy agent's fetch and apply units from starting,
    and waits up to three minutes for a run already in progress to finish.
-   Then it records the containment and ships the record to the sink. Only
-   then does it stop the units. While the containment lasts they do not
-   start again, not after a reboot either. If a run is still going when
+   Then it records the containment, stops the units at once, and only then
+   ships the record to the sink. A sink that does not answer therefore
+   never keeps the agent running: the record stays queued on the host and
+   is shipped as soon as the sink takes it, and `contain` says so. Until it
+   arrives, the sink's detectors read the agent as silent. Once the sink is
+   back, run `contain` again. On a host that is already contained,
+   `contain` re-issues the containment: the new record names the first
+   containment record, and the sink judges the containment from that
+   record's arrival, so re-running `contain` is always safe. The sink
+   refuses a containment record made more than ten minutes before it
+   arrives, and the re-issue is fresh, so this is also the remedy when the
+   sink's check reports `containment-stale`. If the first record has not
+   left the host yet, it stays queued and is shipped before its re-issue;
+   an older re-issue still queued is replaced. A sink older than this version does not know
+   re-issued records: it keeps the host contained and reports one
+   `containment-invalid` alert per re-issue, which you can acknowledge. While the
+   containment lasts the units do not start again, not after a reboot
+   either. If a run is still going when
    the wait ends, `contain` says so; any record that run writes later
    reaches the sink as `ticked-while-contained`. If `contain` is
    interrupted before it records, run it again. The host stays on its current

@@ -88,3 +88,20 @@ suite "canonical work keys":
     var unkeyed = action
     unkeyed.canonicalWorkKey = ""
     check encodeBuildActionPayload(action) != encodeBuildActionPayload(unkeyed)
+
+suite "canonical work key text":
+
+  test "a key is at most 80 bytes and does not start with `-`":
+    check isValidCanonicalWorkKeyText(repeat("a", 80))
+    check not isValidCanonicalWorkKeyText(repeat("a", 81))
+    check not isValidCanonicalWorkKeyText("-node-build")
+    check isValidCanonicalWorkKeyText("_node-build")
+    check not isValidCanonicalWorkKeyText("")
+
+  test "a `.git` FILE (a worktree or submodule) marks the repository root":
+    let base = createTempDir("canonical-key-gitfile-", "")
+    defer: removeDir(base)
+    createDir(base / "wt" / "packages" / "pkg")
+    writeFile(base / "wt" / ".git", "gitdir: /elsewhere/.git/worktrees/wt\n")
+    check logicalRecipePath(base / "wt" / "packages" / "pkg") ==
+      "packages/pkg"

@@ -145,9 +145,23 @@ suite "round 29: the shipping lock stays the shipping user's":
   test "as root, the move's lock and a repaired one are the state directory owner's":
     let base = root / "asroot"
     createDir(base)
+    # Whether the host offers the namespace is a probe of its own, run apart
+    # from the root half: a root half that fails is then a failure, never a
+    # skip (A11 round 30, F3; round 29 decided the skip from the root half's
+    # own output, which prints ASROOT only at its end).
     let unshare = findExe("unshare")
+    var why = ""
     if unshare.len == 0:
-      skip("no unshare(1) on this host: the euid-0 branch needs a user namespace")
+      why = "no unshare(1) on this host: the euid-0 branch needs a user namespace"
+    else:
+      let probe = startProcess(unshare, args = ["--map-auto", "-r", "true"],
+                               options = {poStdErrToStdOut})
+      let probeOut = drainStream(probe.outputStream)
+      if probe.waitForExit() != 0:
+        why = "no user namespace with subordinate uids here: " & probeOut.strip()
+      probe.close()
+    if why.len > 0:
+      skip(why)
     else:
       let p = startProcess(unshare, args = ["--map-auto", "-r", getAppFilename()],
         env = newStringTable({AsRootEnv: base, "PATH": getEnv("PATH")}),
@@ -156,11 +170,7 @@ suite "round 29: the shipping lock stays the shipping user's":
       let code = p.waitForExit()
       p.close()
       checkpoint output
-      if code != 0 and "ASROOT" notin output and
-          ("map" in output or "Operation not permitted" in output or
-           "newuidmap" in output):
-        skip("no user namespace with subordinate uids here: " & output.strip())
-      else:
+      if true:
         check code == 0
         check "ASROOT euid=0" in output
         check " moveSkipped=false" in output

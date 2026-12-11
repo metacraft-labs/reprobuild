@@ -7433,6 +7433,34 @@ proc runHostNix(nix: string; args, environment: openArray[string];
   finally:
     p.close()
 
+proc provisionProcessEnv*(action: BuildAction): StringTableRef =
+  ## The environment a monitored built-in Nix edge's process runs with:
+  ## `hostNixEnvironment`, then the monitor-shim seed, then the edge's own
+  ## `env` (last write wins, so an explicit entry in the edge's `env` beats
+  ## the seed).
+  ##
+  ## THE SEED. The engine's monitor driver at the head of `provisionArgv`
+  ## (`provisionWrapperLen`) has to find `librepro_monitor_shim`. A process
+  ## launched for an ordinary action gets `REPRO_MONITOR_SHIM_LIB` from
+  ## `launchChildEnv`, resolved by `resolveMonitorShimLibForInstall`. This
+  ## path used to pass only the caller's environment, which the daemon does
+  ## not carry the variable in. The daemon runs a STAGED COPY of its image,
+  ## with no `lib/` beside it, so io-mon's own discovery found nothing, and
+  ## every daemon-hosted build that provisioned a Nix tool failed at once
+  ## with "could not provision the C compiler" (2026-12-09). The seed is
+  ## resolved the same way as for every other action, including the shim
+  ## beside the declared original image, and is withheld when the edge's
+  ## policy sets `suppressMonitorShimSeed`. Like `launchChildEnv`'s, it is a
+  ## launch fact: the action's key does not contain it.
+  result = hostNixEnvironment()
+  if not action.dependencyPolicy.suppressMonitorShimSeed:
+    let shimLib = resolveMonitorShimLibForInstall()
+    if shimLib.len > 0:
+      result["REPRO_MONITOR_SHIM_LIB"] = shimLib
+  for entry in action.env:
+    let eq = entry.find('=')
+    result[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+
 proc runProvisionProcess(action: BuildAction; workingDir = ""):
     tuple[output, errorOutput: string; exitCode: int] =
   ## Run a monitored built-in Nix edge's one process (Edge-Derived-Identities.md
@@ -7460,10 +7488,7 @@ proc runProvisionProcess(action: BuildAction; workingDir = ""):
   if cut < 0 or cut >= argv.len or argv[cut .. ^1] != expected:
     raise newException(ValueError, "the edge's process is not the process " &
       "its text describes (" & expected.join(" ") & "): " & action.id)
-  let env = hostNixEnvironment()
-  for entry in action.env:
-    let eq = entry.find('=')
-    env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
+  let env = provisionProcessEnv(action)
   var p = uncontrolledStartProcess(argv[0], args = argv[1 .. ^1], env = env,
     workingDir = workingDir, options = {})
   try:
