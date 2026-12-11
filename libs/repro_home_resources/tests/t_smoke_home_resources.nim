@@ -306,6 +306,118 @@ suite "M68 smoke: home resource lifecycle":
       "org.gnome.x.custom-keybinding:" &
       "/org/gnome/x/custom-keybindings/custom0/"
 
+  test "gsettings: parseGsettingsRange reads each form gsettings range prints":
+    let plain = parseGsettingsRange("type u\n")
+    check plain.typeString == "u"
+    check plain.choices.len == 0
+    check plain.minimum == ""
+    check parseGsettingsRange("type (ii)\n").typeString == "(ii)"
+    let enumKey = parseGsettingsRange("enum\n'light'\n'dark'\n")
+    check enumKey.typeString == "s"
+    check enumKey.choices == @["'light'", "'dark'"]
+    let flagsKey = parseGsettingsRange("flags\n'alpha'\n'beta'\n")
+    check flagsKey.typeString == "as"
+    check flagsKey.choices == @["'alpha'", "'beta'"]
+    let ranged = parseGsettingsRange("range d 0.5 3.0\n")
+    check ranged.typeString == "d"
+    check ranged.minimum == "0.5"
+    check ranged.maximum == "3.0"
+    check parseGsettingsRange("").typeString == ""
+
+  test "gsettings: a backend that keeps nothing is named":
+    check "in-memory backend" in gsettingsBackendProblem("memory", "")
+    check "in-memory backend" in gsettingsBackendProblem("",
+      "(process:1): GLib-GIO-Message: 10:00:00.000: Using the 'memory' " &
+      "GSettings backend.  Your settings will not be saved or shared " &
+      "with other applications.\n")
+    check gsettingsBackendProblem("", "") == ""
+    check gsettingsBackendProblem("dconf", "") == ""
+    check gsettingsBackendProblem("keyfile", "") == ""
+
+  test "gsettings: observe reads stdout only and refuses the in-memory backend":
+    let saved = getEnv("GSETTINGS_BACKEND")
+    delEnv("GSETTINGS_BACKEND")
+    defer:
+      if saved.len > 0: putEnv("GSETTINGS_BACKEND", saved)
+    let noisy = proc (args: seq[string]): GsettingsRun =
+      (0, "uint32 250\n", "(process:1): GLib-GIO-WARNING **: Can't find " &
+        "module 'nosuch' specified in GSETTINGS_BACKEND\n")
+    let seen = observeGsettingsWith(noisy, "org.example", "", "delay")
+    check seen.present
+    var printed = ""
+    for b in seen.rawBytes: printed.add char(b)
+    check printed == "uint32 250"
+    let inMemory = proc (args: seq[string]): GsettingsRun =
+      (0, "0\n", "(process:1): GLib-GIO-Message: 10:00:00.000: Using the " &
+        "'memory' GSettings backend.  Your settings will not be saved.\n")
+    expect EResourceDriver:
+      discard observeGsettingsWith(inMemory, "org.example", "", "delay")
+    let absent = proc (args: seq[string]): GsettingsRun =
+      (1, "", "No such key \u201cdelay\u201d\n")
+    check not observeGsettingsWith(absent, "org.example", "", "delay").present
+
+  test "gsettings: a write the backend did not keep fails; a kept one records the literal":
+    let saved = getEnv("GSETTINGS_BACKEND")
+    delEnv("GSETTINGS_BACKEND")
+    defer:
+      if saved.len > 0: putEnv("GSETTINGS_BACKEND", saved)
+    var stored = "uint32 500"
+    var calls: seq[seq[string]]
+    let keeps = proc (args: seq[string]): GsettingsRun =
+      calls.add args
+      if args[0] == "set":
+        stored = args[3]
+        (0, "", "")
+      else:
+        (0, stored & "\n", "")
+    let recorded = applyGsettingsWith(keeps, "org.example", "", "delay",
+      "uint32 250")
+    var text = ""
+    for b in recorded: text.add char(b)
+    check text == "uint32 250"
+    check calls == @[@["set", "org.example", "delay", "uint32 250"],
+      @["get", "org.example", "delay"]]
+    # dconf with no session bus: the commit fails, `gsettings set` warns
+    # and exits 0, and the key still holds what it held.
+    let dropsIt = proc (args: seq[string]): GsettingsRun =
+      if args[0] == "set":
+        (0, "", "(process:1): dconf-WARNING **: failed to commit changes " &
+          "to dconf: Could not connect: No such file or directory\n")
+      else:
+        (0, "uint32 500\n", "")
+    var message = ""
+    try:
+      discard applyGsettingsWith(dropsIt, "org.example", "", "delay",
+        "uint32 250")
+    except EResourceDriver as e:
+      message = e.msg
+    checkpoint message
+    check "reads back uint32 500 instead of uint32 250" in message
+    check "the write was not kept" in message
+    check "failed to commit changes to dconf" in message
+    # A spelling `gsettings set` accepts but `gsettings get` does not print
+    # back is not recorded as written either.
+    let respells = proc (args: seq[string]): GsettingsRun =
+      if args[0] == "set": (0, "", "")
+      else: (0, "uint32 250\n", "")
+    expect EResourceDriver:
+      discard applyGsettingsWith(respells, "org.example", "", "delay", "250")
+
+  test "gsettings: a missing schema or key is reported in gsettings' words":
+    let noSchema = proc (args: seq[string]): GsettingsRun =
+      (1, "", "No such schema \u201corg.example\u201d\n")
+    let missing = gsettingsKeyRangeWith(noSchema, "org.example", "", "delay")
+    check not missing.found
+    check "No such schema" in missing.problem
+    var asked: seq[string]
+    let typed = proc (args: seq[string]): GsettingsRun =
+      asked = args
+      (0, "type u\n", "")
+    let found = gsettingsKeyRangeWith(typed, "org.example", "/x/", "delay")
+    check asked == @["range", "org.example:/x/", "delay"]
+    check found.found
+    check found.keyRange.typeString == "u"
+
   test "defaults: structural comparison ignores dict key order":
     # A dict with reordered keys is structurally equal.
     check defaultsValuesEqual(

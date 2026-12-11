@@ -309,10 +309,11 @@ template linuxKdeConfigKey*(targetResources: var seq[ResourceIntent];
       fields, dependsOn)
 
 proc preferenceValueField*(value: string): FieldValue =
-  ## The `value` field of a typed preference (`linuxGsettings`,
+  ## The `value` field of a preference (`linuxGsettings`,
   ## `macosUserDefault`). Each overload keeps the argument's type in the
-  ## field, so the home planner writes the preference with that type: a
-  ## string as a string, `true` as a boolean, `42` as an integer.
+  ## field. For a GSettings key the home planner writes the value as the
+  ## type the key's schema gives it; for a user default the driver writes
+  ## every value untyped (see `macosUserDefault`).
   strField(value)
 
 proc preferenceValueField*(value: bool): FieldValue =
@@ -354,14 +355,29 @@ template linuxGsettings*(targetResources: var seq[ResourceIntent];
   ## and reset to the schema default with `gsettings reset` when the
   ## resource is removed.
   ##
-  ## `value` is typed and its type must be the key's type in the schema: a
-  ## `string` (`"prefer-dark"`), a `bool`, an `int` (an `i` key), a
-  ## `float` (a `d` key) or a list of strings (an `as` key,
-  ## `@["a", "b"]`). It is written as the GVariant text `gsettings get`
-  ## prints back, so a converged key plans as a no-op. The one exception
-  ## is a string holding a Unicode format character (such as U+200B) or
-  ## an unassigned code point: GLib prints that character escaped, so the
-  ## key reads as changed on every plan.
+  ## `value` is a `string` (`"prefer-dark"`), a `bool`, an `int`, a
+  ## `float` or a list of strings (`@["a", "b"]`; write an empty one as
+  ## `newSeq[string]()`, since `@[]` has no element type). The planner
+  ## reads the key's type from its schema on the host (`gsettings range`)
+  ## and writes the value as `gsettings get` prints that type, so a
+  ## converged key plans as a no-op:
+  ##
+  ## - an `int` suits any integer key (`uint32 250` for a `u` key,
+  ##   `byte 0xfa` for a `y` key) within that type's range, or a `d` key;
+  ## - a `float` suits a `d` key;
+  ## - a `string` suits an `s` key, and must be one of the values of an
+  ##   enum key;
+  ## - a `bool` suits a `b` key;
+  ## - a list suits an `as` key, and each item must be one of the flags of
+  ##   a flags key.
+  ##
+  ## The plan is refused, naming the entry, when the host has no such
+  ## schema or key, the value does not suit the key's type or lies outside
+  ## the schema's `<range>`, or the key has a type no value here can take
+  ## (a tuple, a dictionary, an array of numbers). The one value that does
+  ## not converge is a string holding a Unicode format character (such as
+  ## U+200B) or an unassigned code point: GLib prints that character
+  ## escaped, so the key reads as changed on every plan.
   ##
   ## `path` selects the instance of a relocatable schema (a per-keybinding
   ## schema, for example): its dconf path, beginning and ending with `/`.
@@ -393,8 +409,15 @@ template macosUserDefault*(targetResources: var seq[ResourceIntent];
   ## <key>` and deleted with `defaults delete` when the resource is
   ## removed.
   ##
-  ## `value` is typed: a `string`, a `bool` (`value = true`), an `int`, a
-  ## `float` or a list of strings (`@["a", "b"]`).
+  ## `value` is a `string`, a `bool` (`value = true`), an `int`, a
+  ## `float` or a list of strings (`@["a", "b"]`). The driver writes it
+  ## untyped, as `defaults write <domain> <key> <value>` with no `-bool`,
+  ## `-int`, `-float` or `-string` flag, so `defaults` stores a `bool` as
+  ## the string `1` or `0` and a number as the string of its digits, and
+  ## reads a string that starts with `(` or `{` as an array or a
+  ## dictionary. A string containing a space reads back cut at the space,
+  ## so a key holding one shows as changed on every plan after its first
+  ## apply.
   ##
   ## `restartTarget` names the process `killall` restarts after the value
   ## changed, so it reads the new one (`"Dock"`, `"Finder"`,

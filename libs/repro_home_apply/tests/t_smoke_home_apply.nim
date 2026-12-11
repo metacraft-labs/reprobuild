@@ -408,13 +408,22 @@ suite "Home-apply smoke: typed preference values":
     check scheme.gsettingsSchema == "org.gnome.desktop.interface"
     check scheme.gsettingsKey == "color-scheme"
     check scheme.gsettingsPath == ""
-    # Each literal is what `gsettings get` prints for the stored value.
+    # Each literal is what `gsettings get` prints for a key of the type the
+    # value was declared as -- an integer as an `i` key prints it. Once the
+    # host's schema has been read, the planner re-spells it for the key's
+    # actual type (`typedGsettingsLiteral`, below): the keyboard `delay` is
+    # a `u` key, so `250` is written and read back as `uint32 250`.
     check scheme.gsettingsValueLiteral == "'prefer-dark'"
+    check scheme.gsettingsValueKind == "string"
     check desired.resources["showSeconds"].gsettingsValueLiteral == "true"
+    check desired.resources["showSeconds"].gsettingsValueKind == "bool"
     check desired.resources["repeatDelay"].gsettingsValueLiteral == "250"
+    check desired.resources["repeatDelay"].gsettingsValueKind == "int"
     check desired.resources["textScaling"].gsettingsValueLiteral == "1.25"
     check desired.resources["favorites"].gsettingsValueLiteral ==
       "['firefox.desktop', 'a \"b\".desktop']"
+    check desired.resources["favorites"].gsettingsValueKind == "strings"
+    check desired.resources["textScaling"].gsettingsValueKind == "float"
     let binding = desired.resources["terminalBinding"]
     check binding.gsettingsPath ==
       "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/"
@@ -461,9 +470,7 @@ suite "Home-apply smoke: typed preference values":
       ("unknown attribute", "      value = \"x\"\n      type = \"s\"\n",
        "unknown attribute `type`"),
       ("relative path", "      path = \"org/x\"\n      value = \"x\"\n",
-       "must begin and end with `/`"),
-      ("int32 overflow", "      value = 4294967296\n",
-       "outside the int32 range")]:
+       "must begin and end with `/`")]:
       let path = preferenceProfile("refused", head & attrs)
       var message = ""
       try:
@@ -485,3 +492,62 @@ suite "Home-apply smoke: typed preference values":
     checkpoint "user default bare word: " & message
     check "has `value = yes`, which is not a value of a supported type" in
       message
+
+  test "a declared GSettings value is spelled for its key's schema type, or refused":
+    # `gsettings range` tells the planner the key's type; the value is then
+    # written as `gsettings get` prints that type (each spelling below is
+    # what GLib 2.80 printed), so the key reads back exactly as recorded.
+    proc spelled(literal, kind, rangePrintout: string): string =
+      let typed = typedGsettingsLiteral(literal, kind,
+        parseGsettingsRange(rangePrintout))
+      if typed.refusal.len > 0: "refused: " & typed.refusal
+      else: typed.literal
+    for (t, expected) in [("i", "250"), ("u", "uint32 250"),
+        ("n", "int16 250"), ("q", "uint16 250"), ("x", "int64 250"),
+        ("t", "uint64 250"), ("y", "byte 0xfa"), ("d", "250.0")]:
+      check spelled("250", "int", "type " & t) == expected
+    check spelled("3000000000", "int", "type u") == "uint32 3000000000"
+    check spelled("-5", "int", "type n") == "int16 -5"
+    check spelled("5", "int", "type y") == "byte 0x05"
+    check spelled("1.1000000000000001", "float", "type d") ==
+      "1.1000000000000001"
+    check spelled("'dark'", "string", "type s") == "'dark'"
+    check spelled("true", "bool", "type b") == "true"
+    check spelled("@as []", "strings", "type as") == "@as []"
+    check spelled("'dark'", "string", "enum\n'light'\n'dark'\n") == "'dark'"
+    check spelled("['beta', \"it's\"]", "strings",
+      "flags\n\"it's\"\n'beta'\n") == "['beta', \"it's\"]"
+    check spelled("100", "int", "range i 0 100") == "100"
+    check spelled("2", "int", "range d 0.5 3.0") == "2.0"
+    # What the key cannot take is refused, saying why.
+    for (literal, kind, rangePrintout, expected) in [
+        ("4294967296", "int", "type u", "4294967296 is outside the range " &
+          "of an unsigned 32-bit integer (`u`), 0 to 4294967295"),
+        ("2147483648", "int", "type i",
+          "outside the range of a 32-bit integer (`i`)"),
+        ("-1", "int", "type t", "-1 is outside the range"),
+        ("256", "int", "type y", "outside the range of a byte (`y`)"),
+        ("1.5", "float", "type u", "the schema gives the key the type " &
+          "`u` (an unsigned 32-bit integer), but the profile declares a " &
+          "decimal number"),
+        ("'soon'", "string", "type u", "but the profile declares a string"),
+        ("true", "bool", "type s", "but the profile declares a boolean"),
+        ("['a']", "strings", "type s",
+          "but the profile declares a list of strings"),
+        ("1", "int", "type (ii)", "the type `(ii)`, which a home profile " &
+          "cannot declare a value for"),
+        ("1", "int", "type ai", "the type `ai`"),
+        ("101", "int", "range i 0 100",
+          "101 is outside the key's range, 0 to 100"),
+        ("0.10000000000000001", "float", "range d 0.5 3.0",
+          "is outside the key's range, 0.5 to 3.0"),
+        ("'dim'", "string", "enum\n'light'\n'dark'",
+          "'dim' is not one of the key's values: 'light', 'dark'"),
+        ("['alpha', 'gamma']", "strings", "flags\n'alpha'\n'beta'",
+          "'gamma' is not one of the key's flags: 'alpha', 'beta'"),
+        ("1", "int", "", "did not say the key's type")]:
+      let got = spelled(literal, kind, rangePrintout)
+      checkpoint literal & " (" & kind & ") for `" & rangePrintout & "`: " &
+        got
+      check got.startsWith("refused: ")
+      check expected in got

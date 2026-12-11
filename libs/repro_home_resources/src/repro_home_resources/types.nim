@@ -240,6 +240,12 @@ type
       gsettingsKey*: string
       gsettingsPath*: string            ## "" unless relocatable.
       gsettingsValueLiteral*: string    ## GVariant literal.
+      gsettingsValueKind*: string
+        ## The type a profile declared the value with: `string`, `bool`,
+        ## `int`, `float` or `strings`. The planner then spells the literal
+        ## for the key's type in its schema (`gsettings range`) before
+        ## anything observes or writes it. "" for a literal given as raw
+        ## GVariant text, which is written as given.
     of rkSystemdUserUnit:
       unitName*: string
       unitContent*: string

@@ -980,38 +980,186 @@ proc gvariantPrintedDouble(f: float): string =
   if not result.contains({'.', 'e', 'E', 'n', 'N'}):
     result.add ".0"
 
-proc gsettingsValueLiteral(profilePath: string; entry: IntentNode): string =
+proc gsettingsValueLiteral(profilePath: string; entry: IntentNode):
+    tuple[literal, kind: string] =
   ## The GVariant text `gsettings set` takes for the entry's typed `value`,
-  ## spelled exactly as `gsettings get` prints it back: `'prefer-dark'`,
-  ## `"it's"`, `true`, `42`, `1.1000000000000001`, `['a', 'b']` and
-  ## `@as []`. The planner compares that printout with this text byte for
-  ## byte. Any other spelling `gsettings set` also accepts (a bare word,
-  ## `'it\'s'`, `1.1`, `[]`) would therefore read as drift after every
-  ## apply.
+  ## spelled exactly as `gsettings get` prints it back for a key of the type
+  ## the value is written in: `'prefer-dark'`, `"it's"`, `true`, `42`,
+  ## `1.1000000000000001`, `['a', 'b']` and `@as []`. The planner compares
+  ## that printout with this text byte for byte, so any other spelling
+  ## `gsettings set` also accepts (a bare word, `'it\'s'`, `1.1`, `[]`)
+  ## would read as drift after every apply.
+  ##
+  ## `kind` is the declared type. An integer is spelled bare here, the way an
+  ## `i` key prints it; `resolveGsettingsValues` re-spells it for the key's
+  ## actual type (`uint32 250` for a `u` key, `250.0` for a `d` key) and
+  ## checks its range once the schema has been read.
   let v = declaredValue(profilePath, entry, "value")
   case v.kind
   of dvString:
-    gvariantPrintedString(v.s)
+    (gvariantPrintedString(v.s), "string")
   of dvBool:
-    (if v.b: "true" else: "false")
+    ((if v.b: "true" else: "false"), "bool")
   of dvInt:
-    if v.i < BiggestInt(low(int32)) or v.i > BiggestInt(high(int32)):
-      resourceProfileError(profilePath, entry.resourceHeaderLine,
-        "resource `linux.gsettings " & entry.resourceAddress &
-        "` has an integer value " & $v.i & " outside the int32 range " &
-        "of a GSettings `i` key")
-    $int32(v.i)
+    ($v.i, "int")
   of dvFloat:
-    gvariantPrintedDouble(v.f)
+    (gvariantPrintedDouble(v.f), "float")
   of dvStringList:
     if v.items.len == 0:
       # GLib names the type of an empty array, which it cannot infer.
-      "@as []"
+      ("@as []", "strings")
     else:
       var parts: seq[string] = @[]
       for item in v.items:
         parts.add gvariantPrintedString(item)
-      "[" & parts.join(", ") & "]"
+      ("[" & parts.join(", ") & "]", "strings")
+
+proc printedArrayItems(literal: string): seq[string] =
+  ## The items of a string array as GLib prints it (`['a', "it's"]`,
+  ## `@as []`), each still as GLib printed it (`'a'`, `"it's"`).
+  var s = literal.strip()
+  if s.startsWith("@as "):
+    s = s["@as ".len .. ^1].strip()
+  if s.len < 2 or s[0] != '[' or s[^1] != ']':
+    return
+  let last = s.len - 1
+  var i = 1
+  while i < last:
+    while i < last and s[i] in {' ', ','}:
+      inc i
+    if i >= last:
+      break
+    let quote = s[i]
+    if quote notin {'\'', '"'}:
+      return
+    var item = $quote
+    inc i
+    while i < last:
+      let c = s[i]
+      item.add c
+      inc i
+      if c == '\\' and i < last:
+        item.add s[i]
+        inc i
+      elif c == quote:
+        break
+    result.add item
+
+proc gsettingsTypeDescription(t: string): string =
+  case t
+  of "s": "a string"
+  of "b": "a boolean"
+  of "y": "a byte"
+  of "n": "a 16-bit integer"
+  of "q": "an unsigned 16-bit integer"
+  of "i": "a 32-bit integer"
+  of "u": "an unsigned 32-bit integer"
+  of "x": "a 64-bit integer"
+  of "t": "an unsigned 64-bit integer"
+  of "d": "a double"
+  of "as": "a list of strings"
+  else: "a value of that type"
+
+proc declaredTypeDescription(kind: string): string =
+  case kind
+  of "string": "a string"
+  of "bool": "a boolean"
+  of "int": "an integer"
+  of "float": "a decimal number"
+  of "strings": "a list of strings"
+  else: "a value of kind `" & kind & "`"
+
+proc typedGsettingsLiteral*(literal, kind: string;
+                            keyRange: GsettingsKeyRange):
+    tuple[literal, refusal: string] =
+  ## The literal a declared `linux.gsettings` value is written as for a key
+  ## whose schema gives it `keyRange` (`gsettings range`), spelled the way
+  ## `gsettings get` prints a value of that type, or why the key cannot
+  ## take it. `literal` and `kind` are what `gsettingsValueLiteral` made of
+  ## the declaration.
+  ##
+  ## An integer becomes `uint32 250` for a `u` key, `int16 -5` for `n`,
+  ## `uint16 7` for `q`, `int64 5` for `x`, `uint64 5` for `t`, `byte 0xfa`
+  ## for `y`, bare for `i`, and `250.0` for a `d` key; it must fit the type.
+  ## A decimal number needs a `d` key, a string an `s` key (one of its
+  ## values, for an enum key), a boolean a `b` key, and a list of strings
+  ## an `as` key (each one of its flags, for a flags key). A value inside a
+  ## schema's `<range>` must lie within it. Keys of any other type (a
+  ## tuple, a dictionary, an array of numbers) cannot be declared.
+  const integerTypes = ["y", "n", "q", "i", "u", "x", "t"]
+  const supported = ["s", "b", "d", "as", "y", "n", "q", "i", "u", "x", "t"]
+  let t = keyRange.typeString
+  if t.len == 0:
+    return ("", "`gsettings range` did not say the key's type")
+  if t notin supported:
+    return ("", "the schema gives the key the type `" & t & "`, which a " &
+      "home profile cannot declare a value for (it declares strings, " &
+      "booleans, numbers and lists of strings)")
+  let compatible =
+    case kind
+    of "string": t == "s"
+    of "bool": t == "b"
+    of "int": t in integerTypes or t == "d"
+    of "float": t == "d"
+    of "strings": t == "as"
+    else: false
+  if not compatible:
+    return ("", "the schema gives the key the type `" & t & "` (" &
+      gsettingsTypeDescription(t) & "), but the profile declares " &
+      declaredTypeDescription(kind))
+  var typed = literal
+  if kind == "int":
+    let v = parseBiggestInt(literal)
+    let (low, high) =
+      case t
+      of "y": (0'i64, 255'i64)
+      of "n": (BiggestInt(low(int16)), BiggestInt(high(int16)))
+      of "q": (0'i64, BiggestInt(high(uint16)))
+      of "i": (BiggestInt(low(int32)), BiggestInt(high(int32)))
+      of "u": (0'i64, BiggestInt(high(uint32)))
+      of "t": (0'i64, high(BiggestInt))
+      else: (low(BiggestInt), high(BiggestInt))
+    if v < low or v > high:
+      return ("", $v & " is outside the range of " &
+        gsettingsTypeDescription(t) & " (`" & t & "`), " & $low & " to " &
+        $high)
+    typed =
+      case t
+      of "y": "byte 0x" & toHex(v, 2).toLowerAscii
+      of "n": "int16 " & $v
+      of "q": "uint16 " & $v
+      of "u": "uint32 " & $v
+      of "x": "int64 " & $v
+      of "t": "uint64 " & $v
+      of "d": gvariantPrintedDouble(float(v))
+      else: $v
+  if keyRange.minimum.len > 0 and keyRange.maximum.len > 0:
+    var outside = false
+    try:
+      if t == "d":
+        let v = parseFloat(typed)
+        outside = v < parseFloat(keyRange.minimum) or
+          v > parseFloat(keyRange.maximum)
+      else:
+        let v = parseBiggestInt(literal)
+        outside = v < parseBiggestInt(keyRange.minimum) or
+          v > parseBiggestInt(keyRange.maximum)
+    except ValueError:
+      outside = false  # a bound this cannot read: `gsettings set` judges
+    if outside:
+      return ("", literal & " is outside the key's range, " &
+        keyRange.minimum & " to " & keyRange.maximum)
+  if keyRange.choices.len > 0:
+    if t == "s":
+      if typed notin keyRange.choices:
+        return ("", typed & " is not one of the key's values: " &
+          keyRange.choices.join(", "))
+    elif t == "as":
+      for item in printedArrayItems(typed):
+        if item notin keyRange.choices:
+          return ("", item & " is not one of the key's flags: " &
+            keyRange.choices.join(", "))
+  (typed, "")
 
 proc quoteDefaultsString(s: string): string =
   ## A double-quoted `defaults` string, `\` and `"` escaped: the driver's
@@ -1351,7 +1499,8 @@ proc resourceFromEntry(profilePath, homeDir: string;
     # A key of a GSettings schema, set with `gsettings set`. Closed-set
     # attribute validation: `schema`, `key`, `value`, the optional `path`
     # of a relocatable schema, plus the cross-kind `depends_on`. The typed
-    # `value` becomes the GVariant text `gsettingsValueLiteral` encodes.
+    # `value` becomes the GVariant text `gsettingsValueLiteral` encodes;
+    # `resolveGsettingsValues` spells it for the key's schema type.
     const gsettingsAllowedKeys = ["schema", "path", "key", "value",
       "depends_on"]
     for a in entry.resourceAttrs:
@@ -1371,12 +1520,14 @@ proc resourceFromEntry(profilePath, homeDir: string;
         "resource `linux.gsettings " & address & "` path `" & path &
         "` must begin and end with `/` (the dconf path of a relocatable " &
         "schema)")
+    let value = gsettingsValueLiteral(profilePath, entry)
     result = Resource(kind: rkLinuxGsettings, address: address,
       lifecyclePolicy: lpDefault,
       gsettingsSchema: schema,
       gsettingsPath: path,
       gsettingsKey: key,
-      gsettingsValueLiteral: gsettingsValueLiteral(profilePath, entry))
+      gsettingsValueLiteral: value.literal,
+      gsettingsValueKind: value.kind)
   of "macos.userDefault":
     # A per-user preference, written with `defaults write`. Closed-set
     # attribute validation: `domain`, `key`, `value`, the optional
@@ -1539,8 +1690,7 @@ proc resourceFromEntry(profilePath, homeDir: string;
   # common case (most home resources have no declared dependencies).
   # The parser validates shape; the planner later resolves each
   # `(kind, name)` to a node in the dependency graph and adds an
-  # explicit edge. Applies uniformly to ALL SIX home-scope kind
-  # branches above.
+  # explicit edge. Applies uniformly to every kind arm above.
   for a in entry.resourceAttrs:
     if a.kind == nkResourceAttr and a.resourceAttrKey == "depends_on":
       let parsed = parseDependsOnAttr(profilePath, entry, a)
@@ -2353,6 +2503,54 @@ proc targetIsThisHost(opts: ApplyOptions): bool =
     opts.targetContext.platform == here.platform and
     opts.targetContext.arch == here.arch
 
+proc resolveGsettingsValues(desired: var DesiredSet) =
+  ## Spell each declared `linux.gsettings` value for its key's type in the
+  ## schema this host has (`gsettings range`, `typedGsettingsLiteral`)
+  ## before anything observes or writes it, so a converged key prints back
+  ## exactly the recorded literal. Refuses, naming every such entry and why,
+  ## a key whose schema or key this host does not have and a value the key
+  ## cannot take; and refuses outright a GSettings backend that keeps
+  ## nothing (`gsettingsBackendProblem`). A raw literal (the test seam's)
+  ## is written as given.
+  var refusals: seq[string]
+  var backendChecked = false
+  for address, r in desired.resources.mpairs:
+    if r.kind != rkLinuxGsettings or r.gsettingsValueKind.len == 0:
+      continue
+    if not backendChecked:
+      backendChecked = true
+      let problem = gsettingsBackendProblem(getEnv("GSETTINGS_BACKEND"), "")
+      if problem.len > 0:
+        raisePlanFailed("linux.gsettings: " & problem)
+    let found = gsettingsKeyRange(r.gsettingsSchema, r.gsettingsPath,
+      r.gsettingsKey)
+    if not found.found:
+      refusals.add address & ": " & found.problem
+      continue
+    let typed = typedGsettingsLiteral(r.gsettingsValueLiteral,
+      r.gsettingsValueKind, found.keyRange)
+    if typed.refusal.len > 0:
+      refusals.add address & ": " & typed.refusal
+    else:
+      r.gsettingsValueLiteral = typed.literal
+  if refusals.len > 0:
+    raisePlanFailed("the GSettings schemas on this host cannot take " &
+      (if refusals.len == 1: "this declared value" else: "these declared values") &
+      ":\n  " & refusals.join("\n  "))
+
+proc composeHostDesiredResources(profile: Profile; opts: ApplyOptions):
+    DesiredSet =
+  ## `composeDesiredResources` for `opts`' target, with each declared
+  ## `linux.gsettings` value spelled for its key's schema type when that
+  ## target is this Linux host (`resolveGsettingsValues`). For another host
+  ## the literal stays as declared: this host's schemas say nothing about
+  ## that one's. The plan, its preview, the generation id and the apply all
+  ## take their resources from here, so they agree on every literal.
+  result = composeDesiredResources(profile, opts.homeDir, opts.targetContext)
+  when defined(linux):
+    if targetIsThisHost(opts):
+      resolveGsettingsValues(result)
+
 proc packageResolutionCatalog(opts: ApplyOptions; plan: ApplyPlan):
     ProfileCatalog =
   ## The catalog definitions the plan's references resolve against.
@@ -2849,8 +3047,7 @@ proc planDesiredState*(rawOpts: ApplyOptions): PlannedDesiredState =
   let suppressed = suppressStowShadowed(result.plan.generatedFiles,
     result.plan.configContributions)
   result.plan.generatedFiles = suppressed.files
-  result.desiredResources = composeDesiredResources(result.profile,
-    opts.homeDir, opts.targetContext)
+  result.desiredResources = composeHostDesiredResources(result.profile, opts)
   # A stow file and an `fs.userFile` on one path: one writer when they
   # agree, refused when they do not (`resolveStowResourceOverlap`).
   let overlap = resolveStowResourceOverlap(result.plan.generatedFiles,
@@ -3540,7 +3737,7 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
       # not taken). M68 Phase B: an adopt run also contributes its
       # adopt-address set so the adopted binding lands in a new id.
       var resourcesSeed = resourceSeedString(
-        composeDesiredResources(profile, opts.homeDir, opts.targetContext)) &
+        composeHostDesiredResources(profile, opts)) &
         concernSeed(applied)
       if opts.adoptAddresses.len > 0:
         # The generation also carries the active one forward, so its id names
@@ -4016,8 +4213,8 @@ proc runApply*(rawOpts: ApplyOptions): ApplyOutcome =
       var desiredResources = initDesiredSet()
       if not opts.recordOnlyGeneratedFiles:
         # GM7: only the declared resources of an applied concern.
-        for address, res in composeDesiredResources(profile, opts.homeDir,
-            opts.targetContext).resources:
+        for address, res in composeHostDesiredResources(profile,
+            opts).resources:
           if concernOfResourceKind(res.kind) in owned:
             desiredResources.resources[address] = res
           else:
