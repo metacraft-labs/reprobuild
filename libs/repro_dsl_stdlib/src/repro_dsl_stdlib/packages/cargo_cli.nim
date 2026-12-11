@@ -64,6 +64,11 @@ package cargo:
       expressionFile = "nix/rust-1.97.1/default.nix",
       version = RustRelease1971.version,
       lockIdentity = rustNixLockIdentity(RustRelease1971)
+    nixPackage "reprobuild-stdlib-rust-1.98.1",
+      executablePath = "bin/cargo",
+      expressionFile = "nix/rust-1.98.1/default.nix",
+      version = RustRelease1981.version,
+      lockIdentity = rustNixLockIdentity(RustRelease1981)
     # Windows / non-Nix Linux: cargo ships as part of the Rust toolchain
     # that Scoop's ``rustup-msvc`` installs via ``rustup-init.exe``.
     # The bytes live at ``<scoop-persist>/rustup-msvc/.cargo/bin/cargo.exe``;
@@ -232,6 +237,70 @@ package cargo:
       version = "1.97.1",
       packageId = "cargo@1.97.1",
       extractPath = "rust-1.97.1-x86_64-apple-darwin",
+      preInstall = preInstallAction("move-item", "$dir/rust-std-x86_64-pc-windows-msvc/lib/rustlib/x86_64-pc-windows-msvc/lib", "$dir/rustc/lib/rustlib/x86_64-pc-windows-msvc/lib", false, ""),
+      preInstall = preInstallAction("move-item", "$dir/rust-std-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib", "$dir/rustc/lib/rustlib/x86_64-unknown-linux-gnu/lib", false, ""),
+      preInstall = preInstallAction("move-item", "$dir/rust-std-x86_64-apple-darwin/lib/rustlib/x86_64-apple-darwin/lib", "$dir/rustc/lib/rustlib/x86_64-apple-darwin/lib", false, ""),
+      cpu = "x86_64",
+      os = "macos"
+    # Rust 1.98.1: the same archives of the next release, for a recipe whose
+    # ``uses:`` range excludes 1.97 too (``>=1.98``). Declared after the
+    # 1.97.1 arms, so a range both admit keeps taking 1.97.1. Digests:
+    # upstream's ``<archive>.sha256``, read 2026-12-11, equal to
+    # channel-rust-1.98.toml's ``xz_hash`` rows.
+    tarball url = "https://static.rust-lang.org/dist/rust-1.98.1-x86_64-pc-windows-msvc.tar.xz",
+      sha256 = "c34c3f01633efe5edac0e1ed1ee66d5ec13a7f27e57c149059ed6bdbe0534407",
+      archiveType = "tar.xz",
+      stripComponents = 1,
+      executablePath = "bin/cargo.exe",
+      packageId = "rust@1.98.1",
+      cpu = "x86_64",
+      os = "windows",
+      lockIdentity = "tarball:rust@1.98.1:sha256:c34c3f01633efe5edac0e1ed1ee66d5ec13a7f27e57c149059ed6bdbe0534407",
+      version = "1.98.1"
+    tarball url = "https://static.rust-lang.org/dist/rust-1.98.1-aarch64-pc-windows-msvc.tar.xz",
+      sha256 = "a9e186a281308cdf876ab6a0e2c37d75ef43e1c466a44641d301120e0f3358c5",
+      archiveType = "tar.xz",
+      stripComponents = 1,
+      executablePath = "bin/cargo.exe",
+      packageId = "rust@1.98.1",
+      cpu = "aarch64",
+      os = "windows",
+      lockIdentity = "tarball:rust@1.98.1:windows-aarch64:sha256:a9e186a281308cdf876ab6a0e2c37d75ef43e1c466a44641d301120e0f3358c5",
+      version = "1.98.1"
+    tarball url = "https://static.rust-lang.org/dist/rust-1.98.1-x86_64-unknown-linux-gnu.tar.xz",
+      sha256 = "5326b36c53de11d148c8f8dab6553a3d1006c2cfd32123683073fad3c302605b",
+      archiveType = "tar.xz",
+      stripComponents = 1,
+      executablePath = "bin/cargo",
+      packageId = "rust@1.98.1",
+      cpu = "x86_64",
+      elfRuntimePackage = RustLinuxRuntimePackage,
+      elfInterpreter = RustLinuxLoader,
+      elfRunpath = RustLinuxRunpath[0],
+      elfRunpath = RustLinuxRunpath[1],
+      elfPatchDir = RustLinuxPatchDirs[0],
+      elfPatchDir = RustLinuxPatchDirs[1],
+      elfPatchDir = RustLinuxPatchDirs[2],
+      os = "linux",
+      lockIdentity = "tarball:rust@1.98.1:linux:sha256:5326b36c53de11d148c8f8dab6553a3d1006c2cfd32123683073fad3c302605b",
+      version = "1.98.1"
+    tarball url = "https://static.rust-lang.org/dist/rust-1.98.1-aarch64-apple-darwin.tar.xz",
+      sha256 = "8f7c9de34c12c66dc55a6dbdd63b2b9645d4418775d4b975b0078a602f66e3e8",
+      archiveType = "tar.xz",
+      stripComponents = 1,
+      executablePath = "bin/cargo",
+      packageId = "rust@1.98.1",
+      cpu = "aarch64",
+      os = "macos",
+      lockIdentity = "tarball:rust@1.98.1:macos-aarch64:sha256:8f7c9de34c12c66dc55a6dbdd63b2b9645d4418775d4b975b0078a602f66e3e8",
+      version = "1.98.1"
+    tarball url = "https://static.rust-lang.org/dist/rust-1.98.1-x86_64-apple-darwin.tar.xz",
+      sha256 = "0d5aea6011d3b553e5aa71580b0cd7f9f0614eef17f7e5767e6bc161541ed85f",
+      archiveType = "tar.xz",
+      executablePath = "cargo/bin/cargo",
+      version = "1.98.1",
+      packageId = "cargo@1.98.1",
+      extractPath = "rust-1.98.1-x86_64-apple-darwin",
       preInstall = preInstallAction("move-item", "$dir/rust-std-x86_64-pc-windows-msvc/lib/rustlib/x86_64-pc-windows-msvc/lib", "$dir/rustc/lib/rustlib/x86_64-pc-windows-msvc/lib", false, ""),
       preInstall = preInstallAction("move-item", "$dir/rust-std-x86_64-unknown-linux-gnu/lib/rustlib/x86_64-unknown-linux-gnu/lib", "$dir/rustc/lib/rustlib/x86_64-unknown-linux-gnu/lib", false, ""),
       preInstall = preInstallAction("move-item", "$dir/rust-std-x86_64-apple-darwin/lib/rustlib/x86_64-apple-darwin/lib", "$dir/rustc/lib/rustlib/x86_64-apple-darwin/lib", false, ""),

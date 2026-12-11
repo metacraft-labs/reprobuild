@@ -42,6 +42,8 @@ const
     # https://static.rust-lang.org/dist/channel-rust-<ver>.toml.
     ("1.94.0", "5dced6c4150806b0f845be99146d6a7eb8f583efc3aecda2fb2164b8dfb5690e"),
     ("1.97.1", "839418454d75ac05ce0db02da2081a763d1f386274d279db68861d880d41695f"),
+    # Read 2026-12-11, equal to channel-rust-1.98.toml's ``xz_hash`` row.
+    ("1.98.1", "a9e186a281308cdf876ab6a0e2c37d75ef43e1c466a44641d301120e0f3358c5"),
   ]
 
 let
@@ -108,6 +110,15 @@ suite "rustc / cargo: a Windows ARM64 host selects a native toolchain":
       check plan.url == "https://static.rust-lang.org/dist/" &
         "rust-1.97.1-aarch64-pc-windows-msvc.tar.xz"
       check plan.sha256 == expectedSha("1.97.1")
+
+  test "a range past 1.97 plans 1.98.1's ARM64 archive":
+    for name in ["rustc", "cargo"]:
+      checkpoint name
+      let plan = tarballAcquisitionPlan(toolUseFor(name & " >=1.98"),
+        target = windowsArm64)
+      check plan.url == "https://static.rust-lang.org/dist/" &
+        "rust-1.98.1-aarch64-pc-windows-msvc.tar.xz"
+      check plan.sha256 == expectedSha("1.98.1")
 
   test "Windows x86_64 still plans the x86_64 msvc archive":
     let plan = tarballAcquisitionPlan(toolUseFor("rustc"), target = windowsX64)
