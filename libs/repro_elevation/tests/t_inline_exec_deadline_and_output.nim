@@ -225,3 +225,60 @@ suite "inline-exec actions are bounded and cannot be held by their output":
     # The default stays below the DeployAgent task's 5-hour limit, so the
     # agent, not Task Scheduler, ends a wedged action.
     check DefaultInlineExecTimeoutSeconds < 5 * 3600
+
+suite "inline-exec output never lands at a name another account can take":
+  # Every elevated inline-exec action captures its output in a file. That
+  # file used to be created as `<temp>/repro-inline-exec-<pid>-<epoch µs>.log`
+  # in the shared temporary directory, opened without `O_EXCL` or
+  # `O_NOFOLLOW`, read back and removed by name, so a symbolic link already
+  # at that name was followed.
+  test "a link planted at every name the output file once took is not followed":
+    when defined(posix):
+      let sharedTemp = createTempDir("t-inline-shared-temp-", "")
+      let victimDir = createTempDir("t-inline-victim-", "")
+      let savedTmp = getEnv("TMPDIR")
+      let hadTmp = existsEnv("TMPDIR")
+      defer:
+        if hadTmp: putEnv("TMPDIR", savedTmp) else: delEnv("TMPDIR")
+        removeDir(sharedTemp)
+        removeDir(victimDir)
+      putEnv("TMPDIR", sharedTemp)
+      check getTempDir().strip(leading = false, chars = {'/'}) ==
+        sharedTemp.strip(leading = false, chars = {'/'})
+      let victim = victimDir / "victim.txt"
+      writeFile(victim, "untouched\n")
+      # A link at every name a run started within the window could pick:
+      # the pid is known, and the microsecond clock is the only unknown.
+      const windowUs = 40_000
+      let pid = getCurrentProcessId()
+      let startUs = int64((epochTime() + 1.5) * 1_000_000.0)
+      for us in startUs ..< startUs + windowUs:
+        createSymlink(victim, sharedTemp /
+          ("repro-inline-exec-" & $pid & "-" & $us & ".log"))
+      while int64(epochTime() * 1_000_000.0) < startUs:
+        discard
+      # The run must start inside the window, or this case would prove
+      # nothing about the planted names.
+      check int64(epochTime() * 1_000_000.0) < startUs + windowUs div 2
+      let r = runBoundedExec(@["/bin/sh", "-c", "printf inline-output"],
+        timeoutMs = 20_000)
+      check r.exitCode == 0
+      check r.outputTail == "inline-output"
+      check readFile(victim) == "untouched\n"
+      # And the run left nothing of its own behind in the shared directory.
+      var leftovers: seq[string]
+      for kind, path in walkDir(sharedTemp, relative = true):
+        if kind != pcLinkToFile: leftovers.add(path)
+      check leftovers.len == 0
+
+  test "a caller-supplied output file is never opened through a link":
+    when defined(posix):
+      let dir = createTempDir("t-inline-caller-sink-", "")
+      defer: removeDir(dir)
+      let victim = dir / "victim.txt"
+      writeFile(victim, "untouched\n")
+      createSymlink(victim, dir / "sink.log")
+      expect BoundedExecError:
+        discard runBoundedExec(@["/bin/sh", "-c", "printf x"],
+          timeoutMs = 20_000, sinkPath = dir / "sink.log")
+      check readFile(victim) == "untouched\n"

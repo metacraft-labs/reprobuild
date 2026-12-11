@@ -57,11 +57,32 @@
 ## alone. The job has no KILL_ON_JOB_CLOSE limit on purpose: an action may
 ## legitimately start something meant to outlive it, and killing that on a
 ## successful exit would be a new failure mode, not a fix.
+##
+## THE OUTPUT FILE LIVES IN A DIRECTORY OF ITS OWN
+## ===============================================
+##
+## The output file is never created at a name in the shared temporary
+## directory, where every account can create entries: a predictable name
+## there can already be taken, by a symbolic link that would be followed or
+## by another account's file that would be reused or make the create fail.
+## So each run:
+##
+##   * creates a fresh directory with a random name that only this account
+##     (and, on Windows, SYSTEM and Administrators) can use: ``mkdtemp(3)``,
+##     mode 0700, on POSIX; ``CreateDirectoryW`` with a protected DACL on
+##     Windows;
+##   * creates the output file in it exclusively and without following a
+##     link: ``O_CREAT | O_EXCL | O_NOFOLLOW`` through the directory's
+##     descriptor (``openat``), or ``CREATE_NEW`` with
+##     ``FILE_FLAG_OPEN_REPARSE_POINT``;
+##   * reads the tail back, and removes the file, through the descriptor or
+##     handle it created, never by name.
 
 import std/[os, strtabs, strutils, times]
 
 when defined(windows):
-  import std/winlean
+  import std/[sysrand, winlean]
+  from repro_core/peer_identity import currentUserSid
 else:
   import std/posix
 
@@ -84,30 +105,209 @@ type
   BoundedExecError* = object of CatchableError
     ## The child could not be started at all.
 
-proc readFileTail(path: string; tailBytes: int): tuple[tail: string; size: int64] =
-  ## The last ``tailBytes`` bytes of ``path`` and the file's size. A missing or
-  ## unreadable file reads as empty: the capture is diagnostic, and failing the
-  ## action because its log could not be read would replace the real outcome.
-  try:
-    var f: File
-    if not open(f, path, fmRead):
-      return ("", 0'i64)
-    defer: close(f)
-    let size = getFileSize(f)
-    let start = max(0'i64, size - int64(tailBytes))
-    setFilePos(f, start)
-    var buf = newString(int(size - start))
-    if buf.len > 0:
-      let got = readChars(f, toOpenArray(buf, 0, buf.len - 1))
-      buf.setLen(got)
-    result = (buf, size)
-  except CatchableError:
-    result = ("", 0'i64)
+const SinkFileName = "output.log"
+  ## The output file's name inside its private run directory.
 
-proc newSinkPath(): string =
-  let dir = getTempDir()
-  result = dir / ("repro-inline-exec-" & $getCurrentProcessId() & "-" &
-    $int64(epochTime() * 1_000_000.0) & ".log")
+when defined(windows):
+  type
+    FileDispositionInfo {.pure.} = object
+      deleteFile: uint8
+
+  const
+    SinkAccess = cast[DWORD](0xC001_0000'u32)
+      ## GENERIC_READ | GENERIC_WRITE | DELETE: the parent reads the tail
+      ## and removes the file through this handle.
+    ChildSinkAccess = DWORD(0x0012_0116)
+      ## FILE_GENERIC_WRITE: all the child's copy may do.
+    FileFlagOpenReparsePoint = DWORD(0x0020_0000)
+    ErrorAlreadyExists = 183'i32
+    FileDispositionInfoClass = 4'i32
+    SddlRevision1 = 1'u32
+
+  proc convertStringSecurityDescriptorToSecurityDescriptorW(
+      sddl: WideCString; revision: uint32; sd: var pointer;
+      size: pointer): WINBOOL
+    {.stdcall, dynlib: "advapi32",
+      importc: "ConvertStringSecurityDescriptorToSecurityDescriptorW".}
+  proc sinkLocalFree(p: pointer): pointer
+    {.stdcall, dynlib: "kernel32", importc: "LocalFree".}
+  proc setFileInformationByHandle(h: Handle; class: int32; info: pointer;
+                                  size: uint32): WINBOOL
+    {.stdcall, dynlib: "kernel32", importc: "SetFileInformationByHandle".}
+
+  type WindowsSink = object
+    dir: string        ## the private run directory; "" for a caller's file
+    handle: Handle     ## the parent's handle: read, write, delete
+
+  proc privateRunDirSddl(): string =
+    ## Full control for SYSTEM, Administrators and this account; nothing
+    ## inherited from the temporary directory, nothing for anyone else.
+    "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" & currentUserSid() &
+      ")"
+
+  proc createPrivateRunDir(): string =
+    var sd: pointer
+    if convertStringSecurityDescriptorToSecurityDescriptorW(
+        newWideCString(privateRunDirSddl()), SddlRevision1, sd, nil) == 0:
+      raise newException(BoundedExecError, "cannot build the output " &
+        "directory's access control list: " & osErrorMsg(osLastError()))
+    defer: discard sinkLocalFree(sd)
+    var sa = SECURITY_ATTRIBUTES(nLength: int32(sizeof(SECURITY_ATTRIBUTES)),
+      lpSecurityDescriptor: sd, bInheritHandle: 0)
+    for attempt in 0 ..< 8:
+      var suffix = ""
+      for b in urandom(12): suffix.add(toHex(int(b), 2))
+      let dir = getTempDir() / ("repro-inline-exec-" & suffix.toLowerAscii())
+      if createDirectoryW(newWideCString(dir), addr sa) != 0:
+        return dir
+      if osLastError().int32 != ErrorAlreadyExists:
+        raise newException(BoundedExecError, "cannot create the output " &
+          "directory " & dir & ": " & osErrorMsg(osLastError()))
+    raise newException(BoundedExecError,
+      "cannot create a fresh output directory in " & getTempDir())
+
+  proc openSink(path: string; createNew: bool): Handle =
+    let disposition = if createNew: DWORD(CREATE_NEW) else: DWORD(CREATE_ALWAYS)
+    let flags = if createNew: DWORD(FILE_ATTRIBUTE_NORMAL) or
+                  FileFlagOpenReparsePoint
+                else: DWORD(FILE_ATTRIBUTE_NORMAL)
+    result = createFileW(newWideCString(path), SinkAccess,
+      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
+      disposition, flags, 0)
+    if result == INVALID_HANDLE_VALUE:
+      raise newException(BoundedExecError, "cannot create output file " &
+        path & ": " & osErrorMsg(osLastError()))
+
+  proc openWindowsSink(sinkPath: string): WindowsSink =
+    if sinkPath.len > 0:
+      return WindowsSink(handle: openSink(sinkPath, createNew = false))
+    result.dir = createPrivateRunDir()
+    try:
+      result.handle = openSink(result.dir / SinkFileName, createNew = true)
+    except BoundedExecError:
+      discard removeDirectoryW(newWideCString(result.dir))
+      raise
+
+  proc readHandleTail(h: Handle; tailBytes: int):
+      tuple[tail: string; size: int64] =
+    ## The last ``tailBytes`` bytes of the file behind ``h`` and its size. An
+    ## unreadable file reads as empty: the capture is diagnostic.
+    var high: DWORD
+    let low = cast[uint32](getFileSize(h, addr high))
+    if low == 0xFFFF_FFFF'u32 and osLastError().int32 != 0:
+      return ("", 0'i64)
+    let size = (int64(cast[uint32](high)) shl 32) or int64(low)
+    let start = max(0'i64, size - int64(tailBytes))
+    var startHigh = LONG(start shr 32)
+    if cast[uint32](setFilePointer(h, cast[LONG](uint32(start and
+        0xFFFF_FFFF'i64)), addr startHigh, DWORD(FILE_BEGIN))) ==
+        0xFFFF_FFFF'u32 and osLastError().int32 != 0:
+      return ("", size)
+    var buf = newString(int(size - start))
+    var got = 0
+    while got < buf.len:
+      var n: int32
+      if readFile(h, addr buf[got], int32(buf.len - got), addr n, nil) == 0 or
+          n <= 0:
+        break
+      got += int(n)
+    buf.setLen(got)
+    (buf, size)
+
+  proc closeWindowsSink(sink: var WindowsSink) =
+    ## Close the parent's handle. A file in a private run directory is
+    ## marked for deletion through that handle first (it goes when the last
+    ## handle a descendant may still hold is closed) and the directory is
+    ## removed when it is already empty; a leftover is harmless, since only
+    ## this account can reach it.
+    if sink.handle != INVALID_HANDLE_VALUE and sink.handle != 0:
+      if sink.dir.len > 0:
+        var info = FileDispositionInfo(deleteFile: 1)
+        discard setFileInformationByHandle(sink.handle,
+          FileDispositionInfoClass, addr info, uint32(sizeof(info)))
+      discard closeHandle(sink.handle)
+      sink.handle = INVALID_HANDLE_VALUE
+    if sink.dir.len > 0:
+      discard removeDirectoryW(newWideCString(sink.dir))
+
+else:
+  var OpenNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  var OpenDirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+  proc posixOpenat(dirFd: cint; path: cstring; flags: cint): cint
+    {.importc: "openat", header: "<fcntl.h>", varargs.}
+  proc posixUnlinkat(dirFd: cint; path: cstring; flags: cint): cint
+    {.importc: "unlinkat", header: "<unistd.h>".}
+
+  type PosixSink = object
+    dir: string     ## the private run directory; "" for a caller's file
+    dirFd: cint     ## its descriptor, -1 for a caller's file
+    fd: cint        ## the output file, open for reading and writing
+
+  proc openPosixSink(sinkPath: string): PosixSink =
+    ## A caller's file is opened where it says, but never through a
+    ## symbolic link. Otherwise a fresh private run directory is made with
+    ## ``mkdtemp`` (mode 0700, a random name) and the file is created in it
+    ## exclusively, relative to its descriptor.
+    result = PosixSink(dirFd: -1, fd: -1)
+    if sinkPath.len > 0:
+      result.fd = posix.open(sinkPath.cstring, O_RDWR or O_CREAT or O_TRUNC or
+        O_CLOEXEC or OpenNoFollow, 0o600)
+      if result.fd < 0:
+        raise newException(BoundedExecError, "cannot create output file " &
+          sinkPath & ": " & osErrorMsg(osLastError()))
+      return
+    var tmpl = getTempDir() / "repro-inline-exec-XXXXXX"
+    if mkdtemp(tmpl.cstring) == nil:
+      raise newException(BoundedExecError, "cannot create a private output " &
+        "directory in " & getTempDir() & ": " & osErrorMsg(osLastError()))
+    result.dir = tmpl
+    result.dirFd = posix.open(tmpl.cstring,
+      O_RDONLY or O_CLOEXEC or OpenDirectory or OpenNoFollow)
+    if result.dirFd < 0:
+      let err = osLastError()
+      discard rmdir(tmpl.cstring)
+      raise newException(BoundedExecError, "cannot open the output " &
+        "directory " & tmpl & ": " & osErrorMsg(err))
+    result.fd = posixOpenat(result.dirFd, SinkFileName.cstring,
+      O_RDWR or O_CREAT or O_EXCL or O_CLOEXEC or OpenNoFollow, cint(0o600))
+    if result.fd < 0:
+      let err = osLastError()
+      discard posix.close(result.dirFd)
+      discard rmdir(tmpl.cstring)
+      raise newException(BoundedExecError, "cannot create output file in " &
+        tmpl & ": " & osErrorMsg(err))
+
+  proc readFdTail(fd: cint; tailBytes: int): tuple[tail: string; size: int64] =
+    ## The last ``tailBytes`` bytes of the file open at ``fd`` and its size,
+    ## read with ``pread`` so the shared offset is left alone. An unreadable
+    ## file reads as empty: the capture is diagnostic, and failing the action
+    ## because its log could not be read would replace the real outcome.
+    var st: Stat
+    if fstat(fd, st) != 0:
+      return ("", 0'i64)
+    let size = int64(st.st_size)
+    let start = max(0'i64, size - int64(tailBytes))
+    var buf = newString(int(size - start))
+    var got = 0
+    while got < buf.len:
+      let n = pread(fd, addr buf[got], buf.len - got, Off(start + got))
+      if n < 0 and errno == EINTR: continue
+      if n <= 0: break
+      got += n
+    buf.setLen(got)
+    (buf, size)
+
+  proc closePosixSink(sink: var PosixSink) =
+    ## Close the output file; one in a private run directory is unlinked
+    ## through the directory's descriptor and the directory removed.
+    if sink.fd >= 0:
+      discard posix.close(sink.fd)
+      sink.fd = -1
+    if sink.dirFd >= 0:
+      discard posixUnlinkat(sink.dirFd, SinkFileName.cstring, 0)
+      discard posix.close(sink.dirFd)
+      sink.dirFd = -1
+      discard rmdir(sink.dir.cstring)
 
 # ---------------------------------------------------------------------------
 # Windows.
@@ -199,16 +399,17 @@ when defined(windows):
     result = s
 
   proc runBoundedWindows(argv: seq[string]; cwd: string; env: StringTableRef;
-                         timeoutMs: int; sinkPath: string;
+                         timeoutMs: int; output: Handle;
                          tailBytes: int): BoundedExecOutcome =
     var sa = SECURITY_ATTRIBUTES(nLength: int32(sizeof(SECURITY_ATTRIBUTES)),
       lpSecurityDescriptor: nil, bInheritHandle: 1)
-    let sink = createFileW(newWideCString(sinkPath), GENERIC_WRITE,
-      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, addr sa,
-      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0)
-    if sink == INVALID_HANDLE_VALUE:
-      raise newException(BoundedExecError, "cannot create output file " &
-        sinkPath & ": " & osErrorMsg(osLastError()))
+    # The child's copy of the output handle: inheritable, and able to write
+    # only. The parent keeps ``output`` to read the tail and remove the file.
+    var sink: Handle
+    if duplicateHandle(getCurrentProcess(), output, getCurrentProcess(),
+        addr sink, ChildSinkAccess, 1, 0) == 0:
+      raise newException(BoundedExecError, "cannot share the output file " &
+        "with the action: " & osErrorMsg(osLastError()))
     let nul = createFileW(newWideCString("NUL"), GENERIC_READ,
       FILE_SHARE_READ or FILE_SHARE_WRITE, addr sa, OPEN_EXISTING,
       FILE_ATTRIBUTE_NORMAL, 0)
@@ -295,7 +496,7 @@ when defined(windows):
     else:
       result.exitCode = -1
     result.elapsedMs = int64((epochTime() - t0) * 1000.0)
-    let (tail, size) = readFileTail(sinkPath, tailBytes)
+    let (tail, size) = readHandleTail(output, tailBytes)
     result.outputTail = tail
     result.outputBytes = size
 
@@ -321,7 +522,7 @@ else:
     return name
 
   proc runBoundedPosix(argv: seq[string]; cwd: string; env: StringTableRef;
-                       timeoutMs: int; sinkPath: string;
+                       timeoutMs: int; sinkFd: cint;
                        tailBytes: int): BoundedExecOutcome =
     let exe = resolveExecutable(argv[0], env)
     # Everything the child touches is prepared before fork: between fork and
@@ -340,14 +541,8 @@ else:
     let cCwd = cwd.cstring
     let hasCwd = cwd.len > 0
 
-    let sinkFd = posix.open(sinkPath.cstring,
-      O_WRONLY or O_CREAT or O_TRUNC or O_CLOEXEC, 0o600)
-    if sinkFd < 0:
-      raise newException(BoundedExecError, "cannot create output file " &
-        sinkPath & ": " & osErrorMsg(osLastError()))
     let nullFd = posix.open("/dev/null", O_RDONLY or O_CLOEXEC)
     if nullFd < 0:
-      discard posix.close(sinkFd)
       raise newException(BoundedExecError, "cannot open /dev/null: " &
         osErrorMsg(osLastError()))
 
@@ -355,7 +550,6 @@ else:
     let pid = fork()
     if pid < 0:
       let err = osLastError()
-      discard posix.close(sinkFd)
       discard posix.close(nullFd)
       raise newException(BoundedExecError, "fork failed for `" &
         argv.join(" ") & "`: " & osErrorMsg(err))
@@ -375,7 +569,6 @@ else:
     # Parent. Set the group here too: whichever of the two runs first wins,
     # and a kill(-pid) before the child's own setpgid must still find it.
     discard setpgid(pid, pid)
-    discard posix.close(sinkFd)
     discard posix.close(nullFd)
 
     var status: cint
@@ -406,7 +599,7 @@ else:
     else:
       result.exitCode = -1
     result.elapsedMs = int64((epochTime() - t0) * 1000.0)
-    let (tail, size) = readFileTail(sinkPath, tailBytes)
+    let (tail, size) = readFdTail(sinkFd, tailBytes)
     result.outputTail = tail
     result.outputBytes = size
 
@@ -419,23 +612,28 @@ proc runBoundedExec*(argv: seq[string]; cwd = ""; env: StringTableRef = nil;
   ## caller's environment; otherwise ``env`` is the child's whole
   ## environment. A bare ``argv[0]`` is looked up on PATH.
   ##
-  ## ``sinkPath`` names the output file; by default a fresh file in the temp
-  ## directory, removed afterwards. A caller-supplied file is kept.
+  ## ``sinkPath`` names the output file, which is kept, and is never opened
+  ## through a symbolic link. By default the file is created, and removed
+  ## afterwards, in a fresh directory only this account can use (see the
+  ## module header), never at a name in the shared temporary directory.
   ##
   ## Raises ``BoundedExecError`` only when the child cannot be started. A
   ## timeout is reported in the result, not raised: the caller decides what an
   ## action that ran out of time means.
   if argv.len == 0:
     raise newException(BoundedExecError, "runBoundedExec: empty argv")
-  let ownSink = sinkPath.len == 0
-  let sink = if ownSink: newSinkPath() else: sinkPath
-  try:
-    when defined(windows):
-      result = runBoundedWindows(argv, cwd, env, timeoutMs, sink, tailBytes)
-    else:
-      result = runBoundedPosix(argv, cwd, env, timeoutMs, sink, tailBytes)
-  finally:
-    if ownSink:
-      # A descendant that outlived the child may still hold the file open on
-      # Windows, which refuses the delete; a leftover temp file is harmless.
-      try: removeFile(sink) except CatchableError: discard
+  when defined(windows):
+    var sink = openWindowsSink(sinkPath)
+    try:
+      result = runBoundedWindows(argv, cwd, env, timeoutMs, sink.handle,
+        tailBytes)
+    finally:
+      # A descendant that outlived the child may still hold the file open;
+      # it is then removed when that descendant closes it.
+      closeWindowsSink(sink)
+  else:
+    var sink = openPosixSink(sinkPath)
+    try:
+      result = runBoundedPosix(argv, cwd, env, timeoutMs, sink.fd, tailBytes)
+    finally:
+      closePosixSink(sink)
