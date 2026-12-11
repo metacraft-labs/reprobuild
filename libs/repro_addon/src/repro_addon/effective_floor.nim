@@ -426,6 +426,25 @@ proc execEntries*(lines: ShowLines; key: string):
       elif p.startsWith("flags="): flags = p[6 .. ^1].splitWhitespace()
     result.add((path: path, flags: flags))
 
+const PrivilegedExecFlags* = ["privileged", "no-setuid", "ambient"]
+  ## The command flags of the ``+``, ``!`` and ``!!`` prefixes: the command
+  ## runs with full privileges (``+``), or without the user change, as root
+  ## (``!``; ``!!`` where the kernel has no ambient capabilities).
+
+proc privilegedExecProblems*(lines: ShowLines):
+    seq[tuple[key, msg: string]] =
+  ## The commands of a unit, as ``systemctl show`` prints them (``lines``),
+  ## that carry a flag of ``PrivilegedExecFlags``, one line each: a unit
+  ## that runs with ``DynamicUser=yes`` may run none, whatever its waiver.
+  for k in ExecProps:
+    for c in execEntries(lines, k):
+      for f in c.flags:
+        if f in PrivilegedExecFlags:
+          result.add((k, "DynamicUser=yes with " & k & " " & c.path &
+            " carrying the flag " & f & " (a '+', '!' or '!!' prefix: the " &
+            "command runs as root, not as the dynamic account)"))
+          break
+
 proc floorBlock*(rendered: string): Table[string, seq[string]] =
   ## The settings of the floor block the add-on rendered into a unit file:
   ## every ``key=value`` line from ``FloorMarker`` to the end of its
@@ -575,6 +594,14 @@ proc systemDynamicUserOf*(uid: int): string =
   except IOError, OSError:
     ""
 
+proc showId*(show: ShowProps; key: string): int =
+  ## The id ``systemctl show`` prints for ``key`` (``UID``, ``GID``): the
+  ## running unit's, ``UnknownId`` when it prints none (``[not set]``,
+  ## for a unit that is not running).
+  let v = show.getOrDefault(key).strip()
+  if v.len == 0 or not v.allCharsInSet(Digits): return UnknownId
+  try: parseInt(v) except ValueError: UnknownId
+
 proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
                       unit: string;
                       uidOf: proc (name: string): int;
@@ -582,7 +609,10 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
                       gidOf: proc (group: string): int;
                       userOfUid: proc (uid: int): string = systemUserOfUid;
                       dynamicUserOf: proc (uid: int): string =
-                        systemDynamicUserOf):
+                        systemDynamicUserOf;
+                      ownUid = UnknownId; ownGid = UnknownId;
+                      profileGroups: seq[string] = @[];
+                      reservedNames: seq[string] = @[]):
                       seq[string] =
   ## Why the account ``unit`` runs with these settings (as ``systemctl
   ## show`` prints them) breaks the floor, one line each: it runs as uid 0,
@@ -595,7 +625,20 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
   ## Every group ``groupsOf`` names counts as held, the primary group as
   ## well even when ``Group=`` replaces it: a refusal more than systemd
   ## needs, never less.
-  if dynamicUser == "yes" and mutated("dynamic-user-trusted"):
+  ##
+  ## Under ``DynamicUser=yes`` (any spelling systemd reads as true) the
+  ## account rules of ``service_account.dynamicUserAccountProblems`` apply
+  ## as well, over these databases: no existing account, no
+  ## ``reservedNames`` (the add-on's own units' dynamic users), and no
+  ## group the host has unless the profile creates it (``profileGroups``)
+  ## or ``unit`` itself holds it. ``ownUid`` and ``ownGid`` are the ids
+  ## ``systemctl show`` prints for ``unit`` (``showId``): while ``unit``
+  ## runs, getent knows its own dynamic user and group through
+  ## nss-systemd, and only those -- the ids ``unit`` holds, named so by
+  ## systemd's record (``dynamicUserOf``) -- are not existing ones. Another
+  ## unit's dynamic user is: taking it shares that unit's uid and files.
+  let dyn = systemdBoolTrue(dynamicUser)
+  if dyn and mutated("dynamic-user-trusted"):
     # Falsifying build: round 5's reading, under which DynamicUser=yes
     # skipped the account rules whatever account systemd would use.
     return
@@ -627,7 +670,7 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
   var a: ResolvedAccount
   try:
     a = resolveServiceAccount(user, group, supplementaryGroups,
-                              dynamicUser == "yes", unit, lookup)
+                              dyn, unit, lookup)
   except AccountLookupFailed as x:
     # Unknown, not nonexistent: refused.
     return @["the account databases cannot be read (" & x.msg & "); the " &
@@ -638,27 +681,41 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
   if a.uid == 0:
     result.add("runs as root (User=" & user & ", DynamicUser=" &
                dynamicUser & ")")
-  if dynamicUser == "yes":
+  if dyn:
     # DynamicUser=yes never combines with an existing account or a
     # privileged group (``service_account.dynamicUserAccountProblems``),
     # judged here over the host's own databases: a host account of the
     # configured name, which the profile alone cannot show, is refused
-    # however unprivileged it is, and so is every group of
-    # ``DynamicUserRefusedGroups`` by name or gid. The dynamic user itself
-    # is not such an account: while a unit holds it, getent knows it
-    # through nss-systemd, at a uid systemd's own record
-    # (``dynamicUserOf``) gives that name.
+    # however unprivileged it is, and so is every group the host has that
+    # the profile does not create. The unit's own dynamic user and group
+    # are not existing ones: while it runs, getent knows them through
+    # nss-systemd, at the ids ``systemctl show`` prints for the unit and
+    # systemd's record (``dynamicUserOf``) names so. Those of another unit
+    # are, whoever holds them.
+    proc ownDynamic(id, own: int; n: string): bool =
+      when mutated("dynamic-user-allocated-is-existing"):
+        result = false
+      elif mutated("dynamic-user-held-by-any-unit"):
+        # Falsifying build: the first cut, any allocated dynamic user of
+        # that name -- another unit's as well.
+        result = id in DynamicUids and dynamicUserOf(id) == n
+      else:
+        result = id in DynamicUids and id == own and dynamicUserOf(id) == n
     var dl: AccountLookup
     dl.uidOf = proc (n: string): int =
       result = uidOf(n)
-      when not mutated("dynamic-user-allocated-is-existing"):
-        if result in DynamicUids and dynamicUserOf(result) == n:
-          result = UnknownId
-    dl.gidOf = gidOf
+      if ownDynamic(result, ownUid, n): result = UnknownId
+    dl.gidOf = proc (g: string): int =
+      result = gidOf(g)
+      if ownDynamic(result, ownGid, g): result = UnknownId
     dl.authoritative = true
     try:
+      let existingRefused =
+        not mutated("dynamic-user-existing-groups-admitted")
       for p in dynamicUserAccountProblems(user, group, supplementaryGroups,
-                                          unit, dl):
+                                          unit, dl, profileGroups,
+                                          existingGroupsRefused = existingRefused,
+                                          reservedNames = reservedNames):
         result.add(p)
     except AccountLookupFailed as x:
       result.add("the account databases cannot be read (" & x.msg &
@@ -1816,6 +1873,15 @@ type
       ## a group's gid, -1 when unknown (``systemGid``)
     userOfUid*: proc (uid: int): string
       ## a uid's account name, "" when none (``systemUserOfUid``)
+    dynamicUserOf*: proc (uid: int): string
+      ## the name systemd's record of the allocated dynamic user ``uid``
+      ## holds, "" when none (``systemDynamicUserOf``)
+    profileGroups*: seq[string]
+      ## the groups the profile creates (``profileGroupNames``): the only
+      ## groups the host has that a ``DynamicUser=yes`` unit may hold
+    reservedNames*: seq[string]
+      ## the add-on's own units' dynamic users, which no unit of the
+      ## profile may take, as its user or a group
     otherWritable*: seq[string]
       ## the writable places of every other floored unit of the generation
     ownUnits*: HashSet[string]
@@ -2059,7 +2125,10 @@ proc effectiveFloorProblems*(e: EffectiveInput): seq[string] =
           (if e.uidOf != nil: e.uidOf else: systemUid),
           (if e.groupsOf != nil: e.groupsOf else: systemGroups),
           (if e.gidOf != nil: e.gidOf else: systemGid),
-          (if e.userOfUid != nil: e.userOfUid else: systemUserOfUid)):
+          (if e.userOfUid != nil: e.userOfUid else: systemUserOfUid),
+          (if e.dynamicUserOf != nil: e.dynamicUserOf else: systemDynamicUserOf),
+          showId(show, "UID"), showId(show, "GID"), e.profileGroups,
+          e.reservedNames):
         problem2("account", "User,Group,DynamicUser,SupplementaryGroups", p)
     except AccountLookupFailed as x:
       problem2("account", "User,Group,DynamicUser,SupplementaryGroups", "the account databases cannot be read (" & x.msg & "); refused")

@@ -1,53 +1,101 @@
-## ``DynamicUser=yes`` never combines with a privileged group or an existing
-## account, whatever the unit's floor, exceptions or waiver (#645).
+## ``DynamicUser=yes`` never combines with a privileged group, an existing
+## account or a command as root, whatever the unit's floor, exceptions or
+## waiver (#645).
 ##
 ## ``DynamicUser=yes`` reads as a fresh, unprivileged account. systemd grants
-## ``Group=`` and ``SupplementaryGroups=`` to that account as written, and
-## uses a static user or group of the configured name instead when one
-## exists (systemd.exec(5), ``DynamicUser=``). So a unit that combines it
-## with a privileged group, or with an existing account, is refused:
+## ``Group=`` and ``SupplementaryGroups=`` to that account as written, uses a
+## static user or group of the configured name instead when one exists, and
+## gives every unit that names the same dynamic user or group the same id
+## (systemd.exec(5), ``DynamicUser=``); a command with the ``+``, ``!`` or
+## ``!!`` prefix runs as root (systemd.service(5), "Command lines"). So a
+## unit that combines it with any of these is refused:
 ##
 ## - when the add-on admits it (``parseAddOnUserProfile``), floored, with
-##   exceptions, or with its whole floor waived (``serviceFloor: <why>``):
+##   exceptions, or with its whole floor waived (``serviceFloor: <why>``),
+##   in every spelling systemd reads as true (``y`` and ``t`` included):
 ##   each group of the documented list (``service_floor``'s
 ##   ``PrivilegedGroups`` and ``DynamicUserExtraGroups``) as ``Group=`` and
 ##   as ``SupplementaryGroups=``, waived and unwaived; an existing account
 ##   (root, a uid, an account the profile creates, the account systemd
-##   names after the unit when ``User=`` is empty), waived and unwaived;
-##   and a privileged group the profile gives the dynamic account;
+##   names after the unit when ``User=`` is empty), waived and unwaived; a
+##   privileged group the profile gives the dynamic account; the dynamic
+##   users of the add-on's own units, as the user or a group; a ``+``, ``!``
+##   or ``!!`` command; and the same in a drop-in onto a unit the profile
+##   does not install (a package's);
 ## - on the host (``effective_floor.accountProblems``, which the effective
-##   check runs for floored units and for waived ``DynamicUser=yes`` units):
-##   an account only the host has, and a privileged gid under another name.
+##   check runs for floored units, and ``dynamicUserUnitProblems``, its pass
+##   over every other unit of the profile and every unit a drop-in of the
+##   profile modifies): an account only the host has, a privileged gid
+##   under another name, any group the host has that the profile does not
+##   create, another unit's dynamic user or group, and a command flag that
+##   runs as root -- judged on what systemd loaded, whatever the profile
+##   spells;
+## - and while the switch's check runs, a waived ``DynamicUser=yes`` unit
+##   and its activators are held (``dynamicUserHeldUnits``).
 ##
 ## The controls: a clean ``DynamicUser=yes`` unit, floored and waived, is
-## admitted, and so is one with an unprivileged group the profile creates;
-## on the host, a name nobody has, and the dynamic user of a running unit
-## (getent knows it through nss-systemd, at a uid systemd's own record gives
-## that name), so a re-apply while the unit runs is not refused.
+## admitted, and so is one with an unprivileged group the profile creates,
+## or a command with the ``-``, ``:`` or ``@`` prefix; a false spelling of
+## ``DynamicUser=`` leaves a waived unit to its waiver; on the host, a name
+## nobody has, a group the profile creates, and the unit's own dynamic user
+## and group while it runs (getent knows them through nss-systemd, at the
+## ids ``systemctl show`` prints for the unit and systemd's own record
+## names so), so a re-apply while the unit runs is not refused.
 ##
 ## The list is written out here rather than read from the source, so a
 ## group dropped from it turns its case red.
 ##
-## Falsifying build: ``dynamic-user-waiver-covers-groups`` (a waiver covers
-## these rules) turns the waived cases red:
+## Falsifying builds, each turning the named cases red:
 ##
 ##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
 ##     dynamic-user-waiver-covers-groups \
 ##     "a waived unit is still refused each privileged group" \
 ##     "account exceptions do not cover a privileged group" \
-##     "an existing account is refused, waived or not"
-##
-## Falsifying build: ``dynamic-user-allocated-is-existing`` (the dynamic user
-## systemd allocated counts as an existing account) turns the running unit's
-## control red:
+##     "an existing account is refused, waived or not" \
+##     "the pass judges what systemd loaded, not what the profile spells"
 ##
 ##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
 ##     dynamic-user-allocated-is-existing \
 ##     "the dynamic user of a running unit is not an existing account"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-short-booleans \
+##     "DynamicUser=y and =t are judged, waived or not" \
+##     "the pass judges what systemd loaded, not what the profile spells"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-existing-groups-admitted \
+##     "an existing group off the list is refused unless the profile creates it" \
+##     "the pass refuses an existing group the profile does not create"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-held-by-any-unit \
+##     "another unit's dynamic user or group is an existing one" \
+##     "the add-on's own dynamic users are refused at admission" \
+##     "the add-on's own dynamic users are refused on the host"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-root-commands \
+##     "a waived DynamicUser unit may not run a command as root" \
+##     "the pass refuses a command flag that runs as root"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-drop-ins-unjudged \
+##     "a drop-in onto a package's unit is judged when it turns DynamicUser on" \
+##     "the pass judges a unit a drop-in of the profile modifies"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-units-unheld \
+##     "waived DynamicUser units and their activators are held"
+##
+## Mocks: the host's account databases and ``systemctl show`` are written
+## out here (``hostUid`` ... ``hostRecord``, ``showOf``), because what getent
+## and systemd answer is the input under test.
 
-import std/[strutils, unittest]
+import std/[sets, strutils, tables, unittest]
 
 import repro_infra/errors
+import repro_infra/profile
 import repro_addon/addon_apply
 import repro_addon/effective_floor
 
@@ -64,11 +112,17 @@ const
     "audio", "dialout", "uucp", "lp", "cdrom", "floppy", "tape", "tss",
     "utmp", "mail", "crontab"]
     ## Every group a DynamicUser=yes unit may not hold (the module header).
+  AddonNames = ["repro-addon-evidence", "repro-agent-fetch"]
+    ## The dynamic users of the add-on's own units.
 
 proc unitStanza(name, service: string; extra = ""): string =
   "systemd.systemUnit {\n  name = \"" & name & "\"\n  content = \"[Unit]\n" &
     "Description=x\n\n[Service]\n" & service & "\n[Install]\n" &
     "WantedBy=multi-user.target\n\"\n" & extra & "}\n"
+
+proc dropInStanza(unit, content: string; name = "x"): string =
+  "systemd.systemDropIn {\n  unit = \"" & unit & "\"\n  name = \"" & name &
+    "\"\n  content = \"" & content & "\"\n}\n"
 
 proc refused(text: string): string =
   ## The admission's refusal of ``text``, or "" when it is admitted.
@@ -81,46 +135,76 @@ proc refused(text: string): string =
 proc dynUnit(service: string; extra = ""; name = "a.service"): string =
   unitStanza(name, "DynamicUser=yes\n" & service & Exec, extra)
 
+proc refusesGroup(why, g: string): bool =
+  ## ``why`` refuses the group ``g`` as such: as a privileged group by name,
+  ## as a group by number (``0``), or, for ``Group=root`` under the floor,
+  ## by the floor's own root rule.
+  ("privileged group " & g) in why or
+    (g == "0" and "a group by number" in why) or
+    (g in ["root", "0"] and "runs the service as root" in why)
+
 suite "DynamicUser=yes and a privileged group, at admission":
   test "an unwaived DynamicUser unit is refused each privileged group":
     for g in DocumentedGroups:
       for k in ["Group", "SupplementaryGroups"]:
         checkpoint k & "=" & g
         let why = refused(dynUnit(k & "=" & g & "\n"))
-        check why.len > 0
-        check g in why
+        check refusesGroup(why, g)
 
   test "a waived unit is still refused each privileged group":
     for g in DocumentedGroups:
       for k in ["Group", "SupplementaryGroups"]:
         checkpoint k & "=" & g & " under the whole-floor waiver"
         let why = refused(dynUnit(k & "=" & g & "\n", Waived))
-        check why.len > 0
-        check g in why
+        check ("privileged group " & g) in why or
+          (g == "0" and "a group by number" in why)
 
   test "account exceptions do not cover a privileged group":
     for g in DocumentedGroups:
       for k in ["Group", "SupplementaryGroups"]:
         checkpoint k & "=" & g & " with the account exceptions"
         let why = refused(dynUnit(k & "=" & g & "\n", AccountExceptions))
-        check why.len > 0
-        check g in why
+        check refusesGroup(why, g)
 
   test "the group systemd names like the account is judged too":
     # No Group=: systemd names the group like the user, and uses the static
     # group of that name.
     for extra in ["", Waived]:
       checkpoint "User=video" & (if extra.len > 0: ", waived" else: "")
-      check "video" in refused(dynUnit("User=video\n", extra))
+      check "privileged group video" in refused(dynUnit("User=video\n", extra))
       checkpoint "a unit named disk.service" &
         (if extra.len > 0: ", waived" else: "")
-      check "disk" in refused(dynUnit("", extra, name = "disk.service"))
+      check "privileged group disk" in refused(dynUnit("", extra,
+                                                       name = "disk.service"))
 
   test "a privileged group the profile gives the dynamic account":
     let member = "passwd.group {\n  name = \"sudo\"\n  members = [\"dyn\"]\n}\n"
     for extra in ["", Waived]:
       checkpoint (if extra.len > 0: "waived" else: "unwaived")
-      check "sudo" in refused(member & dynUnit("User=dyn\n", extra))
+      check "privileged group sudo" in refused(member &
+        dynUnit("User=dyn\n", extra))
+
+suite "DynamicUser= in every spelling systemd reads as true":
+  test "DynamicUser=y and =t are judged, waived or not":
+    # systemd's parse_boolean() reads 1, yes, y, true, t and on, in any
+    # case, as true: each turns the rules on.
+    let profileUser = "passwd.user {\n  name = \"app\"\n}\n"
+    for spelling in ["y", "t", "Y", "T", "1", "on", "TRUE", "Yes"]:
+      for extra in [Waived, AccountExceptions]:
+        let how = if extra == Waived: ", waived" else: ", with exceptions"
+        checkpoint "DynamicUser=" & spelling & " Group=disk" & how
+        check "privileged group disk" in refused(unitStanza("a.service",
+          "DynamicUser=" & spelling & "\nGroup=disk\n" & Exec, extra))
+        checkpoint "DynamicUser=" & spelling & " User=app" & how
+        check "existing account app" in refused(profileUser &
+          unitStanza("a.service", "DynamicUser=" & spelling & "\nUser=app\n" &
+                     Exec, extra))
+
+  test "a false spelling leaves a waived unit to its waiver":
+    for spelling in ["n", "f", "no", "false", "0", "off"]:
+      checkpoint "DynamicUser=" & spelling
+      check refused(unitStanza("a.service", "DynamicUser=" & spelling &
+        "\nGroup=disk\n" & Exec, Waived)) == ""
 
 suite "DynamicUser=yes and an existing account, at admission":
   test "an existing account is refused, waived or not":
@@ -143,13 +227,96 @@ suite "DynamicUser=yes and an existing account, at admission":
       checkpoint "no User=, a unit named like the profile's account" & how
       check "existing account app" in refused(profileUser &
         dynUnit("", extra, name = "app.service"))
+    # Under the floor, root is the floor's own rule; waived, it is an
+    # existing account like any other.
+    check "existing account root" in refused(dynUnit("User=root\n", Waived))
+    check "runs the service as root" in refused(dynUnit("User=root\n",
+                                                        AccountExceptions))
+    for extra in [Waived, AccountExceptions]:
+      checkpoint "User=1000, judged as an existing account"
+      check "existing account 1000" in refused(dynUnit("User=1000\n", extra))
 
   test "the floor's own DynamicUser=yes is judged as well":
     # No User= and no DynamicUser=: the floor renders DynamicUser=yes.
-    check "video" in refused(unitStanza("a.service",
+    check "privileged group video" in refused(unitStanza("a.service",
       "SupplementaryGroups=video\n" & Exec))
     check "existing account app" in refused("passwd.user {\n  name = " &
       "\"app\"\n}\n" & unitStanza("app.service", Exec))
+
+suite "DynamicUser=yes and the add-on's own dynamic users":
+  test "the add-on's own dynamic users are refused at admission":
+    for n in AddonNames:
+      for extra in ["", Waived, AccountExceptions]:
+        checkpoint n & (if extra.len > 0: ", " & extra else: "")
+        check ("takes " & n & ", the dynamic user of another unit") in
+          refused(dynUnit("User=" & n & "\n", extra))
+        check ("holds " & n & ", the dynamic group of another unit") in
+          refused(dynUnit("Group=" & n & "\n", extra))
+        check ("holds " & n & ", the dynamic group of another unit") in
+          refused(dynUnit("SupplementaryGroups=" & n & "\n", extra))
+        # No User=: systemd names the account after the unit, so a unit
+        # named like the add-on's (a template, so any instance) takes it.
+        check ("takes " & n & ", the dynamic user of another unit") in
+          refused(dynUnit("", extra, name = n & "@.service"))
+      checkpoint "an account or group of the profile named " & n
+      for stanza in ["passwd.user {\n  name = \"" & n & "\"\n}\n",
+                     "passwd.group {\n  name = \"" & n & "\"\n}\n",
+                     "linux.sysusersEntry {\n  name = \"" & n & "\"\n}\n"]:
+        check (n & " is the dynamic user of one of the add-on's own units") in
+          refused(stanza & dynUnit(""))
+
+suite "DynamicUser=yes and a command as root, at admission":
+  test "a waived DynamicUser unit may not run a command as root":
+    for prefix in ["+", "!", "!!", "-+", "@!", ":!!"]:
+      for key in ["ExecStartPre", "ExecStart", "ExecStopPost"]:
+        checkpoint key & "=" & prefix & " under the whole-floor waiver"
+        let line = key & "=" & prefix & Prefix & "/bin/setup" &
+          (if prefix.contains('@'): " setup" else: "") & "\n"
+        let why = refused(dynUnit(line, Waived))
+        check "prefixes run a command as root" in why
+        check (key & "=" & prefix) in why
+        checkpoint key & "=" & prefix & ", floored"
+        check refused(dynUnit(line)).len > 0
+        check refused(dynUnit(line, AccountExceptions)).len > 0
+
+  test "the other prefixes, and a reset of a root command, are admitted":
+    for prefix in ["-", ":", "@"]:
+      checkpoint "ExecStartPre=" & prefix
+      check refused(dynUnit("ExecStartPre=" & prefix & Prefix & "/bin/setup" &
+        (if prefix == "@": " setup" else: "") & "\n", Waived)) == ""
+    # A drop-in that resets the root command away leaves none.
+    check refused(dynUnit("ExecStartPre=+" & Prefix & "/bin/setup\n", Waived) &
+      dropInStanza("a.service", "[Service]\nExecStartPre=\nExecStartPre=" &
+                   Prefix & "/bin/setup\n")) == ""
+    # A drop-in onto the waived unit that adds one is the unit's.
+    check "prefixes run a command as root" in refused(dynUnit("", Waived) &
+      dropInStanza("a.service", "[Service]\nExecStartPre=!" & Prefix &
+                   "/bin/setup\n"))
+
+suite "DynamicUser=yes in a drop-in onto a unit the profile does not install":
+  test "a drop-in onto a package's unit is judged when it turns DynamicUser on":
+    let base = dynUnit("")
+    for (content, want) in [
+        ("[Service]\nDynamicUser=yes\nSupplementaryGroups=disk\n",
+         "privileged group disk"),
+        ("[Service]\nDynamicUser=y\nUser=root\n", "existing account root"),
+        ("[Service]\nDynamicUser=on\nGroup=repro-agent-fetch\n",
+         "holds repro-agent-fetch, the dynamic group of another unit"),
+        ("[Service]\nDynamicUser=t\nExecStartPre=+/usr/bin/true\n",
+         "prefixes run a command as root")]:
+      checkpoint content
+      let viaDropIn = refused(base & dropInStanza("pkg.service", content))
+      check want in viaDropIn
+      check "a drop-in onto pkg.service" in viaDropIn
+      let viaCollision = refused(base & "systemd.systemUnit {\n  name = " &
+        "\"pkg.service\"\n  content = \"" & content & "\"\n  collision = " &
+        "\"dropIn\"\n}\n")
+      check want in viaCollision
+    # The package's own file is the host's: judged at the switch, with it.
+    check refused(base & dropInStanza("pkg.service",
+      "[Service]\nSupplementaryGroups=disk\n")) == ""
+    check refused(base & dropInStanza("pkg.service",
+      "[Service]\nDynamicUser=yes\n")) == ""
 
 suite "DynamicUser=yes, the controls":
   test "a clean DynamicUser unit is admitted, waived or not":
@@ -179,6 +346,7 @@ proc hostUid(n: string): int =
   of "app": 1000
   of "web": 61300     # web.service's dynamic user, while the unit runs
   of "squat": 61400   # a uid of systemd's range that its record does not name
+  of "repro-agent-fetch": 61500   # the add-on's fetch unit, while it runs
   else: -1
 
 proc hostGroups(n: string): seq[string] =
@@ -188,6 +356,7 @@ proc hostGroups(n: string): seq[string] =
   of "app": @["app"]
   of "web": @["web"]
   of "squat": @["squat"]
+  of "repro-agent-fetch": @["repro-agent-fetch"]
   else: @["root"]   # as ``systemGroups``: an unknown account is refused
 
 proc hostGid(g: string): int =
@@ -199,17 +368,28 @@ proc hostGid(g: string): int =
   of "app", "app-data": 1000
   of "web": 61300
   of "squat": 61400
+  of "repro-agent-fetch": 61500
   else: -1
 
 proc hostRecord(uid: int): string =
   ## systemd's record of the dynamic users it has allocated
   ## (``/run/systemd/dynamic-uid/<uid>``).
-  if uid == 61300: "web" else: ""
+  case uid
+  of 61300: "web"
+  of 61500: "repro-agent-fetch"
+  else: ""
 
-proc onHost(user, group, supplementary: string;
-            unit = "a.service"): seq[string] =
+proc onHost(user, group, supplementary: string; unit = "a.service";
+            ownUid = -1; ownGid = -1; profileGroups: seq[string] = @[]):
+            seq[string] =
+  ## ``accountProblems`` for a DynamicUser=yes unit over the host above;
+  ## ``ownUid`` and ``ownGid``: the ids ``systemctl show`` prints for the
+  ## unit (-1: not running).
   accountProblems(user, group, supplementary, "yes", unit, hostUid,
-                  hostGroups, hostGid, dynamicUserOf = hostRecord)
+                  hostGroups, hostGid, dynamicUserOf = hostRecord,
+                  ownUid = ownUid, ownGid = ownGid,
+                  profileGroups = profileGroups,
+                  reservedNames = @AddonDynamicUsers)
 
 suite "DynamicUser=yes on the host (the effective half)":
   test "an account only the host has is refused":
@@ -229,15 +409,201 @@ suite "DynamicUser=yes on the host (the effective half)":
     check onHost("", "", "input").join("\n").contains("privileged group input")
     check onHost("", "", "vid").join("\n").contains("privileged group vid")
 
-  test "the control: a name nobody has, with an unprivileged group":
+  test "an existing group off the list is refused unless the profile creates it":
+    # Not on the documented list, but the host has it: www-data (a web
+    # server's files), or app-data before the profile creates it.
+    check onHost("", "www-data", "").join("\n").contains(
+      "existing group www-data (gid 33)")
+    check onHost("", "", "www-data").join("\n").contains(
+      "existing group www-data (gid 33)")
+    check onHost("", "app-data", "").join("\n").contains(
+      "existing group app-data (gid 1000)")
+    # No Group=: the group named like the account, which the host has.
+    check onHost("", "", "", unit = "app-data.service").join("\n").contains(
+      "existing group app-data (gid 1000)")
+    # The profile's own group, and a name the host does not have.
+    check onHost("", "app-data", "app-data",
+                 profileGroups = @["app-data"]).len == 0
+    check onHost("", "fresh-group", "").len == 0
+    # The profile's own group is still refused when the list names it.
+    check onHost("", "video", "", profileGroups = @["video"]).join(
+      "\n").contains("privileged group video")
+
+  test "another unit's dynamic user or group is an existing one":
+    # web.service runs and holds the dynamic user web (61300): a.service,
+    # not running or running as another uid, would share it.
+    check onHost("web", "", "").join("\n").contains("existing account web")
+    check onHost("web", "", "", ownUid = 61400, ownGid = 61400).join(
+      "\n").contains("existing account web")
+    check onHost("fresh", "web", "").join("\n").contains(
+      "existing group web (gid 61300)")
+    check onHost("fresh", "", "web").join("\n").contains(
+      "existing group web (gid 61300)")
+
+  test "the add-on's own dynamic users are refused on the host":
+    for n in AddonNames:
+      checkpoint n
+      check onHost(n, "", "").join("\n").contains(
+        "takes " & n & ", the dynamic user of another unit")
+      check onHost("fresh", n, "").join("\n").contains(
+        "holds " & n & ", the dynamic group of another unit")
+    # Even while the fetch unit runs and a.service were to share its ids.
+    check onHost("repro-agent-fetch", "", "", ownUid = 61500,
+                 ownGid = 61500).join("\n").contains("takes repro-agent-fetch")
+
+  test "the control: a name nobody has, with a group the profile creates":
     check onHost("", "", "").len == 0
     check onHost("fresh", "", "").len == 0
-    check onHost("fresh", "app-data", "app-data").len == 0
+    check onHost("fresh", "app-data", "app-data",
+                 profileGroups = @["app-data"]).len == 0
 
   test "the dynamic user of a running unit is not an existing account":
-    # While web.service runs, getent knows its dynamic user through
-    # nss-systemd, at the uid systemd's own record gives that name: the
-    # switch that re-applies the profile meanwhile is not refused for it.
-    check onHost("web", "", "").len == 0
-    check onHost("", "", "", unit = "web.service").len == 0
-    check onHost("web", "web", "").len == 0
+    # While web.service runs, getent knows its dynamic user and group
+    # through nss-systemd, at the ids systemctl show prints for the unit
+    # and systemd's own record names so: the switch that re-applies the
+    # profile meanwhile is not refused for them.
+    check onHost("", "", "", unit = "web.service", ownUid = 61300,
+                 ownGid = 61300).len == 0
+    check onHost("web", "", "", unit = "b.service", ownUid = 61300,
+                 ownGid = 61300).len == 0
+    check onHost("web", "web", "", unit = "b.service", ownUid = 61300,
+                 ownGid = 61300).len == 0
+
+# ``systemctl show --all``, as the pass reads it: only the lines it judges.
+proc showOf(dynamic = "yes"; user = ""; group = ""; supplementary = "";
+            uid = "[not set]"; gid = "[not set]"; preFlags = ""): string =
+  result = "Type=simple\nUser=" & user & "\nGroup=" & group &
+    "\nDynamicUser=" & dynamic & "\nSupplementaryGroups=" & supplementary &
+    "\nUID=" & uid & "\nGID=" & gid & "\n" &
+    "ExecStart={ path=" & Prefix & "/bin/svc ; argv[]=" & Prefix &
+    "/bin/svc ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; " &
+    "pid=0 ; code=(null) ; status=0/0 }\n" &
+    "ExecStartEx={ path=" & Prefix & "/bin/svc ; argv[]=" & Prefix &
+    "/bin/svc ; flags= ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; " &
+    "code=(null) ; status=0/0 }\n"
+  if preFlags.len > 0:
+    result.add("ExecStartPreEx={ path=/usr/bin/setup ; argv[]=/usr/bin/" &
+      "setup ; flags=" & preFlags & " ; start_time=[n/a] ; stop_time=[n/a] " &
+      "; pid=0 ; code=(null) ; status=0/0 }\n")
+
+var shown: seq[string]
+var shows: Table[string, string]
+
+proc stubShow(unit: string): string =
+  shown.add(unit)
+  if unit == "boom.service":
+    raise newException(OSError, "systemctl show boom.service: no reply")
+  shows.getOrDefault(unit, showOf(dynamic = "no"))
+
+proc pass(profile: string; floored: openArray[string] = []): seq[string] =
+  ## The switch's DynamicUser=yes pass over ``profile`` (the add-on's
+  ## defaults applied; not refused at admission), with ``floored`` as the
+  ## units the floor judges, and ``shows`` as what systemd reports.
+  shown.setLen(0)
+  var judged = initHashSet[string]()
+  for f in floored: judged.incl(f)
+  dynamicUserUnitProblems(parseSystemProfile(profile,
+    addOnDefaults = true).resources, judged, stubShow, hostUid, hostGroups,
+    hostGid, proc (uid: int): string = "", hostRecord)
+
+proc lineFor(lines: seq[string]; unit: string): string =
+  for l in lines:
+    if l.startsWith(unit & ": "): result.add(l & "\n")
+
+suite "the switch's DynamicUser=yes pass (dynamicUserUnitProblems)":
+  test "the pass judges what systemd loaded, not what the profile spells":
+    # w.service's profile has no DynamicUser= at all and y.service spells
+    # it y; systemd runs both with DynamicUser=yes (a host drop-in turned
+    # w's on).
+    shows = {"w.service": showOf(group = "disk"),
+             "y.service": showOf(supplementary = "video")}.toTable
+    let got = pass(unitStanza("w.service", Exec, Waived) &
+                   unitStanza("y.service", "DynamicUser=y\n" & Exec, Waived))
+    check "privileged group disk" in lineFor(got, "w.service")
+    check "[rule:account key:User,Group,DynamicUser,SupplementaryGroups]" in
+      lineFor(got, "w.service")
+    check "privileged group video" in lineFor(got, "y.service")
+
+  test "the pass refuses an existing group the profile does not create":
+    shows = {"w.service": showOf(supplementary = "www-data"),
+             "p.service": showOf(group = "app-data")}.toTable
+    let profile = unitStanza("w.service", Exec, Waived) &
+      unitStanza("p.service", Exec, Waived)
+    let got = pass(profile)
+    check "existing group www-data (gid 33)" in lineFor(got, "w.service")
+    check "existing group app-data (gid 1000)" in lineFor(got, "p.service")
+    # Once the profile creates app-data, p.service may hold it.
+    let mine = pass("passwd.group {\n  name = \"app-data\"\n}\n" & profile)
+    check lineFor(mine, "p.service") == ""
+    check "existing group www-data" in lineFor(mine, "w.service")
+
+  test "the pass refuses a command flag that runs as root":
+    for flags in ["privileged", "no-setuid", "ambient",
+                  "ignore-failure privileged"]:
+      checkpoint flags
+      shows = {"w.service": showOf(preFlags = flags)}.toTable
+      let got = lineFor(pass(unitStanza("w.service", Exec, Waived)),
+                        "w.service")
+      check "ExecStartPre /usr/bin/setup carrying the flag" in got
+      check "[rule:commands key:ExecStartPre]" in got
+    for flags in ["ignore-failure", "no-env-expand"]:
+      checkpoint flags & ", a control"
+      shows = {"w.service": showOf(preFlags = flags)}.toTable
+      check pass(unitStanza("w.service", Exec, Waived)).len == 0
+
+  test "the pass judges a unit a drop-in of the profile modifies":
+    # pkg.service is a package's: its file is the host's, and systemd runs
+    # it with DynamicUser=yes as root's account.
+    shows = {"pkg.service": showOf(user = "root"),
+             "pkg2.service": showOf(preFlags = "privileged")}.toTable
+    let got = pass(unitStanza("a.service", Exec) &
+      dropInStanza("pkg.service", "[Service]\nNice=5\n") &
+      "systemd.systemUnit {\n  name = \"pkg2.service\"\n  content = " &
+      "\"[Service]\nNice=5\n\"\n  collision = \"dropIn\"\n}\n",
+      floored = ["a.service"])
+    check "existing account root" in lineFor(got, "pkg.service")
+    check "carrying the flag privileged" in lineFor(got, "pkg2.service")
+
+  test "the pass leaves the floor's units and the add-on's own alone":
+    # f.service is floored (the floor judges it, its template's instances
+    # too); the add-on's fetch unit is not the profile's.
+    shows = {"f.service": showOf(group = "disk"),
+             "t@x.service": showOf(group = "disk"),
+             "repro-agent-fetch.service": showOf(group = "disk")}.toTable
+    let got = pass(unitStanza("f.service", Exec) &
+      unitStanza("t@.service", Exec) &
+      dropInStanza("t@x.service", "[Service]\nNice=5\n"),
+      floored = ["f.service", "t@.service"])
+    check got.len == 0
+    check "f.service" notin shown
+    check "t@x.service" notin shown
+    check "repro-agent-fetch.service" notin shown
+
+  test "the pass's controls: a clean unit, the unit's own dynamic user":
+    shows = {"c.service": showOf(),
+             "web.service": showOf(uid = "61300", gid = "61300"),
+             "b.service": showOf(user = "web", uid = "61300", gid = "61300"),
+             "n.service": showOf(dynamic = "no", group = "disk")}.toTable
+    let got = pass(unitStanza("c.service", Exec, Waived) &
+      unitStanza("web.service", Exec, Waived) &
+      unitStanza("b.service", "User=web\n" & Exec, Waived) &
+      unitStanza("n.service", Exec, Waived))
+    check got.len == 0
+    for u in ["c.service", "web.service", "b.service", "n.service"]:
+      check u in shown
+
+  test "a unit systemd cannot show is refused":
+    shows = initTable[string, string]()
+    let got = pass(unitStanza("boom.service", Exec, Waived))
+    check "[rule:show key:-]" in lineFor(got, "boom.service")
+
+suite "the switch holds a waived DynamicUser=yes unit while it checks it":
+  test "waived DynamicUser units and their activators are held":
+    let p = parseAddOnUserProfile(
+      unitStanza("w.service", "DynamicUser=y\n" & Exec, Waived) &
+      "systemd.systemUnit {\n  name = \"w.timer\"\n  content = \"[Timer]\n" &
+      "OnCalendar=daily\nUnit=w.service\n\n[Install]\nWantedBy=" &
+      "timers.target\n\"\n}\n" &
+      unitStanza("f.service", Exec) &
+      unitStanza("s.service", Exec, Waived))
+    check dynamicUserHeldUnits(p.resources) == @["w.service", "w.timer"]

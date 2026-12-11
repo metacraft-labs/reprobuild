@@ -1661,6 +1661,35 @@
 ##                                            existing account, and the
 ##                                            effective check refuses the
 ##                                            unit it belongs to
+## ``dynamic-user-short-booleans``            ``DynamicUser=y`` and ``=t``
+##                                            (true to systemd) are read as
+##                                            false: such a unit skips the
+##                                            DynamicUser rules at parse
+##                                            time and in the effective
+##                                            check
+## ``dynamic-user-existing-groups-admitted``  on the host, a DynamicUser=yes
+##                                            unit may hold any existing
+##                                            group off the documented
+##                                            list, not only the groups the
+##                                            profile creates
+## ``dynamic-user-held-by-any-unit``          on the host, any unit's
+##                                            dynamic user (and group) is
+##                                            exempt, not only the unit's
+##                                            own, and the add-on's own
+##                                            units' dynamic users are not
+##                                            reserved
+## ``dynamic-user-root-commands``             a DynamicUser=yes unit may
+##                                            run a command with the ``+``,
+##                                            ``!`` or ``!!`` prefix
+## ``dynamic-user-drop-ins-unjudged``         a drop-in onto a unit the
+##                                            profile does not install is
+##                                            not judged for DynamicUser=yes
+##                                            at parse time, nor its target
+##                                            in the effective check
+## ``dynamic-user-units-unheld``              a waived DynamicUser=yes unit
+##                                            and its activators get no
+##                                            start hold during the switch's
+##                                            check
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -2893,7 +2922,26 @@ const
                           # unit counts as an existing account: a re-apply
                           # while such a unit runs is refused
                           # (t_addon_dynamic_user_never_privileged).
-                          "dynamic-user-allocated-is-existing"]
+                          "dynamic-user-allocated-is-existing",
+                          # DynamicUser=y and =t read as false (#645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-short-booleans",
+                          # Any existing group off the list admitted on the
+                          # host (#645; t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-existing-groups-admitted",
+                          # Another unit's dynamic user exempt, the add-on's
+                          # own unreserved (#645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-held-by-any-unit",
+                          # '+', '!' and '!!' let in under DynamicUser=yes
+                          # (#645; t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-root-commands",
+                          # Drop-ins onto foreign units unjudged (#645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-drop-ins-unjudged",
+                          # Waived DynamicUser=yes units unheld (#645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-units-unheld"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

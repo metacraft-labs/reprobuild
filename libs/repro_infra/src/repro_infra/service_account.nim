@@ -315,9 +315,26 @@ proc dynamicUserName*(user, unitName: string; ok: var bool): string =
   let u = expandSpecifiers(user.strip(), unitName, ok)
   if u.len > 0: u else: unitParts(unitName).prefix
 
+proc profileGroupNames*(p: SystemProfile): seq[string] =
+  ## The groups the profile ``p`` creates by name: each ``passwd.group``
+  ## and each ``linux.sysusersEntry`` of kind ``group``. The groups a
+  ## ``DynamicUser=yes`` unit may hold on a host that has them
+  ## (``dynamicUserAccountProblems``); a user's own group is not one of
+  ## them, a ``passwd.group`` of that name is.
+  for r in p.resources:
+    let n = case r.kind
+            of srkPasswdGroup: r.pgName
+            of srkLinuxSysusersEntry: (if r.seKind == "group": r.seName else: "")
+            else: ""
+    if n.len > 0 and n notin result: result.add(n)
+
 proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
                                  unitName: string;
-                                 lookup: AccountLookup): seq[string] =
+                                 lookup: AccountLookup;
+                                 profileGroups: openArray[string] = [];
+                                 existingGroupsRefused = false;
+                                 reservedNames: openArray[string] = []):
+                                 seq[string] =
   ## Why a unit that runs with ``DynamicUser=yes`` and these settings (their
   ## values after systemd's last-assignment-wins, unexpanded) does not get
   ## a fresh, unprivileged account, one line each; empty when it does.
@@ -334,6 +351,17 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
   ##   every ``SupplementaryGroups=`` entry may not be a group of
   ##   ``DynamicUserRefusedGroups``, by name or by a gid ``lookup`` gives
   ##   one of them, nor a group by number;
+  ## - with ``existingGroupsRefused`` (the host's databases, where every
+  ##   group is known), no group ``lookup`` knows at all, unless the
+  ##   profile creates it (``profileGroups``, ``profileGroupNames``): the
+  ##   groups a dynamic account may hold are a name the host does not have
+  ##   (a dynamic group, for ``Group=``) and the profile's own. At parse
+  ##   time the profile alone is known, so the list decides there and the
+  ##   host's groups are judged when the switch checks the units;
+  ## - neither the user nor a group may be one of ``reservedNames``: the
+  ##   dynamic users of other units (systemd gives every unit that names
+  ##   the same dynamic user or group the same id, and with it that unit's
+  ##   files);
   ## - a specifier that does not resolve is refused, since it may name
   ##   either.
   ##
@@ -341,6 +369,8 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
   ## lifts these, the whole-floor waiver included: a waiver takes the
   ## floor's settings off a unit, and a unit that needs an existing account
   ## or one of these groups names a static ``User=`` instead.
+  let allowed = @profileGroups
+  let reserved = @reservedNames
   var ok: bool
   let name = dynamicUserName(user, unitName, ok)
   if not ok:
@@ -348,7 +378,10 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
       "cannot resolve for " & unitName & " may name an existing account"]
   let shown = if user.strip().len > 0: "User=" & user
               else: "no User= (systemd names the account " & name & ")"
-  if name == "root" or isNumericId(name) or lookup.uidOf(name) != UnknownId:
+  if name in reserved:
+    result.add("DynamicUser=yes with " & shown & " takes " & name & ", the " &
+      "dynamic user of another unit, and would share its uid and files")
+  elif name == "root" or isNumericId(name) or lookup.uidOf(name) != UnknownId:
     result.add("DynamicUser=yes with " & shown & " runs as the existing " &
       "account " & name & ", not a dynamic one")
   var refusedGids = initHashSet[int]()
@@ -361,9 +394,22 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
     if isNumericId(g):
       res.add("DynamicUser=yes with " & what & ": a group by number is a " &
         "static group, which may be a privileged one")
-    elif g in DynamicUserRefusedGroups or lookup.gidOf(g) in refusedGids:
+    elif g in DynamicUserRefusedGroups:
       res.add("DynamicUser=yes with " & what & " holds the privileged " &
         "group " & g)
+    elif g in reserved:
+      res.add("DynamicUser=yes with " & what & " holds " & g & ", the " &
+        "dynamic group of another unit, and would share its files")
+    else:
+      let gid = lookup.gidOf(g)
+      if gid >= 0 and gid in refusedGids:
+        res.add("DynamicUser=yes with " & what & " holds the privileged " &
+          "group " & g)
+      elif existingGroupsRefused and gid >= 0 and g notin allowed:
+        res.add("DynamicUser=yes with " & what & " holds the existing " &
+          "group " & g & " (gid " & $gid & "); a dynamic account may hold " &
+          "only a group the profile creates or a name the host does not " &
+          "have")
   proc judgeSetting(key, value: string; res: var seq[string]) =
     var okG: bool
     let g = expandSpecifiers(value, unitName, okG)

@@ -126,8 +126,14 @@ suite "round 4: the effective-unit check is the authority":
     e = goodInput()
     e.show["DynamicUser"] = "yes"
     e.uidOf = proc (n: string): int = -1   # "a" is not a static account here
+    e.gidOf = proc (g: string): int =      # nor a static group
+      (if g == "shadow": 42 else: -1)
     e.groupsOf = proc (n: string): seq[string] = @["shadow"]
     check problemsOf(e) == ""
+    # A static group named like the dynamic user is the group systemd uses
+    # (no Group=), and one the profile does not create is refused (#645).
+    e.gidOf = goodInput().gidOf
+    check "existing group a (gid 1000)" in problemsOf(e)
 
   test "finding 3: a property neither compared nor reviewed refuses":
     var e = goodInput()

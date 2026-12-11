@@ -10858,8 +10858,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_dynamic_user_never_privileged.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 13,
+      "sourceSuiteCount": 10,
+      "staticCaseCount": 30,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

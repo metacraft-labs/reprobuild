@@ -526,6 +526,12 @@ proc commands*(value: string): seq[tuple[path, prefixes: string]] =
       continue
     result.add((path: path, prefixes: prefixes))
 
+proc systemdBoolTrue*(value: string): bool =
+  ## Whether systemd reads ``value`` as true: ``1``, ``yes``, ``y``,
+  ## ``true``, ``t`` or ``on``, in any case (``parse_boolean()``,
+  ## systemd ``src/basic/parse-util.c``).
+  value.strip().toLowerAscii() in ["1", "yes", "y", "true", "t", "on"]
+
 proc hasDotDot*(path: string): bool =
   ## Whether ``path`` has a ``..`` component: systemd resolves it against
   ## the file system at run time, so its lexical form says nothing about

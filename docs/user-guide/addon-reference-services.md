@@ -316,27 +316,53 @@ group such as `adm` or `shadow`, needs the whole-floor waiver
 waived, because a PAM session can run code as root outside the unit's
 sandbox.
 
-`DynamicUser=yes` promises a fresh account that holds nothing, so two
+`DynamicUser=yes` promises a fresh account that holds nothing, so these
 rules hold for it that no exception lifts, the whole-floor waiver
-included:
+included. They apply to every spelling systemd reads as true: `1`, `yes`,
+`y`, `true`, `t` and `on`, in any case.
 
 - the account systemd picks (`User=`, or the unit's name when `User=` is
   empty) may not already exist: not root, not a uid, not an account the
   profile creates, and not one the host already has. systemd would run
   the service as that account;
+- the account may not be another unit's dynamic user. systemd gives every
+  unit that names the same dynamic user the same uid, and with it that
+  unit's files. The dynamic users of the add-on's own units,
+  `repro-addon-evidence` and `repro-agent-fetch`, are refused as the
+  account and as a group, and the profile may not create an account or
+  group of either name;
 - `Group=`, `SupplementaryGroups=` and, when `Group=` is empty, the group
   systemd names like the account may not be a privileged group or a
   group given by number. Besides the floor's privileged groups, this
   covers the groups that reach devices and shared files: `video`,
   `render`, `input`, `audio`, `dialout`, `uucp`, `lp`, `cdrom`, `floppy`,
-  `tape`, `tss`, `utmp`, `mail` and `crontab`.
+  `tape`, `tss`, `utmp`, `mail` and `crontab`. On the host, any other
+  group that already exists is refused too, such as `www-data` or a
+  database's group. The groups the account may hold are the ones the
+  profile creates (`passwd.group`, or a `linux.sysusersEntry` group) and,
+  for `Group=`, a name the host does not have, which systemd allocates as
+  a dynamic group;
+- no command may carry the `+`, `!` or `!!` prefix. Each runs the command
+  as root instead of the dynamic account.
 
-The profile is refused for what it shows itself. An account that only the
-host has is refused when the switch checks the units, before any of them
-starts. The dynamic user systemd has already allocated to a running unit
-is not such an account, so a switch while the unit runs is not refused
-for it. A service that needs an existing account or one of these groups
-names a static `User=` and no `DynamicUser=yes`.
+The profile is refused for what it shows itself, including a drop-in onto
+a unit the profile does not install (a package's unit) that turns
+`DynamicUser=` on. When the switch checks the units, before any of them
+starts, it also judges every unit of the profile that the floor does not
+cover, and every unit a drop-in of the profile modifies, as systemd loaded
+it, whatever the profile spells. That check reads the host's accounts and
+groups, and the command flags systemd reports. For a unit a drop-in
+modifies, the package's own settings count as well. A unit with its whole
+floor waived that runs with `DynamicUser=yes`, and the socket, timer and
+path units that start it, are held until that check passes.
+
+The dynamic user and group systemd has already allocated to a running
+unit are not existing ones for that unit, so a switch while it runs is
+not refused for them. They are existing ones for any other unit. These
+rules judge the account and the commands. The capabilities a unit with
+its whole floor waived grants are left to its waiver. A service that
+needs an existing account, one of these groups or a command as root names
+a static `User=` and no `DynamicUser=yes`.
 
 ## Weakening the floor is an operator's apply
 

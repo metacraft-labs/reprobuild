@@ -636,13 +636,13 @@ proc unitFiles(p: SystemProfile; r: SystemResource): seq[string] =
         dropInApplies(d.suName, r.suName):
       result.add(d.suContent)
 
-proc unitAccountSettings(p: SystemProfile; r: SystemResource):
+proc accountSettingsOf(files: openArray[string]):
     tuple[user, group, dynamic: string; supplementary: seq[string]] =
-  ## The account settings the unit ``r`` of ``p`` runs with, as systemd
-  ## reads them from its files (``unitFiles``): the last ``User=``,
-  ## ``Group=`` and ``DynamicUser=`` winning and ``SupplementaryGroups=``
-  ## accumulating (an empty one resets it).
-  for f in unitFiles(p, r):
+  ## The account settings a unit runs with, as systemd reads them from
+  ## ``files`` in order: the last ``User=``, ``Group=`` and ``DynamicUser=``
+  ## winning and ``SupplementaryGroups=`` accumulating (an empty one resets
+  ## it).
+  for f in files:
     for (k, v) in serviceDirectives(f):
       case k
       of "User": result.user = v.strip()
@@ -652,6 +652,47 @@ proc unitAccountSettings(p: SystemProfile; r: SystemResource):
         if v.strip().len == 0: result.supplementary.setLen(0)
         else: result.supplementary.add(v.splitWhitespace())
       else: discard
+
+proc unitAccountSettings(p: SystemProfile; r: SystemResource):
+    tuple[user, group, dynamic: string; supplementary: seq[string]] =
+  ## The account settings the unit ``r`` of ``p`` runs with, from its files
+  ## (``unitFiles``; ``accountSettingsOf``).
+  accountSettingsOf(unitFiles(p, r))
+
+const AddonDynamicUsers* = [EvidenceShipUser,
+    AgentFetchUnit[0 ..< AgentFetchUnit.len - ".service".len]]
+  ## The dynamic users of the add-on's own units: the evidence shipper's
+  ## ``User=`` and the fetch unit's (named after the unit). systemd gives
+  ## every unit that names the same dynamic user or group the same id, so
+  ## a unit of the profile that took one would share that unit's uid and
+  ## its files; none may, as its user or a group, and the profile creates
+  ## no account or group of these names.
+
+proc reservedDynamicUsers(): seq[string] =
+  ## ``AddonDynamicUsers``, as the checks read it.
+  when mutated("dynamic-user-held-by-any-unit"):
+    # Falsifying build: the first cut, which reserved none of them.
+    @[]
+  else:
+    @AddonDynamicUsers
+
+proc privilegedCommands(files: openArray[string]): seq[string] =
+  ## The command lines of a unit's ``files`` (in systemd's order) that run
+  ## a command with the ``+``, ``!`` or ``!!`` prefix, each as
+  ## ``Key=value``; a line an empty assignment reset no longer counts.
+  var byKey = initTable[string, seq[string]]()
+  for f in files:
+    for (k, v) in serviceDirectives(f):
+      if k notin ExecProps: continue
+      if v.strip().len == 0:
+        byKey[k] = @[]
+        continue
+      for c in serviceFloor.commands(v):
+        if '+' in c.prefixes or '!' in c.prefixes:
+          byKey.mgetOrPut(k, @[]).add(k & "=" & v.strip())
+          break
+  for k in ExecProps:
+    for l in byKey.getOrDefault(k): result.add(l)
 
 proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
   ## Why the account the floored unit ``r`` of ``p`` runs as breaks the
@@ -686,7 +727,7 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
       return "SupplementaryGroups=" & w & " names a specifier systemd " &
         "cannot resolve for " & r.suName & "; a floored unit may not"
   let a = resolveServiceAccount(user, group, supplementary.join(" "),
-    dynamic in ["yes", "true", "1", "on"], r.suName,
+    systemdBoolTrue(dynamic), r.suName,
     profileAccountLookup(p))
   if a.uid == 0:
     return "User=" & user & " runs the service as root (uid 0, the " &
@@ -723,26 +764,68 @@ proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
             "floored unit may not (only \"serviceFloor: <why>\" allows it)"
   ""
 
+proc dynamicUserFilesRefusal(p: SystemProfile; unitName: string;
+                              files: openArray[string]): string =
+  ## Why the unit ``unitName`` of ``p``, read from ``files`` (in systemd's
+  ## order), runs with ``DynamicUser=yes`` (any spelling systemd reads as
+  ## true: ``systemdBoolTrue``) and an account that is not a fresh,
+  ## unprivileged one, or "": see ``dynamicUserRefusal``.
+  let (user, group, dynamic, supplementary) = accountSettingsOf(files)
+  when mutated("dynamic-user-short-booleans"):
+    # Falsifying build: the first cut's spellings, without y and t.
+    if dynamic notin ["yes", "true", "1", "on"]: return ""
+  if not systemdBoolTrue(dynamic): return ""
+  const NoWaiver = "; no exception allows it, the whole-floor waiver " &
+    "\"serviceFloor: <why>\" included"
+  const StaticInstead = " (a unit that needs an existing account or such " &
+    "a group names a static User= instead)"
+  let problems = dynamicUserAccountProblems(user, group,
+    supplementary.join(" "), unitName, profileAccountLookup(p),
+    reservedNames = reservedDynamicUsers())
+  if problems.len > 0:
+    return problems[0] & NoWaiver & StaticInstead
+  var ok: bool
+  let name = dynamicUserName(user, unitName, ok)
+  for o in p.resources:
+    if o.kind == srkPasswdGroup and name in o.pgMembers and
+        o.pgName in DynamicUserRefusedGroups:
+      return "DynamicUser=yes with the account " & name & ", which the " &
+        "profile puts in the privileged group " & o.pgName & " (" &
+        o.address & ")" & NoWaiver & StaticInstead
+  let privileged =
+    when mutated("dynamic-user-root-commands"): newSeq[string]()
+    else: privilegedCommands(files)
+  if privileged.len > 0:
+    return "DynamicUser=yes with " & privileged[0] & ": the '+', '!' and " &
+      "'!!' prefixes run a command as root, not as the dynamic account" &
+      NoWaiver & " (a unit that needs a command as root names a static " &
+      "User= instead)"
+  ""
+
 proc dynamicUserRefusal*(p: SystemProfile; r: SystemResource): string =
   ## Why the unit ``r`` of ``p`` combines ``DynamicUser=yes`` with an
-  ## existing account or a privileged group, as far as the profile alone
-  ## says, or "" (``service_account.dynamicUserAccountProblems``). Every unit
-  ## the add-on admits is judged -- floored, with exceptions, or with its
-  ## whole floor waived: no exception lifts this, since ``DynamicUser=yes``
-  ## stands for a fresh, unprivileged account and a waiver only takes the
-  ## floor's settings off the unit. The values are the last ``User=``,
-  ## ``Group=`` and ``DynamicUser=`` and the accumulated
-  ## ``SupplementaryGroups=`` of the unit as the add-on renders it (the
-  ## floor's own ``DynamicUser=yes`` included) and of the profile's drop-ins
-  ## onto it (``unitAccountSettings``). An existing account here is ``root``,
-  ## a uid or an account the profile creates (``profileAccountLookup``), so
-  ## a profile parses the same on every host; the host's own accounts are
-  ## judged by the effective-unit check over its databases
+  ## existing account, a privileged group or a command that runs as root,
+  ## as far as the profile alone says, or "" (``service_account.
+  ## dynamicUserAccountProblems``). Every unit the add-on admits is judged
+  ## -- floored, with exceptions, or with its whole floor waived: no
+  ## exception lifts this, since ``DynamicUser=yes`` stands for a fresh,
+  ## unprivileged account and a waiver only takes the floor's settings off
+  ## the unit. ``DynamicUser=`` is true in every spelling systemd reads as
+  ## true (``1``, ``yes``, ``y``, ``true``, ``t``, ``on``, any case). The
+  ## values are the last ``User=``, ``Group=`` and ``DynamicUser=`` and the
+  ## accumulated ``SupplementaryGroups=`` of the unit as the add-on renders
+  ## it (the floor's own ``DynamicUser=yes`` included) and of the profile's
+  ## drop-ins onto it (``unitAccountSettings``). An existing account here
+  ## is ``root``, a uid or an account the profile creates
+  ## (``profileAccountLookup``), so a profile parses the same on every
+  ## host; the host's own accounts and groups are judged by the
+  ## effective-unit check over its databases
   ## (``effective_floor.accountProblems``). A ``passwd.group`` whose
   ## ``members`` name the dynamic account gives it that group as well
-  ## (systemd initialises its groups by name).
-  let (user, group, dynamic, supplementary) = unitAccountSettings(p, r)
-  if dynamic notin ["yes", "true", "1", "on"]: return ""
+  ## (systemd initialises its groups by name). The account may not be the
+  ## dynamic user of one of the add-on's own units (``AddonDynamicUsers``),
+  ## nor a group one of them, and no command may carry the ``+``, ``!`` or
+  ## ``!!`` prefix, which run it as root.
   when mutated("dynamic-user-waiver-covers-groups"):
     # Falsifying build: a waiver -- the whole floor's, or an exception
     # naming the account's settings -- covers DynamicUser=yes's account
@@ -752,22 +835,38 @@ proc dynamicUserRefusal*(p: SystemProfile; r: SystemResource): string =
       if e.split(':', 1)[0].strip() in ["User", "DynamicUser",
                                          "SupplementaryGroups"]:
         return ""
-  const NoWaiver = "; no exception allows it, the whole-floor waiver " &
-    "\"serviceFloor: <why>\" included (a unit that needs an existing " &
-    "account or such a group names a static User= instead)"
-  let problems = dynamicUserAccountProblems(user, group,
-    supplementary.join(" "), r.suName, profileAccountLookup(p))
-  if problems.len > 0:
-    return problems[0] & NoWaiver
-  var ok: bool
-  let name = dynamicUserName(user, r.suName, ok)
-  for o in p.resources:
-    if o.kind == srkPasswdGroup and name in o.pgMembers and
-        o.pgName in DynamicUserRefusedGroups:
-      return "DynamicUser=yes with the account " & name & ", which the " &
-        "profile puts in the privileged group " & o.pgName & " (" &
-        o.address & ")" & NoWaiver
-  ""
+  dynamicUserFilesRefusal(p, r.suName, unitFiles(p, r))
+
+proc installsUnitFor(p: SystemProfile; dropInUnit: string): bool =
+  ## Whether a unit ``p`` installs reads the drop-ins of ``dropInUnit``:
+  ## then a drop-in there is judged with that unit (``unitFiles``).
+  for u in p.resources:
+    if u.kind == srkSystemdSystemUnit and u.suCollision != "dropIn" and
+        dropInApplies(dropInUnit, u.suName):
+      return true
+  false
+
+proc dynamicUserDropInRefusals(p: SystemProfile): seq[string] =
+  ## The drop-ins of ``p`` onto units it does not install (a package's
+  ## unit) that turn ``DynamicUser=yes`` on with an account a fresh one is
+  ## not, judged on the settings they set (``dynamicUserFilesRefusal``),
+  ## each as ``<address>: <why>``. The rest of such a unit is the host's,
+  ## judged with it as systemd loaded it at the switch
+  ## (``dynamicUserUnitProblems``).
+  for d in p.resources:
+    var target, content = ""
+    if d.kind == srkSystemdSystemDropIn:
+      target = d.diUnit
+      content = d.diContent
+    elif d.kind == srkSystemdSystemUnit and d.suCollision == "dropIn":
+      target = d.suName
+      content = d.suContent
+    else:
+      continue
+    if installsUnitFor(p, target): continue
+    let why = dynamicUserFilesRefusal(p, target, [content])
+    if why.len > 0: result.add(d.address & " (a drop-in onto " & target &
+                               "): " & why)
 
 proc parseAddOnUserProfile*(text: string): SystemProfile =
   ## A user profile as the add-on realises it: parsed with the add-on's
@@ -805,6 +904,21 @@ proc parseAddOnUserProfile*(text: string): SystemProfile =
       if why.len > 0:
         raiseSystemProfileInvalid("systemd.systemUnit '" & r.suName &
           "': " & why)
+  when not mutated("dynamic-user-drop-ins-unjudged"):
+    for why in dynamicUserDropInRefusals(result):
+      raiseSystemProfileInvalid(why)
+  # Nor does the profile create an account or a group named like the
+  # add-on's own units' dynamic users: systemd would use it for them.
+  for r in result.resources:
+    let n = case r.kind
+            of srkPasswdUser: r.puName
+            of srkPasswdGroup: r.pgName
+            of srkLinuxSysusersEntry: r.seName
+            else: ""
+    if n.len > 0 and n in reservedDynamicUsers():
+      raiseSystemProfileInvalid(r.address & ": " & n & " is the dynamic " &
+        "user of one of the add-on's own units; an account or group of " &
+        "that name would be used for that unit instead")
 
 proc exceptionHeads(r: SystemResource): HashSet[string] =
   ## A unit's exceptions by what they name (``Setting`` or
@@ -879,7 +993,7 @@ proc waivedAccountPrivilege(p: SystemProfile; r: SystemResource): string =
   ## create is therefore not shown unprivileged.
   let (user, group, dynamic, supplementary) = unitAccountSettings(p, r)
   let a = resolveServiceAccount(user, group, supplementary.join(" "),
-    dynamic in ["yes", "true", "1", "on"], r.suName,
+    systemdBoolTrue(dynamic), r.suName,
     profileAccountLookup(p))
   if a.uid == 0: return "runs as root"
   if 0 in a.allGids: return "runs with gid 0"
@@ -896,7 +1010,7 @@ proc waivedAccountPrivilege(p: SystemProfile; r: SystemResource): string =
           if '+' in c.prefixes or '!' in c.prefixes:
             return "runs " & k & "=" & c.prefixes & c.path & " as root"
       elif k == "PermissionsStartOnly" and
-          v.strip().toLowerAscii() in ["yes", "true", "1", "on"]:
+          systemdBoolTrue(v):
         return "runs its other commands as root (PermissionsStartOnly=)"
       elif k == "AmbientCapabilities":
         if v.strip().len == 0: caps.setLen(0)
@@ -3572,6 +3686,111 @@ proc everyUnitBootHoldProblems*(resources: openArray[SystemResource];
     except CatchableError as ex:
       result.add(refusalLine(n, "show", "-", ex.msg))
 
+proc dynamicUserUnitProblems*(profile: openArray[SystemResource];
+                              judged: HashSet[string];
+                              showText: proc (unit: string): string;
+                              uidOf: proc (name: string): int;
+                              groupsOf: proc (name: string): seq[string];
+                              gidOf: proc (group: string): int;
+                              userOfUid: proc (uid: int): string;
+                              dynamicUserOf: proc (uid: int): string):
+                              seq[string] =
+  ## The effective half of ``dynamicUserRefusal``, one refusal line each.
+  ## Judged: every unit of the user profile ``profile`` the floor does not
+  ## judge (``judged``: the floored units and their activators; a floored
+  ## template's instances with it), and every unit a drop-in of the
+  ## profile modifies -- a package's unit included --, as systemd loaded it
+  ## (``showText``: ``systemctl show --all``), whenever systemd runs it with
+  ## ``DynamicUser=yes``, whatever the profile spells. Its account is judged
+  ## over the host's databases (``effective_floor.accountProblems``: no
+  ## existing account, no group the host has unless the profile creates it
+  ## or the unit itself holds it, none of ``AddonDynamicUsers``), and so
+  ## are its commands (no ``+``, ``!`` or ``!!``:
+  ## ``privilegedExecProblems``). The add-on's own units are not the
+  ## profile's, and are judged only when a drop-in of the profile modifies
+  ## one.
+  when mutated("dynamic-user-waiver-covers-groups"):
+    return
+  let prof = @profile
+  let groups = profileGroupNames(SystemProfile(resources: prof))
+  var names: seq[string]
+  proc consider(n: string) =
+    let t = floorTemplateOf(n)
+    if n in judged or (t.len > 0 and t in judged) or n in names: return
+    names.add(n)
+  proc considerUnit(n: string) =
+    if n.contains("@."):
+      consider(templateObservationName(n))
+      for i in floorInstancesOf(n, prof): consider(i)
+    else:
+      consider(n)
+  for r in prof:
+    if r.kind == srkSystemdSystemUnit and r.suCollision != "dropIn":
+      when mutated("dynamic-user-short-booleans"):
+        # Falsifying build: the first cut's pre-filter on the profile's
+        # spelling, without y and t.
+        if unitAccountSettings(SystemProfile(resources: prof), r).dynamic notin
+            ["yes", "true", "1", "on"]:
+          continue
+      considerUnit(r.suName)
+  when not mutated("dynamic-user-drop-ins-unjudged"):
+    for r in prof:
+      let target =
+        if r.kind == srkSystemdSystemDropIn: r.diUnit
+        elif r.kind == srkSystemdSystemUnit and r.suCollision == "dropIn":
+          r.suName
+        else: ""
+      # A dashed prefix (``foo-.service``, ``foo-@.service``) names the
+      # drop-ins of every unit it begins, not a unit systemd can show.
+      let dot = target.rfind('.')
+      let stem = if dot > 0: target[0 ..< dot] else: target
+      if target.len > 0 and not stem.endsWith("-") and
+          not stem.endsWith("-@"):
+        considerUnit(target)
+  for name in names:
+    var text = ""
+    try:
+      text = showText(name)
+    except CatchableError as ex:
+      result.add(refusalLine(name, "show", "-", ex.msg))
+      continue
+    let show = parseShow(text)
+    if not systemdBoolTrue(show.getOrDefault("DynamicUser")): continue
+    try:
+      for p in accountProblems(show.getOrDefault("User"),
+          show.getOrDefault("Group"), show.getOrDefault("SupplementaryGroups"),
+          "yes", name, uidOf, groupsOf, gidOf, userOfUid, dynamicUserOf,
+          showId(show, "UID"), showId(show, "GID"), groups,
+          reservedDynamicUsers()):
+        result.add(refusalLine(name, "account",
+          "User,Group,DynamicUser,SupplementaryGroups", p))
+    except AccountLookupFailed as x:
+      result.add(refusalLine(name, "account",
+        "User,Group,DynamicUser,SupplementaryGroups",
+        "the account databases cannot be read (" & x.msg & "); refused"))
+    when not mutated("dynamic-user-root-commands"):
+      for (k, p) in privilegedExecProblems(parseShowLines(text)):
+        result.add(refusalLine(name, "commands", k, p))
+
+proc dynamicUserHeldUnits*(profile: openArray[SystemResource]): seq[string] =
+  ## The units of the user profile ``profile`` that the profile runs with
+  ## ``DynamicUser=yes`` and the floor does not hold (their whole floor
+  ## waived), with the socket, timer and path units of the profile that
+  ## activate them: the effective check judges them
+  ## (``dynamicUserUnitProblems``), so the switch holds them from step 6's
+  ## reload until it passes, as it holds the floored units
+  ## (``writeStartHolds``'s ``extra``).
+  when mutated("dynamic-user-units-unheld"):
+    return
+  let p = SystemProfile(resources: @profile)
+  for r in profile:
+    if r.kind == srkSystemdSystemUnit and r.suCollision != "dropIn" and
+        effectiveFloor(r).len == 0 and
+        systemdBoolTrue(unitAccountSettings(p, r).dynamic):
+      result.add(r.suName)
+  for a in activatorsOf(profile, result):
+    if a notin result: result.add(a)
+
 proc effectiveFloorCheck*(resources: openArray[SystemResource];
                           owned: seq[string] = @[];
                           adopted = initTable[string, string]();
@@ -3579,11 +3798,15 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
                           pending: ptr seq[tuple[path, unit: string]] = nil;
                           ledgerDirs = initHashSet[string]();
                           recreated: ptr seq[tuple[path, unit: string; v: SystemdView]] = nil;
-                          acceptRecreatedLogged: proc (path, unit: string; v: SystemdView): bool = nil):
+                          acceptRecreatedLogged: proc (path, unit: string; v: SystemdView): bool = nil;
+                          profileResources: seq[SystemResource] = @[]):
                           seq[string] =
   ## ``owned``: the store objects the generation owns with a recorded
   ## digest; an ``EnvironmentFile=`` or a read-only bind source must lie in
   ## one (A9 review round 7, findings 1 and 5).
+  ## ``profileResources``: the user profile's part of ``resources``, whose
+  ## units and drop-in targets the ``DynamicUser=yes`` pass judges
+  ## (``dynamicUserUnitProblems``) and whose groups are the profile's own.
   ## Every floored unit of the generation as systemd now reads it, against
   ## the floor it is rendered under (``effective_floor``; spec §10.1, A9
   ## review rounds 3 and 4): one problem line per difference. For a
@@ -3594,6 +3817,7 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
   ## floored unit from starting, and before step 7.
   var groups = initTable[string, seq[string]]()
   var groupsRead = false
+  let profileGroups = profileGroupNames(SystemProfile(resources: profileResources))
   var own = initHashSet[string]()
   for d in resources:
     if d.kind == srkSystemdSystemDropIn: own.incl(targetPathOf(d))
@@ -3690,6 +3914,7 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
         version: r.suFloorVersion, exceptions: r.suFloorExceptions,
         fragment: unitPath(r.suName), denied: denied, uidOf: systemUid,
         groupsOf: systemGroups, gidOf: systemGid, ownUnits: ownUnits,
+        profileGroups: profileGroups, reservedNames: reservedDynamicUsers(),
         limitCeilings: limits, storeObjects: owned, ownFiles: ownFiles,
         adoptedFiles: adopted, startsOf: startsOf, conflictsOf: conflictsOf,
         orderedBeforeOf: orderedBeforeOf, createdDirs: created, ledgerDirs: ledgerDirs,
@@ -3855,47 +4080,14 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
                               "Before", "--", n])
       (rs.exitCode == 0, parseShow(rs.output)),
     orderedBeforeOf))
-  # DynamicUser=yes never combines with an existing account or a privileged
-  # group, whatever the unit's waiver (``dynamicUserRefusal`` decides it at
-  # parse time from the profile). A unit the floor does not judge -- its
-  # whole floor waived -- that the profile runs with DynamicUser=yes is
-  # judged here for its account alone, as systemd loaded it and over the
-  # host's own databases (``effective_floor.accountProblems``): an account
-  # of the configured name that only the host has is refused as well.
-  when not mutated("dynamic-user-waiver-covers-groups"):
-    let prof = SystemProfile(resources: @resources)
-    for r in resources:
-      if r.kind != srkSystemdSystemUnit or r.suCollision == "dropIn" or
-          r.suName in judged:
-        continue
-      if unitAccountSettings(prof, r).dynamic notin ["yes", "true", "1", "on"]:
-        continue
-      var names: seq[string]
-      if r.suName.contains("@."):
-        names.add(templateObservationName(r.suName))
-        names.add(floorInstancesOf(r.suName, resources))
-      else:
-        names = @[r.suName]
-      for name in names:
-        var show: ShowProps
-        try:
-          show = showUnit(name)
-        except CatchableError as ex:
-          result.add(refusalLine(name, "show", "-", ex.msg))
-          continue
-        let dyn = show.getOrDefault("DynamicUser")
-        if dyn != "yes": continue
-        try:
-          for p in accountProblems(show.getOrDefault("User"),
-              show.getOrDefault("Group"),
-              show.getOrDefault("SupplementaryGroups"), dyn, name,
-              systemUid, systemGroups, systemGid, systemUserOfUid):
-            result.add(refusalLine(name, "account",
-              "User,Group,DynamicUser,SupplementaryGroups", p))
-        except AccountLookupFailed as x:
-          result.add(refusalLine(name, "account",
-            "User,Group,DynamicUser,SupplementaryGroups",
-            "the account databases cannot be read (" & x.msg & "); refused"))
+  # DynamicUser=yes never combines with an existing account, a privileged
+  # group or a command as root, whatever the unit's waiver
+  # (``dynamicUserRefusal`` decides it at parse time from the profile).
+  # Every other unit of the profile, and every unit its drop-ins modify,
+  # that systemd loaded with DynamicUser=yes is judged here as systemd
+  # loaded it, over the host's own databases.
+  result.add(dynamicUserUnitProblems(profileResources, judged, showUnitText,
+    systemUid, systemGroups, systemGid, systemUserOfUid, systemDynamicUserOf))
 
 proc retargetedAddresses*(previous, wanted: openArray[SystemResource]):
     seq[tuple[address, was, now: string]] =
@@ -8171,6 +8363,9 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   var startHolds: seq[string]   # spec §10.1: kept until the check passes
   var hookLiveJudged: seq[string]  # what step 6's live check read (§11.1)
   var liveUnits: seq[string]    # §11.1: the carried-state cross-check's
+  # The units the DynamicUser=yes pass judges that the floor does not hold
+  # (``dynamicUserHeldUnits``): held with the floored ones.
+  let dynamicUserHeld = dynamicUserHeldUnits(userResources)
 
   proc holdTriggers() =
     ## Stop and hold the triggers of every unit the switch holds (§13
@@ -8185,7 +8380,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       if opts.recordOnly: return
       let host = addonLiveHost()
       var held = flooredUnitNames(composed.resources)
-      for u in liveUnits:
+      for u in liveUnits & dynamicUserHeld:
         if u notin held: held.add(u)
       let triggers = heldTriggersOf(composed.resources, held, host)
       var onRecord = readHeldTriggers(stateDir)
@@ -8293,7 +8488,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       when not mutated("start-holds-after-driver-writes"):
         if step6.reload and not opts.recordOnly:
           liveUnits = step6.judged
-          startHolds = writeStartHolds(composed.resources, liveUnits)
+          startHolds = writeStartHolds(composed.resources,
+                                       liveUnits & dynamicUserHeld)
           holdTriggers()
           if startHolds.len > 0: daemonReload()
       # The record of the start holds goes in before the marker (§13
@@ -8434,13 +8630,15 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
               # FALSIFYING MUTATION: the judged services are chosen after
               # the drivers' writes.
               liveUnits = liveReachUnitsFor(opts, composed.resources)
-              for h in writeStartHolds(composed.resources, liveUnits):
+              for h in writeStartHolds(composed.resources,
+                                       liveUnits & dynamicUserHeld):
                 if h notin startHolds: startHolds.add(h)
             elif mutated("start-holds-after-driver-writes"):
               # FALSIFYING MUTATION: the holds go in only here, after the
               # drivers' reloads loaded the generation's definitions.
               liveUnits = step6.judged
-              startHolds = writeStartHolds(composed.resources, liveUnits)
+              startHolds = writeStartHolds(composed.resources,
+                                           liveUnits & dynamicUserHeld)
             # A trigger the drivers' writes loaded only now (a host unit
             # linked to a held one) is stopped and held too.
             holdTriggers()
@@ -8639,7 +8837,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                   recordClass: AuditClassLiveState))
                 acceptRecreated(stateDir, path, unit, v.invocationId)
                 true
-              except CatchableError: false)
+              except CatchableError: false,
+            profileResources = userResources)
           # The carried-state reach, cross-checked against the units as
           # systemd loaded them (A13 review round 5, finding 1): wherever
           # carried state is on this host, a unit the static analysis took
