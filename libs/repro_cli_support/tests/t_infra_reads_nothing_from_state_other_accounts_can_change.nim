@@ -67,6 +67,9 @@ suite "the infra commands read nothing from a state directory other accounts can
     putEnv("REPRO_PUBLIC_CLI_PATH", stub)
   teardown:
     stateAclReader = nil
+    stateDirCreator = nil
+    statePrivilegeProbe = nil
+    stateReproRootOverride = ""
     delEnv("REPRO_PUBLIC_CLI_PATH")
     removeDir(tmp)
 
@@ -85,4 +88,52 @@ suite "the infra commands read nothing from a state directory other accounts can
     var target: SystemPlanTarget
     discard gateHostSystemManagement(InfraCliFlags(), "host-a", profile,
       stateDir, "repro infra apply", verdict, target)
+    check dirExists(stateDir / "profile-cache")
+
+  # The commands themselves prepare the state first
+  # (System-Profile-And-Infra-Apply.md SPIA-AREQ2, SPIA-AREQ5): with
+  # `stateReproRootOverride` the temporary state directory is judged as
+  # Windows' default one.
+
+  test "repro infra cache-keys compiles nothing from an unprotected state directory":
+    stateReproRootOverride = tmp
+    stateAclReader = readerOf(stateFacts(stateDir, usersMayCreate = true))
+    stateDirCreator = proc (path, sddl: string): bool {.gcsafe.} = false
+    statePrivilegeProbe = proc (): bool {.gcsafe.} = true
+    check runInfraCommand(@["cache-keys", "--state-dir", stateDir, "--profile", profile]) == 1
+    check not dirExists(stateDir / "profile-cache")
+
+  test "a non-elevated repro infra plan reads and creates nothing":
+    # The stand-ins answer as a protected state would and count what is
+    # asked of them, so nothing but the elevation check can stop the plan.
+    stateReproRootOverride = tmp
+    let facts = stateFacts(stateDir, usersMayCreate = false)
+    var reads, creates = 0
+    stateAclReader = proc (path: string): PathAcl {.gcsafe.} =
+      {.cast(gcsafe).}:
+        inc reads
+        facts.getOrDefault(path, PathAcl(exists: false))
+    stateDirCreator = proc (path, sddl: string): bool {.gcsafe.} =
+      {.cast(gcsafe).}:
+        inc creates
+      false
+    statePrivilegeProbe = proc (): bool {.gcsafe.} = false
+    check runInfraCommand(@["plan", "--state-dir", stateDir, "--profile", profile]) == 1
+    check reads == 0
+    check creates == 0
+    check not fileExists(marker)
+    check not dirExists(stateDir / "profile-cache")
+    check not dirExists(stateDir / "plans")
+
+  test "control: repro infra cache-keys gets past the check of a protected state directory":
+    stateReproRootOverride = tmp
+    var facts = stateFacts(stateDir, usersMayCreate = false)
+    facts[tmp] = facts[stateDir]
+    stateAclReader = readerOf(facts)
+    stateDirCreator = proc (path, sddl: string): bool {.gcsafe.} =
+      {.cast(gcsafe).}:
+        createDir(path)
+      true
+    statePrivilegeProbe = proc (): bool {.gcsafe.} = true
+    discard runInfraCommand(@["cache-keys", "--state-dir", stateDir, "--profile", profile])
     check dirExists(stateDir / "profile-cache")

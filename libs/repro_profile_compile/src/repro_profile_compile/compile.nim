@@ -813,7 +813,17 @@ proc requireTrustedProfileConfiguration*(profileRoot: string) =
   when defined(windows):
     # The profile itself is held to the rule too: a system profile lies
     # under `%PROGRAMDATA%`, where every user may create files.
-    requireTrustedProfileFilesAcls(profileRoot, readPathAcl, currentUserSid())
+    # An elevated compile (every machine-scope one) also refuses a profile
+    # directory other accounts can create entries in, where a module the
+    # profile imports could be placed. A failed query is treated as
+    # elevated, so the stricter rule applies.
+    var elevated = true
+    try:
+      elevated = processIsPrivileged()
+    except EPrivilegeQuery:
+      discard
+    requireTrustedProfileFilesAcls(profileRoot, readPathAcl,
+      currentUserSid(), judgeDirectory = elevated)
 
 proc compileProfileExecutable*(profileRoot, nimcacheDir, outBinary: string;
                                repoRoot: string;

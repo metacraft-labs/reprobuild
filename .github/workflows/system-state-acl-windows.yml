@@ -1,0 +1,109 @@
+name: System state ACLs (Windows)
+
+# The protected Windows system state, on native Windows with real security
+# descriptors (System-Profile-And-Infra-Apply.md SPIA-AREQ1, SPIA-AREQ4,
+# SPIA-AREQ5).
+#
+# The rules are tested on Linux through stand-in ACL readers
+# (libs/repro_infra/tests/t_system_state_is_created_protected_before_anything_reads_it.nim
+# and the libs/repro_core tests below). What only Windows can show is that
+# `prepareSystemState` really creates %PROGRAMDATA%\repro and the state
+# layout owned by Administrators with protected DACLs, read back with
+# GetSecurityInfo, and that a folder created the old way, keeping the DACL
+# its parent hands down, is refused:
+# tests/windows/windows_system_state_is_created_protected.nim.
+#
+# WHY IT IS ITS OWN WORKFLOW AND NOT A JOB IN ci.yml: the same reasoning as
+# system-file-writes-windows.yml. The test creates directories owned by
+# Administrators, which needs an elevated token; the job prints
+# `whoami /groups` first so a failure names the identity it ran as.
+
+# Path-filtered on every branch but `agents` (which has no CI by policy).
+on:
+  push:
+    branches-ignore: [agents]
+    paths:
+      - libs/repro_infra/src/repro_infra/state_dir.nim
+      - libs/repro_core/src/repro_core/windows_acl.nim
+      - libs/repro_core/src/repro_core/host_apply_lock.nim
+      - libs/repro_core/src/repro_core/nim_configuration_trust.nim
+      - libs/repro_core/src/repro_core/private_state.nim
+      - tests/windows/windows_system_state_is_created_protected.nim
+      - libs/repro_infra/tests/t_system_state_is_created_protected_before_anything_reads_it.nim
+      - libs/repro_core/tests/t_profile_files_another_account_wrote_are_refused_on_windows.nim
+      - libs/repro_core/tests/t_host_apply_lock_belongs_to_administrators.nim
+      - .github/workflows/system-state-acl-windows.yml
+  pull_request:
+    branches-ignore: [agents]
+    paths:
+      - libs/repro_infra/src/repro_infra/state_dir.nim
+      - libs/repro_core/src/repro_core/windows_acl.nim
+      - libs/repro_core/src/repro_core/host_apply_lock.nim
+      - libs/repro_core/src/repro_core/nim_configuration_trust.nim
+      - libs/repro_core/src/repro_core/private_state.nim
+      - tests/windows/windows_system_state_is_created_protected.nim
+      - libs/repro_infra/tests/t_system_state_is_created_protected_before_anything_reads_it.nim
+      - libs/repro_core/tests/t_profile_files_another_account_wrote_are_refused_on_windows.nim
+      - libs/repro_core/tests/t_host_apply_lock_belongs_to_administrators.nim
+      - .github/workflows/system-state-acl-windows.yml
+  workflow_dispatch:
+
+concurrency:
+  group: system-state-acl-windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: System state ACLs | windows-x64
+    runs-on: [self-hosted, windows, x64]    # CIP-5: DIY-Windows (env.ps1) -> eph-win-x64
+    # A cold DIY-Windows environment setup alone took 45 minutes
+    # (run 45497839959, attempt 1, cancelled at 60).
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Job identity
+        shell: pwsh
+        run: whoami /user /groups
+
+      - name: Mint installation token for Windows dev environment
+        id: ci_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+
+      - name: Setup Windows dev environment
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        with:
+          env-flavor: windows-diy
+          gh-token: ${{ steps.ci_token.outputs.token }}
+
+      - name: The state is created protected and an unprotected one is refused (real ACLs)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/test-bin | Out-Null
+          nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/windows_system_state_is_created_protected --out:build/test-bin/windows_system_state_is_created_protected.exe tests/windows/windows_system_state_is_created_protected.nim
+          if ($LASTEXITCODE -ne 0) { throw "windows_system_state_is_created_protected failed with exit code $LASTEXITCODE" }
+
+      - name: The host apply lock belongs to administrators
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/test-bin | Out-Null
+          nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/t_host_apply_lock_belongs_to_administrators --out:build/test-bin/t_host_apply_lock_belongs_to_administrators.exe libs/repro_core/tests/t_host_apply_lock_belongs_to_administrators.nim
+          if ($LASTEXITCODE -ne 0) { throw "t_host_apply_lock_belongs_to_administrators failed with exit code $LASTEXITCODE" }
+
+      - name: The shared rules: state preparation
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/test-bin | Out-Null
+          nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/t_system_state_is_created_protected_before_anything_reads_it --out:build/test-bin/t_system_state_is_created_protected_before_anything_reads_it.exe libs/repro_infra/tests/t_system_state_is_created_protected_before_anything_reads_it.nim
+          if ($LASTEXITCODE -ne 0) { throw "t_system_state_is_created_protected_before_anything_reads_it failed with exit code $LASTEXITCODE" }
+
+      - name: The shared rules: profile files and their directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/test-bin | Out-Null
+          nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/t_profile_files_another_account_wrote_are_refused_on_windows --out:build/test-bin/t_profile_files_another_account_wrote_are_refused_on_windows.exe libs/repro_core/tests/t_profile_files_another_account_wrote_are_refused_on_windows.nim
+          if ($LASTEXITCODE -ne 0) { throw "t_profile_files_another_account_wrote_are_refused_on_windows failed with exit code $LASTEXITCODE" }

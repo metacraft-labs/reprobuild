@@ -100,9 +100,23 @@ apply. Some removals need your consent: deleting a user account takes
 with the attributes it had. A resource in a home profile marked
 `lifecyclePolicy = preventDestroy` is never removed, whatever flags you pass.
 
-On Windows, an apply that needs administrator rights asks for them once for the
-whole apply. With `--no-elevate`, it applies only the changes that need no
-elevation and lists the rest as skipped.
+On Windows, the machine's own state, under `%ProgramData%\repro\system`, is
+kept for administrators: Reprobuild creates it owned by Administrators, and no
+other account can read or change it. So `repro system` and `repro infra`
+commands run only from an elevated shell (Run as administrator). Started from
+an ordinary shell, they stop before reading anything and say so. Your own
+profile is different: `repro home` keeps its state under your user profile and
+never needs administrator rights.
+
+A system state directory that other accounts could change, for example one an
+older Reprobuild created, is refused. The message names the folder. Remove from
+it anything no administrator put there, then give the folder to Administrators
+as the message shows. Reprobuild does not repair it for you.
+
+With a state directory you choose yourself (`--state-dir`), an apply that needs
+administrator rights asks for them once for the whole apply, and with
+`--no-elevate` it applies only the changes that need no elevation and lists the
+rest as skipped.
 
 ## Applying a home profile
 

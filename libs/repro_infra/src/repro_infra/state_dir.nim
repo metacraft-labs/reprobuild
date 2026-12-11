@@ -47,6 +47,8 @@ from repro_core/windows_acl import PathAcl, PathAclReader, adminOnlyReason,
   AdminOnlyDirSddl, AdminOwnedUsersReadDirSddl
 when defined(windows):
   from repro_core/windows_acl import readPathAcl, createDirWithSddl
+  from repro_core/process_privilege import processIsPrivileged,
+    EPrivilegeQuery
 when defined(windows):
   # POSIX writes these markers itself, with temp names add-on recovery knows.
   from repro_core/durable_replace import replaceFileDurably,
@@ -218,17 +220,36 @@ proc protectedStateEntries*(stateDir: string; reproRoot = ""): seq[string] =
   result.add applyLockPath(stateDir)
 
 proc protectedStateRemedy(path: string; isRoot: bool): string =
+  ## How an administrator puts an entry right. `repro` repairs nothing
+  ## itself (SPIA-AREQ4), and the commands printed change only the entry
+  ## named, never recursively: re-owning a tree's contents would make a
+  ## file another account planted in it (a `home.nim`, a Nim module or
+  ## configuration file, a generation key with generations tagged by it)
+  ## look like an administrator's, and every later check would trust it.
+  ## What is left owned by another account stays refused, so the
+  ## administrator removes it.
+  let isDir = dirExists(path) or path.splitFile.ext.len == 0
   let grants =
-    if dirExists(path) or path.splitFile.ext.len == 0:
+    if isDir:
       "*S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F" &
         (if isRoot: " *S-1-5-32-545:(OI)(CI)RX" else: "")
     else:
       "*S-1-5-18:F *S-1-5-32-544:F"
-  "if no administrator made it so, remove it; otherwise, from an elevated " &
-    "shell, give it to Administrators and remove every other account's " &
-    "access (icacls \"" & path & "\" /setowner *S-1-5-32-544 /T /C, then " &
-    "icacls \"" & path & "\" /inheritance:r /grant:r " & grants &
-    " /T /C), and run again"
+  let removeFirst =
+    if isDir:
+      "first remove from it everything no administrator placed there " &
+        "(in the state directory, anything but system.nim and what this " &
+        "host's applies wrote; when in doubt also remove " &
+        "keys\\generation.key, so no earlier generation counts as one " &
+        "this host recorded), then "
+    else:
+      ""
+  "repro does not repair this. If no administrator made it so, remove " &
+    "it; otherwise, from an elevated shell, " & removeFirst &
+    "give this entry alone to Administrators and remove every other " &
+    "account's access (icacls \"" & path & "\" /setowner *S-1-5-32-544 " &
+    "/C, then icacls \"" & path & "\" /inheritance:r /grant:r " & grants &
+    " /C), and run again"
 
 proc requireProtectedSystemState*(stateDir: string; reader: PathAclReader;
                                   reproRoot = "") =
@@ -276,6 +297,110 @@ proc requireSystemStateProtected*(stateDir: string) =
       let root = reproRootOf(stateDir)
       if root.len > 0:
         requireProtectedSystemState(stateDir, readPathAcl, root)
+
+type
+  ProtectedDirCreator* = proc (path, sddl: string): bool {.gcsafe.}
+    ## Create `path` with the security descriptor `sddl` when it is absent
+    ## (true), or leave an existing entry as it is (false): `createDirWithSddl`
+    ## in production.
+  PrivilegeProbe* = proc (): bool {.gcsafe.}
+    ## Whether this process holds an elevated token: `processIsPrivileged`
+    ## in production.
+
+var
+  stateDirCreator*: ProtectedDirCreator = nil
+    ## A stand-in for `createDirWithSddl` that a test sets, with
+    ## `stateAclReader`, to run `prepareSystemState` on any platform.
+  statePrivilegeProbe*: PrivilegeProbe = nil
+    ## A stand-in for `processIsPrivileged` that a test sets.
+  stateReproRootOverride*: string = ""
+    ## A test names the directory that plays `%PROGRAMDATA%\repro`, so a
+    ## temporary state directory below it is judged as the default one.
+
+proc protectedLayoutDirs(stateDir, root: string): seq[(string, string)] =
+  ## The directories of the default layout, parents first, with the
+  ## security descriptor each is created with.
+  @[(root, ProtectedReproRootSddl),
+    (stateDir, ProtectedStateDirSddl),
+    (generationsRoot(stateDir), ProtectedStateDirSddl),
+    (plansRoot(stateDir), ProtectedStateDirSddl),
+    (locksDir(stateDir), ProtectedStateDirSddl)]
+
+proc prepareProtectedSystemState*(stateDir, root: string;
+                                  reader: PathAclReader;
+                                  creator: ProtectedDirCreator;
+                                  elevated, create: bool) =
+  ## Make the machine-scope state at the default location fit to use, before
+  ## the command reads, creates or compiles anything below it
+  ## (System-Profile-And-Infra-Apply.md SPIA-AREQ1, SPIA-AREQ2):
+  ##
+  ## 1. Without an elevated token, refuse: the state is kept for
+  ##    administrators and a non-elevated process can neither read it nor
+  ##    create it protected. Nothing has been read or created.
+  ## 2. Judge what exists (`requireProtectedSystemState`), so nothing is
+  ##    created below an entry another account controls, a planted junction
+  ##    included.
+  ## 3. With `create`, create what is missing of the layout, parents first,
+  ##    each with its protected security descriptor, so no other code can
+  ##    make one of them first with the DACL `%PROGRAMDATA%` hands down.
+  ## 4. Judge again: an entry another account created between 2 and 3 is
+  ##    refused, not adopted.
+  ##
+  ## Raises `ESystemStateDirInvalid`. Pure over `reader` and `creator`, so a
+  ## test runs it on every platform.
+  if not elevated:
+    raiseSystemStateDirInvalid("refusing to use the system state " &
+      "directory " & stateDir & " without an elevated token: the machine " &
+      "scope is kept for administrators, so run this command from an " &
+      "elevated shell. A user's own profile (repro home) needs no " &
+      "elevation. Nothing was read or created")
+  requireProtectedSystemState(stateDir, reader, root)
+  if create:
+    for (dir, sddl) in protectedLayoutDirs(stateDir, root):
+      try:
+        discard creator(dir, sddl)
+      except OSError as e:
+        raiseSystemStateDirInvalid("cannot create the system state " &
+          "directory " & dir & ": " & e.msg & "; the system state is " &
+          "kept for administrators, so run this command from an elevated " &
+          "shell")
+    requireProtectedSystemState(stateDir, reader, root)
+
+proc prepareSystemState*(stateDir: string; create = true) =
+  ## The first thing a machine-scope command does with the system state
+  ## directory `stateDir`, before it reads, creates or compiles anything
+  ## below it. On Windows, at the default location `%PROGRAMDATA%\repro\system`
+  ## (`reproRootOf`), it runs `prepareProtectedSystemState`: an elevated
+  ## token is required, and what is missing of the layout is created owned
+  ## by Administrators with protected DACLs before anything else can create
+  ## it. `create` is false for a command that only reads the state (list,
+  ## history, why, audit). A state directory named by override is the
+  ## operator's to protect; it and POSIX get `requireSystemStateProtected`,
+  ## and `ensureSystemStateDir` creates their layout as before.
+  ## The `state*` stand-ins let a test run the Windows path anywhere.
+  let root =
+    if stateReproRootOverride.len > 0: stateReproRootOverride
+    else: reproRootOf(stateDir)
+  if root.len == 0:
+    requireSystemStateProtected(stateDir)
+    return
+  var reader = stateAclReader
+  var creator = stateDirCreator
+  var probe = statePrivilegeProbe
+  when defined(windows):
+    if reader == nil: reader = readPathAcl
+    if creator == nil:
+      creator = proc (path, sddl: string): bool {.gcsafe.} =
+        createDirWithSddl(extendedPath(path), sddl)
+    if probe == nil:
+      probe = proc (): bool {.gcsafe.} =
+        try: processIsPrivileged()
+        except EPrivilegeQuery: false
+  if reader == nil or creator == nil or probe == nil:
+    raiseSystemStateDirInvalid("internal: the protected system state " &
+      "is prepared only on Windows or with every stand-in set")
+  prepareProtectedSystemState(stateDir, root, reader, creator, probe(),
+    create)
 
 when defined(windows):
   proc createProtectedStateDirs(stateDir, root: string) =

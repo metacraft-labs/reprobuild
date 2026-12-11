@@ -9,6 +9,11 @@
 ## reads both (`repro_core/windows_acl`); the check takes the reader as a
 ## parameter, so it runs here, on any platform, against stand-in facts for
 ## each path.
+##
+## An elevated compile, which every machine-scope compile is, also refuses a
+## profile directory other accounts can create entries in: Nim imports from
+## the profile's own directory first, so a module placed there would run
+## with the caller's rights (System-Profile-And-Infra-Apply.md SPIA-AREQ5).
 
 import std/[os, strutils, tables, tempfiles, unittest]
 
@@ -49,9 +54,13 @@ proc reader(facts: Facts): PathAclReader =
     {.cast(gcsafe).}:
       facts.getOrDefault(path, PathAcl(exists: false))
 
-proc refusal(profile: string; facts: Facts): string =
+proc refusal(profile: string; facts: Facts; elevated = false): string =
+  ## `elevated` is the caller's token: an elevated compile also judges the
+  ## profile's directory (`profileDirectoryRefusal`); a user's own compile
+  ## judges the files alone.
   try:
-    requireTrustedProfileFilesAcls(profile, reader(facts), Me)
+    requireTrustedProfileFilesAcls(profile, reader(facts), Me,
+      judgeDirectory = elevated)
   except RecipeConfigurationRefusedError as e:
     result = e.msg
 
@@ -109,3 +118,63 @@ suite "a profile file another account wrote or can change is not compiled (Windo
     facts[profileDir / "config.nims"] = ownedBy(Admins)
     facts[profileDir / "nim.cfg"] = ownedBy(LocalSystem)
     check refusal(profile, facts) == ""
+
+suite "an elevated compile refuses a profile directory other accounts can add modules to":
+  var root, profileDir, profile: string
+  setup:
+    root = createTempDir("profile-dir-acl-", "")
+    profileDir = root / "repro-profiles"
+    createDir(profileDir)
+    profile = profileDir / "system.nim"
+    writeFile(profile, "import helper\n")
+    writeFile(profileDir / "helper.nim", "discard\n")
+  teardown:
+    removeDir(root)
+
+  test "a helper.nim another account can place beside the profile is never compiled":
+    var facts: Facts
+    facts[profileDir] = programDataLikeDir()
+    facts[profile] = ownedBy(Admins)
+    facts[profileDir / "helper.nim"] = ownedBy(Other)
+    let why = refusal(profile, facts, elevated = true)
+    check profileDir in why
+    check "other accounts can create or change files in it" in why
+    check Users in why
+
+  test "the directory is refused even before such a module exists":
+    var facts: Facts
+    facts[profileDir] = programDataLikeDir()
+    facts[profile] = ownedBy(Admins)
+    check "other accounts can create or change files in it" in
+      refusal(profile, facts, elevated = true)
+
+  test "a profile directory owned by another account is refused":
+    var facts: Facts
+    facts[profileDir] = ownedBy(Other, directory = true)
+    facts[profile] = ownedBy(Admins)
+    check "belongs to another account" in refusal(profile, facts,
+      elevated = true)
+
+  test "a junction in the profile directory's place is refused":
+    var facts: Facts
+    facts[profileDir] = ownedBy(Admins, directory = true)
+    facts[profileDir].reparsePoint = true
+    facts[profile] = ownedBy(Admins)
+    check "junction or symbolic link" in refusal(profile, facts,
+      elevated = true)
+
+  test "control: a directory only this user and administrators can change is compiled from":
+    var facts: Facts
+    facts[profileDir] = ownedBy(Me, directory = true)
+    facts[profile] = ownedBy(Me)
+    facts[profileDir / "helper.nim"] = ownedBy(Me)
+    check refusal(profile, facts, elevated = true) == ""
+
+  test "control: a user's own compile keeps a profile where other accounts may add files":
+    # C:\src and the like inherit Authenticated Users Modify; a non-elevated
+    # compile of the user's own profile there is the user's choice
+    # (SPIA-AREQ3), and the file rule still judges every file Nim reads.
+    var facts: Facts
+    facts[profileDir] = programDataLikeDir(owner = Me)
+    facts[profile] = ownedBy(Me)
+    check refusal(profile, facts, elevated = false) == ""

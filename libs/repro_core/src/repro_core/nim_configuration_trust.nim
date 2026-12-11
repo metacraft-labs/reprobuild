@@ -180,8 +180,33 @@ proc windowsConfigEntryRefusal*(file, dir: PathAcl; me: string): string =
     return "its directory can be changed by other accounts: " & dirWhy
   ""
 
+proc profileDirectoryRefusal*(dir: PathAcl; me: string): string =
+  ## The reason the directory holding a profile module may not be compiled
+  ## from on Windows, or "" when it may. Nim resolves an import from the
+  ## importing module's own directory first, so an account that can create
+  ## an entry there can place a module the profile imports, and the compile
+  ## runs it with this user's privileges. The directory must therefore be
+  ## this user's or an administrator's, have a DACL, and let no other
+  ## principal create, change or take over its entries
+  ## (`ContentWriteRights` covers FILE_ADD_FILE and FILE_ADD_SUBDIRECTORY,
+  ## which share their bits with FILE_WRITE_DATA and FILE_APPEND_DATA).
+  ## A junction or symbolic link in the directory's place is refused: what
+  ## it names is not examined. Pure, so the rule is tested on every
+  ## platform.
+  if dir.reparsePoint:
+    return "it is a junction or symbolic link"
+  if dir.ownerSid notin AdminSids and dir.ownerSid != me:
+    return "it belongs to another account (" & dir.ownerSid & ")"
+  if not dir.hasDacl:
+    return "it has no DACL, which lets every account create files in it"
+  let grant = foreignGrant(dir.aces, ContentWriteRights, me)
+  if grant.len > 0:
+    return "other accounts can create or change files in it: " & grant
+  ""
+
 proc requireTrustedProfileFilesAcls*(modulePath: string;
-                                     reader: PathAclReader; me: string) =
+                                     reader: PathAclReader; me: string;
+                                     judgeDirectory = true) =
   ## Refuse a profile compile on Windows when the profile module
   ## `modulePath`, or a configuration file Nim evaluates in its directory
   ## (`recipeConfigProjectFiles`), was written or can be changed by an
@@ -189,10 +214,28 @@ proc requireTrustedProfileFilesAcls*(modulePath: string;
   ## (`windowsConfigEntryRefusal`). Raises `RecipeConfigurationRefusedError`
   ## naming the file and the reason.
   ##
-  ## The files above the profile's directory are not read by a profile
-  ## compile (`--skipParentCfg`), so they are not examined here. `reader` is
+  ## With `judgeDirectory` the profile's directory is judged first
+  ## (`profileDirectoryRefusal`): an account that can create entries in it
+  ## can place a module the profile imports. The caller sets it for a
+  ## compile that runs elevated, which every machine-scope compile does
+  ## (System-Profile-And-Infra-Apply.md SPIA-AREQ5); a user's own compile
+  ## runs with that user's rights and keeps its profile where the user
+  ## chooses (SPIA-AREQ3). The files above the profile's directory are not read
+  ## by a profile compile (`--skipParentCfg`), so they are not examined
+  ## here. `reader` is
   ## `readPathAcl` in production; a test passes stand-in facts. A junction
   ## or symbolic link is judged as itself: what it names is not examined.
+  let profileDir = parentDir(absolutePath(modulePath))
+  let dirWhy =
+    if judgeDirectory: profileDirectoryRefusal(reader(profileDir), me)
+    else: ""
+  if dirWhy.len > 0:
+    raise newException(RecipeConfigurationRefusedError,
+      "refusing to compile the profile " & absolutePath(modulePath) &
+      ": Nim reads modules the profile imports from " & profileDir &
+      " first, with this user's privileges, and " & dirWhy & "; keep " &
+      "the profile in a directory only you and administrators can " &
+      "change, and build again")
   var paths = @[absolutePath(modulePath)]
   for path in recipeConfigProjectFiles(modulePath):
     paths.add(path)

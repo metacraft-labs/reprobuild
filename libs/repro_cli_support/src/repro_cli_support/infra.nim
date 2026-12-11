@@ -454,6 +454,21 @@ proc infraFlagsOf[T](c: T): InfraCliFlags =
 # GM10: the host registry gate.
 # ---------------------------------------------------------------------------
 
+proc systemStateRefused*(stateDir, command: string; create = true): bool =
+  ## Prepare the system state before a machine-scope command reads,
+  ## creates or compiles anything below it (`prepareSystemState`): on
+  ## Windows, at the default location, an elevated token is required and
+  ## what is missing is created protected first
+  ## (System-Profile-And-Infra-Apply.md SPIA-AREQ1, SPIA-AREQ2). True, with
+  ## the reason written, when the command must stop.
+  try:
+    prepareSystemState(stateDir, create)
+    false
+  except ESystemStateDirInvalid as e:
+    stderr.writeLine(command & ": " & e.msg)
+    stderr.writeLine("  Nothing was compiled, planned or changed.")
+    true
+
 proc gateHostSystemManagement*(flags: InfraCliFlags; host, profilePath,
                               stateDir, command: string;
                               verdict: var HostRegistryVerdict;
@@ -564,6 +579,8 @@ proc runInfraPlan(flags: InfraCliFlags; namespace = "infra"): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, command, create = true):
+    return 1
   if acceptBootingRefused(flags, stateDir, command):
     return 2
   let profilePath = resolveProfilePath(flags, stateDir)
@@ -868,6 +885,8 @@ proc runInfraCacheKeys(flags: InfraCliFlags): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro infra cache-keys", create = true):
+    return 1
   let profilePath = resolveProfilePath(flags, stateDir)
   if not fileExists(profilePath):
     stderr.writeLine("repro infra cache-keys: no system profile at " &
@@ -1033,6 +1052,8 @@ proc runInfraApply(flags: InfraCliFlags; positional: seq[string];
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, command, create = true):
+    return 1
   if flags.keepGenerationsGiven or flags.keepDaysGiven:
     var addOnHost = false
     when defined(linux):
@@ -1349,6 +1370,8 @@ proc runSystemAudit(flags: InfraCliFlags; positional: seq[string]): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system audit", create = false):
+    return 1
   var generationId =
     if positional.len > 0: positional[0]
     else: readCurrentGenerationId(stateDir)
@@ -1474,6 +1497,8 @@ proc runSystemAdd(flags: InfraCliFlags; positional: seq[string]): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system add", create = true):
+    return 1
   if positional.len == 0:
     stderr.writeLine("usage: repro system add <kind> key=value ...")
     return 2
@@ -1500,6 +1525,8 @@ proc runSystemRemove(flags: InfraCliFlags; positional: seq[string]): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system remove", create = true):
+    return 1
   if positional.len == 0:
     stderr.writeLine("usage: repro system remove <address>")
     return 2
@@ -1525,6 +1552,8 @@ proc runSystemList(flags: InfraCliFlags): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system list", create = false):
+    return 1
   let profilePath = systemProfilePathOrCreate(flags, stateDir)
   if not fileExists(profilePath):
     if flags.json:
@@ -1553,6 +1582,8 @@ proc runSystemWhy(flags: InfraCliFlags; positional: seq[string]): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system why", create = false):
+    return 1
   if positional.len == 0:
     stderr.writeLine("usage: repro system why <address>")
     return 2
@@ -1585,6 +1616,8 @@ proc runSystemSync(flags: InfraCliFlags): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system sync", create = true):
+    return 1
   let profilePath = systemProfilePathOrCreate(flags, stateDir)
   if not fileExists(profilePath):
     stderr.writeLine("repro system sync: no system profile at " &
@@ -1684,6 +1717,8 @@ proc runSystemHistory(flags: InfraCliFlags): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system history", create = false):
+    return 1
   let generations = enumerateSystemGenerations(stateDir)
   if flags.json:
     var gens = newJArray()
@@ -1721,6 +1756,8 @@ proc runSystemRollbackCmd(flags: InfraCliFlags; positional: seq[string]): int =
   let stateDir = (if flags.stateDir.len > 0: flags.stateDir
                   else: resolveSystemStateDir())
   setStateDirOverride(stateDir)
+  if systemStateRefused(stateDir, "repro system rollback", create = true):
+    return 1
   # The add-on's rollback (`addon_cli.runAddonRollbackCommand`) is the only
   # one `--accept-booting` means anything to; the dispatcher sends an
   # add-on host there, so here it is refused, as `plan` and `apply` refuse
