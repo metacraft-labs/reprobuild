@@ -10,7 +10,11 @@
 ##      session that orphans an apply, a service-manager start timeout —
 ##      the process dies without reaching `releaseApplyLock` and leaves
 ##      the file behind. Treating mere presence as "busy" then refuses
-##      EVERY subsequent apply forever. `processAlive` closes that case.
+##      EVERY subsequent apply forever. `processAlive` closes that case,
+##      with the start time the lock records (`started`) and its boot id:
+##      a live process with the recorded pid that started at another time,
+##      or a lock taken in an earlier boot, means the pid now names a later
+##      process and the owner is gone (`ownerIsRecordedProcess`).
 ##
 ##   2. **The owner is alive but hung.** This is the case that actually
 ##      wedges hosts in practice: a long-running apply on a Windows host
@@ -72,6 +76,11 @@
 ##     units of work are short enough to beat inside the window. The
 ##     staleness threshold is what protects a slow-but-working owner.
 ##
+## A lock whose acquired or heartbeat time lies further in the future than
+## a clock adjustment explains shows no apply's progress -- its heartbeat
+## would never grow old enough to be judged -- and is reclaimed like an
+## unreadable one (`recordFromTheFuture`).
+##
 ## A lock written by an older `repro` (a bare PID, no heartbeat) is never
 ## reclaimed from a live owner automatically — there is nothing to judge
 ## progress by. `--force-unlock` still works on it.
@@ -121,7 +130,7 @@ import repro_core/process_liveness
 from repro_core/private_state import writePrivateFile
 import ./state_dir
 
-export process_liveness.processAlive
+export process_liveness.processAlive, process_liveness.processStartTime
   # Callers (``repro_addon``) import it from here; the probe itself lives in
   # ``repro_core`` so the shared clone pools can use it as well.
 
@@ -162,6 +171,10 @@ type
                               ## unknown): a lock from another boot belongs
                               ## to a process that boot ended, whatever PID
                               ## its number now names
+    started*: int64           ## the owner's start time (`processStartTime`)
+                              ## when taken, 0 when unknown: a live process
+                              ## with the pid but another start time is a
+                              ## later process, not the owner
 
   ApplyLockPolicy* = object
     ## When a lock held by a LIVE, different process may be reclaimed.
@@ -247,6 +260,7 @@ proc parseApplyLockRecord*(text: string): ApplyLockRecord =
       of "beats": result.beats = parseInt(value)
       of "reclaimed-from": result.reclaimedFrom = parseInt(value)
       of "boot": result.bootId = value
+      of "started": result.started = int64(parseBiggestInt(value))
       else: discard
     except ValueError:
       # A half-parsed record must not be half-trusted: fall back to
@@ -262,6 +276,8 @@ proc renderApplyLockRecord*(rec: ApplyLockRecord): string =
     result.add("reclaimed-from=" & $rec.reclaimedFrom & "\n")
   if rec.bootId.len > 0:
     result.add("boot=" & rec.bootId & "\n")
+  if rec.started != 0:
+    result.add("started=" & $rec.started & "\n")
 
 proc writeApplyLockRecord(lockPath: string; rec: ApplyLockRecord) =
   ## Replace the lock file in one step. The heartbeat rewrites this file
@@ -335,6 +351,30 @@ proc liveOwnerReclaim(rec: ApplyLockRecord; policy: ApplyLockPolicy;
     return alrAgedOut
   alrNone
 
+const ApplyLockClockSkewSeconds* = 300
+  ## How far in the future a lock's times may lie and still be read as
+  ## a clock adjustment rather than as a record no apply wrote.
+
+proc ownerIsRecordedProcess*(rec: ApplyLockRecord; liveStart: int64;
+                             bootId: string): bool =
+  ## Pure: whether the live process with `rec.pid` -- which started at
+  ## `liveStart` in the current boot `bootId` -- can be the one that took
+  ## the lock. False when the lock was taken in another boot, or names a
+  ## start time the process does not have: the pid now names a later
+  ## process, and the owner is gone. True when either side is unknown (an
+  ## older `repro` recorded neither).
+  if rec.bootId.len > 0 and bootId.len > 0 and rec.bootId != bootId:
+    return false
+  rec.started == 0 or liveStart == 0 or rec.started == liveStart
+
+proc recordFromTheFuture*(rec: ApplyLockRecord; now: int64): bool =
+  ## Pure: whether the lock was taken, or last beat, further in the future
+  ## than a clock adjustment explains (`ApplyLockClockSkewSeconds`). Such a
+  ## record shows no apply's progress -- its heartbeat would never grow old
+  ## enough to be judged stale -- so it is treated as unreadable.
+  rec.acquiredAt > now + ApplyLockClockSkewSeconds or
+    rec.heartbeatAt > now + ApplyLockClockSkewSeconds
+
 proc progressed(before, after: ApplyLockRecord): bool =
   ## True when `after` shows the owner moved since `before` was read.
   before.pid != after.pid or
@@ -368,8 +408,11 @@ proc tryAcquireApplyLock*(stateDir: string;
       # reclaimable rather than a permanent wedge.
       reclaim = alrMalformed
     elif existing.pid != me:
-      if not processAlive(existing.pid):
+      if not processAlive(existing.pid) or not ownerIsRecordedProcess(
+          existing, processStartTime(existing.pid), currentBootId()):
         reclaim = alrDeadOwner
+      elif recordFromTheFuture(existing, now):
+        reclaim = alrMalformed
       else:
         reclaim = liveOwnerReclaim(existing, policy, now)
         if reclaim == alrNone:
@@ -386,7 +429,7 @@ proc tryAcquireApplyLock*(stateDir: string;
             return
   var fresh = ApplyLockRecord(
     pid: me, acquiredAt: now, heartbeatAt: now, beats: 0,
-    bootId: currentBootId())
+    bootId: currentBootId(), started: processStartTime(me))
   if existing.present and existing.pid == me:
     # Re-entry by the current process keeps its own history.
     if existing.acquiredAt > 0: fresh.acquiredAt = existing.acquiredAt
