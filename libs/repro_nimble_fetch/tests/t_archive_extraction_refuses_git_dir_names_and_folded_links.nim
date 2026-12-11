@@ -64,3 +64,7 @@ suite "the extractor reads paths as the client's file system will":
       linkMember("a/up", ".."), linkMember("c", "a/Up")]) == $xrLinkOutside
     check verdict(work, "inside", @[benign, regular("a/f", "x\n"),
       linkMember("a/up", ".."), linkMember("c", "a/F")]) == "accepted"
+    # A link whose own name holds capitals is found from a lower-case path.
+    check verdict(work, "folded-stored", @[benign, regular("A/f", "x\n"),
+      linkMember("A/Up", ".."), linkMember("b", "a/up/..")]) ==
+        $xrLinkOutside

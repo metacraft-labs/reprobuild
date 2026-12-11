@@ -151,6 +151,20 @@ suite "a tree path a client may take for .git is unsafe on every version":
     check verdicts.getOrDefault("a/up", lvOutside) == lvInside
     check verdicts.getOrDefault("b", lvInside) == lvOutside
     check verdicts.getOrDefault("c", lvInside) == lvOutside
+    # A link whose own name holds capitals is found from a lower-case path.
+    var u = FetchedTree(commitTime: 1)
+    u.entries = @[
+      TreeEntry(kind: teSymlink, mode: "120000", oid: "l1", path: "D/Up"),
+      TreeEntry(kind: teSymlink, mode: "120000", oid: "l2", path: "e"),
+      TreeEntry(kind: teFile, mode: "100644", oid: "f1", path: "x.nimble")]
+    u.blobs = {"l1": "..", "l2": "d/up/..",
+               "f1": "version = \"1.0.0\"\n"}.toTable
+    var upper = initTable[string, LinkVerdict]()
+    for link in sourceFacts(u).facts.links:
+      upper[link.path] = link.verdict
+    checkpoint $upper
+    check upper.getOrDefault("D/Up", lvOutside) == lvInside
+    check upper.getOrDefault("e", lvInside) == lvOutside
 
 type
   Outcome = object
