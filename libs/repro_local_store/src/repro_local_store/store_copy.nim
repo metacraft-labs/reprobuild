@@ -435,16 +435,6 @@ proc copyTreeExact(src, dst: string; bytes: var int64) =
   for i in countdown(dirModes.high, 0):
     setFilePermissions(dirModes[i][0], dirModes[i][1])
 
-proc makeWritable(dir: string) =
-  ## A staged tree that failed verification is removed; a read-only
-  ## directory in it would stop that.
-  if not dirExists(dir): return
-  for rel in walkDirRec(dir, yieldFilter = {pcDir}, relative = true):
-    try: setFilePermissions(dir / rel, {fpUserRead, fpUserWrite, fpUserExec})
-    except OSError: discard
-  try: setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
-  except OSError: discard
-
 proc indexAndHold(d: var Store; row: PrefixRow; rootId: string) =
   ## The index row and the root's hold in ONE transaction, so no GC can
   ## observe the prefix indexed but unheld.
@@ -535,8 +525,9 @@ proc publish(d: var Store; plan: PlannedPrefix; rootId: string;
     bytes += staged
     true
   finally:
-    makeWritable(stage.parentDir)
-    try: removeDir(stage.parentDir) except OSError: discard
+    # Not ``removeDir``: it cannot remove a directory link on Windows, and
+    # it lists through a link it is given (``removeStoreTree``).
+    try: removeStoreTree(stage.parentDir) except OSError: discard
 
 proc copyClosure*(req: StoreCopyRequest): StoreCopyReport =
   ## Copy the closure `req` selects from `req.sourceRoot` into

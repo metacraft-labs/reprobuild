@@ -143,8 +143,10 @@ type
     gaCorrupt = "corrupt"
       ## Store maintenance met something it does not act on: recovery
       ## dropped an index row no reader can use (`dropCorruptPrefixRows`) or
-      ## left a symbolic link under `prefixes/` alone, or a collection left
-      ## a prefix whose path is not a real directory under the store root.
+      ## left a symbolic link under `prefixes/` alone, a collection left a
+      ## prefix whose path is not a real directory under the store root, or
+      ## a sweep found `tmp/` or `gc/pending-deletion/` not a real
+      ## directory and listed nothing through it.
 
   GcPrefixResult* = object
     ## The outcome of collecting ONE named prefix.
@@ -283,10 +285,11 @@ const
     ## name its hash would give. Nothing else may write this adapter.
   DefaultGcGraceSeconds* = 5 * 60       ## five minutes per the spec
   PrefixesRelativePath = "prefixes"
-  GcPendingRelativePath = "gc/pending-deletion"
-    ## ``prefixesRoot`` and ``gcPendingRoot`` relative to the store root,
-    ## with forward slashes, for the descriptor-relative operations of
-    ## ``contained_paths``.
+  TmpRelativePath = "tmp"
+  GcPendingRelativePath* = "gc/pending-deletion"
+    ## ``prefixesRoot``, ``tmpRoot`` and ``gcPendingRoot`` relative to the
+    ## store root, with forward slashes, for the descriptor-relative
+    ## operations of ``contained_paths``.
   LastUseResolutionSeconds* = 24 * 3600
     ## A use of a prefix or a CAS blob is RECORDED at most once per object
     ## per this interval (the `relatime` rule). Last use is an eviction
@@ -1228,11 +1231,17 @@ proc restoreDirectoryWriteBits*(root: string; recursive = true) =
     discard recursive
 
 proc removeStoreTree*(path: string) =
-  ## ``removeDir`` for a tree the store is discarding (a quarantined prefix,
-  ## a staging directory): restore its directories' write bits first, so a
-  ## read-only tree is removable by the store user that owns it.
-  restoreDirectoryWriteBits(path)
-  removeDir(path)
+  ## Remove a tree the store is discarding (a quarantined prefix, a staging
+  ## directory) without following a symbolic link (``removeEntryNoFollow``):
+  ## a link at ``path`` itself is unlinked and what it points at is left
+  ## alone, and below it every link is unlinked as a link, never listed
+  ## through. ``std/os.removeDir`` lists a directory through a link, so a
+  ## link to a directory had its target emptied. Each directory gets its
+  ## owner's write bit back before it is emptied, so a read-only tree is
+  ## removable by the store user that owns it. On Windows a directory link
+  ## is removed as a directory (``RemoveDirectoryW``), which ``removeDir``
+  ## could not do.
+  removeEntryNoFollow(path)
 
 proc syncPlacedPrefixDurably*(absolutePath: string) =
   ## For a writer that puts a prefix directory at
@@ -2306,6 +2315,13 @@ proc materializeDirectory*(srcDir, dstDir: string;
   report = MaterializeReport()
   if not dirExists(extendedPath(srcDir)):
     raise newException(StoreError, "materialize source missing: " & srcDir)
+  # Onto itself, every destination name is the source entry: clearing it
+  # for its replacement would unlink the source's own link or file.
+  if dirExists(extendedPath(dstDir)) and
+      sameFile(extendedPath(srcDir), extendedPath(dstDir)):
+    raise newException(StoreError, "materialize destination " & dstDir &
+      " is the source directory " & srcDir & "; refusing to materialize " &
+      "a tree onto itself")
   createDir(extendedPath(dstDir))
 
   let cap = linkCapabilities(srcDir, dstDir)
@@ -3623,7 +3639,8 @@ proc gcPrefix*(s: var Store; prefixId: PrefixIdBytes;
       age = 0
     if age >= graceSeconds.int64:
       try:
-        removeStoreTree(extendedPath(result.quarantinedPath))
+        removeContained(s.root, GcPendingRelativePath & "/" &
+          extractFilename(result.quarantinedPath))
         s.appendAuditNoPrefix(gaReclaim, "unlinked " & result.quarantinedPath &
           " (age " & $age & "s >= grace " & $graceSeconds & "s)")
         result.reclaimed = true
@@ -3700,59 +3717,63 @@ proc gc*(s: var Store; graceSeconds = DefaultGcGraceSeconds): GcReport =
 
 proc sweepPendingDeletion*(s: var Store; graceSeconds = DefaultGcGraceSeconds):
     seq[string] =
-  ## Unlink every quarantined tree in `gc/pending-deletion/` whose grace has
-  ## elapsed, and return what was unlinked. `gc` ends with this sweep; the
-  ## budget GC calls it alone, because it quarantines a CHOSEN subset of the
-  ## dead set and must not collect the rest.
-  if dirExists(extendedPath(s.gcPendingRoot)):
-    let now = getTime().toUnix
-    # TODO(win-longpath): walk results escape; needs review
-    for kind, entry in walkDir(s.gcPendingRoot, relative = false):
-      if kind notin {pcDir, pcLinkToDir, pcFile, pcLinkToFile}:
-        continue
-      var age: int64 = 0
-      try:
-        let info = getFileInfo(entry, followSymlink = false)
-        let lastMtime = info.lastWriteTime.toUnix
-        age = now - lastMtime
-      except OSError:
-        age = int64.high
-      if age < graceSeconds.int64:
-        continue
-      try:
-        if kind in {pcDir, pcLinkToDir}:
-          removeStoreTree(entry)
-        else:
-          removeFile(entry)
-        s.appendAuditNoPrefix(gaReclaim, "unlinked " & entry &
-          " (age " & $age & "s >= grace " & $graceSeconds & "s)")
-        result.add(entry)
-      except OSError:
-        discard
+  ## Unlink every entry of `gc/pending-deletion/` whose grace has elapsed,
+  ## and return what was unlinked. `gc` ends with this sweep; the budget GC
+  ## calls it alone, because it quarantines a CHOSEN subset of the dead set
+  ## and must not collect the rest.
+  ##
+  ## Nothing is followed. The directory is listed through descriptors
+  ## opened without following a link (``listContained``). An entry that is
+  ## a symbolic link is unlinked itself and what it points at is left
+  ## alone; a directory is removed without listing through any link in it
+  ## (``removeContained``). The grace counts from the entry's own
+  ## modification time. When `gc/` or `gc/pending-deletion/` is itself a
+  ## link, or not a directory, nothing is swept and the audit says why.
+  var entries: seq[ContainedEntry]
+  try:
+    entries = listContained(s.root, GcPendingRelativePath)
+  except EPathNotContained as err:
+    s.appendAuditNoPrefix(gaCorrupt, "sweep skipped: " & err.msg)
+    return
+  let now = getTime().toUnix
+  for entry in entries:
+    let age = now - entry.mtimeUnix
+    if age < graceSeconds.int64:
+      continue
+    let path = s.gcPendingRoot / entry.name
+    try:
+      removeContained(s.root, GcPendingRelativePath & "/" & entry.name)
+      s.appendAuditNoPrefix(gaReclaim, "unlinked " & path &
+        " (age " & $age & "s >= grace " & $graceSeconds & "s)")
+      result.add(path)
+    except OSError:
+      discard
 
 # ---------------------------------------------------------------------------
 # Recovery
 # ---------------------------------------------------------------------------
 
 proc sweepStaging*(s: var Store): seq[string] =
-  ## Unconditionally remove every directory under `tmp/`. Concurrent
-  ## writers should be quiesced before calling this (the recover code
-  ## path is for startup / explicit `repro store recover`).
-  if not dirExists(extendedPath(s.tmpRoot)):
+  ## Unconditionally remove every entry of `tmp/`. Concurrent writers should
+  ## be quiesced before calling this (the recover code path is for startup /
+  ## explicit `repro store recover`).
+  ##
+  ## Nothing is followed, as in ``sweepPendingDeletion``: an entry that is a
+  ## symbolic link is unlinked itself, a directory is removed without
+  ## listing through a link in it, and a `tmp/` that is itself a link is not
+  ## listed at all (the audit says so).
+  var entries: seq[ContainedEntry]
+  try:
+    entries = listContained(s.root, TmpRelativePath)
+  except EPathNotContained as err:
+    s.appendAuditNoPrefix(gaCorrupt, "sweep skipped: " & err.msg)
     return
-  # TODO(win-longpath): walk results escape; needs review
-  for kind, entry in walkDir(s.tmpRoot, relative = false):
-    case kind
-    of pcDir, pcLinkToDir:
-      try:
-        removeStoreTree(entry)
-        result.add(entry)
-      except OSError: discard
-    of pcFile, pcLinkToFile:
-      try:
-        removeFile(entry)
-        result.add(entry)
-      except OSError: discard
+  for entry in entries:
+    try:
+      removeContained(s.root, TmpRelativePath & "/" & entry.name)
+      result.add(s.tmpRoot / entry.name)
+    except OSError:
+      discard
 
 type
   RecoveredContent = enum

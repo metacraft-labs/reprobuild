@@ -45,15 +45,19 @@
 ## references. Without `evictCas` the CAS is measured and counted against the
 ## budget but never touched, so the report can say the budget is unreachable.
 ##
-## Prefixes go through `gcPrefix`, which refuses one a root has started
-## holding, or a prefix has started referencing, since the measurement; action-cache entries and blobs are removed
-## directly. A prefix is measured and evicted only when its path is a real
-## directory under the store root, reached without following a symbolic
-## link (`containedKind`); one that is not is left alone and reported
-## (`notContained`), as is an index row no reader uses (`corruptRows`). An action-cache entry or a blob that a concurrent writer is
-## reusing has its use recorded first, and the blob is re-checked just before
-## it is unlinked, so the window in which a build can lose a blob it is
-## adopting is the few instructions between that check and the unlink.
+## Prefixes go through `gcPrefix`, which refuses one a root has started holding,
+## or a prefix has started referencing, since the measurement; action-cache
+## entries and blobs are removed directly. A prefix is measured and evicted only
+## when its path is a real directory under the store root, reached without
+## following a symbolic link (`containedKind`); one that is not is left alone
+## and reported (`notContained`), as is an index row no reader uses
+## (`corruptRows`). The CAS and `gc/pending-deletion/` are listed the same way
+## (`listContained`): a link where a shard, a blob or a quarantined tree belongs
+## is neither measured nor removed. An action-cache entry or a blob that a
+## concurrent writer is reusing has its use recorded first, and the blob is
+## re-checked just before it is unlinked, so the window in which a build can
+## lose a blob it is adopting is the few instructions between that check and the
+## unlink.
 
 import std/[algorithm, heapqueue, json, os, strutils, tables, times]
 
@@ -127,6 +131,8 @@ type
   CasBlob = object
     hex: string
     path: string
+    rel: string
+      ## `path` relative to the store root, for `removeContained`.
     share: int64
     lastUsed: int64
     refs: int
@@ -162,34 +168,51 @@ proc treeBytes(path: string): int64 =
     except OSError:
       discard
 
-proc pendingBytes(path: string): int64 =
-  if not dirExists(extendedPath(path)):
+proc pendingBytes(s: Store): int64 =
+  ## What `gc/pending-deletion/` holds, listed without following a link.
+  var entries: seq[ContainedEntry]
+  try:
+    entries = listContained(s.root, GcPendingRelativePath)
+  except EPathNotContained:
     return 0
-  for kind, entry in walkDir(extendedPath(path)):
-    case kind
-    of pcDir: result += treeBytes(entry)
-    of pcFile:
-      try: result += getFileInfo(entry, followSymlink = false).size
+  for entry in entries:
+    let path = s.gcPendingRoot / entry.name
+    case entry.kind
+    of ckDirectory: result += treeBytes(path)
+    of ckOther:
+      try: result += getFileInfo(extendedPath(path), followSymlink = false).size
       except OSError: discard
-    else: discard
+    of ckLink, ckAbsent: discard
+
+const CasRelativePath = "cas/blake3"
 
 proc scanCas(s: Store; uses: Table[string, int64]): seq[CasBlob] =
-  let blobRoot = s.root / "cas" / "blake3"
-  if not dirExists(extendedPath(blobRoot)):
+  ## Every blob in `cas/blake3/<shard>/`, listed without following a link: a
+  ## link where a shard or a blob belongs is not the store's to measure or
+  ## evict.
+  var shards: seq[ContainedEntry]
+  try:
+    shards = listContained(s.root, CasRelativePath)
+  except EPathNotContained:
     return
-  for shardKind, shardPath in walkDir(extendedPath(blobRoot)):
-    if shardKind != pcDir:
+  for shardEntry in shards:
+    let shard = shardEntry.name
+    if shardEntry.kind != ckDirectory or shard.len != 2:
       continue
-    let shard = extractFilename(shardPath)
-    if shard.len != 2:
+    var names: seq[ContainedEntry]
+    try:
+      names = listContained(s.root, CasRelativePath & "/" & shard)
+    except EPathNotContained:
       continue
-    for kind, path in walkDir(shardPath):
-      if kind != pcFile:
+    for entry in names:
+      if entry.kind != ckOther:
         continue
-      let name = extractFilename(path)
+      let name = entry.name
       if name.len != 64 or not name.startsWith(shard):
         continue
-      var blob = CasBlob(hex: name.toLowerAscii, path: path)
+      let path = extendedPath(s.root / "cas" / "blake3" / shard / name)
+      var blob = CasBlob(hex: name.toLowerAscii, path: path,
+        rel: CasRelativePath & "/" & shard & "/" & name)
       try:
         let info = getFileInfo(path, followSymlink = false)
         let links = max(1'i64, int64(info.linkCount))
@@ -291,7 +314,7 @@ proc budgetGc*(storeRoot: string; policy: BudgetGcPolicy): BudgetGcReport =
       inc blobs[bi].refs
       entryLastUsed[i] = max(entryLastUsed[i], blobs[bi].lastUsed)
 
-  result.pendingBytes = pendingBytes(s.gcPendingRoot)
+  result.pendingBytes = pendingBytes(s)
   result.bytesBefore = result.prefixBytes + result.actionCacheBytes +
     result.casBytes + result.pendingBytes
   result.bytesAfter = result.bytesBefore
@@ -377,7 +400,7 @@ proc budgetGc*(storeRoot: string; policy: BudgetGcPolicy): BudgetGcReport =
           if casLastUsedNow(s, b) > cutoff:
             continue
           try:
-            removeFile(extendedPath(b.path))
+            removeContained(s.root, b.rel)
           except OSError:
             continue
           var digest: PrefixIdBytes

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3561,
+    "nimTestBinaries": 3562,
     "pureUnitConsolidationGroups": 107,
-    "pureUnitTests": 913,
+    "pureUnitTests": 914,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3626
+    "testEntries": 3627
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -687,7 +687,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 15,
+      "count": 16,
       "defines": [],
       "dependencyShape": [
         "repro_core",
@@ -707,6 +707,7 @@
         "libs/repro_local_store/tests/t_store_maintenance_stays_inside_the_store_root.nim",
         "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
         "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
+        "libs/repro_local_store/tests/t_store_sweeps_unlink_links_without_following_them.nim",
         "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
         "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
         "libs/repro_local_store/tests/t_win_store_hardlink_cap_falls_back_per_file.nim"
@@ -2050,7 +2051,7 @@
       "graph-fixture": 33,
       "integration": 2031,
       "platform/destructive": 218,
-      "pure unit": 913,
+      "pure unit": 914,
       "unclassified": 431
     },
     "graphOwnedTestArtifacts": [
@@ -2283,9 +2284,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3561,
+    "nimTestBinaryCount": 3562,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3626
+    "testEntryCount": 3627
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -26713,6 +26714,24 @@
       "source": "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_sweeps_unlink_links_without_following_them",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_store_sweeps_unlink_links_without_following_them.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

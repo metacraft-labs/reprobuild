@@ -10693,6 +10693,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: var sources = 0"),
   TestSpec(
+    source: "libs/repro_local_store/tests/t_store_sweeps_unlink_links_without_following_them.nim",
+    binary: "build/test-bin/t_store_sweeps_unlink_links_without_following_them",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_local_store_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
     binary: "build/test-bin/t_store_use_record_lost_to_a_writer_leaves_no_lock",
     defines: @[],

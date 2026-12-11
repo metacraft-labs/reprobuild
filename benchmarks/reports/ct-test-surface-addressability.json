@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23539,
-      "suite": 5537
+      "case": 23550,
+      "suite": 5541
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28041,
+      "nim-unittest": 28056,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29076,
+    "itemsTotal": 29091,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23539,
-    "casesAddressableThroughTheSurface": 22211,
+    "caseItemsInCatalog": 23550,
+    "casesAddressableThroughTheSurface": 22222,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23507,
+    "distinctCaseIdentities": 23518,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3544,
-      "compared": 3553,
+      "agree": 3545,
+      "compared": 3554,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3553,
+    "sourcesAddressableThroughTheSurface": 3554,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3561,
-    "trackedStaticCaseCount": 22627
+    "trackedNimSuiteSources": 3562,
+    "trackedStaticCaseCount": 22638
   },
   "schemaVersion": 2,
   "surface": {
@@ -1437,6 +1437,7 @@
     "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
     "libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim",
     "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
+    "libs/repro_local_store/tests/t_store_sweeps_unlink_links_without_following_them.nim",
     "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
     "libs/repro_local_store/tests/t_tar_member_listing.nim",
     "libs/repro_local_store/tests/t_win_store_gc_refuses_referenced_entry.nim",
