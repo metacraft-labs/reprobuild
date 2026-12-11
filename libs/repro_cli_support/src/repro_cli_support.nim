@@ -3315,6 +3315,58 @@ proc governingLockIdentityFor*(projectRoot, lockFileName: string):
   recordLockBinding(name, identity)
   identity
 
+var workspaceLockSliceIdentityCache {.threadvar.}: Table[string, LockIdentity]
+var workspaceLockSliceIdentityCacheInit {.threadvar.}: bool
+
+proc governingLockSliceIdentityFor*(projectRoot, lockFileName: string;
+                                    closure: openArray[string]):
+    LockIdentity =
+  ## The identity of the slice of the lock file NAMED `lockFileName` in
+  ## `projectRoot` that an edge whose closure reaches the package instances
+  ## `closure` can read: the lock's graph-wide facts and those instances
+  ## (`lockSliceIdentityOf`). The lock is resolved exactly as
+  ## `governingLockIdentityFor` resolves it, and with no committed lock the
+  ## answer is the same `lockIdentityOutsideSolvedGraph()`.
+  ##
+  ## Keying an edge on the WHOLE lock's identity makes a re-pin of any one
+  ## package a new key for every edge the lock governs, the edges that read
+  ## nothing that package provides included. An edge whose closure is known
+  ## is keyed on its slice instead, so the re-pin reaches only the edges whose
+  ## closure contains the moved instance. The slice still changes with every
+  ## instance the closure names and with every graph-wide fact, so it is the
+  ## same correctness key for what the edge can read.
+  ##
+  ## Memoised like `governingLockIdentityFor`, on the resolved path and the
+  ## closure, and recorded in the provenance side table under `lockFileName`,
+  ## so diagnostics still name the lock file that governs the edge.
+  if not workspaceLockSliceIdentityCacheInit:
+    workspaceLockSliceIdentityCache = initTable[string, LockIdentity]()
+    workspaceLockSliceIdentityCacheInit = true
+  let name =
+    if lockFileName.len > 0: lockFileName else: DefaultLockFileName
+  let bound = activeLockFilePath(name)
+  let lockPath =
+    if bound.len > 0: absolutePath(bound)
+    else: projectRoot / CommittedLockFileNameForIdentity
+  var members = @closure
+  members.sort()
+  let cacheKey = projectRoot & "\x1f" & name & "\x1f" & lockPath & "\x1f" &
+    members.join("\x1e")
+  if workspaceLockSliceIdentityCache.hasKey(cacheKey):
+    return workspaceLockSliceIdentityCache[cacheKey]
+  var identity = lockIdentityOutsideSolvedGraph()
+  if fileExists(extendedPath(lockPath)):
+    try:
+      identity = lockSliceIdentityOf(canonicalSolvedGraph(
+        parseSolvedGraphLock(readFile(extendedPath(lockPath)))), members)
+    except CatchableError:
+      # As in `governingLockIdentityFor`: the build path's own reader
+      # diagnoses a malformed lock before any edge executes.
+      identity = lockIdentityOutsideSolvedGraph()
+  workspaceLockSliceIdentityCache[cacheKey] = identity
+  recordLockBinding(name, identity)
+  identity
+
 proc committedProvisioningLockPath*(projectRoot: string): string =
   ## The committed lock whose ``provisioning`` records govern a build of the
   ## project at ``projectRoot`` (ReproOS M7 deliverable 3): the SAME file
@@ -3414,6 +3466,14 @@ proc workspaceGoverningLockIdentity*(projectRoot: string): LockIdentity =
   ## transporting the name — a protocol and codec change, not a resolution
   ## one.
   governingLockIdentityFor(projectRoot, DefaultLockFileName)
+
+proc workspaceGoverningLockSliceIdentity*(projectRoot: string;
+                                          closure: openArray[string]):
+    LockIdentity =
+  ## `workspaceGoverningLockIdentity` for an edge whose package-instance
+  ## closure is `closure`: the slice of `default` that edge can read
+  ## (`governingLockSliceIdentityFor`).
+  governingLockSliceIdentityFor(projectRoot, DefaultLockFileName, closure)
 
 proc noScheduledAction*(): BuildAction =
   ## A `BuildAction` value for a slot that carries NO scheduled edge — the
@@ -3970,8 +4030,14 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
       kind,
       payload.id,
       # Named-Lock-Files §3.1/§7.2: every edge in a workspace that declares
-      # no lock files is governed by `default`, the one workspace lock.
-      governingLockIdentity = workspaceGoverningLockIdentity(projectRoot),
+      # no lock files is governed by `default`, the one workspace lock. These
+      # built-ins run inside the engine and compute nothing but their payload
+      # and their declared inputs (`PayloadKeyedBuiltinKinds`): no package
+      # instance of the lock is in their closure, so they are keyed on the
+      # lock's graph-wide facts alone, and a re-pin of a package leaves their
+      # results reusable.
+      governingLockIdentity = workspaceGoverningLockSliceIdentity(projectRoot,
+        closure = []),
 
       # M9.R.74 — honour the DSL's ``cwdKind`` declaration. Default
       # ``acwdRecipeRoot`` collapses to ``projectRoot`` so every

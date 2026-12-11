@@ -282,6 +282,31 @@ proc lockIdentityOutsideSolvedGraph*(): LockIdentity =
   ## add the label."
   emptySolvedGraphIdentity(currentPlatformId())
 
+proc lockSliceIdentityOf*(graph: CanonicalSolvedGraph;
+                          closure: openArray[string]): LockIdentity =
+  ## The identity of the part of `graph` an action's closure reaches: the
+  ## graph-wide facts (the platform and the graph's variant assignments) and
+  ## the package instances named in `closure`, and nothing else.
+  ##
+  ## An action keyed on `lockIdentityOf(graph)` is keyed on EVERY instance in
+  ## the graph, so a re-pin of one package changes the key of every action
+  ## the lock governs, including the ones that read nothing that package
+  ## provides. An action keyed on its slice changes key only when something
+  ## its closure reaches changes. Two locks that agree on the slice key the
+  ## action identically, which is sharing of one computation and not a
+  ## collision: the slice is everything of the lock the action can read.
+  ##
+  ## The rendering is `lockIdentityOf`'s own, over the restricted graph, so a
+  ## slice that names every instance IS the whole graph's identity, and the
+  ## empty slice is the identity of the graph-wide facts alone. A name in
+  ## `closure` that the graph has no instance for contributes nothing.
+  var sliced = CanonicalSolvedGraph(platform: graph.platform,
+    packages: @[], graphVariants: graph.graphVariants)
+  for p in graph.packages:
+    if p.name in closure:
+      sliced.packages.add(p)
+  lockIdentityOf(sliced)
+
 # ---------------------------------------------------------------------------
 # §6.3 — the provenance side table
 # ---------------------------------------------------------------------------
