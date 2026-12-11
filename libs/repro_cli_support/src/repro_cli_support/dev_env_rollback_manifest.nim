@@ -43,6 +43,7 @@
 
 import std/[json, os, strutils, tables]
 
+import repro_core/powershell_quote
 import repro_core/process_env
 import repro_hash
 import dev_env_shell_export
@@ -436,7 +437,9 @@ proc fishQuoteValue(value: string): string =
   result.add("'")
 
 proc pwshQuoteValue(value: string): string =
-  "'" & value.replace("'", "''") & "'"
+  ## Every quote PowerShell reads as one doubled, the typographic ones
+  ## included (``repro_core/powershell_quote``).
+  powerShellSingleQuoted(value)
 
 proc formatDeactivateBash*(manifest: RollbackManifest): string =
   ## Walk ``vars`` in REVERSE order — last activation op rolls back

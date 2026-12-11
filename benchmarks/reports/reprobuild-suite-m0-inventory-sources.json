@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3588,
+    "nimTestBinaries": 3589,
     "pureUnitConsolidationGroups": 110,
-    "pureUnitTests": 930,
+    "pureUnitTests": 931,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3653
+    "testEntries": 3654
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2109,7 +2109,7 @@
       "graph-fixture": 33,
       "integration": 2037,
       "platform/destructive": 218,
-      "pure unit": 930,
+      "pure unit": 931,
       "unclassified": 435
     },
     "graphOwnedTestArtifacts": [
@@ -2342,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3588,
+    "nimTestBinaryCount": 3589,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3653
+    "testEntryCount": 3654
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -71720,6 +71720,27 @@
       "source": "tests/unit/t_dev_env_prompt_watch_key.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_dev_env_pwsh_literals_and_untrusted_warning",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_dev_env_activation",
+        "repro_provider_runtime",
+        "repro_test_support"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_dev_env_pwsh_literals_and_untrusted_warning.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

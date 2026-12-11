@@ -3,6 +3,7 @@ import std/[os, osproc, sequtils, strtabs, strutils]
 when defined(posix):
   import std/posix
 
+import repro_core/powershell_quote
 import repro_core/process_env
 import repro_dev_env_artifacts
 import repro_provider_runtime
@@ -66,7 +67,9 @@ proc fishQuote(value: string): string =
   result.add("'")
 
 proc powerShellQuote(value: string): string =
-  "'" & value.replace("'", "''") & "'"
+  ## Every quote PowerShell reads as one doubled, the typographic ones
+  ## included (``repro_core/powershell_quote``).
+  powerShellSingleQuoted(value)
 
 proc metadataOps(artifact: DevEnvArtifact; artifactPath = ""): seq[DevEnvShellOp] =
   if artifactPath.len > 0:

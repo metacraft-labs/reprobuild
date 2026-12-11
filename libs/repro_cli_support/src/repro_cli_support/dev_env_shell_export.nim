@@ -18,10 +18,13 @@
 ## * fish — single-quoting with `\\` and `'` backslash-escaped.
 ## * nushell — single-quoting (no escapes legal in single quotes; we
 ##   pick double-quoted form if the value contains a literal `'`).
-## * pwsh — single-quoting with literal-`'` doubled (`''`).
+## * pwsh — single-quoting with every quote PowerShell reads as one
+##   doubled: `'` and the typographic U+2018-U+201B
+##   (``repro_core/powershell_quote``).
 
 import std/[os, strutils]
 
+import repro_core/powershell_quote
 import repro_dev_env_artifacts
 import repro_provider_runtime
 
@@ -162,7 +165,9 @@ proc fishQuote(value: string): string =
   result.add("'")
 
 proc pwshQuote(value: string): string =
-  "'" & value.replace("'", "''") & "'"
+  ## Every quote PowerShell reads as one doubled, the typographic ones
+  ## included (``repro_core/powershell_quote``).
+  powerShellSingleQuoted(value)
 
 proc nuQuote(value: string): string =
   ## Nushell single quotes are literal — no escapes. If the value
@@ -406,3 +411,123 @@ proc emitFastPathNoOpScript*(shell: ShellKind): string =
     "[]\n"  # an empty NUON operation list; see ``formatNushell``
   of skPwsh:
     "# repro shell hook: no-op (cache key unchanged)\n"
+
+# ---------------------------------------------------------------------
+# The untrusted-directory warning.
+#
+# ``repro dev-env export`` prints this script instead of an activation
+# when the project root is not trusted (``repro allow``). The hook
+# evaluates it like any activation, so the directory's name reaches the
+# shell's code and, through the warning, the user's terminal.
+# ---------------------------------------------------------------------
+
+proc wellFormedUtf8Len(text: string; i: int): int =
+  ## The length of the well-formed UTF-8 sequence that starts at
+  ## ``text[i]``, a byte of 0x80 or above, or 0 if none does. Well-formed
+  ## as the Unicode Standard's table of well-formed byte sequences has it:
+  ## no overlong form, no surrogate, nothing above U+10FFFF, and every
+  ## continuation byte present.
+  var n = 0
+  var lo = 0x80
+  var hi = 0xBF
+  case ord(text[i])
+  of 0xC2 .. 0xDF:
+    n = 2
+  of 0xE0:
+    n = 3
+    lo = 0xA0
+  of 0xE1 .. 0xEC, 0xEE .. 0xEF:
+    n = 3
+  of 0xED:
+    n = 3
+    hi = 0x9F
+  of 0xF0:
+    n = 4
+    lo = 0x90
+  of 0xF1 .. 0xF3:
+    n = 4
+  of 0xF4:
+    n = 4
+    hi = 0x8F
+  else:
+    return 0
+  if i + n > text.len or ord(text[i + 1]) notin lo .. hi:
+    return 0
+  for k in i + 2 ..< i + n:
+    if ord(text[k]) notin 0x80 .. 0xBF:
+      return 0
+  n
+
+proc showControlCharacters*(text: string): string =
+  ## ``text`` with each control character written as ``\xNN``, two
+  ## lower-case hex digits per byte: the C0 controls (below 0x20), DEL
+  ## (0x7F), the C1 controls U+0080-U+009F as their two UTF-8 bytes
+  ## (``\xc2\x9b`` for U+009B), and every byte that is not part of
+  ## well-formed UTF-8 (``wellFormedUtf8Len``), which a terminal that is not
+  ## in UTF-8 mode may read as a C1 control (a lone 0x9B is CSI there).
+  ## Every other character is kept as it is, so a printable name prints
+  ## unchanged.
+  const hexDigits = "0123456789abcdef"
+  proc addHex(s: var string; c: char) =
+    s.add("\\x")
+    s.add(hexDigits[ord(c) shr 4])
+    s.add(hexDigits[ord(c) and 0xF])
+  result = newStringOfCap(text.len)
+  var i = 0
+  while i < text.len:
+    let c = text[i]
+    if ord(c) < 0x20 or ord(c) == 0x7F:
+      result.addHex(c)
+      inc i
+    elif ord(c) < 0x80:
+      result.add(c)
+      inc i
+    else:
+      let n = wellFormedUtf8Len(text, i)
+      if n == 0:
+        result.addHex(c)
+        inc i
+      elif c == '\xC2' and ord(text[i + 1]) <= 0x9F:
+        result.addHex(c)
+        result.addHex(text[i + 1])
+        i += 2
+      else:
+        result.add(text[i ..< i + n])
+        i += n
+
+proc directoryNotAllowedMessage*(path: string): string =
+  ## The warning for the untrusted project root ``path``, with the path's
+  ## control characters shown as ``\xNN`` (``showControlCharacters``): a
+  ## directory named ``x<ESC>[2J`` is reported as ``x\x1b[2J`` rather than
+  ## clearing the screen.
+  "repro: dev-env directory " & showControlCharacters(path) &
+    " is not allowed/trusted.\n" &
+    "Run 'repro allow' to trust it and activate the environment."
+
+proc formatDirectoryNotAllowed*(shell: ShellKind; path: string): string =
+  ## The script ``repro dev-env export <shell>`` prints for the untrusted
+  ## project root ``path``: the warning (``directoryNotAllowedMessage``) on
+  ## standard error, and ``__REPRO_WARNED`` set to ``path`` itself, which
+  ## the next export compares with the project root to warn only once.
+  let msg = directoryNotAllowedMessage(path)
+  case shell
+  of skBash, skZsh:
+    # printf, not echo: zsh's echo reads ``\xNN`` and the other backslash
+    # sequences itself (bash's too under ``xpg_echo``), which would turn
+    # the ``\x1b`` the message shows back into ESC.
+    result = "printf '%s\\n' \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
+    result.add("export __REPRO_WARNED=\"" & path.replace("\"", "\\\"") & "\"\n")
+  of skFish:
+    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
+    result.add("set -gx __REPRO_WARNED \"" & path.replace("\"", "\\\"") & "\"\n")
+  of skNushell:
+    # NUON operation list, like every nushell activation; see formatNushell.
+    result = nuonList(@[
+      nuonRecord({"op": "warn", "message": msg}),
+      nuonRecord({"op": "set", "name": "__REPRO_WARNED", "value": path})])
+  of skPwsh:
+    # Single-quoted literals: a double-quoted PowerShell string expands
+    # ``$name`` and ``$(...)``, and a backslash does not keep a ``"`` from
+    # ending it (PowerShell marks a literal ``"`` with a backtick).
+    result = "[Console]::Error.WriteLine(" & pwshQuote(msg) & ")\n"
+    result.add("$env:__REPRO_WARNED = " & pwshQuote(path) & "\n")

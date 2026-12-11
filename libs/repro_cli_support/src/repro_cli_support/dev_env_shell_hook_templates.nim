@@ -49,6 +49,8 @@
 
 import std/strutils
 
+import repro_core/powershell_quote
+
 # ---------------------------------------------------------------------
 # Per-shell quoting helpers (kept local — not re-using the M74 ones
 # because the hook templates don't need to round-trip arbitrary user
@@ -74,7 +76,9 @@ proc fishSingleQuote(value: string): string =
   result.add("'")
 
 proc pwshSingleQuote(value: string): string =
-  "'" & value.replace("'", "''") & "'"
+  ## Every quote PowerShell reads as one doubled, the typographic ones
+  ## included (``repro_core/powershell_quote``).
+  powerShellSingleQuoted(value)
 
 proc nuSingleQuote(value: string): string =
   if not value.contains('\''):

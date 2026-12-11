@@ -60,6 +60,7 @@ import repro_cli_support/daemon_cli
 # `fsContainment` in the namespace of every module that touches `repro_core`.
 import repro_core/link_target
 import repro_core/path_identity
+import repro_core/powershell_quote
 import repro_core/process_env
 import repro_core/relocation
 import repro_core/workspace_siblings
@@ -21554,25 +21555,6 @@ proc artifactIdFingerprint(artifact: DevEnvArtifact): string =
   for b in artifact.artifactId:
     result.add(toHex(int(b), 2).toLowerAscii())
 
-proc emitDirectoryNotAllowedScript(shell: ShellKind; path: string): string =
-  let msg = "repro: dev-env directory " & path & " is not allowed/trusted.\n" &
-            "Run 'repro allow' to trust it and activate the environment."
-  case shell
-  of skBash, skZsh:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("export __REPRO_WARNED=\"" & path.replace("\"", "\\\"") & "\"\n")
-  of skFish:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("set -gx __REPRO_WARNED \"" & path.replace("\"", "\\\"") & "\"\n")
-  of skNushell:
-    # NUON operation list, like every nushell activation; see formatNushell.
-    result = nuonList(@[
-      nuonRecord({"op": "warn", "message": msg}),
-      nuonRecord({"op": "set", "name": "__REPRO_WARNED", "value": path})])
-  of skPwsh:
-    result = "[Console]::Error.WriteLine(\"" & msg.replace("\"", "\\\"") & "\")\n"
-    result.add("$env:__REPRO_WARNED = '" & path.replace("'", "''") & "'\n")
-
 proc emitWarnedResetScript(shell: ShellKind): string =
   case shell
   of skBash, skZsh: "unset __REPRO_WARNED\n"
@@ -21666,7 +21648,7 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
 
     if samePath(getEnv("__REPRO_WARNED"), parsed.projectRoot):
       return 0
-    stdout.write(emitDirectoryNotAllowedScript(parsed.shell, parsed.projectRoot))
+    stdout.write(formatDirectoryNotAllowed(parsed.shell, parsed.projectRoot))
     return 0
 
   # M77 — cache-key fast path. BEFORE the project file is even
@@ -24345,9 +24327,6 @@ proc fishLiteral(value: string): string =
       result.add(ch)
   result.add("'")
 
-proc powerShellLiteral(value: string): string =
-  "'" & value.replace("'", "''") & "'"
-
 const NativeMetadataNames = [
   "REPRO_DEV_ENV_ARTIFACT",
   "REPRO_DEV_ENV_PROJECT_ROOT",
@@ -24474,9 +24453,9 @@ proc renderPowerShellDevEnvUnload(artifact: DevEnvArtifact): string =
     result.add("}\n")
     for removal in removals:
       result.add("__ReproNativeRemovePath " &
-        powerShellLiteral(removal.name) & " " &
-        powerShellLiteral(removal.value) & " " &
-        powerShellLiteral(removal.separator) & "\n")
+        powerShellSingleQuoted(removal.name) & " " &
+        powerShellSingleQuoted(removal.value) & " " &
+        powerShellSingleQuoted(removal.separator) & "\n")
     result.add("Remove-Item Function:__ReproNativeRemovePath -ErrorAction SilentlyContinue\n")
   for name in nativeUnsetNames(artifact):
     result.add("Remove-Item Env:" & name & " -ErrorAction SilentlyContinue\n")

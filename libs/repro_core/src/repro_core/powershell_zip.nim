@@ -55,12 +55,13 @@
 ## fails with "The filename, directory name, or volume label syntax is
 ## incorrect".
 
-import std/strutils
+import ./powershell_quote
 
 proc powershellSingleQuotedLiteral*(value: string): string =
   ## A PowerShell single-quoted string literal. Nothing inside it is
-  ## interpolated, and the only escape is a doubled quote.
-  "'" & value.replace("'", "''") & "'"
+  ## interpolated; every quote PowerShell reads as one, the typographic
+  ## ones included, is doubled (``powershell_quote``).
+  powerShellSingleQuoted(value)
 
 proc powershellZipExtractScript*(archivePath, destination: string;
                                  overwrite: bool): string =
