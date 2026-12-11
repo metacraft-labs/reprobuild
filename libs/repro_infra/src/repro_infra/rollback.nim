@@ -189,6 +189,15 @@ proc runSystemRollback*(opts: SystemRollbackOptions): SystemRollbackOutcome =
     pointerPath(opts.stateDir, targetId))
   let activeEnv = readGenerationEnvelope(
     pointerPath(opts.stateDir, activeId))
+  # Only an envelope this host recorded is re-applied: its tag verifies
+  # under this host's generation key and it sits in the directory of the
+  # generation it names (`gen_envelope`). One another account put in the
+  # generations directory -- or one of this host's copied under another
+  # name -- is refused here, before anything reads its profile.
+  if not targetEnv.hostRecorded:
+    raiseSystemStateDirInvalid("system generation '" & targetId &
+      "' was not recorded by this host: its envelope carries no tag that " &
+      "verifies under this host's generation key, so it is not re-applied")
 
   # --- Destructive-revert screening (`--accept-feature-destroy` +
   #     `--accept-passwd-destroy`). Both gates run BEFORE any

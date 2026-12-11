@@ -23,6 +23,7 @@
 ##   offset 6  : bodyLength       u32 LE
 ##   offset 10 : body             bodyLength bytes
 ##   trailing  : checksum         32 bytes BLAKE3-256
+##   trailing  : hostTag          32 bytes HMAC-SHA256 (schema 3 only)
 ##
 ## Body field order (audited, NO extras):
 ##
@@ -43,8 +44,20 @@
 ## 2026-10-18-system-generation-ids-collide-within-one-second), and it
 ## orders generations whose whole-second `activationTimestamp`s tie. The
 ## reader accepts schema 1 (no field 9, read as "") so generations written
-## by earlier builds stay listed and remain rollback targets; the writer
-## always writes schema 2.
+## by earlier builds stay listed.
+##
+## Schema 3 keeps schema 2's body and checksum and appends a host tag: the
+## HMAC-SHA256, under this host's generation key (`generation_key`), of
+## everything before the checksum. The checksum detects damage but says
+## nothing about which host wrote the file; the tag says this host did.
+## `writeGenerationEnvelope` always writes schema 3. A
+## reader that holds the key sets `hostRecorded` when the tag verifies and
+## the envelope names the directory it sits in. Only such a generation is
+## re-applied by a rollback: `resolveGenerationId` picks the default target
+## among them, and `runSystemRollback` refuses any other. Envelopes of
+## schema 1 and 2, written before the tag existed, stay listed in the
+## history but are not re-applied: nothing tells them apart from one another
+## account put there.
 ##
 ## The writer / reader are STRICT — extra body bytes, a bad checksum,
 ## or an unsupported schema version fail closed via `EPlanCorrupt`
@@ -66,11 +79,18 @@ when defined(windows):
     removeStaleDurableTemps
 
 import ./errors
+import ./generation_key
 import ./state_dir
+
+export generation_key
 
 const
   GenMagic* = "RBSG"
-  GenSchemaVersion*: uint16 = 2
+  GenSchemaVersion*: uint16 = 3
+    ## Written by `writeGenerationEnvelope`: schema 2 plus the host tag.
+  GenSchemaVersionUntagged*: uint16 = 2
+    ## Readable, and what `encodeGeneration` produces without a key; never
+    ## written to a state directory.
   GenSchemaVersionV1: uint16 = 1
     ## Readable, never written: carries no `previousGenerationId`.
   GenHeaderSize = 4 + 2 + 4
@@ -91,6 +111,10 @@ type
     previousGenerationId*: string
       ## The generation `current` named when this one was committed ("" for
       ## the first generation of a state dir, and for schema-1 envelopes).
+    hostRecorded*: bool
+      ## Set by the reader, never encoded: the envelope carries a host tag
+      ## that verifies under this host's generation key, and (when read
+      ## from a state directory) names the generation directory it is in.
 
   GenerationRecord* = object
     ## One enumerated system-scope generation. `isActive` is true when
@@ -115,29 +139,43 @@ proc encodeBody(env: GenerationEnvelope): seq[byte] =
   result.writeU32Le(uint32(env.noOpCount))
   result.writeString(env.previousGenerationId)
 
-proc encodeGeneration*(env: GenerationEnvelope): seq[byte] =
+proc encodeGeneration*(env: GenerationEnvelope;
+                       hostKey: openArray[byte] = []): seq[byte] =
   ## Serialize a generation envelope to RBSG bytes. Deterministic for
-  ## a fixed input.
+  ## a fixed input. With `hostKey` the bytes are schema 3, tagged under
+  ## that key; without, schema 2 (no tag).
   let body = encodeBody(env)
-  result = newSeqOfCap[byte](GenHeaderSize + body.len + GenTrailerSize)
+  result = newSeqOfCap[byte](GenHeaderSize + body.len + GenTrailerSize +
+    GenerationTagSize)
   for ch in GenMagic:
     result.add(byte(ord(ch)))
-  result.writeU16Le(GenSchemaVersion)
+  result.writeU16Le(if hostKey.len > 0: GenSchemaVersion
+                    else: GenSchemaVersionUntagged)
   result.writeU32Le(uint32(body.len))
   for b in body:
     result.add(b)
   let checksum = blake3.digest(result)
+  let tag = (if hostKey.len > 0: generationTag(hostKey, result)
+             else: default(array[GenerationTagSize, byte]))
   for b in checksum:
     result.add(b)
+  if hostKey.len > 0:
+    for b in tag:
+      result.add(b)
 
 # ---------------------------------------------------------------------------
 # Decode.
 # ---------------------------------------------------------------------------
 
 proc decodeGenerationBytes*(bytes: openArray[byte];
-                            filePath = "<memory>"): GenerationEnvelope =
+                            filePath = "<memory>";
+                            hostKey: openArray[byte] = []):
+    GenerationEnvelope =
   ## Strict reader: validates magic / version / body-length bounds and
-  ## the trailing BLAKE3 checksum BEFORE returning any field.
+  ## the trailing BLAKE3 checksum BEFORE returning any field. A schema-3
+  ## envelope's host tag is checked against `hostKey` (when one is given)
+  ## and sets `hostRecorded`; a tag that does not verify is not an error,
+  ## the envelope is just not one this host recorded.
   if bytes.len < GenHeaderSize + GenTrailerSize:
     raisePlanCorrupt("envelope",
       filePath & ": file is too short to be an RBSG generation envelope")
@@ -146,11 +184,13 @@ proc decodeGenerationBytes*(bytes: openArray[byte];
       raisePlanCorrupt("magic", filePath & ": expected '" & GenMagic & "'")
   var pos = 4
   let version = readU16Le(bytes, pos)
-  if version != GenSchemaVersion and version != GenSchemaVersionV1:
+  if version != GenSchemaVersion and version != GenSchemaVersionUntagged and
+      version != GenSchemaVersionV1:
     raisePlanCorrupt("schemaVersion",
       filePath & ": unsupported RBSG schema version " & $version)
   let bodyLen = int(readU32Le(bytes, pos))
-  if pos + bodyLen + GenTrailerSize != bytes.len:
+  let tagLen = (if version == GenSchemaVersion: GenerationTagSize else: 0)
+  if pos + bodyLen + GenTrailerSize + tagLen != bytes.len:
     raisePlanCorrupt("bodyLength",
       filePath & ": declared body length " & $bodyLen &
       " disagrees with file size " & $bytes.len)
@@ -163,6 +203,11 @@ proc decodeGenerationBytes*(bytes: openArray[byte];
     if bytes[bodyEnd + i] != expected[i]:
       raisePlanCorrupt("trailingChecksum",
         filePath & ": BLAKE3-256 trailing checksum mismatch")
+  if tagLen > 0 and hostKey.len > 0:
+    let expectedTag = generationTag(hostKey, prefix)
+    result.hostRecorded = tagsEqual(expectedTag,
+      bytes.toOpenArray(bodyEnd + GenTrailerSize,
+                        bodyEnd + GenTrailerSize + tagLen - 1))
   result.schemaVersion = version
   result.generationId = readString(bytes, pos)
   result.activationTimestamp = int64(readU64Le(bytes, pos))
@@ -172,7 +217,7 @@ proc decodeGenerationBytes*(bytes: openArray[byte];
   result.profileText = readString(bytes, pos)
   result.appliedCount = int(readU32Le(bytes, pos))
   result.noOpCount = int(readU32Le(bytes, pos))
-  if version >= GenSchemaVersion:
+  if version >= GenSchemaVersionUntagged:
     result.previousGenerationId = readString(bytes, pos)
   if pos != bodyEnd:
     raisePlanCorrupt("body",
@@ -183,6 +228,16 @@ proc decodeGenerationBytes*(bytes: openArray[byte];
 # File I/O.
 # ---------------------------------------------------------------------------
 
+proc layoutStateDir(pointerFilePath: string): string =
+  ## `<state-dir>` of `<state-dir>/generations/<id>/pointer.bin`, or "" for
+  ## a path laid out otherwise: it names no state directory whose key could
+  ## tag or check the envelope.
+  let generations = parentDir(parentDir(pointerFilePath))
+  if extractFilename(pointerFilePath) != PointerFileName or
+      extractFilename(generations) != GenerationsDirName:
+    return ""
+  parentDir(generations)
+
 proc writeGenerationEnvelope*(pointerFilePath: string;
                               env: GenerationEnvelope) =
   ## Atomically and durably write the generation envelope: a temporary
@@ -190,7 +245,15 @@ proc writeGenerationEnvelope*(pointerFilePath: string;
   ## a power cut after this returns cannot bring back a missing or
   ## zero-length envelope (the generation would exist under `current` with
   ## no record of what it is).
-  let bytes = encodeGeneration(env)
+  ##
+  ## The envelope is tagged with the state directory's generation key
+  ## (created on first use), so it is one this host recorded.
+  let stateDir = layoutStateDir(pointerFilePath)
+  if stateDir.len == 0:
+    raiseSystemStateDirInvalid(pointerFilePath & " is not " &
+      "<state-dir>/" & GenerationsDirName & "/<id>/" & PointerFileName)
+  let key = loadOrCreateGenerationKey(stateDir)
+  let bytes = encodeGeneration(env, key)
   let parent = parentDir(pointerFilePath)
   if parent.len > 0:
     ensurePrivateDir(parent)
@@ -222,7 +285,16 @@ proc readGenerationEnvelope*(pointerFilePath: string): GenerationEnvelope =
   var bytes = newSeq[byte](raw.len)
   for i, ch in raw:
     bytes[i] = byte(ord(ch))
-  decodeGenerationBytes(bytes, pointerFilePath)
+  # Outside a state directory's layout there is no key to check the tag
+  # with, and the envelope reads as not recorded by this host.
+  let stateDir = layoutStateDir(pointerFilePath)
+  result = decodeGenerationBytes(bytes, pointerFilePath,
+    if stateDir.len > 0: readGenerationKey(stateDir) else: @[])
+  # A recorded envelope copied under another generation's name is not
+  # that generation.
+  if result.hostRecorded and
+      result.generationId != extractFilename(parentDir(pointerFilePath)):
+    result.hostRecorded = false
 
 # ---------------------------------------------------------------------------
 # Generation enumeration (`repro system history`).
@@ -285,7 +357,13 @@ proc enumerateSystemGenerations*(stateDir: string): seq[GenerationRecord] =
     let pointerFile = entry / PointerFileName
     if not fileExists(pointerFile):
       continue
-    let env = readGenerationEnvelope(pointerFile)
+    # An envelope that does not parse names no generation; one such file
+    # must not take the whole history (and every rollback) down with it.
+    var env: GenerationEnvelope
+    try:
+      env = readGenerationEnvelope(pointerFile)
+    except EPlanCorrupt, IOError, OSError:
+      continue
     result.add(GenerationRecord(
       generationId: id,
       pointerPath: pointerFile,
@@ -299,26 +377,21 @@ proc enumerateSystemGenerations*(stateDir: string): seq[GenerationRecord] =
 
 proc resolveGenerationId*(stateDir, requested: string): string =
   ## Resolve a (possibly partial) generation id to a full id. An empty
-  ## `requested` returns the immediately-previous generation (the
-  ## second-newest by activation timestamp). A non-empty value is
-  ## matched exactly, then as an unambiguous prefix.
+  ## `requested` returns the immediately-previous generation: the newest,
+  ## by activation timestamp, that this host recorded (`hostRecorded`) and
+  ## that is not the active one. A non-empty value is matched exactly, then
+  ## as an unambiguous prefix; whether that generation may be re-applied is
+  ## decided from the envelope `runSystemRollback` re-applies.
   let all = enumerateSystemGenerations(stateDir)
   if requested.len == 0:
-    if all.len <= 1:
-      raiseSystemStateDirInvalid(
-        "no previous system generation to roll back to")
     # all is oldest-first; the active one is the newest, "previous" is
-    # the newest that is not the active one.
+    # the newest recorded one that is not the active one.
     let activeId = readCurrentGenerationId(stateDir)
-    var ordered: seq[string]
-    for rec in all:
-      ordered.add(rec.generationId)
-    ordered.reverse()                   # newest first
-    for id in ordered:
-      if id != activeId:
-        return id
+    for i in countdown(all.high, 0):
+      if all[i].generationId != activeId and all[i].envelope.hostRecorded:
+        return all[i].generationId
     raiseSystemStateDirInvalid(
-      "no previous system generation to roll back to")
+      "no previous system generation recorded by this host to roll back to")
   # Exact match.
   for rec in all:
     if rec.generationId == requested:

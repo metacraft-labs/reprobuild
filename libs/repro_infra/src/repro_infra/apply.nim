@@ -2502,6 +2502,11 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
     # Persist the fresh plan so the apply is auditable by id.
     writePlanFile(planPath(opts.stateDir, env.planId), env)
   result.planId = env.planId
+  # Before the first write past the plan: the key this generation's
+  # envelope will be tagged with is usable (created on first use). A key
+  # file another account owns or can read refuses the apply here, not
+  # after its actions ran (`generation_key`).
+  discard loadOrCreateGenerationKey(opts.stateDir)
   refreshApplyLock(opts.stateDir)
   # A layered apply's work between the plan and the first write (the
   # add-on switch's realise, pre-stop and flip steps). A raise here leaves
