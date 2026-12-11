@@ -21396,24 +21396,51 @@ proc artifactIdFingerprint(artifact: DevEnvArtifact): string =
   for b in artifact.artifactId:
     result.add(toHex(int(b), 2).toLowerAscii())
 
-proc emitDirectoryNotAllowedScript(shell: ShellKind; path: string): string =
+proc warnedMarkerAssignment(shell: ShellKind; marker: string): string =
+  ## The statement that sets ``__REPRO_WARNED`` to ``marker`` (a set of
+  ## project roots; see ``warnedRoots``). Double-quoted in the POSIX shells
+  ## and fish with everything they expand there escaped, so a root's
+  ## spelling reaches the variable unchanged. Nushell's form is an operation
+  ## inside its NUON list, built by the caller.
+  case shell
+  of skBash, skZsh:
+    var quoted = ""
+    for ch in marker:
+      if ch in {'\\', '"', '$', '`'}: quoted.add('\\')
+      quoted.add(ch)
+    "export " & WarnedMarkerName & "=\"" & quoted & "\"\n"
+  of skFish:
+    var quoted = ""
+    for ch in marker:
+      if ch in {'\\', '"', '$'}: quoted.add('\\')
+      quoted.add(ch)
+    "set -gx " & WarnedMarkerName & " \"" & quoted & "\"\n"
+  of skNushell: ""
+  of skPwsh:
+    # A single-quoted string: PowerShell ends one at ``'`` and also at the
+    # typographic single quotes U+2018..U+201B, so each is doubled.
+    "$env:" & WarnedMarkerName & " = '" & marker.multiReplace(("'", "''"),
+      ("\u2018", "\u2018\u2018"), ("\u2019", "\u2019\u2019"),
+      ("\u201A", "\u201A\u201A"), ("\u201B", "\u201B\u201B")) & "'\n"
+
+proc emitDirectoryNotAllowedScript(shell: ShellKind; path: string;
+                                   marker: string): string =
+  ## The warning for the untrusted ``path``, and ``marker`` -- the shell's
+  ## set of warned directories with ``path`` added -- for the shell to keep.
   let msg = "repro: dev-env directory " & path & " is not allowed/trusted.\n" &
             "Run 'repro allow' to trust it and activate the environment."
   case shell
-  of skBash, skZsh:
+  of skBash, skZsh, skFish:
     result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("export __REPRO_WARNED=\"" & path.replace("\"", "\\\"") & "\"\n")
-  of skFish:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("set -gx __REPRO_WARNED \"" & path.replace("\"", "\\\"") & "\"\n")
+    result.add(warnedMarkerAssignment(shell, marker))
   of skNushell:
     # NUON operation list, like every nushell activation; see formatNushell.
     result = nuonList(@[
       nuonRecord({"op": "warn", "message": msg}),
-      nuonRecord({"op": "set", "name": "__REPRO_WARNED", "value": path})])
+      nuonRecord({"op": "set", "name": WarnedMarkerName, "value": marker})])
   of skPwsh:
     result = "[Console]::Error.WriteLine(\"" & msg.replace("\"", "\\\"") & "\")\n"
-    result.add("$env:__REPRO_WARNED = '" & path.replace("'", "''") & "'\n")
+    result.add(warnedMarkerAssignment(shell, marker))
 
 proc emitWarnedResetScript(shell: ShellKind): string =
   case shell
@@ -21422,15 +21449,28 @@ proc emitWarnedResetScript(shell: ShellKind): string =
   of skNushell: ""  # nushell's reset is an operation; see activationScriptFor
   of skPwsh: "Remove-Item Env:__REPRO_WARNED -ErrorAction SilentlyContinue\n"
 
-proc activationScriptFor(shell: ShellKind; plan: ExportPlan): string =
+proc activationScriptFor(shell: ShellKind; plan: ExportPlan;
+                         warnedCarry = ""): string =
   ## The bytes ``dev-env export`` prints for ``plan`` and the rollback
   ## manifest seals: the warned-marker reset, then the plan. Nushell's form
   ## is one data list, so its reset is an operation inside that list rather
   ## than a prefix that would make two lists.
+  ##
+  ## ``warnedCarry``: the rest of the shell's warned set, set again at the
+  ## end, so activating a trusted root does not make the shell forget the
+  ## untrusted roots it was warned about. It is the shell's state, not
+  ## environment the activation owns: the manifest seals the script without
+  ## it, which is what ``dev-env deactivate`` re-derives, and rollback leaves
+  ## it alone.
   if shell == skNushell:
-    return formatExportPlan(
-      @[ExportOp(kind: opUnset, unsetName: "__REPRO_WARNED")] & plan, shell)
-  emitWarnedResetScript(shell) & formatExportPlan(plan, shell)
+    var ops = @[ExportOp(kind: opUnset, unsetName: WarnedMarkerName)] & plan
+    if warnedCarry.len > 0:
+      ops.add(ExportOp(kind: opSet, name: WarnedMarkerName,
+        value: warnedCarry))
+    return formatExportPlan(ops, shell)
+  result = emitWarnedResetScript(shell) & formatExportPlan(plan, shell)
+  if warnedCarry.len > 0:
+    result.add(warnedMarkerAssignment(shell, warnedCarry))
 
 proc runReproAllowCommand(directory: string): int =
   ## ``repro allow [<directory>]``: trust the directory (the current one when
@@ -21495,20 +21535,13 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
     isAllowed = true
 
   if not isAllowed:
-    proc samePath(a, b: string): bool =
-      if a == b: return true
-      if a.len == 0 or b.len == 0: return false
-      var canonicalA = a
-      var canonicalB = b
-      try: canonicalA = expandFilename(a)
-      except CatchableError: discard
-      try: canonicalB = expandFilename(b)
-      except CatchableError: discard
-      return canonicalA == canonicalB
-
-    if samePath(getEnv("__REPRO_WARNED"), parsed.projectRoot):
+    # One warning per directory per shell session: a directory already in
+    # the shell's set says nothing, and a new one joins it.
+    let warned = getEnv(WarnedMarkerName)
+    if warnedAbout(warned, parsed.projectRoot):
       return 0
-    stdout.write(emitDirectoryNotAllowedScript(parsed.shell, parsed.projectRoot))
+    stdout.write(emitDirectoryNotAllowedScript(parsed.shell,
+      parsed.projectRoot, withWarned(warned, parsed.projectRoot)))
     return 0
 
   # M77 — cache-key fast path. BEFORE the project file is even
@@ -21737,7 +21770,12 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
     stderr.writeLine("repro dev-env export: " & err.msg)
     return 1
 
-  stdout.write(activationScript)
+  # The sealed script clears the warning marker. The shell's set comes back
+  # at its end, without this project, which is trusted now: leaving it for a
+  # directory the shell was already warned about must not warn again.
+  let carried = withoutWarned(getEnv(WarnedMarkerName), parsed.projectRoot)
+  stdout.write(if carried.len == 0: activationScript
+               else: activationScriptFor(parsed.shell, plan, carried))
   0
 
 # M75 — ``repro dev-env deactivate <rollback-manifest>``.

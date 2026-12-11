@@ -140,18 +140,9 @@ proc tryDevEnvExportFastPath*(args: openArray[string]): DevEnvFastPathResult =
     isAllowed = true
 
   if not isAllowed:
-    proc samePath(a, b: string): bool =
-      if a == b: return true
-      if a.len == 0 or b.len == 0: return false
-      var canonicalA = a
-      var canonicalB = b
-      try: canonicalA = expandFilename(a)
-      except CatchableError: discard
-      try: canonicalB = expandFilename(b)
-      except CatchableError: discard
-      return canonicalA == canonicalB
-
-    if samePath(getEnv("__REPRO_WARNED"), parsed.projectRoot):
+    # Already warned about in this shell session: nothing to say. The full
+    # CLI makes the same decision through the same proc.
+    if warnedAbout(getEnv(WarnedMarkerName), parsed.projectRoot):
       return DevEnvFastPathResult(handled: true, exitCode: 0)
     return
 

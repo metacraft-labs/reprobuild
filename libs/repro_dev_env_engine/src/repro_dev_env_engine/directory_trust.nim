@@ -155,3 +155,85 @@ proc directoryTrustState*(projectRoot: string): DirectoryTrust =
     dtTrusted
   else:
     dtRecipeChanged
+
+# ---------------------------------------------------------------------
+# The untrusted-directory warning marker
+# ---------------------------------------------------------------------
+#
+# An untrusted directory activates nothing and is warned about once per
+# directory per shell session. The shell carries the project roots it has
+# already been warned about in ``__REPRO_WARNED``, one per line: a root can
+# hold a space, a colon or a quote, but in practice never a line break. A
+# marker naming one root is that root verbatim, which is all a repro from
+# before the set ever wrote, so a marker already held by a running shell
+# keeps its meaning. Every ``dev-env export`` hands the shell the marker it
+# should hold next, and the shell applies it.
+#
+# The full ``repro dev-env export`` and the thin client's prompt-time fast
+# path both decide "already warned" here, so the two cannot disagree. The
+# set decides only whether a warning is printed; whether anything activates
+# is ``directoryTrustState`` alone.
+
+const
+  WarnedMarkerName* = "__REPRO_WARNED"
+  WarnedMarkerMaxBytes = 16 * 1024
+    ## The newest roots that fit are kept and the oldest dropped, so a long
+    ## session costs at most a repeated warning, never a variable that grows
+    ## without bound.
+
+proc sameProjectRoot(a, b: string): bool =
+  ## Equal as spelled, or equal once symlinks are resolved.
+  if a == b: return true
+  if a.len == 0 or b.len == 0: return false
+  var canonicalA = a
+  var canonicalB = b
+  try: canonicalA = expandFilename(a)
+  except CatchableError: discard
+  try: canonicalB = expandFilename(b)
+  except CatchableError: discard
+  canonicalA == canonicalB
+
+proc warnedRoots*(marker: string): seq[string] =
+  ## The project roots ``marker`` names, oldest first, without empty lines
+  ## or repeats. ``splitLines`` also takes the CRLF that PowerShell's
+  ## ``Out-String`` makes of a line break.
+  for root in marker.splitLines():
+    if root.len > 0 and root notin result:
+      result.add(root)
+
+proc warnedAbout*(marker, projectRoot: string): bool =
+  ## Whether the shell holding ``marker`` was already warned about
+  ## ``projectRoot``. An exact match costs no system call; symlinks are
+  ## resolved only when the spellings differ.
+  let roots = warnedRoots(marker)
+  if projectRoot in roots:
+    return true
+  for root in roots:
+    if sameProjectRoot(root, projectRoot):
+      return true
+  false
+
+proc withWarned*(marker, projectRoot: string): string =
+  ## The marker after the shell is warned about ``projectRoot``. A root that
+  ## is not a single line is left out: that directory is warned about again
+  ## rather than split into lines that could name other directories.
+  var roots = warnedRoots(marker)
+  if projectRoot.len > 0 and '\n' notin projectRoot and
+      '\r' notin projectRoot and not warnedAbout(marker, projectRoot):
+    roots.add(projectRoot)
+  var first = roots.len
+  var bytes = 0
+  while first > 0 and bytes + roots[first - 1].len + 1 <= WarnedMarkerMaxBytes:
+    dec first
+    bytes += roots[first].len + 1
+  roots[first .. ^1].join("\n")
+
+proc withoutWarned*(marker, projectRoot: string): string =
+  ## The marker without ``projectRoot``: what a shell keeps once that
+  ## directory is trusted and activated, so leaving it for a directory it
+  ## was already warned about does not warn again.
+  var kept: seq[string]
+  for root in warnedRoots(marker):
+    if not sameProjectRoot(root, projectRoot):
+      kept.add(root)
+  kept.join("\n")
