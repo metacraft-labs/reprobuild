@@ -17185,6 +17185,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_workspace_vcs_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_workspace_vcs/tests/t_remote_publication_fallback_answers_exactly.nim",
+    binary: "build/test-bin/t_remote_publication_fallback_answers_exactly",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_workspace_vcs_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
     binary: "build/test-bin/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths",
     defines: @[],

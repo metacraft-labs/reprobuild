@@ -1439,6 +1439,7 @@ libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.
 libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim	nim	6
 libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim	nim	8
 libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim	nim	1
+libs/repro_workspace_vcs/tests/t_remote_publication_fallback_answers_exactly.nim	nim	6
 libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim	nim	3
 libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	7
 recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim	nim	5

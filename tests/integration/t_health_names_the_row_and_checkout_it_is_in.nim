@@ -28,14 +28,18 @@
 ##   4. **The large tree costs no more git calls than a small one.** The same
 ##      command runs twice over the same workspace: once with the tree cut to
 ##      20 branches (on its origin and as remote-tracking refs), once with all
-##      4,000. Every row must answer with a number of git calls that does not
-##      grow with the number of refs, so the second run may not make even
-##      twice the calls of the first. The `unpublished-heads` row's second
-##      pass used to ask the remote for its heads and then run one
-##      `merge-base --is-ancestor` per advertised head: 4,000 walks down the
-##      whole history, tens of minutes on this tree. The run is stopped as
-##      soon as it passes the bound, and its last progress line names the row
-##      it was in.
+##      4,000. The second run must make exactly as many git calls in the large
+##      tree as the first, and none of them may be a per-ref containment form
+##      (`--contains`). The `unpublished-heads` row's second pass used to ask
+##      the remote for its heads and then run one `merge-base --is-ancestor`
+##      per advertised head: 4,000 walks down the whole history, tens of
+##      minutes on this tree. Positive controls keep the comparison honest:
+##      the cut is checked, the small run must have reached the large tree
+##      (calls there, among them the remote listing, and the
+##      "(fetching to confirm)" progress line), and both runs must report the
+##      tree's unpublished HEAD. A run past twice the small run's calls is
+##      stopped early so a regression fails in seconds; the failure output
+##      then shows its last progress line and the calls that passed the bound.
 ##
 ## One stand-in, justified: in case 1 a `git` wrapper first on `PATH` blocks
 ## the ONE call that is the publication probe in the large tree (`rev-list …
@@ -293,7 +297,7 @@ exec "$REAL_GIT" "$@"
 
       proc healthCalls(tag: string; bound: int):
           tuple[calls: seq[string]; finished: bool; code: int;
-                stderrText: string] =
+                stdoutText, stderrText: string] =
         ## One `repro health lib-a` off a terminal through the logging git.
         ## With ``bound`` > 0 the run is stopped as soon as it has made more
         ## than ``bound`` calls in the large tree.
@@ -314,6 +318,7 @@ exec "$REAL_GIT" "$@"
           health.terminate()
         result.code = health.waitForExit()
         result.calls = callsInTree(log)
+        result.stdoutText = readFile(outPath)
         result.stderrText = readFile(errPath)
 
       # Cut the tree to its first ``fewRefs`` branches, on the origin and as
@@ -337,11 +342,25 @@ exec "$REAL_GIT" "$@"
         let cut = execCmdEx("git -C " & quoteShell(repo) &
           " update-ref --stdin", input = deletions)
         require cut.exitCode == 0
+      # The cut took: exactly ``fewRefs`` remote-tracking branches remain.
+      require execCmdEx("git -C " & quoteShell(checkout) &
+        " for-each-ref 'refs/remotes/origin/b*'").output.strip().
+        splitLines.len == fewRefs
       let few = healthCalls("few", 0)
       checkpoint("with " & $fewRefs & " refs: " & $few.calls.len &
         " git calls in refs-tree")
       require few.finished
       check few.code in [0, 1]
+      # Positive controls: the small run did reach the large tree's remote
+      # fallback, and the row judged the tree.
+      check few.calls.len > 0
+      var listed = false
+      for call in few.calls:
+        if " ls-remote " in call: listed = true
+      check listed
+      check "repro health: unpublished-heads: refs-tree " &
+        "(fetching to confirm) (1/1)" in nonEmptyLines(few.stderrText)
+      check "refs-tree (branch 'pinned'" in few.stdoutText
       for (repo, creations) in restore:
         let back = execCmdEx("git -C " & quoteShell(repo) &
           " update-ref --stdin", input = creations)
@@ -364,3 +383,11 @@ exec "$REAL_GIT" "$@"
       check many.finished
       check many.calls.len <= bound
       check not many.finished or many.code in [0, 1]
+      # Not merely bounded: the same calls, whatever the number of refs, and
+      # no per-ref containment form among them.
+      check many.calls.len == few.calls.len
+      for call in few.calls & many.calls:
+        if "--contains" in call:
+          checkpoint("a per-ref containment call: " & call)
+          fail()
+      check "refs-tree (branch 'pinned'" in many.stdoutText

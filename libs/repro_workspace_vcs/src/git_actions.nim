@@ -36,7 +36,7 @@
 ## bind the executor to a fresh ``GitToolIdentity`` for hermetic
 ## fixtures can call ``installGitVcsExecutor(identity)`` explicitly.
 
-import std/[os, osproc, sets, strtabs, strutils]
+import std/[os, osproc, sets, strtabs, strutils, tempfiles]
 
 import repro_build_engine
 import repro_core/codec
@@ -758,7 +758,7 @@ proc runGit(payload: GitVcsPayload; args: openArray[string];
   (exitCode: res.exitCode, output: res.output)
 
 proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
-                     workingDir = ""; exactStdout = false; input = ""):
+                     workingDir = ""; exactStdout = false):
     tuple[exitCode: int; stdoutText, stderrText: string] =
   ## Invoke git capturing stdout and stderr as SEPARATE strings, byte for
   ## byte (``exactStdout`` is therefore always satisfied).
@@ -770,12 +770,10 @@ proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
   ## the read never returns. git's stderr is unbounded in principle (per-ref
   ## fetch lines, per-object lfs lines), so the drain has to be interleaved.
   ## A git that cannot be started is a failed run, as it is for ``runGit``.
-  ## ``input`` goes to git's stdin; keep it to what git reads whole before it
-  ## answers (``--stdin`` id lists), as ``runSeparated`` requires.
   discard exactStdout
   try:
     let run = runSeparated(payload.binaryPath, args,
-      gitEnvFor(payload), workingDir = workingDir, input = input)
+      gitEnvFor(payload), workingDir = workingDir)
     (exitCode: run.code, stdoutText: run.stdoutText,
      stderrText: run.stderrText)
   except CatchableError as err:
@@ -783,7 +781,7 @@ proc runGitSeparated(payload: GitVcsPayload; args: openArray[string];
      stderrText: "cannot run " & payload.binaryPath & ": " & err.msg)
 
 proc runGitQuery(payload: GitVcsPayload; args: openArray[string];
-                 workingDir = ""; exactStdout = false; input = ""):
+                 workingDir = ""; exactStdout = false):
     tuple[exitCode: int; output: string; diagnostic: string] =
   ## Invoke git for an answer that will be PARSED.
   ##
@@ -799,7 +797,7 @@ proc runGitQuery(payload: GitVcsPayload; args: openArray[string];
   ## ``diagnostic`` is the merged, trimmed text — what ``runGit``'s
   ## ``output`` would have held — so a caller reporting a FAILURE still
   ## surfaces git's message, which lives on stderr.
-  let res = runGitSeparated(payload, args, workingDir, exactStdout, input)
+  let res = runGitSeparated(payload, args, workingDir, exactStdout)
   (exitCode: res.exitCode, output: res.stdoutText,
    diagnostic: (res.stderrText & res.stdoutText).strip())
 
@@ -927,6 +925,162 @@ proc revisionOnRemoteTrackingRef*(identity: GitToolIdentity;
     identityVersion: identity.version,
     binaryPath: identity.binaryPath), repoPath, revision, remote)
 
+proc isObjectId(text: string): bool =
+  ## A full SHA-1 or SHA-256 object id in hex: the only token the remote
+  ## fallback below hands to git, so nothing it passes can be read as an
+  ## option or a revision expression.
+  text.len in [40, 64] and text.allCharsInSet(HexDigits)
+
+proc runGitAsked(payload: GitVcsPayload; args: openArray[string];
+                 input = ""; noLazyFetch = false):
+    tuple[exitCode: int; output: string; diagnostic: string] =
+  ## ``runGitQuery`` for the remote publication fallback, with two
+  ## additions.
+  ##
+  ## * ``input`` becomes git's stdin through a FILE (``gitInputFileCommand``),
+  ##   never a pipe this process writes: Nim's child pipes are not
+  ##   close-on-exec, so a child another thread starts could hold the write
+  ##   end and git would wait for end of input forever; and a git that stops
+  ##   reading early would turn the write into EPIPE and lose git's own
+  ##   message. A ``cat-file --batch-check`` answers line by line, so its
+  ##   output must also be drained while it reads, which a file allows.
+  ## * ``noLazyFetch`` sets ``GIT_NO_LAZY_FETCH=1`` (git 2.44 and later), as
+  ##   ``clone_integrity``'s presence probes do. In a partial-clone leaf a
+  ##   read that names an absent tip would otherwise fetch it lazily, one
+  ##   fetch per tip; the fallback fetches what it needs explicitly, at most
+  ##   twice per remote.
+  var env = gitEnvFor(payload)
+  if noLazyFetch:
+    env["GIT_NO_LAZY_FETCH"] = "1"
+  var program = payload.binaryPath
+  var argv = @args
+  var inputPath = ""
+  if input.len > 0:
+    try:
+      let (file, path) = createTempFile("repro-git-stdin-", ".txt")
+      inputPath = path
+      file.write(input)
+      file.close()
+      (program, argv) = gitInputFileCommand(payload.binaryPath, args,
+        inputPath)
+    except IOError, OSError:
+      if inputPath.len > 0:
+        try: removeFile(inputPath) except OSError: discard
+      return (exitCode: -1, output: "",
+        diagnostic: "cannot hand git its input: " & getCurrentExceptionMsg())
+  defer:
+    if inputPath.len > 0:
+      try: removeFile(inputPath) except OSError: discard
+  try:
+    let run = runSeparated(program, argv, env)
+    (exitCode: run.code, output: run.stdoutText,
+     diagnostic: (run.stderrText & run.stdoutText).strip())
+  except CatchableError as err:
+    (exitCode: -1, output: "",
+     diagnostic: "cannot run " & payload.binaryPath & ": " & err.msg)
+
+proc advertisedHeads(payload: GitVcsPayload; repoPath, remote: string):
+    tuple[ok: bool; tips: seq[string]; diagnostic: string] =
+  ## The object ids of ``remote``'s branches, from ``ls-remote --heads``.
+  ## A peeled line (``<ref>^{}``, advertised for a branch that names an
+  ## annotated tag) is skipped: the branch's own line already names it, and
+  ## a server that will not serve a peeled id by itself would otherwise fail
+  ## the whole fetch below.
+  let listed = runGitQuery(payload, ["-C", repoPath, "ls-remote", "--heads",
+    "--end-of-options", remote])
+  if listed.exitCode != 0:
+    return (ok: false, tips: @[], diagnostic: listed.diagnostic)
+  result.ok = true
+  for raw in listed.output.splitLines:
+    # ``<oid>\t<refname>``
+    let fields = raw.split('\t')
+    if fields.len < 2: continue
+    let (oid, refName) = (fields[0].strip(), fields[1].strip())
+    if refName.endsWith("^{}") or not isObjectId(oid): continue
+    result.tips.add(oid)
+
+proc splitPresentTips(payload: GitVcsPayload; repoPath: string;
+                      tips: openArray[string]):
+    tuple[ok: bool; present, absent: seq[string]; diagnostic: string] =
+  ## Which of ``tips`` this checkout can judge HEAD against: one
+  ## ``cat-file --batch-check`` over ``<tip>^{commit}`` lines. A tip that
+  ## peels to a present commit is ``present`` (its commit id); anything else
+  ## is ``absent`` (its advertised id), which a fetch may fix.
+  result.ok = true
+  if tips.len == 0: return
+  var input = ""
+  for tip in tips: input.add(tip & "^{commit}\n")
+  let answered = runGitAsked(payload, ["-C", repoPath, "cat-file",
+    "--batch-check=%(objectname) %(objecttype)"], input, noLazyFetch = true)
+  if answered.exitCode != 0:
+    return (ok: false, present: @[], absent: @[],
+      diagnostic: "git cat-file --batch-check failed (" &
+        $answered.exitCode & "): " & answered.diagnostic)
+  let lines = answered.output.strip(leading = false).splitLines
+  if lines.len != tips.len:
+    return (ok: false, present: @[], absent: @[],
+      diagnostic: "git cat-file --batch-check answered " & $lines.len &
+        " lines for " & $tips.len & " tips")
+  for i, tip in tips:
+    let fields = lines[i].splitWhitespace()
+    if fields.len == 2 and fields[1] == "commit" and isObjectId(fields[0]):
+      result.present.add(fields[0])
+    else:
+      result.absent.add(tip)
+
+# Bytes of tip ids one ``git merge-base`` command line may carry. A Windows
+# command line is limited to 32,767 characters in all; a POSIX one to
+# ``ARG_MAX`` (2 MiB on Linux by default) including the environment. 4,000
+# SHA-1 tips are about 164 KB, so a POSIX host asks once for any reference
+# tree measured so far.
+const MergeBaseArgumentBudget = (when defined(windows): 24_000 else: 512_000)
+
+proc headUnderAnyTip(payload: GitVcsPayload; repoPath, headSha: string;
+                     tips: openArray[string]):
+    tuple[ok: bool; contained: bool; diagnostic: string] =
+  ## Is ``headSha`` an ancestor of (or equal to) one of ``tips``, all
+  ## present commits? ``git merge-base <head> <tip>...`` computes the best
+  ## common ancestors of HEAD and the union of the tips in ONE traversal,
+  ## and that is HEAD itself exactly when some tip reaches it. Unlike a
+  ## ``rev-list <head> ^<tip>...`` walk it is exact: the walk stops once
+  ## only excluded commits remain for a few steps (git's commit-date slop),
+  ## so commits dated earlier than HEAD between it and the containing tip
+  ## make it print HEAD, which would read as "not published" for a commit
+  ## that is on the remote. Exit 1 with no output means no common ancestor.
+  var chunk: seq[string]
+  var used = 0
+  proc ask(chunk: seq[string]):
+      tuple[ok: bool; contained: bool; diagnostic: string] =
+    let answered = runGitAsked(payload,
+      @["-C", repoPath, "merge-base", "--end-of-options", headSha] & chunk,
+      noLazyFetch = true)
+    if answered.exitCode notin [0, 1]:
+      return (ok: false, contained: false,
+        diagnostic: "git merge-base HEAD <remote branch tips> failed (" &
+          $answered.exitCode & "): " & answered.diagnostic)
+    (ok: true, contained: answered.output.strip() == headSha, diagnostic: "")
+  for tip in tips:
+    if chunk.len > 0 and used + tip.len + 1 > MergeBaseArgumentBudget:
+      let r = ask(chunk)
+      if not r.ok or r.contained: return r
+      chunk.setLen(0)
+      used = 0
+    chunk.add(tip)
+    used += tip.len + 1
+  if chunk.len > 0:
+    return ask(chunk)
+  (ok: true, contained: false, diagnostic: "")
+
+proc fetchTipsById(payload: GitVcsPayload; repoPath, remote: string;
+                   ids: openArray[string]):
+    tuple[exitCode: int; output: string; diagnostic: string] =
+  ## Every id in ONE fetch, the ids on stdin, without touching FETCH_HEAD
+  ## or any ref: only the objects are wanted.
+  var input = ""
+  for id in ids: input.add(id & "\n")
+  runGitAsked(payload, ["-C", repoPath, "fetch", "--no-tags", "--quiet",
+    "--no-write-fetch-head", "--stdin", "--end-of-options", remote], input)
+
 proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
                               localOnly = false):
     tuple[ok: bool; published: bool; scopedRemote: string;
@@ -1007,21 +1161,27 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   # Tips alone answer "is HEAD exactly a branch tip?", which is the wrong
   # question for a pinned commit.
   #
-  # The ancestry test needs the remote tips' objects locally. Tips whose
-  # objects are absent are fetched by SHA (a targeted fetch, not a
-  # whole-remote fetch). If the remote cannot be listed at all the answer is
-  # unknown, and that is reported as a probe error, never as "not published".
+  # The ancestry test needs the remote tips' objects locally. The tips
+  # already present are asked about first; only when none of them contains
+  # HEAD are the absent ones fetched, by id (the tips this remote advertises,
+  # not its whole history of refs). If the remote cannot be listed at all
+  # the answer is unknown, and that is reported as a probe error, never as
+  # "not published"; so is a tip that could not be fetched while no other
+  # tip contains HEAD.
   #
-  # It is ONE walk over every advertised tip, never one ancestry test per tip.
-  # ``merge-base --is-ancestor HEAD <tip>`` asked once per advertised branch is
-  # the per-ref containment test again under another name: each tip is a walk
-  # of its own, so the cost is the number of branches times the depth of
-  # history between them and HEAD. On a reference tree advertising 4,000
-  # branches without a commit-graph, with HEAD near the root, `repro health`'s
-  # second publication pass sat in that loop for tens of minutes. The git
-  # calls below are a fixed number per remote, whatever the number of
-  # branches: ``ls-remote``, then over all remotes one presence listing, at
-  # most one fetch per remote for the absent tips, and one walk.
+  # Each remote is ONE ancestry question over all its tips, never one per
+  # tip. ``merge-base --is-ancestor HEAD <tip>`` asked once per advertised
+  # branch is the per-ref containment test again under another name: each
+  # tip is a walk of its own, so the cost is the number of branches times the
+  # depth of history between them and HEAD. On a reference tree advertising
+  # 4,000 branches without a commit-graph, with HEAD near the root, `repro
+  # health`'s second publication pass sat in that loop for tens of minutes.
+  # Per remote the git calls below are a fixed number, whatever the number of
+  # branches (``headUnderAnyTip`` splits a command line only past
+  # ``MergeBaseArgumentBudget``): ``ls-remote``, a presence listing and one
+  # ``merge-base``; then, only when absent tips remain, a fetch by id (and,
+  # if the server refused it, one more listing and fetch of what it still
+  # advertises), another presence listing and another ``merge-base``.
   #
   # In any-remote mode every configured remote is asked, not a remote named
   # ``origin``: a checkout made by the `repo` tool names its only remote after
@@ -1041,83 +1201,113 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
       let name = raw.strip()
       if name.len > 0:
         queryRemotes.add(name)
-  let head = runGitQuery(payload, ["-C", repoPath, "rev-parse", "HEAD"])
-  if head.exitCode == 0:
-    let headSha = head.output.strip()
-    var unreachable: seq[string] = @[]
-    var advertised: seq[tuple[remote: string; tips: seq[string]]]
-    var allTips: seq[string]
-    var seen = initHashSet[string]()
-    for queryRemote in queryRemotes:
-      let tips = runGitQuery(payload,
-        ["-C", repoPath, "ls-remote", "--heads", "--end-of-options",
-           queryRemote])
-      if tips.exitCode != 0:
-        unreachable.add("'" & queryRemote & "': " & tips.output.strip())
-        continue
-      var fromThisRemote: seq[string]
-      for raw in tips.output.splitLines:
-        # ``ls-remote`` lines are ``<sha>\trefs/heads/<branch>``.
-        let fields = raw.splitWhitespace()
-        if fields.len == 0:
-          continue
-        let tipSha = fields[0]
-        if tipSha == headSha:
-          return (ok: true, published: true, scopedRemote: answeredScope,
-            diagnostic: "")
-        # Only an object id goes on to git's stdin below: a line that is not
-        # one could be read there as an option, and it names no commit that
-        # could contain HEAD anyway.
-        if tipSha.len notin [40, 64] or not tipSha.allCharsInSet(HexDigits):
-          continue
-        if not seen.containsOrIncl(tipSha):
-          fromThisRemote.add(tipSha)
-          allTips.add(tipSha)
-      advertised.add((remote: queryRemote, tips: fromThisRemote))
-    if allTips.len > 0:
-      # Which tips are present: one listing, the ids on stdin. ``--no-walk``
-      # prints each present commit and nothing more; ``--ignore-missing``
-      # leaves the absent ones out instead of failing.
-      let present = runGitQuery(payload, ["-C", repoPath, "rev-list",
-        "--no-walk", "--ignore-missing", "--stdin"],
-        input = allTips.join("\n") & "\n")
-      if present.exitCode == 0:
-        var have = initHashSet[string]()
-        for line in present.output.splitLines:
-          if line.strip().len > 0:
-            have.incl(line.strip())
-        for entry in advertised:
-          var absent: seq[string]
-          for tip in entry.tips:
-            if tip notin have:
-              absent.add(tip)
-          if absent.len > 0:
-            # Every absent tip of this remote in one fetch. A tip it still
-            # cannot provide stays absent, and the walk skips it.
-            discard runGitQuery(payload, ["-C", repoPath, "fetch",
-              "--no-tags", "--quiet", "--stdin", "--end-of-options",
-              entry.remote], input = absent.join("\n") & "\n")
-      # HEAD is published when some tip reaches it: ``rev-list -n1 HEAD
-      # ^<tip>...`` then prints nothing. HEAD itself is present (the local
-      # walk above resolved it to a commit), so ``--ignore-missing`` can only
-      # drop a tip that is still absent, never turn HEAD into "contained".
-      var walkInput = headSha & "\n"
-      for tip in allTips:
-        walkInput.add("^" & tip & "\n")
-      let walk = runGitQuery(payload, ["-C", repoPath, "rev-list", "-n1",
-        "--ignore-missing", "--stdin"], input = walkInput)
-      if walk.exitCode != 0:
-        return (ok: false, published: false, scopedRemote: answeredScope,
-          diagnostic: "git rev-list HEAD --not <remote branch tips> failed (" &
-            $walk.exitCode & "): " & walk.diagnostic)
-      if walk.output.strip().len == 0:
+  # HEAD is resolved to a PRESENT commit here, not taken from an unverified
+  # ``rev-parse HEAD``: an id that names nothing must fail the probe, never
+  # be compared against tips.
+  let head = runGitQuery(payload, ["-C", repoPath, "rev-parse", "--verify",
+    "--quiet", "HEAD^{commit}"])
+  let headSha = head.output.strip()
+  if head.exitCode != 0 or not isObjectId(headSha):
+    return (ok: false, published: false, scopedRemote: answeredScope,
+      diagnostic: "HEAD does not name a commit in " & repoPath &
+        " (git rev-parse --verify exited " & $head.exitCode & ")")
+  var unreachable: seq[string] = @[]
+  # Tips HEAD was already judged against (present when asked), whichever
+  # remote advertised them: a tip two remotes advertise is asked about once.
+  var judged = initHashSet[string]()
+  # Tips no remote could provide so far, with the failure that left them out.
+  var unfetched: seq[tuple[remote, tip, failure: string]]
+  for queryRemote in queryRemotes:
+    let listed = advertisedHeads(payload, repoPath, queryRemote)
+    if not listed.ok:
+      unreachable.add("'" & queryRemote & "': " & listed.diagnostic)
+      continue
+    var tips: seq[string]
+    var listedHere = initHashSet[string]()
+    for tip in listed.tips:
+      if tip == headSha:
         return (ok: true, published: true, scopedRemote: answeredScope,
           diagnostic: "")
-    if queryRemotes.len > 0 and unreachable.len == queryRemotes.len:
+      if tip notin judged and not listedHere.containsOrIncl(tip):
+        tips.add(tip)
+    if tips.len == 0:
+      continue
+    # 1. The tips this checkout already has.
+    let split = splitPresentTips(payload, repoPath, tips)
+    if not split.ok:
       return (ok: false, published: false, scopedRemote: answeredScope,
-        diagnostic: "cannot reach " &
-          (if queryRemotes.len == 1: "remote " else: "any remote, ") &
-          unreachable.join("; ") & " to check whether HEAD is published")
+        diagnostic: split.diagnostic)
+    let first = headUnderAnyTip(payload, repoPath, headSha, split.present)
+    if not first.ok or first.contained:
+      return (ok: first.ok, published: first.contained,
+        scopedRemote: answeredScope, diagnostic: first.diagnostic)
+    let absentHere = toHashSet(split.absent)
+    for tip in tips:
+      if tip notin absentHere: judged.incl(tip)
+    if split.absent.len == 0:
+      continue
+    # 2. The absent tips, fetched by id in one request. A server refuses the
+    #    WHOLE request when one id is no longer a ref it has (a branch pruned
+    #    or force-moved since ``ls-remote``), so a refusal is answered by
+    #    listing the remote once more and fetching only the absent ids it
+    #    still advertises.
+    var fetchFailure = ""
+    let byId = fetchTipsById(payload, repoPath, queryRemote, split.absent)
+    if byId.exitCode != 0:
+      let relisted = advertisedHeads(payload, repoPath, queryRemote)
+      if not relisted.ok:
+        fetchFailure = byId.diagnostic
+      else:
+        let still = toHashSet(relisted.tips)
+        var retry: seq[string]
+        for id in split.absent:
+          if id in still: retry.add(id)
+        if retry.len > 0:
+          let again = fetchTipsById(payload, repoPath, queryRemote, retry)
+          if again.exitCode != 0:
+            fetchFailure = again.diagnostic
+    let fetched = splitPresentTips(payload, repoPath, split.absent)
+    if not fetched.ok:
+      return (ok: false, published: false, scopedRemote: answeredScope,
+        diagnostic: fetched.diagnostic)
+    let second = headUnderAnyTip(payload, repoPath, headSha, fetched.present)
+    if not second.ok or second.contained:
+      return (ok: second.ok, published: second.contained,
+        scopedRemote: answeredScope, diagnostic: second.diagnostic)
+    let stillAbsent = toHashSet(fetched.absent)
+    for tip in split.absent:
+      if tip notin stillAbsent: judged.incl(tip)
+    # A tip that could not be fetched may be the one holding HEAD. Only a
+    # FAILED fetch leaves that open: after a fetch that succeeded, a tip
+    # still absent is one the remote no longer has.
+    if fetchFailure.len > 0:
+      for tip in fetched.absent:
+        unfetched.add((remote: queryRemote, tip: tip, failure: fetchFailure))
+  # A tip one remote could not provide but another did was judged after all.
+  var unconfirmed: seq[string]
+  var countByRemote: seq[tuple[remote, failure: string; count: int]]
+  for entry in unfetched:
+    if entry.tip in judged: continue
+    var found = false
+    for item in countByRemote.mitems:
+      if item.remote == entry.remote:
+        inc item.count
+        found = true
+    if not found:
+      countByRemote.add((remote: entry.remote, failure: entry.failure,
+        count: 1))
+  for item in countByRemote:
+    unconfirmed.add("'" & item.remote & "': " & $item.count &
+      " advertised branch tip(s) could not be fetched: " & item.failure)
+  if unconfirmed.len > 0:
+    return (ok: false, published: false, scopedRemote: answeredScope,
+      diagnostic: "cannot confirm whether HEAD is published: " &
+        unconfirmed.join("; "))
+  if queryRemotes.len > 0 and unreachable.len == queryRemotes.len:
+    return (ok: false, published: false, scopedRemote: answeredScope,
+      diagnostic: "cannot reach " &
+        (if queryRemotes.len == 1: "remote " else: "any remote, ") &
+        unreachable.join("; ") & " to check whether HEAD is published")
   (ok: true, published: false, scopedRemote: answeredScope, diagnostic: "")
 
 proc writeReceipt(receiptPath, content: string) =
