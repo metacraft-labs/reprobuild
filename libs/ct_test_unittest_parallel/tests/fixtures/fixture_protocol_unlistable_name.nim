@@ -1,7 +1,7 @@
 ## Fixture test binary whose second test has a line break in its name, driven
-## by ``t_tests_entry_lists_and_selects_exactly``: ``--entrypoint=tests
-## --list`` prints one name per line, so it must refuse this binary as a whole
-## rather than print a list a tool would read wrongly.
+## by ``t_tests_entry_lists_and_selects_exactly``: ``--list-json`` carries the
+## name whole, and under an entry selector (``--entrypoint=tests --list``) the
+## shim neither lists nor refuses it.
 
 import ct_test_unittest_parallel
 

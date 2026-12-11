@@ -1,10 +1,11 @@
-## Fixture test binary for the tests entry (``--entrypoint=tests``) and the
+## Fixture test binary for the shim's classic listing and selection, its
+## stand-down under an entry selector (``--entrypoint=tests``), and the
 ## result-file details the three-tests fixture does not reach, driven by
 ## ``t_tests_entry_lists_and_selects_exactly`` and
 ## ``t_test_binary_run_one_writes_result_file``.
 ##
-## * ``outside_any_suite`` — passes; a test outside every suite, which the
-##   tests entry names without a ``::``
+## * ``outside_any_suite`` — passes; a test outside every suite, which
+##   ``--list`` names ``::outside_any_suite``
 ## * ``entry::passes`` — passes, printing ``body-ran: entry::passes``
 ## * ``entry::skips_with_reason`` — skips, giving a reason
 ## * ``entry::bare_skip`` — skips with no reason
