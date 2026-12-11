@@ -500,7 +500,13 @@
       # never records the monitor's own transport as evidence; and a
       # terminated host releases its tree and its scratch directory.
       # io-mon's nim-shm-gset pin moves with it, to d0bef92.
-      url = "github:metacraft-labs/io-mon/5693a90f732af6b9fb7b42802f57747efebfa2df";
+      # Moved 5693a90 -> b6b4b79 (2026-12-10, io-mon `dev` and an ancestor of
+      # `agents`), the revision codetracer's lock pins: the Linux shim keeps
+      # its Nim runtime out of its dynamic symbols, a monitored host takes
+      # over the shim's terminating-signal handlers, a host with no set of its
+      # own drops an inherited REPRO_MONITOR_DEP_SHM, and Windows enforces the
+      # capture budget on its fragment files. No exported Nim symbol changes.
+      url = "github:metacraft-labs/io-mon/b6b4b79f9ea52f6c798cc8bab9e02caa471e986a";
       flake = false;
     };
     nim-shm-gset-src = {

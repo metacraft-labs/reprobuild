@@ -326,7 +326,12 @@ reprobuild-packages
 # flake.nix and flake.lock: a capture's byte budget on both transports, the
 # macOS writer's once-per-thread observations, and the release of a
 # terminated host's tree and scratch directory. 82e4ce5 is an ancestor.
-io-mon=5693a90f732af6b9fb7b42802f57747efebfa2df
+# Moved to b6b4b79 (2026-12-10), io-mon's `dev` tip and the revision
+# codetracer's lock pins, with `io-mon-src` in flake.nix and flake.lock: the
+# shim's Nim runtime leaves its dynamic symbols, a monitored host takes over
+# the shim's terminating-signal handlers, and Windows enforces the capture
+# budget. 5693a90 is an ancestor.
+io-mon=b6b4b79f9ea52f6c798cc8bab9e02caa471e986a
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at
