@@ -118,6 +118,7 @@
 import std/[os, strutils, times]
 
 import repro_core/process_liveness
+from repro_core/private_state import writePrivateFile
 import ./state_dir
 
 export process_liveness.processAlive
@@ -270,12 +271,12 @@ proc writeApplyLockRecord(lockPath: string; rec: ApplyLockRecord) =
   let text = renderApplyLockRecord(rec)
   let tmpPath = lockPath & ".new." & $getCurrentProcessId()
   try:
-    writeFile(tmpPath, text)
+    writePrivateFile(tmpPath, text)
     moveFile(tmpPath, lockPath)
   except OSError, IOError:
     try: removeFile(tmpPath)
     except OSError, IOError: discard
-    writeFile(lockPath, text)
+    writePrivateFile(lockPath, text)
 
 proc readApplyLockRecord*(stateDir: string): ApplyLockRecord =
   ## The lock's current contents. `present == false` when there is no

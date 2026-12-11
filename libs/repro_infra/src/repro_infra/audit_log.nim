@@ -67,6 +67,9 @@ else:
 
 import blake3
 import repro_core
+from repro_core/private_state import ensurePrivateDir
+when defined(posix):
+  from repro_core/private_state import openPrivateFile
 
 import ./errors
 when not defined(windows):
@@ -233,16 +236,30 @@ proc appendAuditRecord*(logPath: string; rec: AuditRecord) =
   ## losing the earlier records.
   let parent = parentDir(logPath)
   if parent.len > 0 and not dirExists(parent):
-    createDir(parent)
+    ensurePrivateDir(parent)
   let bytes = encodeAuditRecord(rec)
   var s = newString(bytes.len)
   for i, b in bytes:
     s[i] = char(b)
   let created = not fileExists(logPath)
   var f: File
-  if not open(f, logPath, fmAppend):
-    raiseAuditLogCorrupt("file", "could not open the audit log for append: " &
-      logPath)
+  when defined(posix):
+    # Mode 0600, set explicitly: a record's diagnostic can carry the output
+    # tail of a failed action.
+    var fd: cint
+    try:
+      fd = openPrivateFile(logPath, O_WRONLY or O_APPEND)
+    except OSError:
+      raiseAuditLogCorrupt("file", "could not open the audit log for " &
+        "append: " & logPath)
+    if not open(f, FileHandle(fd), fmAppend):
+      discard posix.close(fd)
+      raiseAuditLogCorrupt("file", "could not open the audit log for " &
+        "append: " & logPath)
+  else:
+    if not open(f, logPath, fmAppend):
+      raiseAuditLogCorrupt("file", "could not open the audit log for " &
+        "append: " & logPath)
   defer: close(f)
   f.write(s)
   # Durable before the caller goes on: the log is the record of what an

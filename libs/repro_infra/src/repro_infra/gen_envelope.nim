@@ -57,6 +57,9 @@ when defined(posix):
 
 import blake3
 import repro_core
+from repro_core/private_state import ensurePrivateDir
+when defined(posix):
+  from repro_core/private_state import openPrivateFile, writeAllFd
 when defined(windows):
   # POSIX writes these markers itself, with temp names add-on recovery knows.
   from repro_core/durable_replace import replaceFileDurably,
@@ -190,22 +193,20 @@ proc writeGenerationEnvelope*(pointerFilePath: string;
   let bytes = encodeGeneration(env)
   let parent = parentDir(pointerFilePath)
   if parent.len > 0:
-    createDir(parent)
+    ensurePrivateDir(parent)
   var s = newString(bytes.len)
   for i, b in bytes:
     s[i] = char(b)
   let tmp = pointerFilePath & ".tmp"
   when defined(posix):
-    var f: File
-    if not open(f, tmp, fmWrite):
-      raise newException(IOError, "cannot write " & tmp)
+    # Mode 0600, set explicitly: the envelope embeds the applied profile.
+    let fd = openPrivateFile(tmp, O_WRONLY or O_TRUNC)
     try:
-      f.write(s)
-      f.flushFile()
-      if posix.fsync(f.getFileHandle()) != 0:
+      writeAllFd(fd, s, tmp)
+      if posix.fsync(fd) != 0:
         raiseOSError(osLastError(), "fsync " & tmp)
     finally:
-      f.close()
+      discard posix.close(fd)
     moveFile(tmp, pointerFilePath)    # rename(2) over the old envelope
     if parent.len > 0: fsyncDirPath(parent)
   else:

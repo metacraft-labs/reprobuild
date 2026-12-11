@@ -37,6 +37,7 @@
 ## or an unsupported schema version all fail closed via `EPlanCorrupt`.
 
 import std/[os]
+from repro_core/private_state import ensurePrivateDir, writePrivateFile
 
 import blake3
 import repro_core
@@ -198,12 +199,12 @@ proc writePlanFile*(planFilePath: string; env: PlanEnvelope) =
   let bytes = encodePlan(env)
   let parent = parentDir(planFilePath)
   if parent.len > 0:
-    createDir(parent)
+    ensurePrivateDir(parent)
   var s = newString(bytes.len)
   for i, b in bytes:
     s[i] = char(b)
   let tmp = planFilePath & ".tmp"
-  writeFile(tmp, s)
+  writePrivateFile(tmp, s)
   if fileExists(planFilePath):
     removeFile(planFilePath)
   moveFile(tmp, planFilePath)

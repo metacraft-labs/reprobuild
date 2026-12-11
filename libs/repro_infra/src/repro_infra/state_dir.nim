@@ -31,6 +31,7 @@ import std/[os]
 when defined(posix):
   import std/posix
 from repro_core/paths import extendedPath
+from repro_core/private_state import ensurePrivateStateDir
 when defined(windows):
   # POSIX writes these markers itself, with temp names add-on recovery knows.
   from repro_core/durable_replace import replaceFileDurably,
@@ -151,11 +152,16 @@ proc currentPath*(stateDir: string): string =
     stateDir / CurrentSymlinkName
 
 proc ensureSystemStateDir*(stateDir: string) =
-  ## Create the on-disk layout if missing.
-  createDir(extendedPath(stateDir))
-  createDir(extendedPath(generationsRoot(stateDir)))
-  createDir(extendedPath(plansRoot(stateDir)))
-  createDir(extendedPath(locksDir(stateDir)))
+  ## Create the on-disk layout if missing. The state directory and each
+  ## directory of the layout are private to the account that owns them
+  ## (0700, set explicitly; an existing state directory left wider by an
+  ## earlier `repro` is narrowed): they hold the applied profile text, which
+  ## can carry the bytes of files the host keeps from ordinary accounts
+  ## (`repro_core/private_state`).
+  ensurePrivateStateDir(extendedPath(stateDir))
+  ensurePrivateStateDir(extendedPath(generationsRoot(stateDir)))
+  ensurePrivateStateDir(extendedPath(plansRoot(stateDir)))
+  ensurePrivateStateDir(extendedPath(locksDir(stateDir)))
 
 # ---------------------------------------------------------------------------
 # `current` reader / writer (file form on Windows, symlink on POSIX).

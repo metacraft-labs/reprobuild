@@ -607,6 +607,43 @@ suite "M83 Phase C: compileProfileToRbpi has no structural fast path":
       discard compileProfileToRbpi("/p/home.nim", opts)
 
 # ---------------------------------------------------------------------------
+# The cache keeps the profile's text in its envelope, intent document, binary
+# and nimcache, and a system profile can carry the bytes of files the host
+# keeps from ordinary accounts: the state directory and the cache are the
+# owner's alone, set explicitly rather than left to the umask.
+# ---------------------------------------------------------------------------
+
+suite "the profile cache is private to the account that owns it":
+
+  test "a state directory and cache an earlier repro left 0755 are narrowed to 0700":
+    when defined(windows):
+      skip("a Windows file has no mode bits; who may read the cache is " &
+        "the state directory's DACL")
+    else:
+      let stateDir = createTempDir("repro-profile-state-private-", "")
+      defer: removeDir(stateDir)
+      let profileSrcDir = createTempDir("repro-profile-src-", "")
+      defer: removeDir(profileSrcDir)
+      discard writeProfileFile(profileSrcDir, "home.nim", RootProfileBody)
+      discard writeProfileFile(profileSrcDir, "sibling_helpers.nim",
+        SiblingBody)
+      const Wide = {fpUserRead, fpUserWrite, fpUserExec, fpGroupRead,
+        fpGroupExec, fpOthersRead, fpOthersExec}
+      createDir(profileCacheDir(stateDir))
+      setFilePermissions(stateDir, Wide)
+      setFilePermissions(profileCacheDir(stateDir), Wide)
+      let opts = ProfileCompileOptions(
+        stateDir: stateDir,
+        publicCliPath: "/nonexistent/repro",  # The edge cannot succeed.
+        repoRoot: reprobuildRepoRoot())
+      require findExe("nim").len > 0
+      expect ProfileCompileError:
+        discard compileProfileToRbpi(profileSrcDir / "home.nim", opts)
+      for dir in [stateDir, profileCacheDir(stateDir)]:
+        check getFilePermissions(dir) == {fpUserRead, fpUserWrite,
+          fpUserExec}
+
+# ---------------------------------------------------------------------------
 # Source-root and compiler resolution for an installed `repro`.
 #
 # These pin the precedence `reprobuildRepoRoot()` shares with the provider

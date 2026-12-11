@@ -71,6 +71,7 @@ from repro_core/source_root import resolveReprobuildSourceRoot
 from repro_core/cli_images import requireGraphHelperImage,
   GraphHelperImageMissingError
 import repro_core/file_lock
+from repro_core/private_state import ensurePrivateStateDir
 from repro_core/scratch_env import ScratchLocationEnvNames
 import repro_hash
 import repro_build_engine
@@ -814,7 +815,12 @@ proc compileProfileToRbpi*(profileRoot: string;
         raiseProfileCompile(missingReprobuildSourcesMessage())
       resolved
 
-  createDir(extendedPath(profileCacheDir(opts.stateDir)))
+  # The state directory and the cache are private (0700, set explicitly):
+  # the cache keeps the profile's text in its envelope, intent document,
+  # binary and nimcache, and the profile can carry the bytes of files the
+  # host keeps from ordinary accounts (`repro_core/private_state`).
+  ensurePrivateStateDir(extendedPath(opts.stateDir))
+  ensurePrivateStateDir(extendedPath(profileCacheDir(opts.stateDir)))
 
   # Remove envelopes written in a previous RBPI schema version. This is
   # disk hygiene, not a freshness decision: the envelope is re-encoded from
