@@ -218,10 +218,15 @@ proc sha256File*(path: string): string =
   result = toLowerAscii($ctx.finish())
   ctx.clear()
 
-proc c_lgetxattr(path, name: cstring; value: pointer; size: csize_t): int {.
-  importc: "lgetxattr", header: "<sys/xattr.h>".}
+when defined(linux):
+  # ``lgetxattr`` and the ``system.posix_acl_*`` names are Linux's; other
+  # systems have neither (macOS has ``getxattr(..., XATTR_NOFOLLOW)``, but
+  # keeps its ACLs outside those names, so it would answer "no ACL" for
+  # every file).
+  proc c_lgetxattr(path, name: cstring; value: pointer; size: csize_t): int {.
+    importc: "lgetxattr", header: "<sys/xattr.h>".}
 
-const PosixAclXattrs = ["system.posix_acl_access", "system.posix_acl_default"]
+  const PosixAclXattrs = ["system.posix_acl_access", "system.posix_acl_default"]
 
 proc extendedAclOf*(full: string): string =
   ## The POSIX ACL ``full`` carries beyond its mode -- the name of its
@@ -231,18 +236,24 @@ proc extendedAclOf*(full: string): string =
   ## is an extended ACL; any default ACL refuses too. A file system without
   ## ACLs answers ``ENOTSUP``, a link or a file without one ``ENODATA``;
   ## any other error refuses (fail closed). Not followed through a link.
+  ## Off Linux it always refuses: carried state is read only on Linux
+  ## hosts, and an ACL this build cannot read is not known to be absent.
   when CarriedMutation == "acls-unchecked":
     # FALSIFYING MUTATION: the digest before A13 review round 17 -- an
     # ACL is neither covered nor refused.
     return ""
-  for name in PosixAclXattrs:
-    let n = c_lgetxattr(full.cstring, name.cstring, nil, 0)
-    if n >= 0: return name
-    let e = errno
-    if e in [ENODATA, ENOTSUP, EOPNOTSUPP]: continue
-    raise newException(StateSetError, "cannot read the ACL of " & full &
-      ": " & $strerror(e))
-  ""
+  when defined(linux):
+    for name in PosixAclXattrs:
+      let n = c_lgetxattr(full.cstring, name.cstring, nil, 0)
+      if n >= 0: return name
+      let e = errno
+      if e in [ENODATA, ENOTSUP, EOPNOTSUPP]: continue
+      raise newException(StateSetError, "cannot read the ACL of " & full &
+        ": " & $strerror(e))
+    ""
+  else:
+    raise newException(StateSetError, "cannot check the POSIX ACL of " &
+      full & " on this platform: carried state is read only on Linux")
 
 proc refuseExtendedAcl(full: string) =
   ## Spec §11.1, "The digest": with an extended ACL the group bits of the
