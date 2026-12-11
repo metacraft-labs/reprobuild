@@ -3745,6 +3745,15 @@ integration_hcr_linux_quiescence_timeout_aborts_without_writing:
         tests/e2e/hcr-linux-threads/t_integration_hcr_linux_quiescence_timeout_aborts_without_writing.nim \
         2>&1 | tee test-logs/integration_hcr_linux_quiescence_timeout_aborts_without_writing.log
 
+integration_hcr_linux_got_plt_patch_is_quiesced_against_lazy_binding:
+    mkdir -p test-logs build/test-bin build/nimcache
+    nim c -r \
+        --threads:on \
+        --nimcache:build/nimcache/integration_hcr_linux_got_plt_patch_is_quiesced_against_lazy_binding \
+        --out:build/test-bin/integration_hcr_linux_got_plt_patch_is_quiesced_against_lazy_binding \
+        tests/integration/t_integration_hcr_linux_got_plt_patch_is_quiesced_against_lazy_binding.nim \
+        2>&1 | tee test-logs/integration_hcr_linux_got_plt_patch_is_quiesced_against_lazy_binding.log
+
 integration_hcr_linux_signal_blocked_thread_refused_by_name:
     mkdir -p test-logs build/test-bin build/nimcache
     nim c -r \

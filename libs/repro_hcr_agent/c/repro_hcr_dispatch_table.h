@@ -97,7 +97,35 @@ REPRO_HCR_DISPATCH_API int repro_hcr_patch_macho_lazy_symbol_tx(
  * Walks loaded shared objects via dl_iterate_phdr, finds DT_PLTGOT / DT_JMPREL,
  * locates the relocation slot matching symbol_name, updates with memory protection,
  * and records rollback entry.
+ *
+ * On Linux x86_64 the slot is written while every other thread of the process
+ * is parked by the provider's quiescence handshake, and the page protection
+ * changes around the store are raw `mprotect` system calls. While the threads
+ * are parked the rewriter also checks that none of them is part-way through
+ * the dynamic loader's lazy binding of the image (inside the loader's code,
+ * the image's PLT header, or the PLT stub of this slot): such a thread would
+ * store the originally resolved address over the patch as soon as it resumed.
+ * If one is, the threads are released, the rewriter lets the binding finish
+ * and tries again, and past a bounded deadline it refuses.
+ *
+ * Results:
  */
+enum {
+  /* The slot now holds `new_target`; `*out_old_target` holds what it held. */
+  REPRO_HCR_ELF_GOT_PLT_PATCHED = 0,
+  /* Invalid arguments, no loaded image matching the filter has a .got.plt
+   * slot for the symbol, or no matching slot's page could be made writable. */
+  REPRO_HCR_ELF_GOT_PLT_NOT_PATCHED = -1,
+  /* Refused, nothing written: the other threads could not be parked (or the
+   * caller already holds a quiescence window, in which this function must not
+   * be called: it walks the loader's object list, which takes the loader's
+   * lock). */
+  REPRO_HCR_ELF_GOT_PLT_REFUSED_QUIESCENCE_FAILED = -2,
+  /* Refused, nothing written: a thread stayed part-way through a lazy binding
+   * of the image past the deadline. */
+  REPRO_HCR_ELF_GOT_PLT_REFUSED_BINDING_IN_FLIGHT = -3
+};
+
 REPRO_HCR_DISPATCH_API int repro_hcr_patch_elf_got_plt(
     const char *image_name_filter,
     const char *symbol_name,

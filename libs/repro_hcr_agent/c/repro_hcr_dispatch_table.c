@@ -50,6 +50,85 @@
 #include <elf.h>
 #endif
 
+/*
+ * Linux x86_64: the provider's quiescence handshake and raw `mprotect`, which
+ * the ELF .got.plt rewriter below uses.
+ *
+ * This file is compiled two ways, and both must quiesce. Inside the agent's
+ * translation unit `repro_hcr_linux_x86_64.h` is already included (its guard is
+ * defined), and with it the handshake, its state and the W^X-refusing raw
+ * `mprotect`: they are used as they are, so the agent has one quiescence state,
+ * not two. Compiled on its own (`dispatch_table.nim` `{.compile:}`s it), this
+ * file brings in the handshake itself, which asks its includer for three
+ * things: the three- and six-argument raw syscalls and the page size. They are
+ * the provider's own definitions, repeated because the provider header is not
+ * in this translation unit.
+ */
+#if defined(__linux__) && defined(__x86_64__)
+#if !defined(REPRO_HCR_LINUX_X86_64_H)
+#include <signal.h>
+static long repro_hcr_lx_syscall3(long number, long a0, long a1, long a2) {
+  long result;
+  __asm__ volatile("syscall"
+                   : "=a"(result)
+                   : "a"(number), "D"(a0), "S"(a1), "d"(a2)
+                   : "rcx", "r11", "memory");
+  return result;
+}
+
+static long repro_hcr_lx_syscall6(long number, long a0, long a1, long a2,
+                                  long a3, long a4, long a5) {
+  long result;
+  register long r10 __asm__("r10") = a3;
+  register long r8 __asm__("r8") = a4;
+  register long r9 __asm__("r9") = a5;
+  __asm__ volatile("syscall"
+                   : "=a"(result)
+                   : "a"(number), "D"(a0), "S"(a1), "d"(a2), "r"(r10), "r"(r8),
+                     "r"(r9)
+                   : "rcx", "r11", "memory");
+  return result;
+}
+
+/* Declared by the handshake header; this file's own calls get the page size
+ * from `repro_hcr_dispatch_make_writable`. */
+static size_t repro_hcr_lx_page_size(void) __attribute__((unused));
+static size_t repro_hcr_lx_page_size(void) {
+  long value = sysconf(_SC_PAGESIZE);
+  return value > 0 ? (size_t)value : 4096u;
+}
+
+/* The handshake header carries helpers this file does not call (the agent's
+ * direct-patch path does); they are not warnings worth having here. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
+#include "repro_hcr_linux_quiesce.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+#endif
+
+/* Returns 0 or the negated errno. A raw system call, not libc's `mprotect`:
+ * the page-protection changes happen while other threads are parked, and in a
+ * process that carries an interposing library a libc entry point is not this
+ * code's to call there. Never asks for a page that is writable and executable
+ * at once. */
+static long repro_hcr_dispatch_lx_mprotect(uintptr_t address, size_t length,
+                                           int protection) {
+#if defined(REPRO_HCR_LINUX_X86_64_H)
+  return repro_hcr_lx_raw_mprotect((uint64_t)address, length, protection);
+#else
+  if ((protection & (PROT_WRITE | PROT_EXEC)) == (PROT_WRITE | PROT_EXEC)) {
+    return -13; /* EACCES, as the provider's own raw mprotect refuses it */
+  }
+  return repro_hcr_lx_syscall3(10 /* __NR_mprotect */, (long)address,
+                               (long)length, (long)protection);
+#endif
+}
+#endif
+
 #define REPRO_HCR_DISPATCH_MAX_ROLLBACK_ENTRIES 1024
 
 static repro_hcr_dispatch_rollback_entry_t s_rollback_log[REPRO_HCR_DISPATCH_MAX_ROLLBACK_ENTRIES];
@@ -131,9 +210,15 @@ int repro_hcr_dispatch_make_writable(
   return 0;
 #elif defined(__linux__)
   if (out_was_writable) *out_was_writable = 0;
+#if defined(__x86_64__)
+  if (repro_hcr_dispatch_lx_mprotect(page_start, total, PROT_READ | PROT_WRITE) != 0) {
+    return -1;
+  }
+#else
   if (mprotect((void *)page_start, total, PROT_READ | PROT_WRITE) != 0) {
     return -1;
   }
+#endif
   return 0;
 #elif defined(_WIN32)
   DWORD old_prot;
@@ -159,6 +244,8 @@ int repro_hcr_dispatch_restore_protection(void *page, size_t page_size, int was_
                FALSE, VM_PROT_READ);
   }
   return 0;
+#elif defined(__linux__) && defined(__x86_64__)
+  return repro_hcr_dispatch_lx_mprotect((uintptr_t)page, page_size, PROT_READ) == 0 ? 0 : -1;
 #elif defined(__linux__)
   return mprotect(page, page_size, PROT_READ);
 #elif defined(_WIN32)
@@ -464,7 +551,375 @@ struct elf_got_patch_context {
   void *new_target;
   void **out_old_target;
   int patched;
+  int result; /* what repro_hcr_patch_elf_got_plt_tx returns */
 };
+
+#if defined(__x86_64__)
+/*
+ * WHY PARKING THE THREADS IS NOT ENOUGH ON ITS OWN.
+ *
+ * A `.got.plt` slot of an image the loader set up for lazy binding starts out
+ * holding the address of that slot's PLT stub. The first call through it runs
+ * stub -> PLT0 -> the loader's resolver, which looks the symbol up and then
+ * STORES the resolved address into the slot. A thread parked anywhere on that
+ * path has already read the unbound slot, and when it is released it finishes
+ * the binding: its store lands after the patch and silently undoes it. Parking
+ * every thread makes the write itself safe; it does not make a binding that
+ * started before the handshake go away.
+ *
+ * So while the threads are parked the rewriter looks at where each one is: its
+ * interrupted PC, the PCs of any signal frames below it, and the return
+ * addresses its frame-pointer walk found. Any of them inside the loader's code,
+ * the image's PLT header or this slot's stub means a binding may be in flight;
+ * the threads are released, the rewriter steps aside briefly so the binding can
+ * finish, and it tries again. Past the same deadline the handshake itself is
+ * bounded by, it refuses and writes nothing.
+ *
+ * KNOWN LIMIT. A binding parked inside code the loader called OUT to (an IFUNC
+ * resolver, an audit module, or a contended loader lock in libc) has its PC
+ * outside the loader; it is seen only if the frame walk reaches the loader's
+ * frame, which needs frame pointers. The fast path of a lazy binding (a plain
+ * function defined in one of the image's own dependencies) never leaves the
+ * loader's code.
+ */
+#define REPRO_HCR_DISPATCH_LX_MAX_ZONES 8
+/* The x86_64 lazy PLT is made of 16-byte entries: PLT0, then one entry per
+ * JUMP_SLOT relocation. */
+#define REPRO_HCR_DISPATCH_LX_PLT_ENTRY 16u
+/* How long the rewriter steps aside between handshakes when a binding was
+ * caught in flight. */
+#define REPRO_HCR_DISPATCH_LX_RETRY_PAUSE_NS 50000L
+
+typedef struct repro_hcr_dispatch_lx_zones {
+  uintptr_t low[REPRO_HCR_DISPATCH_LX_MAX_ZONES];
+  uintptr_t high[REPRO_HCR_DISPATCH_LX_MAX_ZONES];
+  int count;
+} repro_hcr_dispatch_lx_zones;
+
+static void repro_hcr_dispatch_lx_add_zone(repro_hcr_dispatch_lx_zones *zones,
+                                           uintptr_t low, uintptr_t high) {
+  if (low >= high) {
+    return;
+  }
+  if (zones->count < REPRO_HCR_DISPATCH_LX_MAX_ZONES) {
+    zones->low[zones->count] = low;
+    zones->high[zones->count] = high;
+    zones->count += 1;
+    return;
+  }
+  /* Out of room: widen the last zone to cover this one too. A wider zone can
+   * only make the rewriter wait longer, never miss a binding. */
+  if (low < zones->low[zones->count - 1]) zones->low[zones->count - 1] = low;
+  if (high > zones->high[zones->count - 1]) zones->high[zones->count - 1] = high;
+}
+
+static int repro_hcr_dispatch_lx_in_zones(const repro_hcr_dispatch_lx_zones *zones,
+                                          uint64_t address) {
+  int z;
+  for (z = 0; z < zones->count; ++z) {
+    if (address >= zones->low[z] && address < zones->high[z]) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The executable segments of the loaded object that contains `address`. */
+struct repro_hcr_dispatch_lx_code_query {
+  uintptr_t address;
+  repro_hcr_dispatch_lx_zones *zones;
+  int found;
+};
+
+static int repro_hcr_dispatch_lx_code_containing(struct dl_phdr_info *info,
+                                                 size_t size, void *data) {
+  struct repro_hcr_dispatch_lx_code_query *query =
+      (struct repro_hcr_dispatch_lx_code_query *)data;
+  int i;
+  int contains = 0;
+  (void)size;
+  for (i = 0; i < info->dlpi_phnum; ++i) {
+    const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+    uintptr_t low = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+    if (ph->p_type == PT_LOAD && query->address >= low &&
+        query->address < low + ph->p_memsz) {
+      contains = 1;
+    }
+  }
+  if (!contains) {
+    return 0;
+  }
+  for (i = 0; i < info->dlpi_phnum; ++i) {
+    const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+    if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X) != 0) {
+      uintptr_t low = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+      repro_hcr_dispatch_lx_add_zone(query->zones, low, low + ph->p_memsz);
+    }
+  }
+  query->found = 1;
+  return 1;
+}
+
+static int32_t repro_hcr_dispatch_lx_disp32(uintptr_t at) {
+  int32_t value;
+  memcpy(&value, (const void *)at, sizeof(value));
+  return value;
+}
+
+/* PLT0: `push GOT+8(%rip)`, then `jmp *GOT+16(%rip)`, the jump BND-prefixed in
+ * the layout IBT- and MPX-enabled links use. */
+static int repro_hcr_dispatch_lx_is_plt0(uintptr_t at, uintptr_t end,
+                                         uintptr_t pltgot) {
+  const unsigned char *p = (const unsigned char *)at;
+  uintptr_t jump = at + 6;
+  if (end - at < REPRO_HCR_DISPATCH_LX_PLT_ENTRY) return 0;
+  if (p[0] != 0xff || p[1] != 0x35) return 0;
+  if (at + 6 + (uintptr_t)(intptr_t)repro_hcr_dispatch_lx_disp32(at + 2) !=
+      pltgot + 8) {
+    return 0;
+  }
+  if (p[6] == 0xf2) jump += 1;
+  p = (const unsigned char *)jump;
+  if (p[0] != 0xff || p[1] != 0x25) return 0;
+  return jump + 6 + (uintptr_t)(intptr_t)repro_hcr_dispatch_lx_disp32(jump + 2) ==
+         pltgot + 16;
+}
+
+/* A lazy stub: `push $index`, then a jump (BND-prefixed or not) to PLT0. */
+static int repro_hcr_dispatch_lx_is_stub(uintptr_t at, uintptr_t end,
+                                         uint32_t index, uintptr_t plt0) {
+  const unsigned char *p = (const unsigned char *)at;
+  uintptr_t jump = at + 5;
+  /* 10 bytes: `68 imm32` then `e9 rel32`; one more for a BND prefix. */
+  if (at >= end || end - at < 10) return 0;
+  if (p[0] != 0x68 || (uint32_t)repro_hcr_dispatch_lx_disp32(at + 1) != index) {
+    return 0;
+  }
+  if (p[5] == 0xf2) {
+    if (end - at < 11) return 0;
+    jump += 1;
+  }
+  if (((const unsigned char *)jump)[0] != 0xe9) return 0;
+  return jump + 5 + (uintptr_t)(intptr_t)repro_hcr_dispatch_lx_disp32(jump + 1) ==
+         plt0;
+}
+
+/* The 16-byte PLT entry holding relocation `index`'s lazy stub, or 0. The stub
+ * sits at the start of the entry (BND and IBT layouts; IBT puts `endbr64`
+ * first) or after the entry's own `jmp *slot` (the classic layout). */
+static uintptr_t repro_hcr_dispatch_lx_find_stub(uintptr_t plt0, uintptr_t end,
+                                                 uint32_t index, size_t count) {
+  static const unsigned offsets[3] = {0, 4, 6};
+  uintptr_t limit = plt0 + REPRO_HCR_DISPATCH_LX_PLT_ENTRY * ((uintptr_t)count + 1);
+  uintptr_t entry = plt0 + REPRO_HCR_DISPATCH_LX_PLT_ENTRY * ((uintptr_t)index + 1);
+  int k;
+  if (limit > end) limit = end;
+  /* Where the relocation's position says it is, then anywhere in the PLT. */
+  if (entry + REPRO_HCR_DISPATCH_LX_PLT_ENTRY <= limit) {
+    for (k = 0; k < 3; ++k) {
+      if (repro_hcr_dispatch_lx_is_stub(entry + offsets[k],
+                                        entry + REPRO_HCR_DISPATCH_LX_PLT_ENTRY,
+                                        index, plt0)) {
+        return entry;
+      }
+    }
+  }
+  for (entry = plt0 + REPRO_HCR_DISPATCH_LX_PLT_ENTRY;
+       entry + REPRO_HCR_DISPATCH_LX_PLT_ENTRY <= limit;
+       entry += REPRO_HCR_DISPATCH_LX_PLT_ENTRY) {
+    for (k = 0; k < 3; ++k) {
+      if (repro_hcr_dispatch_lx_is_stub(entry + offsets[k],
+                                        entry + REPRO_HCR_DISPATCH_LX_PLT_ENTRY,
+                                        index, plt0)) {
+        return entry;
+      }
+    }
+  }
+  return 0;
+}
+
+/*
+ * Where a thread can be while a lazy binding of slot `index` is in flight.
+ * Runs with every thread RUNNING: it reads the loader's object list. Empty when
+ * the image was not set up for lazy binding (its GOT[2], the resolver, is 0:
+ * bound at load time), because then no binding can be in flight.
+ */
+static void repro_hcr_dispatch_lx_binding_zones(struct dl_phdr_info *info,
+                                                uintptr_t pltgot, uint32_t index,
+                                                size_t count,
+                                                repro_hcr_dispatch_lx_zones *zones) {
+  struct repro_hcr_dispatch_lx_code_query loader;
+  uintptr_t resolver;
+  uintptr_t plt0 = 0;
+  uintptr_t plt_end = 0;
+  uintptr_t stub;
+  int i;
+  zones->count = 0;
+  if (pltgot == 0) {
+    return;
+  }
+  resolver = ((const uintptr_t *)pltgot)[2];
+  if (resolver == 0) {
+    return;
+  }
+  /* The loader's code: the object the resolver lives in. dl_iterate_phdr's
+   * lock is recursive, so asking again from inside its callback is allowed. */
+  memset(&loader, 0, sizeof(loader));
+  loader.address = resolver;
+  loader.zones = zones;
+  dl_iterate_phdr(repro_hcr_dispatch_lx_code_containing, &loader);
+  if (!loader.found) {
+    /* The resolver is in no loaded object: nothing bounds where a binding
+     * runs, so every parked thread counts as one. */
+    repro_hcr_dispatch_lx_add_zone(zones, 0, UINTPTR_MAX);
+    return;
+  }
+  /* The image's PLT0, found by what it does rather than by a section header
+   * (those are not loaded): it pushes GOT+8 and jumps through GOT+16. */
+  for (i = 0; plt0 == 0 && i < info->dlpi_phnum; ++i) {
+    const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+    uintptr_t low;
+    uintptr_t high;
+    uintptr_t at;
+    if (ph->p_type != PT_LOAD || (ph->p_flags & PF_X) == 0) continue;
+    low = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+    high = low + ph->p_memsz;
+    for (at = (low + 15u) & ~(uintptr_t)15u;
+         at + REPRO_HCR_DISPATCH_LX_PLT_ENTRY <= high;
+         at += REPRO_HCR_DISPATCH_LX_PLT_ENTRY) {
+      if (repro_hcr_dispatch_lx_is_plt0(at, high, pltgot)) {
+        plt0 = at;
+        plt_end = high;
+        break;
+      }
+    }
+  }
+  if (plt0 == 0) {
+    /* A PLT this code does not recognise: every executable byte of the image
+     * counts, which can only make the rewriter wait longer. */
+    for (i = 0; i < info->dlpi_phnum; ++i) {
+      const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+      if (ph->p_type == PT_LOAD && (ph->p_flags & PF_X) != 0) {
+        uintptr_t low = (uintptr_t)(info->dlpi_addr + ph->p_vaddr);
+        repro_hcr_dispatch_lx_add_zone(zones, low, low + ph->p_memsz);
+      }
+    }
+    return;
+  }
+  repro_hcr_dispatch_lx_add_zone(zones, plt0, plt0 + REPRO_HCR_DISPATCH_LX_PLT_ENTRY);
+  stub = repro_hcr_dispatch_lx_find_stub(plt0, plt_end, index, count);
+  if (stub != 0) {
+    repro_hcr_dispatch_lx_add_zone(zones, stub, stub + REPRO_HCR_DISPATCH_LX_PLT_ENTRY);
+  } else {
+    uintptr_t limit = plt0 + REPRO_HCR_DISPATCH_LX_PLT_ENTRY * ((uintptr_t)count + 1);
+    repro_hcr_dispatch_lx_add_zone(zones, plt0 + REPRO_HCR_DISPATCH_LX_PLT_ENTRY,
+                                   limit < plt_end ? limit : plt_end);
+  }
+}
+
+/* Parked threads caught somewhere in `zones`. Reads only the handshake's
+ * static state: called inside the window. */
+static int32_t repro_hcr_dispatch_lx_threads_in_zones(
+    const repro_hcr_dispatch_lx_zones *zones) {
+  int32_t hits = 0;
+  int32_t i;
+  for (i = 0; i < repro_hcr_lx_quiesce.slot_count; ++i) {
+    const repro_hcr_lx_parked_thread *slot = &repro_hcr_lx_quiesce.slots[i];
+    uint32_t n;
+    int found;
+    if (slot->parked != 1) {
+      continue;
+    }
+    found = repro_hcr_dispatch_lx_in_zones(zones, slot->pc);
+    for (n = 0; !found && n < slot->nested_count &&
+                n < REPRO_HCR_LX_MAX_NESTED_SIGNAL_FRAMES;
+         ++n) {
+      found = repro_hcr_dispatch_lx_in_zones(zones, slot->nested_pc[n]);
+    }
+    for (n = 0; !found && n < slot->frame_count &&
+                n < REPRO_HCR_LX_MAX_QUIESCE_FRAMES;
+         ++n) {
+      found = repro_hcr_dispatch_lx_in_zones(zones, slot->frames[n]);
+    }
+    if (found) {
+      hits += 1;
+    }
+  }
+  return hits;
+}
+
+static void repro_hcr_dispatch_lx_step_aside(void) {
+  struct {
+    long tv_sec;
+    long tv_nsec;
+  } pause = {0, REPRO_HCR_DISPATCH_LX_RETRY_PAUSE_NS};
+  (void)repro_hcr_lx_raw_sched_yield();
+  (void)repro_hcr_lx_syscall3(35 /* __NR_nanosleep */, (long)&pause, 0, 0);
+}
+
+/*
+ * Write `new_target` into `got_slot` with every other thread parked and none of
+ * them part-way through a lazy binding of the image. Called from the
+ * dl_iterate_phdr callback, so the image cannot be unloaded underneath it.
+ * Nothing between the first handshake and the last release allocates or takes
+ * a lock: the window holds only reads of the handshake's state, the page-size
+ * query (`sysconf`, async-signal-safe), two raw `mprotect`s and the store.
+ */
+static int repro_hcr_dispatch_lx_publish(struct elf_got_patch_context *ctx,
+                                         void **got_slot,
+                                         const repro_hcr_dispatch_lx_zones *zones,
+                                         int slot_index) {
+  int32_t thread_count;
+  uint64_t deadline;
+  int parked = 0;
+  void *old_val;
+  void *page = NULL;
+  size_t page_size = 0;
+  int was_writable = 0;
+  if (repro_hcr_lx_quiesce_install(0) != REPRO_HCR_LX_QUIESCE_OK) {
+    return REPRO_HCR_ELF_GOT_PLT_REFUSED_QUIESCENCE_FAILED;
+  }
+  /* A failed enumeration counts as "other threads exist", as the agent's own
+   * patch path treats it: an unobserved thread is the dangerous case. */
+  thread_count = repro_hcr_lx_enumerate_tids(repro_hcr_lx_quiesce_scratch_a,
+                                             REPRO_HCR_LX_MAX_QUIESCE_THREADS);
+  if (thread_count != 1) {
+    deadline = repro_hcr_lx_monotonic_ns() + REPRO_HCR_LX_DEFAULT_QUIESCE_TIMEOUT_NS;
+    for (;;) {
+      if (repro_hcr_lx_quiesce_begin(0) != REPRO_HCR_LX_QUIESCE_OK) {
+        /* `begin` has already released every thread it parked. */
+        return REPRO_HCR_ELF_GOT_PLT_REFUSED_QUIESCENCE_FAILED;
+      }
+      if (zones->count == 0 || repro_hcr_dispatch_lx_threads_in_zones(zones) == 0) {
+        break;
+      }
+      (void)repro_hcr_lx_quiesce_release();
+      if (repro_hcr_lx_monotonic_ns() >= deadline) {
+        return REPRO_HCR_ELF_GOT_PLT_REFUSED_BINDING_IN_FLIGHT;
+      }
+      repro_hcr_dispatch_lx_step_aside();
+    }
+    parked = 1;
+  }
+  old_val = __atomic_load_n(got_slot, __ATOMIC_ACQUIRE);
+  if (repro_hcr_dispatch_make_writable(got_slot, sizeof(void *), &page, &page_size,
+                                       &was_writable) != 0) {
+    if (parked) (void)repro_hcr_lx_quiesce_release();
+    return REPRO_HCR_ELF_GOT_PLT_NOT_PATCHED;
+  }
+  repro_hcr_dispatch_store_pointer(got_slot, ctx->new_target);
+  repro_hcr_dispatch_restore_protection(page, page_size, was_writable);
+  if (parked) (void)repro_hcr_lx_quiesce_release();
+
+  if (ctx->out_old_target) {
+    *ctx->out_old_target = old_val;
+  }
+  repro_hcr_dispatch_record_entry(ctx->tx_id, REPRO_HCR_DISPATCH_ELF_GOT_PLT,
+                                  got_slot, old_val, ctx->new_target,
+                                  ctx->symbol_name, slot_index);
+  return REPRO_HCR_ELF_GOT_PLT_PATCHED;
+}
+#endif
 
 static int elf_got_patch_callback(struct dl_phdr_info *info, size_t size, void *data) {
   (void)size;
@@ -490,6 +945,7 @@ static int elf_got_patch_callback(struct dl_phdr_info *info, size_t size, void *
   size_t relasz = 0;
   const ElfW(Sym) *symtab = NULL;
   const char *strtab = NULL;
+  uintptr_t pltgot = 0;
 
   for (const ElfW(Dyn) *d = dyn; d->d_tag != DT_NULL; ++d) {
     if (d->d_tag == DT_JMPREL) {
@@ -500,6 +956,8 @@ static int elf_got_patch_callback(struct dl_phdr_info *info, size_t size, void *
       symtab = (const ElfW(Sym) *)d->d_un.d_ptr;
     } else if (d->d_tag == DT_STRTAB) {
       strtab = (const char *)d->d_un.d_ptr;
+    } else if (d->d_tag == DT_PLTGOT) {
+      pltgot = (uintptr_t)d->d_un.d_ptr;
     }
   }
 
@@ -514,6 +972,9 @@ static int elf_got_patch_callback(struct dl_phdr_info *info, size_t size, void *
   if ((uintptr_t)rela < info->dlpi_addr && info->dlpi_addr != 0) {
     rela = (const ElfW(Rela) *)((uintptr_t)rela + info->dlpi_addr);
   }
+  if (pltgot != 0 && pltgot < info->dlpi_addr && info->dlpi_addr != 0) {
+    pltgot += info->dlpi_addr;
+  }
 
   size_t count = relasz / sizeof(ElfW(Rela));
   for (size_t i = 0; i < count; ++i) {
@@ -521,6 +982,23 @@ static int elf_got_patch_callback(struct dl_phdr_info *info, size_t size, void *
     const char *name = strtab + symtab[sym_idx].st_name;
     if (strcmp(name, ctx->symbol_name) == 0) {
       void **got_slot = (void **)(info->dlpi_addr + rela[i].r_offset);
+#if defined(__x86_64__)
+      repro_hcr_dispatch_lx_zones zones;
+      int rc;
+      repro_hcr_dispatch_lx_binding_zones(info, pltgot, (uint32_t)i, count, &zones);
+      rc = repro_hcr_dispatch_lx_publish(ctx, got_slot, &zones, (int)i);
+      if (rc == REPRO_HCR_ELF_GOT_PLT_NOT_PATCHED) {
+        /* The page could not be made writable: as before, try the next
+         * image. Nothing was written. */
+        return 0;
+      }
+      /* Patched, or refused with nothing written: either way this image
+       * decides, and no other image is patched in its place. */
+      ctx->result = rc;
+      ctx->patched = rc == REPRO_HCR_ELF_GOT_PLT_PATCHED;
+      return 1;
+#else
+      (void)pltgot;
       void *old_val = *got_slot;
       if (ctx->out_old_target) {
         *ctx->out_old_target = old_val;
@@ -537,7 +1015,9 @@ static int elf_got_patch_callback(struct dl_phdr_info *info, size_t size, void *
       repro_hcr_dispatch_record_entry(ctx->tx_id, REPRO_HCR_DISPATCH_ELF_GOT_PLT,
                                       got_slot, old_val, ctx->new_target, ctx->symbol_name, (int)i);
       ctx->patched = 1;
+      ctx->result = REPRO_HCR_ELF_GOT_PLT_PATCHED;
       return 1;
+#endif
     }
   }
   return 0;
@@ -552,8 +1032,15 @@ int repro_hcr_patch_elf_got_plt_tx(
     void **out_old_target) {
 #if defined(__linux__)
   if (symbol_name == NULL || symbol_name[0] == '\0') {
-    return -1;
+    return REPRO_HCR_ELF_GOT_PLT_NOT_PATCHED;
   }
+#if defined(__x86_64__)
+  /* dl_iterate_phdr takes the loader's lock, which a parked thread may hold:
+   * calling this inside a quiescence window could deadlock. */
+  if (repro_hcr_lx_quiesce_is_held()) {
+    return REPRO_HCR_ELF_GOT_PLT_REFUSED_QUIESCENCE_FAILED;
+  }
+#endif
   struct elf_got_patch_context ctx;
   memset(&ctx, 0, sizeof(ctx));
   ctx.tx_id = tx_id;
@@ -562,9 +1049,10 @@ int repro_hcr_patch_elf_got_plt_tx(
   ctx.new_target = new_target;
   ctx.out_old_target = out_old_target;
   ctx.patched = 0;
+  ctx.result = REPRO_HCR_ELF_GOT_PLT_NOT_PATCHED;
 
   dl_iterate_phdr(elf_got_patch_callback, &ctx);
-  return ctx.patched ? 0 : -1;
+  return ctx.result;
 #else
   (void)tx_id; (void)image_name_filter; (void)symbol_name; (void)new_target; (void)out_old_target;
   return -1;
