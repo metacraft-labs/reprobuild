@@ -30,8 +30,12 @@
 ## true``), so a failure of the root half itself is never taken for a
 ## missing namespace (F3).
 ##
-## * The shipping run itself, uid 1000, reads a mark in the 0711 harvest
-##   directory root made (a directory it can pass through but not list).
+## * The shipping run itself, uid 1000, reads a mark (a count of 2) in the
+##   0711 harvest directory root made (a directory it can pass through but
+##   not list). 2 is neither the 1 the falsifying build reads nor the 0 of a
+##   state directory uid 1000 cannot reach, and the test's directory is made
+##   where uid 1000 can reach it (``traversableTempDir``), inside a
+##   development shell too (A11 round 32, R1).
 ##
 ## Falsifying builds: ``delegated-count-dir-needs-read`` (the shipping run
 ## reads the mark as 1 and would ship nothing), ``legacy-left-read-by-path`` (the FIFO case blocks
@@ -138,7 +142,10 @@ if existsEnv(AsRootEnv):
     createDir(st)
     discard posix.chmod(cstring(base / "user"), Mode(0o755))
     discard posix.chown(st.cstring, Uid(1000), Gid(1000))
-    writeDelegatedEntry(st / "harvest", LegacyLeftName, "0\n", mode = 0o644)
+    # A count other than 0 and 1: 0 is also what an unreachable state
+    # directory reads as (absent), and 1 what the falsifying build reads,
+    # so the three outcomes are told apart (A11 round 32, R1).
+    writeDelegatedEntry(st / "harvest", LegacyLeftName, "2\n", mode = 0o644)
     said.add(" harvestMode=" & ownerModeOf(st / "harvest"))
     let half = base / "user" / "half"
     copyFile(getAppFilename(), half)
@@ -185,7 +192,23 @@ if existsEnv(AsRootEnv):
   echo said
   quit(0)
 
-let root = getTempDir() / ("addon-evidence-r30-" & $getCurrentProcessId())
+proc traversableTempDir(): string =
+  ## ``getTempDir()``, unless a directory on its path is closed to other
+  ## users: then ``/tmp``. The uid-1000 half must pass through every parent
+  ## of its state directory, and a development shell's ``TMPDIR`` is a 0700
+  ## ``/tmp/nix-shell.*``, which it cannot. Its state then read as absent,
+  ## 0, and the falsifying build passed inside the shell (A11 round 32, R1).
+  let t = getTempDir()
+  var d = t.strip(leading = false, chars = {'/'})
+  while d.len > 0:
+    var st: Stat
+    if stat(d.cstring, st) != 0 or (int(st.st_mode) and 0o001) == 0:
+      return "/tmp"
+    d = parentDir(d)
+    if d == "/" or d.len == 0: break
+  t
+
+let root = traversableTempDir() / ("addon-evidence-r30-" & $getCurrentProcessId())
 createDir(root)
 
 proc namespaceProbe(): string =
@@ -236,7 +259,7 @@ suite "round 30: root reads nothing of the shipping user's state through a name 
       check " garbageLeft=1" in output
       check " longLeft=1" in output
       check " harvestMode=0,711" in output
-      check " USERLEFT=0,euid=1000" in output
+      check " USERLEFT=2,euid=1000" in output
       check " shipForLock=1000,600" in output
       check " enrolRefused=true enrolTarget=755" in output
 
