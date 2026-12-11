@@ -160,8 +160,7 @@ proc discoverStowEntries*(profileDir, homeDir: string): StowDiscovery =
   ## materialized. An empty package directory contributes nothing.
   ##
   ## The result depends only on the tree's contents, never on the order
-  ## the filesystem enumerates it (reprobuild-pm issue
-  ## 2026-10-13-stow-discovery-order-follows-directory-enumeration):
+  ## the filesystem enumerates it:
   ## `looseFiles` and `packages` are sorted, and `entries` are ordered by
   ## package name, then by within-package path (`/`-separated), both
   ## compared bytewise. Everything downstream -- the `[stow]` section of
@@ -208,9 +207,8 @@ proc refuseStowPackagesOnOnePath*(entries: seq[StowEntry]) =
   ## materialized there: a link names one source, so even identical files
   ## would leave the path to whichever package was linked last. Raises
   ## `EApplyPlanFailed` naming every such path and its packages, before
-  ## anything is written (reprobuild-pm issue
-  ## 2026-10-18-two-stow-packages-on-one-home-path-are-not-refused;
-  ## Home-Profile-Intent-Layer.md §Stow-Style Dotfile Support, Discovery).
+  ## anything is written
+  ## (Home-Profile-Intent-Layer.md §Stow-Style Dotfile Support, Discovery).
   ## `entries` is what the host gets (`selectStowEntries`), so packages no
   ## host gets together are not a pair. Paths compare exactly.
   var byPath = initOrderedTable[string, seq[string]]()
@@ -322,9 +320,7 @@ proc readLinkTargetBestEffort*(linkPath: string): string =
   ## from the link itself and never followed (`repro_core/link_target`),
   ## so a dangling link and an untraversable one still answer. Never the
   ## link's own path: `os.expandSymlink` returns its argument on Windows,
-  ## which printed every drift row's link as its own "different source"
-  ## (reprobuild-pm issue
-  ## 2026-10-26-windows-stow-drift-names-the-link-itself-as-its-different-source).
+  ## which printed every drift row's link as its own "different source".
   try:
     result = resolvedSymlinkTarget(linkPath)
   except OSError, IOError:
@@ -398,8 +394,7 @@ proc isRecordedStowTarget*(target, desiredSource: string;
   ## since it was written -- not drift -- so the apply replaces it with the
   ## new link without `--reconcile-drift` (a stow file moved to another
   ## package, or a path a host's activity selection hands from one package
-  ## to another; reprobuild-pm issue
-  ## 2026-10-19-home-apply-refuses-a-stow-file-moved-to-another-package).
+  ## to another).
   ##
   ## The same holds for a copy recorded from `desiredSource` itself once
   ## that source holds other bytes than the copy: a copy does not follow its

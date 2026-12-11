@@ -369,7 +369,6 @@ libs/repro_home_apply/src/repro_home_apply/file_facts.nim	2
 libs/repro_home_apply/src/repro_home_apply/host_facts.nim	2
 libs/repro_home_apply/src/repro_home_apply/pipeline.nim	1
 libs/repro_home_apply/src/repro_home_apply/plan.nim	1
-libs/repro_home_apply/src/repro_home_apply/stow.nim	4
 libs/repro_home_apply/tests/t_beam_toolchain_packages_resolve.nim	1
 libs/repro_home_apply/tests/t_homebrew_bridge_records.nim	1
 libs/repro_home_apply/tests/t_partial_recovery_keeps_committed_generations.nim	6
