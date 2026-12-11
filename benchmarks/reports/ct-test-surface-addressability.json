@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23728,
-      "suite": 5594
+      "case": 23731,
+      "suite": 5595
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28287,
+      "nim-unittest": 28291,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29322,
+    "itemsTotal": 29326,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,28 +529,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23728,
-    "casesAddressableThroughTheSurface": 22400,
+    "caseItemsInCatalog": 23731,
+    "casesAddressableThroughTheSurface": 22403,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23696,
+    "distinctCaseIdentities": 23699,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3566,
-      "compared": 3575,
+      "agree": 3567,
+      "compared": 3576,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3575,
+    "sourcesAddressableThroughTheSurface": 3576,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3583,
-    "trackedStaticCaseCount": 22816
+    "trackedNimSuiteSources": 3584,
+    "trackedStaticCaseCount": 22819
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "c7a267f55df22b6325e82edf9ef293baa306ac96842668239fb39926e02082e7"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2635,6 +2635,7 @@
     "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
     "tests/integration/t_a_refused_volatile_root_is_never_certified.nim",
     "tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim",
+    "tests/integration/t_a_repin_of_one_package_keeps_unrelated_actions_cached.nim",
     "tests/integration/t_a_repo_not_in_develop_mode_is_not_substituted.nim",
     "tests/integration/t_a_repository_reaches_its_dependencies_wherever_they_are.nim",
     "tests/integration/t_a_reused_result_is_attested_only_over_byte_identical_inputs.nim",
