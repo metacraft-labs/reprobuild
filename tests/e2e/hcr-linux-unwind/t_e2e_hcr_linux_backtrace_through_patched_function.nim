@@ -282,9 +282,142 @@ when defined(linux) and defined(amd64):
 
       expectCount(asserted, 46)
 
+    # ------------------------------------------------------------------------
+    # The FDE describes the compiled function AT ITS LIVE ADDRESS, whether or
+    # not the provider had to put an `endbr64` landing pad in front of it.
+    #
+    # A body compiled without `-fcf-protection` does not begin with `endbr64`,
+    # and the provider then emits one ahead of the compiled bytes: control
+    # enters at the dispatch address, and the compiled function — the code the
+    # `.eh_frame` rows and the line table describe — starts four bytes later.
+    # An FDE relocated to the dispatch address is wrong by those four bytes in
+    # a way the first test above cannot see: every row is applied four bytes
+    # early, and the body's last four bytes have no FDE at all. A return
+    # address there, which is where it is when a call is a function's last
+    # act, cannot be unwound — `_Unwind_Backtrace` stops at the patched frame
+    # with `_URC_END_OF_STACK` and an exception thrown through it terminates
+    # the process.
+    #
+    # So each arm is asked three things of the process's own unwinder:
+    #   * the FDE covering the compiled function's first byte STARTS there
+    #     (`pc_begin`, as `_Unwind_Find_FDE` reports it);
+    #   * every compiled byte, the last four included, is covered;
+    #   * a walk out of a callee whose return address is in the body's final
+    #     bytes crosses the patched frame and reaches `main`.
+    # The live address is found by looking for the compiled bytes in the
+    # patch page, not by asking the provider, and each arm first asserts the
+    # layout that makes it discriminate: a landing pad for `none`, none for
+    # `full`.
+    # ------------------------------------------------------------------------
+    test "the unwinder describes the compiled body at its live address, with or without a provider-inserted landing pad":
+      var asserted = 0
+      template ck(message: string; condition: untyped) =
+        inc asserted
+        if not (condition):
+          checkpoint(message)
+        check condition
+
+      let started = epochTime()
+      let repoRoot = getCurrentDir()
+      let gate = "e2e_hcr_linux_unwind_describes_the_live_compiled_body"
+      let binary = buildFixture(repoRoot, "m5_live_body")
+      ck "the fixture was built", fileExists(binary)
+
+      var evidence = newJObject()
+      for (cf, landingPad) in [("none", 4), ("full", 0)]:
+        for (source, symbol) in [(PatchSource, PatchSymbol),
+                                 (TailPatchSource, TailPatchSymbol)]:
+          let arm = symbol & " -fcf-protection=" & cf
+          # The tail body's return address is at its end only with a frame
+          # pointer; the flag is on the command line rather than assumed from
+          # the toolchain's default.
+          var flags = @["-fcf-protection=" & cf]
+          if symbol == TailPatchSymbol:
+            flags.add("-fno-omit-frame-pointer")
+          let payloads = buildPayloads(repoRoot, source, symbol, flags,
+                                       tag = "-" & symbol & "-cf-" & cf)
+          let run = runArm(binary, "registered", payloads)
+          evidence[arm] = run
+
+          let dispatch = hexAddress(run["dispatch"].getStr())
+          let liveBody = hexAddress(run["liveBody"].getStr())
+          let bodyLen = run["bodySize"].getInt()
+          let pcBegin = hexAddress(run["fdePcBegin"].getStr())
+          let facts = arm & ": dispatch=" & run["dispatch"].getStr() &
+            " liveBody=" & run["liveBody"].getStr() &
+            " bodySize=" & $bodyLen &
+            " fdePcBegin=" & run["fdePcBegin"].getStr() &
+            " fdeCoveredBodyBytes=" & $run["fdeCoveredBodyBytes"].getInt() &
+            " fdeFirstUncoveredBodyOffset=" &
+            $run["fdeFirstUncoveredBodyOffset"].getInt()
+
+          ck arm & ": the patch took effect (the chain returns the patched value)",
+            run["result"].getInt() == PatchedResult
+          ck arm & ": the .eh_frame registration succeeded by name",
+            run["ehFrameRefusal"].getStr() == "ok"
+          # THE PRECONDITION. Without it an arm whose layout changed would pass
+          # for the wrong reason.
+          ck arm & ": the compiled bytes were found in the live patch page (" &
+              facts & ")",
+            liveBody != 0
+          ck arm & ": the provider put a " & $landingPad &
+              "-byte landing pad in front of the compiled bytes (" & facts & ")",
+            run["landingPadBytes"].getInt() == landingPad and
+              liveBody == dispatch + uint64(landingPad)
+
+          # (a) the FDE starts where the compiled function starts.
+          ck arm & ": the FDE covering the compiled function starts AT it, " &
+              "not at the dispatch address (" & facts & ")",
+            pcBegin != 0 and pcBegin == liveBody
+          # (b) and covers all of it, the last four bytes included.
+          ck arm & ": every compiled byte has an FDE, the last four included (" &
+              facts & ")",
+            run["fdeCoveredBodyBytes"].getInt() == bodyLen and
+              run["fdeFirstUncoveredBodyOffset"].getInt() == -1
+          ck arm & ": the FDE ends where the compiled function ends (" &
+              facts & ")",
+            not run["fdeFoundPastBody"].getBool()
+
+          # (c) a walk out of the callee crosses the patched frame. For the
+          # tail body the frame's return address is in the body's final bytes,
+          # which is asserted rather than assumed.
+          var names: seq[string] = @[]
+          var patchedReturn = -1
+          for frame in run["unwindTrace"]:
+            names.add(frame["symbol"].getStr())
+            if frame["inPatchBody"].getBool() and patchedReturn < 0:
+              patchedReturn = int(int64(hexAddress(frame["pc"].getStr())) -
+                                  int64(liveBody))
+          ck arm & ": the walk reached the patched frame (" & facts & ")",
+            run["unwindCrossesPatch"].getBool() and patchedReturn >= 0
+          if symbol == TailPatchSymbol:
+            ck arm & ": the callee's return address is in the body's last " &
+                "four bytes (offset " & $patchedReturn & " of " & $bodyLen & ")",
+              patchedReturn >= bodyLen - 4 and patchedReturn <= bodyLen
+          if not chainInOrder(names, CallerChain):
+            checkpoint(arm & " unwind trace: " & $run["unwindTrace"])
+          ck arm & ": the walk crossed the patched frame and reached main, " &
+              "in order (" & facts & ")",
+            chainInOrder(names, CallerChain)
+
+      let elapsed = epochTime() - started
+      ck "the gate did real work (one fixture build, four payload builds and runs)",
+        elapsed > 0.5
+
+      writeEvidence(repoRoot, gate, %*{
+        "elapsedSeconds": elapsed,
+        "arms": evidence
+      })
+
+      # 1 + 4 arms x 9 + 2 tail-only assertions + 1
+      expectCount(asserted, 40)
+
 else:
   suite "e2e_hcr_linux_backtrace_through_patched_function":
     test "[platform N/A] the HLX-M5 backtrace gate is linux-x86_64-only":
       # Not a skip: the case asserts the HOST, so a linux/amd64 machine that
       # somehow compiled this branch fails here instead of reporting green.
+      check hostOS != "linux" or hostCPU != "amd64"
+
+    test "[platform N/A] the live-body unwind gate is linux-x86_64-only":
       check hostOS != "linux" or hostCPU != "amd64"

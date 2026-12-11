@@ -40,6 +40,11 @@ from repro_test_support import testScratchSlug
 
 const
   PatchSymbol* = "hcr_lx_m5_patch_body"
+  PatchSource* = "hcr_lx_m5_patch.c"
+  ## A second body whose call is its last act, so the call's return address is
+  ## in the final bytes of the compiled function (see the source's header).
+  TailPatchSymbol* = "hcr_lx_m5_patch_tail"
+  TailPatchSource* = "hcr_lx_m5_patch_tail.c"
   VictimSymbol* = "hcr_lx_m5_victim"
 
   ## The fixture's call chain is `main -> level3 -> level2 -> level1 ->
@@ -82,6 +87,8 @@ type
     ehFramePath*: string  ## the compiler-generated `.eh_frame` section bytes
     bodyHex*: string      ## the patch body, hex
     bodyLen*: int
+    symbol*: string       ## the patched function's name in the object
+    sourcePath*: string   ## the C file the object was compiled from
 
 proc q(value: string): string = quoteShell(value)
 
@@ -116,28 +123,38 @@ proc m5CaseDir*(repoRoot: string): string =
 ## WRONG LINE NUMBERS rather than as an error. The provider refuses a
 ## compressed symfile by name (`debug-object-compressed-debug-section`); the
 ## build profile is what avoids needing that refusal.
-proc buildPayloads*(repoRoot: string): Payloads =
+##
+## `source`/`symbol` choose the body, and `extraFlags` are appended to the
+## compile line — `-fcf-protection=none|full` is how a gate decides whether the
+## compiled body begins with `endbr64` or the provider has to put one in front
+## of it. `tag` keeps the files of differently-built payloads apart, so two
+## payloads built by one gate never overwrite each other.
+proc buildPayloads*(repoRoot: string; source = PatchSource;
+                    symbol = PatchSymbol; extraFlags: openArray[string] = [];
+                    tag = ""): Payloads =
   let caseDir = m5CaseDir(repoRoot)
   let workDir = m5WorkDir(repoRoot)
-  let obj = workDir / "hcr_lx_m5_patch.o"
-  discard runOrFail(shellCommand([
+  let obj = workDir / ("hcr_lx_m5_patch" & tag & ".o")
+  discard runOrFail(shellCommand(@[
     "gcc", "-c", "-O2", "-g", "-gz=none", "-fno-stack-protector",
-    "-ffunction-sections", "-fasynchronous-unwind-tables",
-    caseDir / "hcr_lx_m5_patch.c", "-o", obj]), repoRoot)
+    "-ffunction-sections", "-fasynchronous-unwind-tables"] & @extraFlags &
+    @[caseDir / source, "-o", obj]), repoRoot)
 
   let parsed = parseElfRelObject(obj)
   # Self-contained body only: a relocation would mean the bytes are not
   # position-independent and cannot be dropped into a provider-owned page.
   # This is why the patch body takes its callee as a parameter.
-  doAssert parsed.relocationCount(".text." & PatchSymbol) == 0,
+  doAssert parsed.relocationCount(".text." & symbol) == 0,
     "the patch body carries relocations and cannot be injected"
 
-  let body = parsed.functionBytes(PatchSymbol)
+  let body = parsed.functionBytes(symbol)
   let ehFrame = parsed.sectionBytes(".eh_frame")
   doAssert ehFrame.len > 0, "the patch object carries no .eh_frame"
 
   result.objectPath = obj
-  result.ehFramePath = workDir / "hcr_lx_m5_eh_frame.bin"
+  result.symbol = symbol
+  result.sourcePath = caseDir / source
+  result.ehFramePath = workDir / ("hcr_lx_m5_eh_frame" & tag & ".bin")
   var raw = newString(ehFrame.len)
   for i, b in ehFrame:
     raw[i] = char(b)
@@ -276,7 +293,7 @@ proc runFixture*(binary: string; args: openArray[string]): FixtureRun =
 proc runArm*(binary, mode: string; payloads: Payloads): JsonNode =
   let run = runFixture(binary,
     [mode, payloads.bodyHex, payloads.ehFramePath, payloads.objectPath,
-     PatchSymbol])
+     payloads.symbol])
   if run.payload == nil:
     raise newException(IOError,
       "fixture arm '" & mode & "' produced no JSON (exit " & $run.exitCode &
@@ -363,7 +380,7 @@ proc gdbSession*(gdbPath, binary, mode: string; payloads: Payloads;
     args.add(command)
   args = args & @[
     "--args", binary, mode, payloads.bodyHex, payloads.ehFramePath,
-    payloads.objectPath, PatchSymbol]
+    payloads.objectPath, payloads.symbol]
   let run = runDebuggerTranscript(gdbPath, args, dir)
   if run.output.len == 0:
     raise newException(IOError,
@@ -383,7 +400,7 @@ proc lldbBacktrace*(lldbPath, binary, mode: string; payloads: Payloads): string 
     "-o", "thread backtrace",
     "-o", "quit",
     "--", binary, mode, payloads.bodyHex, payloads.ehFramePath,
-    payloads.objectPath, PatchSymbol]
+    payloads.objectPath, payloads.symbol]
   let run = runDebuggerTranscript(lldbPath, args, dir)
   if run.output.len == 0:
     raise newException(IOError,
@@ -430,6 +447,90 @@ proc chainInOrder*(frames: openArray[string]; names: openArray[string]): bool =
       return false
     previous = index
   true
+
+# ---------------------------------------------------------------------------
+# Addresses, as the fixture and GDB print them.
+# ---------------------------------------------------------------------------
+
+proc hexAddress*(text: string): uint64 =
+  ## `0x…` (or bare hex) to a number; 0 for anything that is not hex, which no
+  ## address a gate compares against can be.
+  var digits = text.strip()
+  if digits.startsWith("0x") or digits.startsWith("0X"):
+    digits = digits[2 .. ^1]
+  if digits.len == 0:
+    return 0
+  try:
+    result = fromHex[uint64](digits)
+  except ValueError:
+    result = 0
+
+proc sourceLineOf*(path, needle: string): int =
+  ## The 1-based number of the first line of `path` containing `needle`, so a
+  ## gate names a source line by what is on it rather than by a number that an
+  ## edit to the file's header comment would silently move.
+  var number = 0
+  for line in readFile(path).splitLines():
+    inc number
+    if line.contains(needle):
+      return number
+  raise newException(ValueError, needle & " is not in " & path)
+
+type GdbLineStart* = object
+  found*: bool
+  address*: uint64     ## where GDB says the line's first instruction is
+  offset*: int         ## the same address as `<function+offset>`
+
+proc gdbLineStart*(transcript: string; line: int): GdbLineStart =
+  ## Parse GDB's answer to `info line FILE:LINE`:
+  ##   Line 33 of "…/x.c" starts at address 0x5555… <f+6> and ends at 0x….
+  ## `offset` is 0 when GDB prints the bare `<f>`.
+  let marker = "Line " & $line & " of "
+  for text in transcript.splitLines():
+    let at = text.find(marker)
+    if at < 0:
+      continue
+    let addressAt = text.find("starts at address ", at)
+    if addressAt < 0:
+      continue
+    let rest = text[addressAt + "starts at address ".len .. ^1]
+    let fields = rest.splitWhitespace()
+    if fields.len == 0:
+      continue
+    result.found = true
+    result.address = hexAddress(fields[0])
+    let open = rest.find('<')
+    let close = rest.find('>')
+    if open >= 0 and close > open:
+      let symbolText = rest[open + 1 ..< close]
+      let plus = symbolText.rfind('+')
+      if plus >= 0:
+        try:
+          result.offset = parseInt(symbolText[plus + 1 .. ^1])
+        except ValueError:
+          result.found = false
+    return
+
+proc gdbValue*(transcript, name: string): uint64 =
+  ## The value GDB printed for `$N = 0x…` lines, picked by the history name
+  ## (`$1`, `$2`, …), or 0 when GDB printed no such value — which is also what
+  ## it does when the expression could not be evaluated.
+  for text in transcript.splitLines():
+    let trimmed = text.strip()
+    if trimmed.startsWith(name & " = "):
+      return hexAddress(trimmed[(name & " = ").len .. ^1])
+  0
+
+proc gdbObjectLineStart*(gdbPath, objectPath: string; line: int;
+                         sourceName: string): GdbLineStart =
+  ## Where the ORIGINAL build puts a source line: GDB asked about the patch
+  ## object itself, before anything relocated it. Its `offset` is the line's
+  ## first instruction counted from the start of the compiled function, which
+  ## is what a correctly relocated symfile must reproduce at the live address.
+  let run = runDebuggerTranscript(gdbPath, [
+    "-batch", "-nx", "-ex", "info line " & sourceName & ":" & $line,
+    objectPath], objectPath.parentDir)
+  gdbLineStart(run.output, line)
 
 # ---------------------------------------------------------------------------
 # The duplicate-`__jit_debug_descriptor` measurement (design §8.3).

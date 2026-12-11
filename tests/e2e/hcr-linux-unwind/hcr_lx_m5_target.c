@@ -159,8 +159,21 @@ static int hcr_lx_m5_trace_step(struct _Unwind_Context *context, void *opaque) {
 }
 
 static hcr_lx_m5_trace hcr_lx_m5_last_trace;
+/* The dispatch address the provider returned: where control enters the patch,
+ * and the address the registrations below are handed, exactly as the agent
+ * hands them `dispatch_entry`. */
 static uint64_t hcr_lx_m5_patch_body_address = 0;
+/* The whole live body, from the dispatch address to the last compiled byte —
+ * so it includes any landing pad the provider put in front of the compiled
+ * bytes. */
 static uint64_t hcr_lx_m5_patch_body_size = 0;
+/* Where the COMPILED function's first byte runs, found by looking for the
+ * compiled bytes in the live patch page rather than by asking the provider.
+ * It is the address every unwind row and line-table entry the compiler
+ * produced is relative to, so it is the reference the gates hold the
+ * registrations to. `volatile` and `used` because a debugger reads it by name. */
+static volatile uint64_t hcr_lx_m5_live_body_address
+    __attribute__((used)) = 0;
 
 /* Taken from inside `hcr_lx_m5_reached`, i.e. from the frame ABOVE the patched
  * one, so the walk has to cross the patch page to reach `main`. */
@@ -175,6 +188,63 @@ static void hcr_lx_m5_capture_trace(void) {
 static void hcr_lx_m5_reached_and_trace(void) {
   hcr_lx_m5_reached();
   hcr_lx_m5_capture_trace();
+}
+
+/*
+ * The callee for `hcr_lx_m5_patch_tail`, which returns whatever its callee
+ * returns so that nothing but the epilogue follows its call (see that
+ * source's header). It returns the patched body's 77, so the chain's result
+ * still says "patched".
+ *
+ * It travels through the chain as a `hcr_lx_m5_reached_fn` and is called as
+ * an `int (*)(void)` only by the patched tail body, which declares it so. The
+ * original victim, which would call it through the `void` type, never runs in
+ * that arm: it is patched before the chain starts. `hcr_lx_m5_reached_and_trace`
+ * above is left exactly as the other arms have always used it.
+ */
+#define HCR_LX_M5_TAIL_PATCH_SYMBOL "hcr_lx_m5_patch_tail"
+#define HCR_LX_M5_CALLEE_VALUE 77
+
+static int hcr_lx_m5_reached_trace_value(void) {
+  hcr_lx_m5_reached();
+  hcr_lx_m5_capture_trace();
+  return HCR_LX_M5_CALLEE_VALUE;
+}
+
+/* The first offset at which the compiled bytes sit in the live page. A body
+ * that already began with a landing pad is found at the dispatch address; a
+ * body the provider put a landing pad in front of is found after it. 0 when
+ * the bytes are nowhere in the first `max_offset` bytes, which fails every
+ * assertion that compares against it. */
+static uint64_t hcr_lx_m5_find_live_body(uint64_t dispatch, const uint8_t *body,
+                                         size_t body_len) {
+  const size_t max_offset = 16;
+  size_t offset;
+  if (dispatch == 0 || body == NULL || body_len == 0) {
+    return 0;
+  }
+  for (offset = 0; offset <= max_offset; ++offset) {
+    if (memcmp((const void *)(uintptr_t)(dispatch + offset), body, body_len) ==
+        0) {
+      return dispatch + offset;
+    }
+  }
+  return 0;
+}
+
+/* The process's own unwinder, asked which FDE covers `pc`, and where that FDE
+ * says its function begins (`pc_begin`, which `_Unwind_Find_FDE` reports as
+ * `bases.func`). 0 when no FDE covers `pc` or there is no unwinder. */
+static uint64_t hcr_lx_m5_fde_pc_begin(uint64_t pc) {
+  struct repro_hcr_lxu_dwarf_eh_bases bases;
+  if (_Unwind_Find_FDE == NULL || pc == 0) {
+    return 0;
+  }
+  memset(&bases, 0, sizeof(bases));
+  if (_Unwind_Find_FDE((const void *)(uintptr_t)pc, &bases) == NULL) {
+    return 0;
+  }
+  return (uint64_t)(uintptr_t)bases.func;
 }
 
 static int hcr_lx_m5_trace_crosses_patch(void) {
@@ -335,6 +405,11 @@ int main(int argc, char **argv) {
   int rollback_rc = 0;
   int unregister_attempts = 0;
   int fde_found_after_rollback = -1;
+  uint64_t live_body = 0;
+  uint64_t fde_pc_begin = 0;
+  uint64_t fde_covered_body_bytes = 0;
+  long long fde_first_uncovered_body_offset = -1;
+  int fde_found_past_body = 0;
 
   if (argc < 6) {
     hcr_lx_m5_usage();
@@ -398,12 +473,20 @@ int main(int argc, char **argv) {
       return 4;
     }
     hcr_lx_m5_patch_body_address = (uint64_t)(uintptr_t)dispatch;
-    hcr_lx_m5_patch_body_size = (uint64_t)body_len;
+    live_body = hcr_lx_m5_find_live_body(hcr_lx_m5_patch_body_address, body,
+                                         body_len);
+    hcr_lx_m5_live_body_address = live_body;
+    hcr_lx_m5_patch_body_size =
+        live_body != 0 ? (live_body - hcr_lx_m5_patch_body_address) +
+                             (uint64_t)body_len
+                       : (uint64_t)body_len;
 
     /* Asked BEFORE any registration, so "the unwinder found the body" cannot
      * be true for free: a patch page belongs to no object, so this must be 0
-     * here or the whole measurement is meaningless. */
-    fde_found_before = repro_hcr_lxu_fde_found(hcr_lx_m5_patch_body_address);
+     * here or the whole measurement is meaningless. Every FDE question is
+     * asked of the COMPILED function's live address, the code the FDE
+     * describes, not of the dispatch address in front of it. */
+    fde_found_before = repro_hcr_lxu_fde_found(live_body);
 
     if (options.register_eh_frame) {
       eh_rc = repro_hcr_lxu_register_eh_frame(
@@ -425,12 +508,35 @@ int main(int argc, char **argv) {
     }
   }
 
-  fde_found_after = repro_hcr_lxu_fde_found(hcr_lx_m5_patch_body_address);
+  fde_found_after = repro_hcr_lxu_fde_found(live_body);
+
+  /* WHICH FDE answers, and for which bytes. `fdeFoundAfterRegistration` only
+   * says that something covers the body's first byte; an FDE relocated to the
+   * wrong address still covers most of the body, so it is the FDE's own start
+   * (`pc_begin`) and its coverage of EVERY compiled byte — the last ones in
+   * particular, where a return address is when a call is the body's final act
+   * — that tell a correct relocation from one that is a few bytes off. */
+  if (live_body != 0) {
+    uint64_t offset;
+    fde_pc_begin = hcr_lx_m5_fde_pc_begin(live_body);
+    for (offset = 0; offset < (uint64_t)body_len; ++offset) {
+      if (repro_hcr_lxu_fde_found(live_body + offset)) {
+        fde_covered_body_bytes += 1;
+      } else if (fde_first_uncovered_body_offset < 0) {
+        fde_first_uncovered_body_offset = (long long)offset;
+      }
+    }
+    fde_found_past_body =
+        repro_hcr_lxu_fde_found(live_body + (uint64_t)body_len);
+  }
 
   /* The chain runs AFTER registration, so a debugger attached to this process
    * has already seen `__jit_debug_register_code` fire by the time the
    * breakpoint in `hcr_lx_m5_reached` is hit. */
-  result = hcr_lx_m5_level3(hcr_lx_m5_reached_and_trace);
+  result = hcr_lx_m5_level3(
+      strcmp(symbol, HCR_LX_M5_TAIL_PATCH_SYMBOL) == 0
+          ? (hcr_lx_m5_reached_fn)hcr_lx_m5_reached_trace_value
+          : hcr_lx_m5_reached_and_trace);
 
   char register_frame_object[128];
   char register_frame_symbol[128];
@@ -440,8 +546,7 @@ int main(int argc, char **argv) {
   if (options.rollback) {
     rollback_rc = repro_hcr_lx_txn_rollback(&repro_hcr_lx_last_txn);
     unregister_attempts = repro_hcr_lx_last_txn.unregister_attempts;
-    fde_found_after_rollback =
-        repro_hcr_lxu_fde_found(hcr_lx_m5_patch_body_address);
+    fde_found_after_rollback = repro_hcr_lxu_fde_found(live_body);
   }
 
   /* HLX-OQ-4's REJECTED candidate, measured rather than argued.
@@ -477,7 +582,9 @@ int main(int argc, char **argv) {
   printf(
       "{\"mode\":\"%s\",\"result\":%d,\"reachedCount\":%d,"
       "\"entry\":\"0x%llx\",\"sled\":\"0x%llx\",\"dispatch\":\"0x%llx\","
-      "\"bodySize\":%llu,"
+      "\"bodySize\":%llu,\"liveBody\":\"0x%llx\",\"landingPadBytes\":%lld,"
+      "\"fdePcBegin\":\"0x%llx\",\"fdeCoveredBodyBytes\":%llu,"
+      "\"fdeFirstUncoveredBodyOffset\":%lld,\"fdeFoundPastBody\":%s,"
       "\"ehFrameBytes\":%llu,\"ehFrameRefusal\":\"%s\","
       "\"ehFramePayload\":\"0x%llx\",\"fdeCount\":%u,"
       "\"registerFrameConvention\":\"%s\","
@@ -501,7 +608,13 @@ int main(int argc, char **argv) {
       options.mode, result, hcr_lx_m5_reached_count,
       (unsigned long long)entry_address, (unsigned long long)sled_address,
       (unsigned long long)hcr_lx_m5_patch_body_address,
-      (unsigned long long)hcr_lx_m5_patch_body_size,
+      (unsigned long long)body_len, (unsigned long long)live_body,
+      live_body != 0
+          ? (long long)(live_body - hcr_lx_m5_patch_body_address)
+          : -1LL,
+      (unsigned long long)fde_pc_begin,
+      (unsigned long long)fde_covered_body_bytes,
+      fde_first_uncovered_body_offset, fde_found_past_body ? "true" : "false",
       (unsigned long long)eh_frame_len, repro_hcr_lxu_refusal_name(eh_rc),
       (unsigned long long)eh_payload, fde_count,
       repro_hcr_lxu_convention_name(convention),

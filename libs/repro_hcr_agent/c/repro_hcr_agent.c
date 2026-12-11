@@ -1228,6 +1228,12 @@ int repro_hcr_register_jit_debug_object(
     return -1;
   }
   memset(out, 0, sizeof(*out));
+  /* The caller passes the dispatch address the commit returned; the symfile is
+   * rebased onto the compiled function behind it, which starts after any
+   * `endbr64` landing pad the provider inserted. Resolved here as well as in
+   * the registration so the evidence and the rollback record name the
+   * address that was actually registered. */
+  code_address = repro_hcr_lx_compiled_body_address(code_address);
   rc = repro_hcr_lxu_register_jit_symfile(bytes, size, code_address,
                                           symbol_name, &entry_address,
                                           &symfile);
@@ -1282,6 +1288,9 @@ int repro_hcr_register_dynamic_eh_frame(
     return -1;
   }
   memset(out, 0, sizeof(*out));
+  /* As above: the FDE is relocated to the compiled function, past any landing
+   * pad, and `code_address`/`patched_pc_relative` below report that address. */
+  code_address = repro_hcr_lx_compiled_body_address(code_address);
   rc = repro_hcr_lxu_register_eh_frame(bytes, size, code_address, code_size,
                                        &payload_address, &fde_count,
                                        &convention);
@@ -4892,11 +4901,16 @@ static void rb_hcr_run_lifecycle(rb_hcr_reload_request *req) {
     }
   }
 #if defined(REPRO_HCR_TARGET_LINUX_X86_64)
-  /* The unwinder's own answer, asked of the LIVE dispatch address the patch was
-   * published at. This is the observation HLX-M5 made in process and no gate
-   * could make over the wire. */
+  /* The unwinder's own answer, asked of the LIVE compiled function the patch
+   * was published as — the dispatch address, or the first byte after the
+   * `endbr64` landing pad the provider put in front of a body that lacked one,
+   * which is where the registered FDE begins. This is the observation HLX-M5
+   * made in process and no gate could make over the wire. */
   rb_hcr_last_fde_found =
-      repro_hcr_lxu_fde_found((uint64_t)(uintptr_t)dispatch_entry) ? 1 : 0;
+      repro_hcr_lxu_fde_found(repro_hcr_lx_compiled_body_address(
+          (uint64_t)(uintptr_t)dispatch_entry))
+          ? 1
+          : 0;
 #endif
 
   /* ---- Phase H (28-29) ------------------------------------------------- */

@@ -1943,6 +1943,10 @@ typedef struct repro_hcr_lx_patch_report {
   uint64_t original_word;
   uint64_t published_word;
   uint64_t dispatch_address;
+  /* Where the COMPILED function's first byte runs: `dispatch_address` plus the
+   * `endbr64` landing pad prepare put in front of a body that did not begin
+   * with one (0 or 4 bytes). See `repro_hcr_lx_compiled_body_address`. */
+  uint64_t body_address;
   uint64_t generation;
   long membarrier_result;
   int text_left_writable;
@@ -2082,7 +2086,15 @@ typedef struct repro_hcr_lx_prepared_site {
                              * `original_word` for a first publication,
                              * generation N's word for a re-patch          */
   uint64_t published_word;
+  /* Where control enters the body: the page start, which every branch to the
+   * body targets. When the compiled bytes did not begin with `endbr64`, this
+   * is the landing pad prepare inserted in front of them. */
   uint64_t dispatch_address;
+  /* Where the compiled function itself begins, `body_prefix` bytes after
+   * `dispatch_address`. Everything the compiler produced for the body — its
+   * `.eh_frame` rows, its line table, its symbols — is relative to THIS
+   * address, so it is what unwinder and debugger registrations relocate to. */
+  uint64_t body_address;
   uint64_t island_address;
   int trampoline_kind;
   int64_t body_displacement;
@@ -2222,7 +2234,12 @@ static int repro_hcr_lx_txn_record_registration(uint64_t dispatch_address,
   }
   for (i = 0; i < txn->site_count; ++i) {
     repro_hcr_lx_prepared_site *ps = &txn->sites[i];
-    if (!ps->published || ps->dispatch_address != dispatch_address) {
+    /* A registration names either address of the body: the dispatch address
+     * the commit returned, or the compiled function's own address that the
+     * registration was relocated to. Either way it belongs to this site, and
+     * rollback must be able to take it back. */
+    if (!ps->published || (ps->dispatch_address != dispatch_address &&
+                           ps->body_address != dispatch_address)) {
       continue;
     }
     if (jit_entry_address != 0) {
@@ -2234,6 +2251,47 @@ static int repro_hcr_lx_txn_record_registration(uint64_t dispatch_address,
     return 1;
   }
   return 0;
+}
+
+/*
+ * The live address of the COMPILED function behind a published dispatch
+ * address — the address the patch's unwind and debug information must be
+ * relocated to.
+ *
+ * The two differ when prepare put an `endbr64` landing pad in front of a body
+ * that did not begin with one (a patch object built without
+ * `-fcf-protection`). Every branch to the body enters at the pad, so the pad's
+ * address is what the commit returns and what the trampoline targets. But the
+ * compiler's `.eh_frame` rows, `.debug_line` rows and symbol values all count
+ * from the compiled function's first byte, four bytes later. Relocated to the
+ * dispatch address instead, every unwind row and every source line lands four
+ * bytes early and the body's last four bytes are covered by no FDE at all:
+ * an unwind from a return address there stops at the patched frame, and a
+ * debugger breakpoint on a source line is inserted in the middle of the
+ * instruction before it.
+ *
+ * Registration resolves through this function rather than trusting its caller
+ * to know about the pad, so the agent and every other caller that hands it the
+ * address the commit returned get the compiled function's address. An address
+ * that is not the dispatch address of a body published by the current
+ * transaction — including a compiled-body address already resolved — is
+ * returned unchanged, so resolving twice is harmless.
+ */
+REPRO_HCR_LX_MAYBE_UNUSED
+static uint64_t repro_hcr_lx_compiled_body_address(uint64_t address) {
+  repro_hcr_lx_transaction *txn = &repro_hcr_lx_last_txn;
+  int i;
+  if (address == 0) {
+    return 0;
+  }
+  for (i = 0; i < txn->site_count; ++i) {
+    const repro_hcr_lx_prepared_site *ps = &txn->sites[i];
+    if (ps->published && ps->dispatch_address == address &&
+        ps->body_address != 0) {
+      return ps->body_address;
+    }
+  }
+  return address;
 }
 
 static void repro_hcr_lx_txn_reset(repro_hcr_lx_transaction *txn) {
@@ -2513,6 +2571,10 @@ static int repro_hcr_lx_txn_prepare_site(repro_hcr_lx_transaction *txn,
     return ps->refusal;
   }
   ps->dispatch_address = (uint64_t)(uintptr_t)ps->patch_page;
+  /* The compiled bytes were copied to `writer + body_prefix` above, so that is
+   * where the function they encode runs; `dispatch_address` stays the page
+   * start, because the landing pad is what an indirect branch must land on. */
+  ps->body_address = ps->dispatch_address + (uint64_t)body_prefix;
 
   /*
    * HLX-M2 — trampoline selection. One call, and it is the ONLY place that
@@ -2571,6 +2633,7 @@ static int repro_hcr_lx_txn_prepare_site(repro_hcr_lx_transaction *txn,
   ps->refusal = REPRO_HCR_LX_OK;
   repro_hcr_lx_last_report.refusal = REPRO_HCR_LX_OK;
   repro_hcr_lx_last_report.dispatch_address = ps->dispatch_address;
+  repro_hcr_lx_last_report.body_address = ps->body_address;
   return REPRO_HCR_LX_OK;
 }
 
@@ -3059,6 +3122,7 @@ static int repro_hcr_lx_txn_publish_site(repro_hcr_lx_transaction *txn,
   repro_hcr_lx_last_report.claim_held = ps->site->claimed;
   repro_hcr_lx_last_report.published_word = ps->published_word;
   repro_hcr_lx_last_report.dispatch_address = ps->dispatch_address;
+  repro_hcr_lx_last_report.body_address = ps->body_address;
   repro_hcr_lx_last_report.generation = ps->site->generation;
   repro_hcr_lx_last_report.retained_region_count =
       (ps->site->original_word_saved ? 1 : 0) +

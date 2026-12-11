@@ -611,6 +611,13 @@ static int repro_hcr_lxu_register_eh_frame(const uint8_t *bytes, uint64_t size,
   if (__register_frame == NULL) {
     return REPRO_HCR_LXU_REFUSED_REGISTER_FRAME_UNAVAILABLE;
   }
+  /* The FDE describes the COMPILED function, `code_size` bytes of it, so its
+   * `initial_location` is where those bytes run — after any `endbr64` landing
+   * pad prepare put in front of them, not at the dispatch address the caller
+   * was handed by the commit. Relocated to the dispatch address, every CFA
+   * row would apply four bytes early and the body's last four bytes would
+   * have no FDE. */
+  code_address = repro_hcr_lx_compiled_body_address(code_address);
 
   rc = repro_hcr_lxu_plan_eh_frame(bytes, (size_t)size, &plan);
   if (rc != REPRO_HCR_LXU_OK) {
@@ -1189,7 +1196,14 @@ static int repro_hcr_lxu_register_jit_symfile(
 
   /* Rebase BEFORE the entry is spliced in: a debugger that read the list
    * between the splice and the rebase would parse an object claiming the
-   * link-time address 0 for the patched body. */
+   * link-time address 0 for the patched body.
+   *
+   * Rebased onto the COMPILED function's live address, which is past any
+   * `endbr64` landing pad prepare put in front of it: the symbol, every
+   * `.debug_line` row and the symfile's own `.eh_frame` all count from the
+   * compiled function's first byte, so rebasing onto the dispatch address
+   * would put every source line four bytes early. */
+  code_address = repro_hcr_lx_compiled_body_address(code_address);
   rc = repro_hcr_lxu_rebase_elf_debug_object(copy, size, code_address,
                                              symbol_name, out);
   if (rc != REPRO_HCR_LXU_OK) {
