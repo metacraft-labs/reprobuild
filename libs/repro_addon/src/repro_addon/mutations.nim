@@ -1524,10 +1524,18 @@
 ##     a refused re-issue still counts as the latest containment record (A11 round 31)
 ## ``contain-reissue-uncited``
 ##     contain on a contained host whose record has left writes a fresh, uncited record (A11 round 31)
-## ``contain-rerecord-never``                 contain on a contained host whose
-##                                            record is still queued answers
-##                                            "already contained" and records
-##                                            nothing (A11 round 30)
+## ``contain-queued-means-unseen``
+##     contain on a contained host whose original containment the outbox still lists records afresh, uncited, and drops every queued containment entry (round 31's reading; A11 round 32)
+## ``contain-drops-queued-original``
+##     contain drops a queued original containment with the queued re-issues, so its re-issue reaches the sink without it (A11 round 32)
+## ``contain-queue-unlocked``
+##     contain lists, records and drops the queued containment entries without the shipping lock (A11 round 32)
+## ``reissue-newest-by-arrival``
+##     the check takes the newest original containment to be the last to arrive, not the highest host sequence (A11 round 32)
+## ``reissue-stale-release-ignored``
+##     a release the check refused as stale or replayed does not stop a re-issue citing an original before it (A11 round 32)
+## ``containment-format-lenient``
+##     the containment statement is written replacing only ``\n`` and parsed splitting on ``\r`` too, accepting duplicate and unknown keys and a non-canonical re-issue statement (round 31's format; A11 round 32)
 ## ``contain-ships-before-stop``              contain ships its record before it
 ##                                            stops the agent's units (the order
 ##                                            before the operator's decision of
@@ -2762,7 +2770,12 @@ const
                           "legacy-left-read-by-path",
                           "enrol-outbox-chmod-by-path",
                           "contain-ships-before-stop",
-                          "contain-rerecord-never",
+                          "contain-queued-means-unseen",
+                          "contain-drops-queued-original",
+                          "contain-queue-unlocked",
+                          "reissue-newest-by-arrival",
+                          "reissue-stale-release-ignored",
+                          "containment-format-lenient",
                           "reissue-cites-unchecked",
                           "reissue-liveness-at-reissue",
                           "reissue-staleness-skipped",

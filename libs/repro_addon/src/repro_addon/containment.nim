@@ -31,15 +31,18 @@
 ##          and until then the check reads the agent as silent;
 ##       6. at every boot while the marker exists, the re-assert unit writes
 ##          the drop-ins again, and the apply unit refuses to run.
-##   On a host already contained, ``contain`` records again, the agent
-##   staying stopped. While the containment record is still queued (the
-##   sink has not acknowledged it) it records afresh and replaces the queued
-##   entry (the operator's decision of 2026-12-08, "Contain re-records").
-##   Once it has left the host it writes a re-issue citing the original the
-##   sink received (2026-12-09, "Re-record cites original"): the check
-##   judges liveness at that original's receipt and staleness at the
-##   re-issue's own time, so re-running contain is always safe, and a
-##   containment the sink refused as stale is honoured once re-issued.
+##   On a host already contained, ``contain`` writes a re-issue, the agent
+##   staying stopped (2026-12-09, "Re-record cites original"; A11 round
+##   32): a record citing the original containment that the root-owned
+##   marker's record names, or that record's own original when it is itself
+##   a re-issue. It never writes an uncited original there, whatever the
+##   outbox holds: the outbox is the shipping user's, and an entry it still
+##   lists may already be on the sink. The check judges a re-issue's
+##   liveness at its original's receipt and its staleness at its own time,
+##   so re-running contain is always safe, and a containment the sink
+##   refused as stale is honoured once re-issued. A queued original stays
+##   queued, so it ships before its re-issue; only re-issues still queued
+##   are dropped, all under the shipping lock.
 ##   repro system addon release --operator NAME --reason TEXT
 ##       records ``operator-released`` and ships it, removes the marker and
 ##       the drop-ins, and starts the fetch timer again.
@@ -53,6 +56,7 @@ import std/[json, os, strutils, times]
 import repro_peer_cache/identity
 import repro_peer_cache/types
 
+import repro_core/file_lock
 import repro_core/host_apply_lock
 
 import ./attestation
@@ -76,16 +80,17 @@ type
     shipError*: string
     already*: bool
     stopped*: bool            ## the agent's units were stopped (contain)
-    rerecorded*: bool         ## a contain on a host already contained, whose
-                              ## record was still queued, recorded again
-    reissued*: bool           ## a contain on a host already contained, whose
-                              ## record had left the host, re-issued it
+    reissued*: bool           ## a contain on a host already contained
+                              ## re-issued its containment
     cites*: ContainmentCitation
       ## The original containment a re-issue cites (decision 51, 2026-12-09)
-    superseded*: seq[string]  ## the queued containment entries it replaced
+    superseded*: seq[string]  ## the queued re-issue entries it replaced
     supersedeErrors*: seq[string]
-      ## Queued entries it could not remove (each still ships, and is
-      ## refused at the sink as older than the new record).
+      ## Queued re-issues it could not remove (each still ships; a re-issue
+      ## older than the new one changes nothing at the sink).
+    queueLockError*: string
+      ## Why a re-issue was written without the shipping lock, so without
+      ## dropping the queued re-issues it supersedes ("" when it held it).
     busyAtRecord*: seq[string]
       ## The agent's units still running when ``contain`` recorded (its
       ## wait timed out); empty when none was.
@@ -267,6 +272,17 @@ proc credentialHostId(): string =
                                  EvidenceCredentialKeyPath).hostId
   except CatchableError: ""
 
+const
+  ContainedEntrySuffix* = "-contained.evr"
+    ## An outbox entry of an original containment record (``outboxName`` of
+    ## the kind ``contained``).
+  ContainedReissueKind* = "contained-reissue"
+  ReissueEntrySuffix* = "-" & ContainedReissueKind & ".evr"
+    ## An outbox entry of a containment re-issue: the only containment
+    ## entries ``contain`` drops. The kind is in the entry's name, so
+    ## ``contain`` tells them apart without decoding what the shipping
+    ## user's outbox holds.
+
 proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
                           operator, reason: string; sequence: uint64;
                           atMs = int64(epochTime() * 1000);
@@ -293,7 +309,9 @@ proc recordContainmentAs*(site: EvidenceSite; credentialHost, action,
   recordEvidence(EvidenceEvent(detector: edContainment, category: ecAudit,
     trigger: (if action == "contain": "operator-contained"
               else: "operator-released"),
-    kind: (if action == "contain": "contained" else: "released"),
+    kind: (if action != "contain": "released"
+           elif reissues.sequence > 0'u64: ContainedReissueKind
+           else: "contained"),
     fields: fields, attest: true), site)
 
 proc recordContainment(stateDir: string; site: EvidenceSite;
@@ -335,18 +353,33 @@ proc markerRecord*(stateDir: string): string =
   except IOError, OSError: discard
   ""
 
-const ContainedEntrySuffix* = "-contained.evr"
-  ## An outbox entry of a containment record (``outboxName`` of the kind
-  ## ``contained``).
+proc markerCitation*(stateDir: string): Citation =
+  ## What a re-issue on this contained host cites: the citation of the
+  ## record the root-owned marker names (``citationOfRecord``).
+  let r = markerRecord(stateDir)
+  if r.len == 0: (false, "the marker names no record", ContainmentCitation(), false)
+  else: citationOfRecord(r)
 
 proc queuedContainmentEntries*(outbox: string): seq[string] =
-  ## The containment records still queued in ``outbox``: not yet
-  ## acknowledged by the sink (an entry leaves only once acknowledged).
+  ## The names of the containment entries ``outbox`` lists, originals and
+  ## re-issues, oldest first. Listed is not unseen: an entry stays until a
+  ## shipping run deletes it after the sink's acknowledgement, a run can be
+  ## sending it now, and the outbox's owner can keep or plant any entry.
   for p in outboxEntries(outbox):
-    if extractFilename(p).endsWith(ContainedEntrySuffix):
-      result.add(extractFilename(p))
+    let n = extractFilename(p)
+    if n.endsWith(ContainedEntrySuffix) or n.endsWith(ReissueEntrySuffix):
+      result.add(n)
+
+proc dropQueuedEntries*(outbox: string; names: seq[string]): seq[string] =
+  ## Remove these outbox entries (by descriptor); the problems, if any.
+  for n in names:
+    let why = removeDelegatedEntry(outbox, n)
+    if why.len > 0: result.add(why)
 
 type
+  QueueLock* = tuple[held: bool; why: string; release: proc()]
+    ## The shipping lock as ``contain`` holds it; ``why`` when not held.
+
   ContainOps* = object
     ## The host effects ``runContainWith`` makes, in its order; a test
     ## replaces them to observe that order.
@@ -354,15 +387,20 @@ type
     busyUnits*: proc(): seq[string]
     sleepMs*: proc(ms: int)
     record*: proc(supersedes: seq[string]; reissues: ContainmentCitation): string
-      ## Write the record; ``supersedes`` names the queued entries it
-      ## replaces (a re-record), empty otherwise; ``reissues``, when set,
-      ## the original containment it re-issues (decision 51, 2026-12-09).
+      ## Write the record; ``supersedes`` names the queued re-issues it
+      ## replaces, empty otherwise; ``reissues``, when set, the original
+      ## containment it re-issues (decision 51, 2026-12-09).
     citation*: proc(): Citation
       ## What a re-issue of the containment the marker names would cite.
+    lockQueue*: proc(): QueueLock
+      ## Take the shipping lock, bounded: held across listing the queued
+      ## containment entries, writing the re-issue and dropping the
+      ## re-issues it supersedes (A11 round 32, F1).
     ship*: proc(): tuple[shipped: bool; error: string]
     stop*: proc(): seq[string]
     queuedContainments*: proc(): seq[string]
-      ## The outbox entries of containment records not yet acknowledged.
+      ## The names of the containment entries the outbox lists
+      ## (``queuedContainmentEntries``).
     dropQueued*: proc(names: seq[string]): seq[string]
       ## Remove those entries; the problems, if any.
 
@@ -401,6 +439,9 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
   ## ``contain``'s steps (see the header) through ``ops``.
   if operator.len == 0 or reason.len == 0:
     raise newException(ContainmentError, "--operator and --reason are required")
+  if hasControlChar(operator) or hasControlChar(reason):
+    raise newException(ContainmentError, "--operator and --reason must not " &
+      "carry control characters (a line break, a carriage return, ...)")
   if not fileExists(stateDir / "addon-ledger"):
     raise newException(ContainmentError, "this is not an add-on host")
   let done = when mutated("contain-resume-reports-already"):
@@ -409,59 +450,41 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
                isContained(stateDir)
              else:
                containmentRecorded(stateDir)
-  var supersede: seq[string]
+  var cite: Citation
   var reissue: ContainmentCitation
   if done:
-    # The operator's decision of 2026-12-08 ("Contain re-records"; spec §13
-    # decision 51): a containment whose record the sink has not seen yet --
-    # its outbox entry still queued, e.g. the sink was down -- is recorded
-    # again, so the record that reaches the sink is fresh enough for the
-    # 10-minute staleness check; the queued one is replaced, so at most one
-    # containment record is ever queued. One the sink acknowledged is not
-    # recorded again: a newer record would be judged against the agent's
-    # liveness at its own receipt and could undo a containment the check
-    # honours (A11 round 30).
+    # The operator's decision of 2026-12-09 ("Re-record cites original";
+    # spec §13 decision 51): on a host already contained, contain re-issues
+    # the containment, citing the original the root-owned marker's record
+    # names (the root original, for a record that is itself a re-issue).
+    # The check judges a re-issue's liveness at that original's receipt, so
+    # a re-issue never turns a containment the check honours into silence,
+    # and its 10-minute staleness test at the re-issue's own time, so a
+    # containment the sink refused as stale is honoured once re-issued.
     #
-    # The operator's decision of 2026-12-09 ("Re-record cites original"):
-    # once the record has left the host, re-running contain re-issues it,
-    # citing the original containment the sink received. The check judges a
-    # re-issue's liveness at that original's receipt, so a re-issue never
-    # turns a containment the check honours into silence, and the 10-minute
-    # staleness test applies to the re-issue's own time: a containment the
-    # sink refused as stale is honoured once re-issued. A re-issue still
-    # queued is replaced by a new one citing the same root original.
-    let queued = when mutated("contain-rerecord-never"): newSeq[string]()
-                 else:
-                   if ops.queuedContainments != nil: ops.queuedContainments()
-                   else: newSeq[string]()
-    let cite: Citation = if ops.citation != nil: ops.citation()
-                         else: (false, "no citation", ContainmentCitation(), false)
-    if queued.len > 0:
-      supersede = queued
-      result.rerecorded = true
-      # The marker's record is the one queued: a re-issue keeps citing the
-      # root original; an original the sink never saw is recorded afresh.
-      if cite.ok and cite.ofReissue and not mutated("contain-reissue-uncited"):
-        reissue = cite.c
-    else:
-      when mutated("contain-rerecord-never"):
-        result.already = true
-        return
-      if not cite.ok:
-        # Nothing to cite (the marker's record unreadable): a fresh record
-        # could undo an honoured containment, so nothing is written.
-        result.already = true
-        result.shipError = "cannot re-issue: " & cite.why
-        return
-      result.reissued = true
-      when not mutated("contain-reissue-uncited"):
-        reissue = cite.c
+    # It never writes an uncited original here (A11 round 32, F1): an
+    # original that the outbox still lists may already be on the sink (a
+    # shipping run can be sending it, or have crashed after the
+    # acknowledgement and before deleting it, and the outbox's owner can
+    # keep or plant any entry). A fresh original would then be judged at its
+    # own receipt and could turn the honoured containment into silence.
+    cite = if ops.citation != nil: ops.citation()
+           else: (false, "no citation", ContainmentCitation(), false)
+    if not cite.ok:
+      # Nothing to cite (the marker's record unreadable): a fresh record
+      # could undo an honoured containment, so nothing is written.
+      result.already = true
+      result.shipError = "cannot re-issue: " & cite.why
+      return
+    result.reissued = true
+    when not mutated("contain-reissue-uncited"):
+      reissue = cite.c
   let marker = containedMarkerPath(stateDir)
   var problems: seq[string]
   when mutated("contain-records-before-quiesce"):
     # FALSIFYING BUILD: the record first, while a tick can still start or
     # finish and write its heartbeat after it.
-    result.record = ops.record(supersede, reissue)
+    result.record = ops.record(@[], reissue)
     writeMarker(stateDir, operator, reason, result.record)
     problems.add(ops.blockStarts(marker))
   else:
@@ -469,16 +492,54 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
     writeMarker(stateDir, operator, reason, "")
     problems.add(ops.blockStarts(marker))
     result.busyAtRecord = quiesce(ops, quiesceMs)
-    # 3. The record, durable in the outbox; the marker names it. A
-    # re-record then drops the queued record it replaces (its local copy
-    # stays): the new one is written first, so a containment record is
-    # queued throughout.
-    result.record = ops.record(supersede, reissue)
-    result.cites = reissue
-    writeMarker(stateDir, operator, reason, result.record)
-    if supersede.len > 0:
-      result.supersedeErrors = ops.dropQueued(supersede)
-      result.superseded = supersede
+    # 3. The record, durable in the outbox; the marker names it. A re-issue
+    # is written under the shipping lock, which it holds from listing the
+    # queued containment entries until it has dropped the re-issues its own
+    # supersedes, so no shipping run reads one of them in between. A queued
+    # original is never dropped: it ships before its re-issue (the outbox
+    # ships oldest first), and the check honours the re-issue only for an
+    # original it received. A lock not taken in time (a shipping run that
+    # does not finish) writes the re-issue all the same and drops nothing:
+    # the record is safe either way, and an older re-issue that still ships
+    # changes nothing at the sink.
+    var supersede: seq[string]
+    var lock: QueueLock = (false, "", nil)
+    if done:
+      when mutated("contain-queue-unlocked"):
+        # FALSIFYING BUILD: the queue is listed and dropped without the
+        # shipping lock, racing a shipping run that is sending it.
+        lock = (true, "", nil)
+      else:
+        lock = if ops.lockQueue != nil: ops.lockQueue()
+               else: (false, "no shipping lock to take", nil)
+    try:
+      if done and lock.held:
+        let queued = if ops.queuedContainments != nil: ops.queuedContainments()
+                     else: newSeq[string]()
+        when mutated("contain-queued-means-unseen"):
+          # FALSIFYING BUILD: round 31's reading, "still queued" taken to
+          # mean "the sink never saw it": an original listed in the outbox
+          # is recorded afresh, uncited, and every queued entry dropped.
+          supersede = queued
+          if queued.len > 0 and not cite.ofReissue:
+            reissue = ContainmentCitation()
+        elif mutated("contain-drops-queued-original"):
+          # FALSIFYING BUILD: the queued original is dropped with the
+          # re-issues, so its re-issue reaches the sink without it.
+          supersede = queued
+        else:
+          for n in queued:
+            if n.endsWith(ReissueEntrySuffix): supersede.add(n)
+      result.record = ops.record(supersede, reissue)
+      result.cites = reissue
+      writeMarker(stateDir, operator, reason, result.record)
+      if supersede.len > 0:
+        result.supersedeErrors = ops.dropQueued(supersede)
+        result.superseded = supersede
+    finally:
+      if lock.held and lock.release != nil: lock.release()
+    if done and not lock.held:
+      result.queueLockError = lock.why
   when mutated("contain-ships-before-stop"):
     # FALSIFYING BUILD: the order before the operator's decision of
     # 2026-12-08, the ship before the stop: a ship that blocks keeps the
@@ -504,27 +565,48 @@ proc runContainWith*(ops: ContainOps; operator, reason: string;
        else: "; the record did not reach the sink (" & result.shipError &
              "), it stays queued"))
 
-proc runContain*(operator, reason: string; stateDir = "/var/lib/repro/system";
-                 site = defaultSite()): ContainResult =
-  let ops = ContainOps(
+const ContainQueueLockMs* = 30_000
+  ## How long ``contain`` waits for a shipping run to release the shipping
+  ## lock before it writes its re-issue without dropping anything.
+
+proc containOpsFor*(stateDir: string; site: EvidenceSite; shipSite: ShipSite;
+                    credentialHost, operator, reason: string): ContainOps =
+  ## ``contain``'s host effects: its records, the marker's citation, the
+  ## shipping lock and the outbox through ``site`` and ``shipSite``,
+  ## systemctl for the units, and the confined shipping run. A test points
+  ## the sites into a scratch directory and replaces the systemctl and ship
+  ## effects.
+  ContainOps(
     blockStarts: blockAgentStarts,
     busyUnits: busyAgentUnits,
     sleepMs: proc(ms: int) = sleep(ms),
     record: proc(supersedes: seq[string]; reissues: ContainmentCitation): string =
-      recordContainment(stateDir, site, "contain", operator, reason, supersedes,
-                        reissues),
-    citation: proc(): Citation =
-      let r = markerRecord(stateDir)
-      if r.len == 0: (false, "the marker names no record", ContainmentCitation(), false)
-      else: citationOfRecord(r),
+      recordContainmentAs(site, credentialHost, "contain", operator, reason,
+                          nextContainmentSequence(stateDir),
+                          supersedes = supersedes, reissues = reissues),
+    citation: proc(): Citation = markerCitation(stateDir),
+    lockQueue: proc(): QueueLock =
+      if not shipsOffHost(site):
+        # No sink: nothing ships, so no shipping run can race the queue.
+        return (true, "", nil)
+      let held = new(ReproFileLock)
+      try:
+        held[] = lockShipping(shipSite, ContainQueueLockMs)
+      except CatchableError as e:
+        return (false, "the shipping lock " & shipLockPath(shipSite) &
+          " was not taken: " & e.msg, nil)
+      (true, "", proc() = releaseExclusiveFileLock(held[])),
     queuedContainments: proc(): seq[string] = queuedContainmentEntries(site.outbox),
     dropQueued: proc(names: seq[string]): seq[string] =
-      for n in names:
-        let why = removeDelegatedEntry(site.outbox, n)
-        if why.len > 0: result.add(why),
+      dropQueuedEntries(site.outbox, names),
     ship: proc(): tuple[shipped: bool; error: string] = shipNow(site),
     stop: stopAgent)
-  runContainWith(ops, operator, reason, stateDir)
+
+proc runContain*(operator, reason: string; stateDir = "/var/lib/repro/system";
+                 site = defaultSite()): ContainResult =
+  runContainWith(containOpsFor(stateDir, site, defaultShipSite(),
+                               credentialHostId(), operator, reason),
+                 operator, reason, stateDir)
 
 proc reapplyContainment*(stateDir = "/var/lib/repro/system"): bool =
   ## At boot: mask the agent's units again while the marker exists (a
@@ -537,6 +619,9 @@ proc runRelease*(operator, reason: string; stateDir = "/var/lib/repro/system";
                  site = defaultSite()): ContainResult =
   if operator.len == 0 or reason.len == 0:
     raise newException(ContainmentError, "--operator and --reason are required")
+  if hasControlChar(operator) or hasControlChar(reason):
+    raise newException(ContainmentError, "--operator and --reason must not " &
+      "carry control characters (a line break, a carriage return, ...)")
   if not isContained(stateDir):
     raise newException(ContainmentError, "this host is not contained")
   result.record = recordContainment(stateDir, site, "release", operator,
@@ -575,13 +660,15 @@ proc runContainCommand*(operator, reason: string; release = false): int =
         "the original at containment sequence " & $r.cites.sequence & "\n")
     stdout.write((if release: "released" else: "contained") & "; record " &
       r.record & "\n")
-    if r.rerecorded:
-      stdout.write("the earlier containment record had not reached the sink; " &
-        "recorded again, replacing " & $(r.superseded.len - r.supersedeErrors.len) &
-        " queued record(s)\n")
-      for e in r.supersedeErrors:
-        stdout.write("warning: a queued containment record was not removed (" &
-          e & "); it still ships, and the sink refuses it as older\n")
+    if r.superseded.len > 0:
+      stdout.write("replaced " & $(r.superseded.len - r.supersedeErrors.len) &
+        " queued re-issue(s) of the same containment\n")
+    for e in r.supersedeErrors:
+      stdout.write("warning: a queued re-issue was not removed (" & e &
+        "); it still ships, and changes nothing at the sink\n")
+    if r.queueLockError.len > 0:
+      stdout.write("warning: " & r.queueLockError & "; the re-issue was " &
+        "written without dropping the queued ones\n")
     if not release and r.stopped:
       stdout.write("the agent's units are stopped\n")
     if r.busyAtRecord.len > 0:

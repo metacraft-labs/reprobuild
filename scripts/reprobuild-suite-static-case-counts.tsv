@@ -46,8 +46,8 @@ libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim	nim	23
 libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim	nim	240
 libs/repro_addon/tests/t_addon_collision.nim	nim	38
 libs/repro_addon/tests/t_addon_confinement_probe_never_ships.nim	nim	5
-libs/repro_addon/tests/t_addon_contain_quiesces_before_record.nim	nim	15
-libs/repro_addon/tests/t_addon_containment_reissue_round31.nim	nim	6
+libs/repro_addon/tests/t_addon_contain_quiesces_before_record.nim	nim	18
+libs/repro_addon/tests/t_addon_containment_reissue_round31.nim	nim	18
 libs/repro_addon/tests/t_addon_crash_recovery_records.nim	nim	25
 libs/repro_addon/tests/t_addon_cross_prefix_needs_the_sysroot_glibc.nim	nim	5
 libs/repro_addon/tests/t_addon_detector_controls_run_on_the_host.nim	nim	9
