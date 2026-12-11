@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23762,
-      "suite": 5600
+      "case": 23772,
+      "suite": 5602
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28326,
+      "nim-unittest": 28338,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29362,
+    "itemsTotal": 29374,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,28 +563,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23762,
-    "casesAddressableThroughTheSurface": 22433,
+    "caseItemsInCatalog": 23772,
+    "casesAddressableThroughTheSurface": 22443,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23727,
+    "distinctCaseIdentities": 23737,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3571,
-      "compared": 3580,
+      "agree": 3572,
+      "compared": 3581,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3580,
+    "sourcesAddressableThroughTheSurface": 3581,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3588,
-    "trackedStaticCaseCount": 22849
+    "trackedNimSuiteSources": 3589,
+    "trackedStaticCaseCount": 22859
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "f6edaa64bb1f1a3b25b97d98276efb9f867ed70adc3c5f4c3a2d57d6aa5d467c"
+    "sha256": "598baf5c9b77077e9a16a3a62ca05c344d18b3b222ccff7018d20e05ad7902ba"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1213,6 +1213,7 @@
     "libs/repro_dsl_stdlib/tests/t_nde0k_kernel.nim",
     "libs/repro_dsl_stdlib/tests/t_nde0s_systemd_session.nim",
     "libs/repro_dsl_stdlib/tests/t_nde_g1_gnome.nim",
+    "libs/repro_dsl_stdlib/tests/t_nde_g1_source_gnome47.nim",
     "libs/repro_dsl_stdlib/tests/t_nde_h1_sway.nim",
     "libs/repro_dsl_stdlib/tests/t_nde_k1_plasma.nim",
     "libs/repro_dsl_stdlib/tests/t_ndem1_reproos_desktop.nim",

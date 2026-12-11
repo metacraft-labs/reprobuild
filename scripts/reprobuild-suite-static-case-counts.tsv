@@ -640,6 +640,7 @@ libs/repro_dsl_stdlib/tests/t_nde0g_graphics_stack.nim	nim	16
 libs/repro_dsl_stdlib/tests/t_nde0k_kernel.nim	nim	18
 libs/repro_dsl_stdlib/tests/t_nde0s_systemd_session.nim	nim	16
 libs/repro_dsl_stdlib/tests/t_nde_g1_gnome.nim	nim	23
+libs/repro_dsl_stdlib/tests/t_nde_g1_source_gnome47.nim	nim	8
 libs/repro_dsl_stdlib/tests/t_nde_h1_sway.nim	nim	22
 libs/repro_dsl_stdlib/tests/t_nde_k1_plasma.nim	nim	24
 libs/repro_dsl_stdlib/tests/t_ndem1_reproos_desktop.nim	nim	26

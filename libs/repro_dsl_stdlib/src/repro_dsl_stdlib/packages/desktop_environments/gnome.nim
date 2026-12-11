@@ -485,3 +485,438 @@ proc sortedStorePaths*(outs: GnomeOutputs): seq[string] =
   ## Lexicographically-sorted variant for byte-cmp scenarios.
   result = storePaths(outs)
   result.sort(cmp[string])
+
+
+# ===========================================================================
+# From-source GNOME 47 runtime configuration mode (ReproOS native).
+#
+# Replaces the legacy apt-jammy stub bundle hashes with real from-source
+# GNOME 47 runtime paths and declarative config emissions:
+#   * /etc/gdm/custom.conf
+#   * /usr/lib/systemd/system/gdm.service
+#   * /usr/share/wayland-sessions/gnome.desktop
+#   * /etc/pam.d/{gdm-password,gdm-autologin,gdm-launch-environment}
+#   * /etc/dconf/profile/{user,gdm}
+#   * /etc/dconf/db/local.d/00-reproos-gnome
+#   * /etc/dconf/db/gdm.d/00-reproos-gdm
+#   * /etc/ld.so.conf.d/00-reproos-linux.conf (real source install-mirror dirs)
+#
+# Preserves 100% backward compatibility with the v1 NDE-G1 API above.
+# ===========================================================================
+
+const
+  NdeG1SourceVersion* = "47.0"
+
+  NdeG1SourceGdmConfigPath* = "etc/gdm/custom.conf"
+  NdeG1SourceGdmServicePath* = "usr/lib/systemd/system/gdm.service"
+  NdeG1SourceSessionDesktopPath* = "usr/share/wayland-sessions/gnome.desktop"
+  NdeG1SourcePamGdmPasswordPath* = "etc/pam.d/gdm-password"
+  NdeG1SourcePamGdmAutologinPath* = "etc/pam.d/gdm-autologin"
+  NdeG1SourcePamGdmLaunchEnvPath* = "etc/pam.d/gdm-launch-environment"
+  NdeG1SourceDconfProfileUserPath* = "etc/dconf/profile/user"
+  NdeG1SourceDconfProfileGdmPath* = "etc/dconf/profile/gdm"
+  NdeG1SourceDconfDefaultsPath* = "etc/dconf/db/local.d/00-reproos-gnome"
+  NdeG1SourceDconfGdmDefaultsPath* = "etc/dconf/db/gdm.d/00-reproos-gdm"
+
+  DefaultSourceRecipesRoot* = "/opt/repro/reprobuild-packages/packages/source"
+
+  DefaultReproosWallpaperUri* =
+    "file:///usr/share/backgrounds/reproos/reproos-default.svg"
+  DefaultReproosWallpaperUriDark* =
+    "file:///usr/share/backgrounds/reproos/reproos-default-dark.svg"
+  DefaultReproosGtkTheme* = "Adwaita"
+  DefaultReproosIconTheme* = "Adwaita"
+  DefaultReproosColorScheme* = "prefer-dark"
+
+  DefaultReproosFavoriteApps* = @[
+    "reproos-settings.desktop",
+    "reproos-remix.desktop",
+    "reproos-agent.desktop",
+    "org.gnome.Console.desktop",
+    "org.gnome.Nautilus.desktop",
+  ]
+
+  ## Ordered from-source GNOME 47 runtime packages whose install-mirror lib
+  ## directories are contributed to ``/etc/ld.so.conf.d/00-reproos-linux.conf``.
+  NdeG1SourceLibPackages* = [
+    "mutter",
+    "gdm",
+    "gnome-shell",
+    "gnome-session",
+    "gnome-settings-daemon",
+    "gnome-desktop",
+    "gtk4",
+    "libadwaita",
+    "gjs",
+    "mozjs128",
+    "dconf",
+    "graphene",
+    "gcr",
+    "colord",
+    "accountsservice",
+    "polkit",
+    "at-spi2-core",
+    "evolution-data-server",
+    "vte",
+    "pipewire",
+    "wireplumber",
+  ]
+
+type
+  GnomeRuntimeMode* = enum
+    ## Selects whether GNOME config emissions target the legacy v1 apt-jammy
+    ## contract (default, preserving all NDE-G1/NDEM1 v1 invariants) or real
+    ## from-source GNOME 47 Wayland runtime paths.
+    grmAptJammy = "apt-jammy"
+    grmFromSource47 = "from-source-47"
+
+  GnomeSourceConfig* = object
+    ## Declarative configuration for real from-source GNOME 47 + GDM on Wayland.
+    sourceRecipesRoot*: string
+      ## In-guest root of from-source install mirrors
+      ## (default ``/opt/repro/reprobuild-packages/packages/source``).
+    autoLogin*: bool
+      ## Optional GDM autologin for live/demo user (default ``false``).
+    autoLoginUser*: string
+      ## Account used when ``autoLogin`` is ``true`` (default ``"repro"``).
+    waylandSession*: bool
+      ## Enable Wayland sessions in GDM (default ``true``).
+    disableInitialSetup*: bool
+      ## Suppress gnome-initial-setup wizard on first login (default ``true``).
+    disableUserList*: bool
+      ## Whether GDM login screen hides the user list (default ``false``).
+    wallpaperUri*: string
+      ## Light-mode desktop background URI.
+    wallpaperUriDark*: string
+      ## Dark-mode desktop background URI.
+    gtkTheme*: string
+      ## Default GTK theme name.
+    iconTheme*: string
+      ## Default icon theme name.
+    colorScheme*: string
+      ## GNOME interface color-scheme (e.g. ``"prefer-dark"`` / ``"default"``).
+    favoriteApps*: seq[string]
+      ## Pinned dock / dash desktop IDs for ``org.gnome.shell.favorite-apps``.
+    gdmExecPath*: string
+      ## Executable launched by ``gdm.service`` (default ``"/usr/bin/gdm"``).
+    sessionExecPath*: string
+      ## Session binary in ``gnome.desktop`` (default ``"/usr/bin/gnome-session"``).
+    shellTryExecPath*: string
+      ## Compositor/shell TryExec in ``gnome.desktop`` (default ``"/usr/bin/gnome-shell"``).
+    storeRoot*: string
+      ## Content-addressed store root for emitted files.
+
+  GnomeSourceOutputs* = object
+    ## Independent content-addressed ``ManagedFiles`` handles for every real
+    ## from-source GNOME 47 runtime configuration output.
+    gdmConfig*:               ManagedFiles
+    ldConfBlock*:             ManagedFiles
+    gdmService*:              ManagedFiles
+    sessionDesktopEntry*:     ManagedFiles
+    pamGdmPassword*:          ManagedFiles
+    pamGdmAutologin*:         ManagedFiles
+    pamGdmLaunchEnvironment*: ManagedFiles
+    dconfProfileUser*:        ManagedFiles
+    dconfProfileGdm*:         ManagedFiles
+    dconfDefaults*:           ManagedFiles
+    dconfGdmDefaults*:        ManagedFiles
+
+proc defaultSourceConfig*(): GnomeSourceConfig =
+  ## Canonical defaults for a real from-source GNOME 47 Wayland desktop.
+  result = GnomeSourceConfig(
+    sourceRecipesRoot:   DefaultSourceRecipesRoot,
+    autoLogin:           false,
+    autoLoginUser:       "repro",
+    waylandSession:      true,
+    disableInitialSetup: true,
+    disableUserList:     false,
+    wallpaperUri:        DefaultReproosWallpaperUri,
+    wallpaperUriDark:    DefaultReproosWallpaperUriDark,
+    gtkTheme:            DefaultReproosGtkTheme,
+    iconTheme:           DefaultReproosIconTheme,
+    colorScheme:         DefaultReproosColorScheme,
+    favoriteApps:        DefaultReproosFavoriteApps,
+    gdmExecPath:         "/usr/bin/gdm",
+    sessionExecPath:     "/usr/bin/gnome-session",
+    shellTryExecPath:    "/usr/bin/gnome-shell",
+    storeRoot:           systemd_session.DefaultStoreRoot)
+
+proc toSourceConfig*(cfg: GnomeConfig;
+                     sourceRecipesRoot = DefaultSourceRecipesRoot;
+                     disableUserList = false): GnomeSourceConfig =
+  ## Lift a v1 ``GnomeConfig`` into a from-source ``GnomeSourceConfig`` while
+  ## carrying forward ``autoLogin``, ``autoLoginUser``, ``waylandSession``,
+  ## ``disableInitialSetup``, and ``storeRoot``.
+  result = defaultSourceConfig()
+  result.sourceRecipesRoot = sourceRecipesRoot
+  result.autoLogin = cfg.autoLogin
+  result.autoLoginUser = cfg.autoLoginUser
+  result.waylandSession = cfg.waylandSession
+  result.disableInitialSetup = cfg.disableInitialSetup
+  result.disableUserList = disableUserList
+  result.storeRoot = cfg.storeRoot
+
+proc gvariantQuote(s: string): string =
+  ## Single-quote a GVariant string literal for dconf keyfiles.
+  let escaped = s.replace("\\", "\\\\").replace("'", "\\'")
+  result = "'" & escaped & "'"
+
+proc gvariantStringArray(items: seq[string]): string =
+  var parts: seq[string] = @[]
+  for item in items:
+    parts.add(gvariantQuote(item))
+  result = "[" & parts.join(", ") & "]"
+
+proc renderSourceGdmConfig*(cfg: GnomeSourceConfig): string =
+  ## Render ``/etc/gdm/custom.conf`` for from-source GDM 47 on Wayland.
+  result = "# /etc/gdm/custom.conf — generated by ReproOS GNOME 47 source module.\n"
+  result.add("# Source: " & NdeG1PackageName & " v" & NdeG1SourceVersion & " (from-source)\n")
+  result.add("\n")
+  result.add("[daemon]\n")
+  result.add("WaylandEnable=" & boolToIni(cfg.waylandSession) & "\n")
+  result.add("AutomaticLoginEnable=" & boolToIni(cfg.autoLogin) & "\n")
+  if cfg.autoLogin and cfg.autoLoginUser.len > 0:
+    result.add("AutomaticLogin=" & cfg.autoLoginUser & "\n")
+  result.add("InitialSetupEnable=" & boolToIni(not cfg.disableInitialSetup) & "\n")
+  result.add("\n")
+  result.add("[security]\n")
+  result.add("DisallowTCP=true\n")
+  result.add("\n")
+  result.add("[xdmcp]\n")
+  result.add("Enable=false\n")
+  result.add("\n")
+  result.add("[chooser]\n")
+  result.add("Multicast=false\n")
+  result.add("\n")
+  result.add("[debug]\n")
+  result.add("Enable=false\n")
+
+proc renderSourceGdmService*(cfg: GnomeSourceConfig): string =
+  ## Render ``/usr/lib/systemd/system/gdm.service`` for from-source GDM 47.
+  ## Ordered after ``dbus.service`` and ``systemd-user-sessions.service`` with
+  ## ``Alias=display-manager.service`` and ``WantedBy=graphical.target``.
+  let execPath =
+    if cfg.gdmExecPath.len > 0: cfg.gdmExecPath else: "/usr/bin/gdm"
+  result = "# ReproOS from-source GNOME 47 display-manager systemd unit.\n"
+  result.add("[Unit]\n")
+  result.add("Description=GNOME Display Manager\n")
+  result.add("Documentation=man:gdm(1)\n")
+  result.add("Conflicts=getty@tty1.service\n")
+  result.add("After=dbus.service systemd-user-sessions.service getty@tty1.service plymouth-quit.service\n")
+  result.add("Requires=dbus.service\n")
+  result.add("\n")
+  result.add("[Service]\n")
+  result.add("Type=dbus\n")
+  result.add("BusName=org.gnome.DisplayManager\n")
+  result.add("ExecStart=" & execPath & "\n")
+  result.add("Restart=always\n")
+  result.add("RestartSec=1s\n")
+  result.add("IgnoreSIGPIPE=no\n")
+  result.add("Environment=LANG=C.UTF-8\n")
+  result.add("\n")
+  result.add("[Install]\n")
+  result.add("Alias=display-manager.service\n")
+  result.add("WantedBy=graphical.target\n")
+
+proc renderSourceSessionDesktopEntry*(cfg: GnomeSourceConfig): string =
+  ## Render ``/usr/share/wayland-sessions/gnome.desktop`` pointing to the real
+  ## from-source ``gnome-session`` / ``gnome-shell`` binaries.
+  let sessionExec =
+    if cfg.sessionExecPath.len > 0: cfg.sessionExecPath
+    else: "/usr/bin/gnome-session"
+  let shellTryExec =
+    if cfg.shellTryExecPath.len > 0: cfg.shellTryExecPath
+    else: "/usr/bin/gnome-shell"
+  result = "[Desktop Entry]\n"
+  result.add("Name=GNOME\n")
+  result.add("Comment=This session logs you into GNOME on Wayland\n")
+  result.add("Exec=" & sessionExec & "\n")
+  result.add("TryExec=" & shellTryExec & "\n")
+  result.add("Type=Application\n")
+  result.add("DesktopNames=GNOME\n")
+  result.add("X-GDM-SessionRegisters=true\n")
+
+proc renderSourcePamGdmPassword*(): string =
+  ## Portable Linux-PAM policy for ``/etc/pam.d/gdm-password``.
+  result = "#%PAM-1.0\n"
+  result.add("auth       required    pam_env.so\n")
+  result.add("auth       include     common-auth\n")
+  result.add("account    required    pam_nologin.so\n")
+  result.add("account    include     common-account\n")
+  result.add("password   include     common-password\n")
+  result.add("session    required    pam_loginuid.so\n")
+  result.add("session    optional    pam_keyinit.so force revoke\n")
+  result.add("session    include     common-session\n")
+  result.add("session    optional    pam_systemd.so\n")
+  result.add("session    optional    pam_env.so\n")
+
+proc renderSourcePamGdmAutologin*(): string =
+  ## Portable Linux-PAM policy for ``/etc/pam.d/gdm-autologin``.
+  result = "#%PAM-1.0\n"
+  result.add("auth       required    pam_env.so\n")
+  result.add("auth       required    pam_permit.so\n")
+  result.add("account    required    pam_nologin.so\n")
+  result.add("account    include     common-account\n")
+  result.add("password   required    pam_deny.so\n")
+  result.add("session    required    pam_loginuid.so\n")
+  result.add("session    optional    pam_keyinit.so force revoke\n")
+  result.add("session    include     common-session\n")
+  result.add("session    optional    pam_systemd.so\n")
+  result.add("session    optional    pam_env.so\n")
+
+proc renderSourcePamGdmLaunchEnvironment*(): string =
+  ## Portable Linux-PAM policy for ``/etc/pam.d/gdm-launch-environment``.
+  result = "#%PAM-1.0\n"
+  result.add("auth       required    pam_env.so\n")
+  result.add("auth       required    pam_permit.so\n")
+  result.add("account    required    pam_permit.so\n")
+  result.add("password   required    pam_deny.so\n")
+  result.add("session    optional    pam_keyinit.so force revoke\n")
+  result.add("session    include     common-session\n")
+  result.add("session    optional    pam_systemd.so\n")
+  result.add("session    optional    pam_env.so\n")
+
+proc renderSourceDconfProfileUser*(): string =
+  ## Render ``/etc/dconf/profile/user`` so GNOME reads system defaults from
+  ## ``/etc/dconf/db/local``.
+  result = "user-db:user\n"
+  result.add("system-db:local\n")
+
+proc renderSourceDconfProfileGdm*(): string =
+  ## Render ``/etc/dconf/profile/gdm`` so GDM greeter reads system overrides
+  ## from ``/etc/dconf/db/gdm``.
+  result = "user-db:user\n"
+  result.add("system-db:gdm\n")
+  result.add("file-db:/usr/share/gdm/greeter-dconf-defaults\n")
+
+proc renderSourceDconfDefaults*(cfg: GnomeSourceConfig): string =
+  ## Render ``/etc/dconf/db/local.d/00-reproos-gnome`` configuring ReproOS
+  ## wallpaper/theme, pinned ``favorite-apps``, and ``disable-user-list``.
+  result = "# /etc/dconf/db/local.d/00-reproos-gnome — ReproOS GNOME 47 defaults.\n"
+  result.add("\n")
+  result.add("[org/gnome/desktop/background]\n")
+  result.add("picture-uri=" & gvariantQuote(cfg.wallpaperUri) & "\n")
+  result.add("picture-uri-dark=" & gvariantQuote(cfg.wallpaperUriDark) & "\n")
+  result.add("picture-options='zoom'\n")
+  result.add("\n")
+  result.add("[org/gnome/desktop/interface]\n")
+  result.add("gtk-theme=" & gvariantQuote(cfg.gtkTheme) & "\n")
+  result.add("icon-theme=" & gvariantQuote(cfg.iconTheme) & "\n")
+  result.add("color-scheme=" & gvariantQuote(cfg.colorScheme) & "\n")
+  result.add("\n")
+  result.add("[org/gnome/shell]\n")
+  result.add("favorite-apps=" & gvariantStringArray(cfg.favoriteApps) & "\n")
+  result.add("welcome-dialog-last-shown-version=" &
+             gvariantQuote(NdeG1SourceVersion) & "\n")
+  result.add("\n")
+  result.add("[org/gnome/login-screen]\n")
+  result.add("disable-user-list=" & boolToIni(cfg.disableUserList) & "\n")
+
+proc renderSourceDconfGdmDefaults*(cfg: GnomeSourceConfig): string =
+  ## Render ``/etc/dconf/db/gdm.d/00-reproos-gdm`` for the GDM greeter.
+  result = "# /etc/dconf/db/gdm.d/00-reproos-gdm — ReproOS GDM greeter defaults.\n"
+  result.add("\n")
+  result.add("[org/gnome/login-screen]\n")
+  result.add("disable-user-list=" & boolToIni(cfg.disableUserList) & "\n")
+  result.add("enable-password-authentication=true\n")
+
+proc renderSourceLdConfBlockContent*(cfg: GnomeSourceConfig): string =
+  ## Render the real from-source GNOME 47 ``/etc/ld.so.conf.d/`` managedBlock
+  ## content. Lists the real install-mirror library paths for every GNOME 47
+  ## source package (including ``mutter-15`` private libraries) rather than
+  ## legacy apt-jammy stub hashes.
+  let root =
+    if cfg.sourceRecipesRoot.len > 0: cfg.sourceRecipesRoot.strip(leading = false, chars = {'/'})
+    else: DefaultSourceRecipesRoot
+  result = "# NDE-G1 (from-source GNOME " & NdeG1SourceVersion & "): " &
+           NdeG1PackageName & " libpaths contribution.\n"
+  result.add("# source-recipes-root: " & root & "\n")
+  for pkg in NdeG1SourceLibPackages:
+    let libDir = root & "/" & pkg & "/.repro/output/install/usr/lib"
+    result.add(libDir & "\n")
+    if pkg == "mutter":
+      result.add(libDir & "/mutter-15\n")
+    elif pkg == "gnome-shell":
+      result.add(libDir & "/gnome-shell\n")
+
+proc materializeSourceGnome*(cfg: GnomeSourceConfig): GnomeSourceOutputs =
+  ## Emit every real from-source GNOME 47 runtime configuration file into its
+  ## own content-addressed store path.
+  result.gdmConfig = configFile(
+    path = NdeG1SourceGdmConfigPath,
+    content = renderSourceGdmConfig(cfg),
+    storeRoot = cfg.storeRoot)
+
+  result.ldConfBlock = managedBlock(
+    path = NdeG1LdConfPath,
+    scope = bsSystem,
+    packageName = NdeG1PackageName,
+    blockId = NdeG1LibpathsBlockId,
+    content = renderSourceLdConfBlockContent(cfg),
+    priority = NdeG1LibpathsPriority,
+    storeRoot = cfg.storeRoot)
+
+  result.gdmService = configFile(
+    path = NdeG1SourceGdmServicePath,
+    content = renderSourceGdmService(cfg),
+    storeRoot = cfg.storeRoot)
+
+  result.sessionDesktopEntry = configFile(
+    path = NdeG1SourceSessionDesktopPath,
+    content = renderSourceSessionDesktopEntry(cfg),
+    storeRoot = cfg.storeRoot)
+
+  result.pamGdmPassword = configFile(
+    path = NdeG1SourcePamGdmPasswordPath,
+    content = renderSourcePamGdmPassword(),
+    storeRoot = cfg.storeRoot)
+
+  result.pamGdmAutologin = configFile(
+    path = NdeG1SourcePamGdmAutologinPath,
+    content = renderSourcePamGdmAutologin(),
+    storeRoot = cfg.storeRoot)
+
+  result.pamGdmLaunchEnvironment = configFile(
+    path = NdeG1SourcePamGdmLaunchEnvPath,
+    content = renderSourcePamGdmLaunchEnvironment(),
+    storeRoot = cfg.storeRoot)
+
+  result.dconfProfileUser = configFile(
+    path = NdeG1SourceDconfProfileUserPath,
+    content = renderSourceDconfProfileUser(),
+    storeRoot = cfg.storeRoot)
+
+  result.dconfProfileGdm = configFile(
+    path = NdeG1SourceDconfProfileGdmPath,
+    content = renderSourceDconfProfileGdm(),
+    storeRoot = cfg.storeRoot)
+
+  result.dconfDefaults = configFile(
+    path = NdeG1SourceDconfDefaultsPath,
+    content = renderSourceDconfDefaults(cfg),
+    storeRoot = cfg.storeRoot)
+
+  result.dconfGdmDefaults = configFile(
+    path = NdeG1SourceDconfGdmDefaultsPath,
+    content = renderSourceDconfGdmDefaults(cfg),
+    storeRoot = cfg.storeRoot)
+
+proc storePaths*(outs: GnomeSourceOutputs): seq[string] =
+  ## Stable enumeration of every emitted from-source GNOME 47 store path.
+  result = @[
+    outs.gdmConfig.storePath,
+    outs.ldConfBlock.storePath,
+    outs.gdmService.storePath,
+    outs.sessionDesktopEntry.storePath,
+    outs.pamGdmPassword.storePath,
+    outs.pamGdmAutologin.storePath,
+    outs.pamGdmLaunchEnvironment.storePath,
+    outs.dconfProfileUser.storePath,
+    outs.dconfProfileGdm.storePath,
+    outs.dconfDefaults.storePath,
+    outs.dconfGdmDefaults.storePath]
+
+proc sortedStorePaths*(outs: GnomeSourceOutputs): seq[string] =
+  ## Lexicographically-sorted variant for byte-comparison tests.
+  result = storePaths(outs)
+  result.sort(cmp[string])

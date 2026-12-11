@@ -205,6 +205,19 @@ type
       ## GRUB menu timeout in seconds (default 5 per spec).
     aptSnapshot*: string
       ## apt-jammy snapshot pin propagated to every sub-package.
+    gnomeRuntimeMode*: GnomeRuntimeMode
+      ## Selects legacy apt-jammy (default, v1 NDEM1 compat) or real
+      ## from-source GNOME 47 runtime emissions (``grmFromSource47``).
+    gnomeAutoLogin*: bool
+      ## Optional GDM autologin in ``grmFromSource47`` mode (default false).
+    gnomeDisableUserList*: bool
+      ## GDM greeter ``disable-user-list`` setting in ``grmFromSource47`` mode
+      ## (default false).
+    sourceRecipesRoot*: string
+      ## In-guest root of from-source install mirrors for ``grmFromSource47``.
+    gnomeFavoriteApps*: seq[string]
+      ## Optional override for ``org.gnome.shell.favorite-apps`` in
+      ## ``grmFromSource47`` mode; empty falls back to ``DefaultReproosFavoriteApps``.
     storeRoot*: string
       ## Store root for the helpers. Tests override.
 
@@ -279,12 +292,29 @@ proc defaultReproosDesktopConfig*(): ReproosDesktopConfig =
   ## Spec'd defaults. Single-DE (sway) closure; sway boots. Tests use
   ## this then mutate one field at a time.
   result = ReproosDesktopConfig(
-    desktopKind:       @[dkSway],
-    activeAtBoot:      dkSway,
-    defaultUser:       "repro",
-    bootloaderTimeout: 5,
-    aptSnapshot:       "ubuntu/jammy/20260615T000000Z",
-    storeRoot:         systemd_session.DefaultStoreRoot)
+    desktopKind:          @[dkSway],
+    activeAtBoot:         dkSway,
+    defaultUser:          "repro",
+    bootloaderTimeout:    5,
+    aptSnapshot:          "ubuntu/jammy/20260615T000000Z",
+    gnomeRuntimeMode:     grmAptJammy,
+    gnomeAutoLogin:       false,
+    gnomeDisableUserList: false,
+    sourceRecipesRoot:    DefaultSourceRecipesRoot,
+    gnomeFavoriteApps:    @[],
+    storeRoot:            systemd_session.DefaultStoreRoot)
+
+proc defaultSourceReproosDesktopConfig*(): ReproosDesktopConfig =
+  ## Defaults for a real from-source ReproOS GNOME 47 desktop generation
+  ## (with both Sway and GNOME installable, booting into GDM + GNOME Shell 47).
+  result = defaultReproosDesktopConfig()
+  result.desktopKind = @[dkSway, dkGnome]
+  result.activeAtBoot = dkGnome
+  result.gnomeRuntimeMode = grmFromSource47
+  result.gnomeAutoLogin = false
+  result.gnomeDisableUserList = false
+  result.sourceRecipesRoot = DefaultSourceRecipesRoot
+  result.gnomeFavoriteApps = DefaultReproosFavoriteApps
 
 # ---------------------------------------------------------------------------
 # Validate the variant + configurable cross-constraint.
@@ -534,6 +564,18 @@ proc canonicaliseCfgForId(cfg: ReproosDesktopConfig): string =
   var kinds = cfg.desktopKind.mapIt($it)
   kinds.sort(cmp[string])
   parts.add("desktopKind=" & kinds.join(","))
+  if cfg.gnomeRuntimeMode == grmFromSource47:
+    parts.add("gnomeRuntimeMode=" & $cfg.gnomeRuntimeMode)
+    let srcRoot =
+      if cfg.sourceRecipesRoot.len > 0: cfg.sourceRecipesRoot
+      else: DefaultSourceRecipesRoot
+    parts.add("sourceRecipesRoot=" & srcRoot)
+    parts.add("gnomeAutoLogin=" & $cfg.gnomeAutoLogin)
+    parts.add("gnomeDisableUserList=" & $cfg.gnomeDisableUserList)
+    let favs =
+      if cfg.gnomeFavoriteApps.len > 0: cfg.gnomeFavoriteApps
+      else: DefaultReproosFavoriteApps
+    parts.add("gnomeFavoriteApps=" & favs.join(","))
   result = parts.join("|")
 
 proc generationId*(cfg: ReproosDesktopConfig): string =
@@ -594,6 +636,18 @@ proc deriveGnomeConfig(cfg: ReproosDesktopConfig): GnomeConfig =
   result.autoLoginUser = cfg.defaultUser
   result.storeRoot = cfg.storeRoot
 
+proc deriveSourceGnomeConfig*(cfg: ReproosDesktopConfig): GnomeSourceConfig =
+  result = gnome.defaultSourceConfig()
+  result.sourceRecipesRoot =
+    if cfg.sourceRecipesRoot.len > 0: cfg.sourceRecipesRoot
+    else: DefaultSourceRecipesRoot
+  result.autoLogin = cfg.gnomeAutoLogin
+  result.autoLoginUser = cfg.defaultUser
+  result.disableUserList = cfg.gnomeDisableUserList
+  if cfg.gnomeFavoriteApps.len > 0:
+    result.favoriteApps = cfg.gnomeFavoriteApps
+  result.storeRoot = cfg.storeRoot
+
 proc derivePlasmaConfig(cfg: ReproosDesktopConfig): PlasmaConfig =
   result = plasma.defaultConfig()
   result.aptSnapshot = cfg.aptSnapshot
@@ -646,9 +700,14 @@ proc materializeReproosDesktop*(cfg: ReproosDesktopConfig):
     swayActive = true
 
   var gnomeOuts: GnomeOutputs
+  var gnomeSourceOuts: GnomeSourceOutputs
   var gnomeActive = false
+  let useSourceGnome = cfg.gnomeRuntimeMode == grmFromSource47
   if dkGnome in cfg.desktopKind:
-    gnomeOuts = materializeGnome(deriveGnomeConfig(cfg))
+    if useSourceGnome:
+      gnomeSourceOuts = materializeSourceGnome(deriveSourceGnomeConfig(cfg))
+    else:
+      gnomeOuts = materializeGnome(deriveGnomeConfig(cfg))
     gnomeActive = true
 
   var plasmaOuts: PlasmaOutputs
@@ -681,13 +740,22 @@ proc materializeReproosDesktop*(cfg: ReproosDesktopConfig):
       scope: bsSystem,
       content: sway.renderLdConfBlockContent(deriveSwayConfig(cfg))))
   if gnomeActive:
-    contributions.add(LdConfContribution(
-      handle: gnomeOuts.ldConfBlock,
-      priority: NdeG1LibpathsPriority,
-      packageName: NdeG1PackageName,
-      blockId: NdeG1LibpathsBlockId,
-      scope: bsSystem,
-      content: gnome.renderLdConfBlockContent(deriveGnomeConfig(cfg))))
+    if useSourceGnome:
+      contributions.add(LdConfContribution(
+        handle: gnomeSourceOuts.ldConfBlock,
+        priority: NdeG1LibpathsPriority,
+        packageName: NdeG1PackageName,
+        blockId: NdeG1LibpathsBlockId,
+        scope: bsSystem,
+        content: gnome.renderSourceLdConfBlockContent(deriveSourceGnomeConfig(cfg))))
+    else:
+      contributions.add(LdConfContribution(
+        handle: gnomeOuts.ldConfBlock,
+        priority: NdeG1LibpathsPriority,
+        packageName: NdeG1PackageName,
+        blockId: NdeG1LibpathsBlockId,
+        scope: bsSystem,
+        content: gnome.renderLdConfBlockContent(deriveGnomeConfig(cfg))))
   if plasmaActive:
     contributions.add(LdConfContribution(
       handle: plasmaOuts.ldConfBlock,
@@ -720,7 +788,10 @@ proc materializeReproosDesktop*(cfg: ReproosDesktopConfig):
   if swayActive:
     allStorePaths.add(sway.storePaths(swayOuts))
   if gnomeActive:
-    allStorePaths.add(gnome.storePaths(gnomeOuts))
+    if useSourceGnome:
+      allStorePaths.add(gnome.storePaths(gnomeSourceOuts))
+    else:
+      allStorePaths.add(gnome.storePaths(gnomeOuts))
   if plasmaActive:
     allStorePaths.add(plasma.storePaths(plasmaOuts))
   # The merged ld.so.conf union + the display-manager symlink intent

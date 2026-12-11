@@ -7597,6 +7597,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "its binary is named by Justfile"),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_nde_g1_source_gnome47.nim",
+    binary: "build/test-bin/t_nde_g1_source_gnome47",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_dsl_stdlib_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_nde_h1_sway.nim",
     binary: "build/test-bin/t_nde_h1_sway",
     defines: @[],
