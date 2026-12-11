@@ -561,6 +561,7 @@ libs/repro_daemon_core/tests/t_daemon_stop_reports_what_it_observed.nim	nim	6
 libs/repro_daemon_core/tests/t_daemon_transient_unit_name.nim	nim	7
 libs/repro_daemon_core/tests/t_daemon_worker_cgroup_placement_decision.nim	nim	8
 libs/repro_daemon_core/tests/t_daemon_writer_identity.nim	nim	21
+libs/repro_daemon_core/tests/t_detached_watch_is_answered_after_the_worker_admits_it.nim	nim	4
 libs/repro_daemon_core/tests/t_ipc_endpoint_is_bounded_to_the_socket_address_limit.nim	nim	4
 libs/repro_daemon_core/tests/t_l4_daemon_leases.nim	nim	19
 libs/repro_daemon_core/tests/t_service_materialise_verifies_liveness.nim	nim	6

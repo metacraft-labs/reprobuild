@@ -6649,6 +6649,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker getAppFilename"),
   TestSpec(
+    source: "libs/repro_daemon_core/tests/t_detached_watch_is_answered_after_the_worker_admits_it.nim",
+    binary: "build/test-bin/t_detached_watch_is_answered_after_the_worker_admits_it",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_daemon_core/tests/t_ipc_endpoint_is_bounded_to_the_socket_address_limit.nim",
     binary: "build/test-bin/t_ipc_endpoint_is_bounded_to_the_socket_address_limit",
     defines: @[],

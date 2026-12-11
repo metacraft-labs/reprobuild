@@ -255,10 +255,22 @@ proc endedSessionLine(tempRoot, sessionId: string): string =
         fields[2] notin LiveSessionStates:
       return line
 
+proc watchSessionLine(tempRoot, projectRoot: string): string =
+  ## The `repro daemon sessions` line of the one watch session whose project
+  ## is `projectRoot`, "" when there is none. For a request whose client
+  ## never learnt its session id (a declined `--detach` prints none).
+  let res = runShell(shellCommand(@[publicReproBin(), "daemon", "sessions"] &
+    daemonArgs(tempRoot)), repoRoot())
+  checkpoint("sessions exit=" & $res.code & "\n" & res.output)
+  for line in res.output.splitLines:
+    let fields = line.split('\t')
+    if fields.len >= 5 and fields[1] == "watch" and fields[4] == projectRoot:
+      return line
+
 proc sessionEvents(tempRoot, sessionId: string): string =
   ## The events of an ended watch session, replayed by attaching to it. They
   ## carry the reason it ended: a decline's message is its terminal event,
-  ## while the session line keeps only the worker's generic status.
+  ## as it is the session line's message.
   let res = runShell(shellCommand(@[publicReproBin(), "watch",
     "--daemon=require", "--attach=" & sessionId], daemonEnv(tempRoot)),
     repoRoot(), timeoutMs = 60_000)
@@ -453,6 +465,16 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
       # daemon declines the watch, as specified, and the wait for its output
       # fails as soon as the session ends, with the daemon's reason, instead
       # of running out its timeout.
+      #
+      # A DECLINED DETACHED WATCH EXITS 64. A `repro watch --detach` the
+      # daemon declines cannot fall back, since a direct watch cannot detach,
+      # so it exits 64 with the decline's message, as every other decline
+      # does. This decline is taken in the forked worker, after the daemon
+      # accepted the request, and the client used to be answered on
+      # `accepted`: it printed `detached session=` and exited 0, and the
+      # watch it reported was already over. The session record then read
+      # `failed` / "daemon-hosted watch failed", so the reason survived only
+      # in the replayed events.
       let tempRoot = createTempDir("repro-daemon-m5-declined", "")
       var daemon: owned(Process)
       defer:
@@ -462,10 +484,31 @@ suite "Local daemons/control-plane M5 daemon-hosted watch sessions":
 
       let projectRoot = tempRoot / "project"
       writeWatchProject(projectRoot, "daemonM5Declined", "x0\n")
-      let detached = requireSuccess(shellCommand(
+      let declined = runShell(shellCommand(
         watchCommand(projectRoot, tempRoot, "work", ["--detach"]).args,
-        daemonEnv(tempRoot, refusingRunQuotaEnv())), repoRoot())
-      let sessionId = sessionIdFromDetached(detached)
+        daemonEnv(tempRoot, refusingRunQuotaEnv())), repoRoot(),
+        timeoutMs = 600_000)
+      checkpoint("detached watch exit=" & $declined.code & "\n" &
+        declined.output)
+      check declined.code == 64
+      check declined.output.contains("a detached watch cannot fall back")
+      check declined.output.contains("daemon-hosted watch declined")
+      check declined.output.contains(refusingRunQuotaSocket())
+      check not declined.output.contains("repro watch: detached session=")
+
+      # The session is how a detached watch is inspected afterwards, so its
+      # line keeps the decline's state and message, not a generic failure.
+      let sessionLine = watchSessionLine(tempRoot, projectRoot)
+      checkpoint(sessionLine)
+      let fields = sessionLine.split('\t')
+      require fields.len >= 4
+      let sessionId = fields[0]
+      check fields[2] == "unsupported"
+      check fields[3] == "64"
+      check sessionLine.contains("daemon-hosted watch declined")
+      check sessionLine.contains(refusingRunQuotaSocket())
+      check not sessionLine.contains("daemon-hosted watch failed")
+
       const TimeoutSeconds = 600.0
       let started = epochTime()
       var failure = ""

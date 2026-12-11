@@ -187,9 +187,17 @@ type
                               watchedPaths: seq[string];
                               lastResult: string)
   UserDaemonWatchCancelCheck* = proc(): bool
+  UserDaemonWatchAdmitted* = proc()
+    ## Called by a watch executor once every decline it takes itself (the
+    ## RunQuota endpoint refusing the daemon's credentials, ...) has passed,
+    ## before its first cycle. A DETACHED client is answered only then, so a
+    ## request the executor declines reaches it as the decline (exit 64)
+    ## rather than as a session that seemed to start. Calling it more than
+    ## once, or for an attached request, does nothing further.
   UserDaemonWatchExecutor* = proc(request: UserDaemonWatchRequest;
                                   emit: UserDaemonWatchEmit;
-                                  cancelCheck: UserDaemonWatchCancelCheck):
+                                  cancelCheck: UserDaemonWatchCancelCheck;
+                                  admitted: UserDaemonWatchAdmitted):
                                   int
 
   UserDaemonSubstituteExecutor* = proc(request: DaemonSubstituteIpcRequest):
@@ -2283,11 +2291,25 @@ proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
                            callerCgroup: string) =
   var eventId = 1'u64
   var terminalSent = false
+  # The first terminal event, when it was a decline (`unsupported`): the
+  # session record keeps its state and message rather than the generic
+  # outcome written once the executor returns.
+  var declined: tuple[yes: bool; exitCode: int; message: string]
   let sessionId = session.sessionId
   let projectRoot = session.projectRoot
+  # The record as the executor starts (`emit` cannot capture the `var`
+  # parameter): a decline the executor emits is written to it BEFORE the
+  # event reaches the client, as the worker's own declines are, so a caller
+  # that inspects the session as soon as it is answered reads the decline.
+  let executorRecord = new(UserDaemonSession)
   proc emit(kind: UserDaemonBuildEventKind; message: string; terminal: bool;
             exitCode: int; severity: string; payloadJson: string) =
     inc eventId
+    if terminal and not terminalSent and kind == bekUnsupported:
+      declined = (yes: true, exitCode: exitCode, message: message)
+      if executorRecord[].sessionId.len > 0:
+        updateSessionState(config, executorRecord[], "unsupported", exitCode,
+          message)
     socket.writeFrame(udkBuildEvent, buildEventBody(nextBuildEvent(
       request.runId, sessionId, projectRoot, eventId, kind,
       message, terminal = terminal, exitCode = exitCode,
@@ -2351,16 +2373,25 @@ proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       emit(bekUnsupported, message, true, 64, "warning",
         "{\"fallbackAllowed\":true,\"deferredMilestone\":\"M4\"}")
       return
+    executorRecord[] = session
     let exitCode = userDaemonBuildExecutor(request, emit, cancelCheck)
     let workerNote = takeUserDaemonWorkerNote()
     if workerNote.len > 0:
       logLine(config.logPath, "build worker " & workerNote & " session=" &
         session.sessionId)
-    let message =
-      if exitCode == 0: "daemon-hosted build succeeded"
-      else: "daemon-hosted build failed"
-    updateSessionState(config, session,
-      if exitCode == 0: "succeeded" else: "failed", exitCode, message)
+    if declined.yes:
+      # The executor declined the request (a project pin, the RunQuota
+      # endpoint refusing the daemon's credentials): the record says so, as
+      # it does for the worker's own declines above, rather than reading as
+      # a build that ran and failed.
+      updateSessionState(config, session, "unsupported", declined.exitCode,
+        declined.message)
+    else:
+      let message =
+        if exitCode == 0: "daemon-hosted build succeeded"
+        else: "daemon-hosted build failed"
+      updateSessionState(config, session,
+        if exitCode == 0: "succeeded" else: "failed", exitCode, message)
     if not terminalSent:
       # The executor may have already emitted its own terminal event
       # carrying a domain-specific message (e.g. the Named-Targets M2
@@ -2371,7 +2402,7 @@ proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       # surface that as a second, contradicting error line. Honour
       # ``terminalSent`` and skip the generic emit in that case;
       # the session state update above still records the outcome.
-      emit(bekFinished, message, true, exitCode,
+      emit(bekFinished, session.message, true, exitCode,
         if exitCode == 0: "info" else: "error",
         "{\"executor\":\"direct-build-entrypoint\"}")
     try: socket.closeIpcConn() except CatchableError: discard
@@ -2386,7 +2417,11 @@ proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
     let message =
       if cancelled: "daemon-hosted build cancelled after client disconnect"
       else: "daemon-hosted build failed: " & err.msg
-    updateSessionState(config, session, state, code, message)
+    if declined.yes:
+      updateSessionState(config, session, "unsupported", declined.exitCode,
+        declined.message)
+    else:
+      updateSessionState(config, session, state, code, message)
     if not terminalSent:
       try:
         emit(kind, message, true, code,
@@ -2514,6 +2549,19 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
                            callerCgroup: string) =
   var eventId = 1'u64
   var terminalSent = false
+  # The first terminal event, when it was a decline (`unsupported`): the
+  # session record keeps its state and message rather than the generic
+  # "failed" written once the executor returns.
+  var declined: tuple[yes: bool; exitCode: int; message: string]
+  # A DETACHED CLIENT IS ANSWERED BY THE WORKER. The daemon's `accepted`
+  # (event 1) went out before this worker existed, and the declines taken
+  # here (the caller's cgroup) and in the executor (the RunQuota endpoint
+  # refusing the daemon's credentials) come after it. A declined detached
+  # watch must exit 64 with the decline's message, since it cannot fall back
+  # to a direct watch, so the client waits for the worker: the first terminal
+  # event, or the `admitted` event the executor asks for once its declines
+  # have passed. Nothing else of the session goes to a detached client.
+  var answerPending = request.detached and not streamToSocket
   let sessionId = session.sessionId
   let projectRoot = session.projectRoot
   let sessionRef = new(UserDaemonSession)
@@ -2523,6 +2571,9 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
                  payloadJson: string; watchedPaths: seq[string];
                  lastResult: string) =
     inc eventId
+    let declines = terminal and not terminalSent and kind == bekUnsupported
+    if declines:
+      declined = (yes: true, exitCode: exitCode, message: message)
     if watchedPaths.len > 0:
       sessionRef[].watchedPaths = watchedPaths
     if lastResult.len > 0:
@@ -2533,6 +2584,11 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       sessionRef[].state = "watching"
     if message.len > 0:
       sessionRef[].message = message
+    if declines:
+      # The record reads the decline in the write that precedes the answer
+      # to a detached client, so a caller that inspects the session as soon
+      # as it is answered does not find it still `running`.
+      setSessionState(sessionRef[], "unsupported", exitCode, message)
     let event = nextWatchEvent(request.runId, sessionId, projectRoot, eventId,
       kind, message, terminal = terminal, exitCode = exitCode,
       severity = severity, payloadJson = payloadJson)
@@ -2546,6 +2602,28 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       appendWatchEventRecord(config, sessionId, event)
     if streamToSocket:
       socket.writeFrame(udkWatchEvent, buildEventBody(event))
+    elif answerPending and terminal:
+      answerPending = false
+      try:
+        socket.writeFrame(udkWatchEvent, buildEventBody(event))
+      except CatchableError:
+        # The client went away; the session record and event log still
+        # carry the outcome.
+        discard
+
+  proc admitted() =
+    if not answerPending:
+      return
+    answerPending = false
+    inc eventId
+    let event = nextWatchEvent(request.runId, sessionId, projectRoot, eventId,
+      bekAccepted, "detached watch admitted by the repro-daemon worker",
+      payloadJson = "{\"detached\":true,\"admitted\":true}")
+    appendWatchEventRecord(config, sessionId, event)
+    try:
+      socket.writeFrame(udkWatchEvent, buildEventBody(event))
+    except CatchableError:
+      discard
 
   proc cancelCheck(): bool =
     if watchStopRequested(config, sessionId):
@@ -2578,7 +2656,8 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
         "{\"fallbackAllowed\":true,\"deferredMilestone\":\"M5\"}", @[],
         "unsupported")
       return
-    let exitCode = userDaemonWatchExecutor(request, emitEvent, cancelCheck)
+    let exitCode = userDaemonWatchExecutor(request, emitEvent, cancelCheck,
+      admitted)
     let stopped = watchStopRequested(config, sessionId) or
       (streamToSocket and request.cancelOnDisconnect and socket.clientDisconnected())
     let state =
@@ -2603,6 +2682,13 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
         "{\"executor\":\"direct-watch-entrypoint\"}",
         sessionRef[].watchedPaths,
         "exitCode=" & $exitCode)
+    elif declined.yes and not stopped:
+      # The executor declined the request (the RunQuota endpoint refused the
+      # daemon's credentials): the record keeps the decline, as it does for
+      # the cgroup decline above. It is how a detached watch is inspected
+      # afterwards, and "daemon-hosted watch failed" says nothing of why.
+      updateSessionState(config, sessionRef[], "unsupported",
+        declined.exitCode, declined.message)
     else:
       updateSessionState(config, sessionRef[], state, exitCode, message)
     try: socket.closeIpcConn() except CatchableError: discard
@@ -2628,6 +2714,9 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       except CatchableError:
         writeSessionRecord(config, sessionRef[])
         discard
+    elif declined.yes and not cancelled:
+      updateSessionState(config, sessionRef[], "unsupported",
+        declined.exitCode, declined.message)
     else:
       updateSessionState(config, sessionRef[], state, code, message)
     logLine(config.logPath, "watch request " & state & " session=" &
@@ -4280,5 +4369,7 @@ proc renderUserDaemonSessions*(sessions: openArray[UserDaemonSession]):
         "\ttierState=" & session.tierState &
         "\tlastResult=" & session.lastResult)
     if session.message.len > 0:
-      result.add("\t" & session.message)
+      # One line per session: a decline's message spans several lines (its
+      # remedies), and a raw line break would split the session's line.
+      result.add("\t" & flattenRecordValue(session.message))
 

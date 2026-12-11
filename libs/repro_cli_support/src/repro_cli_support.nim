@@ -43422,7 +43422,15 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
         return daemonResult.exitCode
       raise newException(DaemonBuildUnsupported, daemonResult.message)
     if detach:
-      echo "repro watch: detached session=" & daemonResult.sessionId
+      if daemonResult.exitCode == 0:
+        echo "repro watch: detached session=" & daemonResult.sessionId
+      else:
+        # The session ended before the worker admitted it (the worker
+        # answers a detached client only then), so there is no detached
+        # watch to report.
+        stderr.writeLine("repro watch: detached watch session=" &
+          daemonResult.sessionId & " ended before it started: " &
+          daemonResult.message)
     daemonResult.exitCode
 
   proc emitWatchLine(line: string; payloadJson = ""; terminal = false;
@@ -48765,7 +48773,8 @@ proc installUserDaemonBuildExecutor() =
 proc installUserDaemonWatchExecutor() =
   setUserDaemonWatchExecutor(proc(request: UserDaemonWatchRequest;
       emit: UserDaemonWatchEmit;
-      cancelCheck: UserDaemonWatchCancelCheck): int =
+      cancelCheck: UserDaemonWatchCancelCheck;
+      admitted: UserDaemonWatchAdmitted): int =
     releaseInheritedDaemonPeerCacheHost()
     let previousCwd = enterDaemonRequestDirectory(request.workingDir)
     var previousEnv: seq[tuple[key: string; value: string; present: bool]] = @[]
@@ -48788,6 +48797,9 @@ proc installUserDaemonWatchExecutor() =
           "{\"fallbackAllowed\":true,\"reason\":\"runquota-endpoint\"}",
           @[], "")
         return 64
+      # Every decline the worker takes has passed: a detached client may
+      # now be told its watch started.
+      admitted()
       let cliPath =
         if request.publicCliPath.len > 0: request.publicCliPath
         else: stablePublicCliPath()

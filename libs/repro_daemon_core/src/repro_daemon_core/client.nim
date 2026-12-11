@@ -617,7 +617,12 @@ proc requestUserDaemonWatchStart*(request: UserDaemonWatchRequest;
         result.sessionId = event.sessionId
       if onEvent != nil:
         onEvent(event)
-      if request.detached and event.kind == bekAccepted:
+      # A detached start returns on the WORKER's admission (a second
+      # `accepted`, after the daemon's own event 1) or on the terminal event
+      # that ended the session first, a decline the worker or its executor
+      # took after the daemon accepted the request in particular.
+      if request.detached and event.kind == bekAccepted and
+          event.eventId > 1'u64:
         result.exitCode = 0
         result.message = event.message
         result.supported = true

@@ -415,6 +415,26 @@ when defined(linux) or defined(macosx):
       check "EACCES (Permission denied)" in required.output
       check BareAdditionalInfo notin required.output
       check "runquotaEndpoint=Refused" in daemonLog()
+      # The session record keeps the decline: its state and message, not
+      # the worker's generic "failed" written over them once the executor
+      # returned. `repro daemon sessions` is how a session is inspected
+      # afterwards, and "daemon-hosted build failed" says nothing of why.
+      let sessions = runShell(shellCommand(@[publicReproBin(), "daemon",
+        "sessions", "--endpoint", endpoint, "--state-dir", stateDir,
+        "--log", logPath], env), repoRoot, timeoutMs = 60_000)
+      checkpoint "daemon sessions:\n" & sessions.output
+      check sessions.code == 0
+      var buildLines: seq[string] = @[]
+      for line in sessions.output.splitLines:
+        if line.split('\t').len >= 4 and line.split('\t')[1] == "build":
+          buildLines.add(line)
+      require buildLines.len == 1
+      let buildFields = buildLines[0].split('\t')
+      check buildFields[2] == "unsupported"
+      check buildFields[3] == "64"
+      check "daemon-hosted build declined" in buildLines[0]
+      check socket in buildLines[0]
+      check "daemon-hosted build failed" notin buildLines[0]
       # The remedies are the DAEMON's, not the caller's: its groups come from
       # the service manager that started it, so a new login (which does not
       # restart a lingering manager) and `sg` on the caller cannot give it
