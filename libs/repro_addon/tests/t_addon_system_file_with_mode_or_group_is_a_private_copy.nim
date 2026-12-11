@@ -24,9 +24,10 @@
 ##   silently.
 ## * `repro system addon import` carries a hand-configured file's mode and
 ##   group into the skeleton, so a `0640 root:<svc>` file round-trips.
-## * `addon verify` compares a copy's declared mode and group as well as
-##   its bytes (spec §7.2, A13 review round 17); an undeclared attribute is
-##   compared by nothing. Falsifier (`scripts/run_addon_unit_mutation.sh`):
+## * `addon verify` and the boot re-assert unit compare a copy's declared
+##   mode and group as well as its bytes (spec §7.2, A13 review round 17 and
+##   its landed-evidence audit); an undeclared attribute is compared by
+##   nothing. Falsifier (`scripts/run_addon_unit_mutation.sh`):
 ##   `verify-skips-declared-attributes`.
 ##
 ## * A link-to-copy switch survives step 3's flip: the previous
@@ -58,7 +59,7 @@ import std/[options, os, posix, strutils, unittest]
 import repro_test_support/reasoned_skip
 import repro_infra
 import repro_addon/[addon_apply, addon_import, base_identity, collision,
-                    fingerprint, ledger, static_tree, verify]
+                    fingerprint, ledger, reassert, static_tree, verify]
 
 const Prefix = "/etc/repro-t-private-copy/"
 
@@ -244,6 +245,47 @@ suite "addon verify compares a copy's declared mode and group (spec §7.2)":
     # ... and the content is still compared, declared or not.
     writeFile(path, "other bytes")
     check verifyFindings(dir, e).len == 1
+
+  # The boot re-assert unit runs its own ledger walk (``checkCurrent``), not
+  # ``runAddonVerify``: it compared bytes only after round 17, so the chmod
+  # above passed every boot (A13 round-17 landed-evidence audit, finding 1).
+  proc reassertFindings(state: string; e: LedgerEntry): seq[string] =
+    writeLedger(ledgerCopyPath(state), Ledger(generation: "g1",
+                                               entries: @[e]))
+    writeCurrentGenerationId(state, "g1")
+    var r = ReassertReport(status: "ok")
+    checkCurrent(state, r)
+    for f in r.findings:
+      if e.path in f: result.add(f)
+
+  test "the boot re-assert compares a declared mode and group too":
+    let dir = scratch("reassert-declared")
+    defer: removeDir(dir)
+    let (path, e) = copyOf(dir, "reassert.env", "  mode = \"0640\"\n")
+    check reassertFindings(dir, e).len == 0          # as applied: clean
+    check chmod(path.cstring, Mode(0o644)) == 0      # the bytes unchanged
+    var f = reassertFindings(dir, e)
+    checkpoint $f
+    check f.len == 1 and f[0].startsWith("drift: ") and
+      "mode 0644 (declared 0640)" in f[0]
+    # Another group than the declared one: the ledger names another gid.
+    let (_, g0) = copyOf(dir, "reassert-group.env",
+                             "  group = \"" & ownGroupName() & "\"\n")
+    var g = g0
+    check reassertFindings(dir, g).len == 0
+    g.owner = g.owner.split(':')[0] & ":" & $(int(getgid()) + 1)
+    f = reassertFindings(dir, g)
+    checkpoint $f
+    check f.len == 1 and "group " in f[0] and "(declared " in f[0]
+
+  test "control: the boot re-assert stays silent on an undeclared chmod":
+    let dir = scratch("reassert-undeclared")
+    defer: removeDir(dir)
+    let (path, e) = copyOf(dir, "reassert.conf", "  form = \"copy\"\n")
+    check chmod(path.cstring, Mode(0o600)) == 0
+    check reassertFindings(dir, e).len == 0
+    writeFile(path, "other bytes")
+    check reassertFindings(dir, e).len == 1
 
 suite "import carries a hand-configured file's mode and group":
   test "a 0640 file of the service's group round-trips":

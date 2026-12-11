@@ -601,7 +601,10 @@ proc checkCurrent*(stateDir: string; r: var ReassertReport) =
         if r.status == "ok": r.status = "drift"
   for e in l.entries:
     if e.class in {lcStorePrefix, lcStaticLink}: continue
-    let d = try: observeDrift(e) except CatchableError as ex: ex.msg
+    # A copy's declared mode and group as well as its bytes (spec §7.2),
+    # as ``addon verify`` compares them.
+    let d = try: observeDrift(e, declared = true)
+            except CatchableError as ex: ex.msg
     if d.len == 0: continue
     if d.startsWith("dangling"):
       r.findings.add("degraded: " & $e.class & " " & e.path & ": " & d)
