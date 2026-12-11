@@ -47636,6 +47636,17 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
       echo "reclaimed: " & $report.reclaimed.len
       for path in report.reclaimed:
         echo "  - " & path
+      if report.notContained.len > 0:
+        echo "not collected (not a directory under the store root): " &
+          $report.notContained.len
+        for line in report.notContained: echo "  - " & line
+      if report.deferred.len > 0:
+        echo "quarantine deferred: " & $report.deferred.len
+        for line in report.deferred: echo "  - " & line
+      if report.corruptRows.len > 0:
+        echo "corrupt index rows skipped (repro store recover drops " &
+          "them): " & $report.corruptRows.len
+        for line in report.corruptRows: echo "  - " & line
       return 0
     of "recover":
       when defined(linux):
@@ -47669,6 +47680,13 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
       for path in report.reinsertedPrefixes: echo "  - " & path
       echo "quarantined prefixes: " & $report.quarantinedPrefixes.len
       for path in report.quarantinedPrefixes: echo "  - " & path
+      if report.droppedCorruptRows.len > 0:
+        echo "dropped corrupt index rows: " & $report.droppedCorruptRows.len
+        for line in report.droppedCorruptRows: echo "  - " & line
+      if report.skippedLinks.len > 0:
+        echo "symbolic links under prefixes/ left alone: " &
+          $report.skippedLinks.len
+        for path in report.skippedLinks: echo "  - " & path
       return 0
     of "roots":
       var store = openStore(root)

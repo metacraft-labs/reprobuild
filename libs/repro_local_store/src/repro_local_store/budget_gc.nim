@@ -47,7 +47,10 @@
 ##
 ## Prefixes go through `gcPrefix`, which refuses one a root has started
 ## holding, or a prefix has started referencing, since the measurement; action-cache entries and blobs are removed
-## directly. An action-cache entry or a blob that a concurrent writer is
+## directly. A prefix is measured and evicted only when its path is a real
+## directory under the store root, reached without following a symbolic
+## link (`containedKind`); one that is not is left alone and reported
+## (`notContained`), as is an index row no reader uses (`corruptRows`). An action-cache entry or a blob that a concurrent writer is
 ## reusing has its use recorded first, and the blob is re-checked just before
 ## it is unlinked, so the window in which a build can lose a blob it is
 ## adopting is the few instructions between that check and the unlink.
@@ -104,6 +107,16 @@ type
     refusedPrefixes*: int
       ## Prefixes `gcPrefix` refused because a root held them, or a prefix
       ## referenced them, by then.
+    notContained*: seq[string]
+      ## Prefixes left alone because their path is not a real directory
+      ## under the store root, as "<realized_path>: <why>". Neither measured
+      ## nor evicted; their rows are kept.
+    deferred*: seq[string]
+      ## Prefixes whose directory could not be moved (another filesystem, a
+      ## failed rename), as "<realized_path>: <why>". Their rows are kept.
+    corruptRows*: seq[string]
+      ## Index rows no reader uses, described; `repro store recover` drops
+      ## them.
     unreachable*: bool
       ## Over budget after the run: everything left is held, inside the keep
       ## window, or (without `evictCas`) CAS.
@@ -225,7 +238,25 @@ proc budgetGc*(storeRoot: string; policy: BudgetGcPolicy): BudgetGcReport =
     result.expiredRoots = s.expireRoots(now)
 
   # --- Measure -------------------------------------------------------------
-  var prefixes = s.prefixUsage()
+  for row in s.corruptPrefixRows():
+    result.corruptRows.add(row.describe())
+  var prefixes: seq[PrefixUsage] = @[]
+  for p in s.prefixUsage():
+    # Only a real directory under the store root is measured or evicted: a
+    # path with a symbolic link on the way, or at it, leads somewhere that
+    # is not the store's.
+    var found: Containment
+    try:
+      found = containedKind(s.root, p.row.realizedPath)
+    except OSError as err:
+      found = Containment(contained: false, why: err.msg)
+    if found.contained and found.kind == ckLink:
+      found = Containment(contained: false,
+        why: p.row.realizedPath & " is a symbolic link")
+    if not found.contained:
+      result.notContained.add(p.row.realizedPath & ": " & found.why)
+      continue
+    prefixes.add(p)
   for p in prefixes.mitems:
     if p.sizeBytes < 0:
       p.sizeBytes = treeBytes(s.absolutePrefixPath(p.row.realizedPath))
@@ -308,6 +339,12 @@ proc budgetGc*(storeRoot: string; policy: BudgetGcPolicy): BudgetGcReport =
         let p = prefixes[c.index]
         if not policy.dryRun:
           let r = s.gcPrefix(p.row.prefixId, grace)
+          if r.notContained:
+            result.notContained.add(p.row.realizedPath & ": " & r.reason)
+            continue
+          if r.deferred:
+            result.deferred.add(p.row.realizedPath & ": " & r.reason)
+            continue
           if r.refused or not r.found:
             inc result.refusedPrefixes
             continue
@@ -388,6 +425,12 @@ proc renderBudgetGcText*(r: BudgetGcReport; storeRoot: string): string =
     " bytes")
   if r.refusedPrefixes > 0:
     lines.add("refused: " & $r.refusedPrefixes & " prefixes a root took hold of")
+  for x in r.notContained:
+    lines.add("not collected (not a directory under the store root): " & x)
+  for x in r.deferred:
+    lines.add("deferred: " & x)
+  for x in r.corruptRows:
+    lines.add("skipped corrupt " & x & " (repro store recover drops it)")
   if r.unreachable:
     lines.add("target unreachable: everything left is held by a root, " &
       (if r.stoppedAtKeepWindow: "used within the keep window" else: "not evictable") &
@@ -402,6 +445,10 @@ proc renderBudgetGcJson*(r: BudgetGcReport; storeRoot: string): string =
       ",\"bytes\":" & $e.bytes & ",\"lastUsedUnix\":" & $e.lastUsedUnix & "}")
   var roots: seq[string] = @[]
   for x in r.expiredRoots: roots.add(esc(x))
+  proc list(xs: seq[string]): string =
+    var quoted: seq[string] = @[]
+    for x in xs: quoted.add(esc(x))
+    "[" & quoted.join(",") & "]"
   "{\"storeRoot\":" & esc(storeRoot) & ",\"dryRun\":" & $r.dryRun &
     ",\"ranAt\":" & $r.ranAt & ",\"budgetBytes\":" & $r.budgetBytes &
     ",\"targetBytes\":" & $r.targetBytes & ",\"bytesBefore\":" &
@@ -411,5 +458,7 @@ proc renderBudgetGcJson*(r: BudgetGcReport; storeRoot: string): string =
     $r.casBytes & ",\"pendingBytes\":" & $r.pendingBytes &
     ",\"unreachable\":" & $r.unreachable & ",\"stoppedAtKeepWindow\":" &
     $r.stoppedAtKeepWindow & ",\"refusedPrefixes\":" & $r.refusedPrefixes &
+    ",\"notContained\":" & list(r.notContained) & ",\"deferred\":" &
+    list(r.deferred) & ",\"corruptRows\":" & list(r.corruptRows) &
     ",\"expiredRoots\":[" & roots.join(",") & "],\"evicted\":[" &
     ev.join(",") & "]}"

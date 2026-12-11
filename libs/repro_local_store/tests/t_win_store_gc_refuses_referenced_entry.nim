@@ -246,7 +246,8 @@ suite "store GC refuses an entry a live root holds":
       check collected.found
       check not collected.reclaimed
       check collected.quarantinedPath.len == 0
-      check collected.reason.contains("refusing non-directory quarantine source")
+      check collected.notContained
+      check collected.reason.contains("is a symbolic link")
       check f.store.gc(graceSeconds = 5 * 60).quarantined.len == 0
       check f.store.lookupPrefix(entry.id).found
       check symlinkExists(entry.path)

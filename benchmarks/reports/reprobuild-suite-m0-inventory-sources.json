@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3560,
+    "nimTestBinaries": 3561,
     "pureUnitConsolidationGroups": 107,
-    "pureUnitTests": 912,
+    "pureUnitTests": 913,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3625
+    "testEntries": 3626
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -687,7 +687,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 14,
+      "count": 15,
       "defines": [],
       "dependencyShape": [
         "repro_core",
@@ -704,6 +704,7 @@
         "libs/repro_local_store/tests/t_portable_output_store.nim",
         "libs/repro_local_store/tests/t_prefix_owning_path.nim",
         "libs/repro_local_store/tests/t_sqlite_smoke.nim",
+        "libs/repro_local_store/tests/t_store_maintenance_stays_inside_the_store_root.nim",
         "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
         "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
         "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
@@ -2049,7 +2050,7 @@
       "graph-fixture": 33,
       "integration": 2031,
       "platform/destructive": 218,
-      "pure unit": 912,
+      "pure unit": 913,
       "unclassified": 431
     },
     "graphOwnedTestArtifacts": [
@@ -2282,9 +2283,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3560,
+    "nimTestBinaryCount": 3561,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3625
+    "testEntryCount": 3626
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -26623,6 +26624,24 @@
       "source": "libs/repro_local_store/tests/t_store_index_gains_additive_schema_on_every_open.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_maintenance_stays_inside_the_store_root",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_store_maintenance_stays_inside_the_store_root.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -10633,6 +10633,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_local_store_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_local_store/tests/t_store_maintenance_stays_inside_the_store_root.nim",
+    binary: "build/test-bin/t_store_maintenance_stays_inside_the_store_root",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_local_store_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_local_store/tests/t_store_optimise_dedup.nim",
     binary: "build/test-bin/t_store_optimise_dedup",
     defines: @[],

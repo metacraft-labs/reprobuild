@@ -38,10 +38,12 @@ import ./prefix_paths
 import ./realization_hash
 import ./receipt_codec
 import ./prefix_location
+import ./contained_paths
 export prefix_paths
 export realization_hash
 export receipt_codec
 export prefix_location
+export contained_paths
 # The pure path-arithmetic half of the store (``PrefixIdBytes``,
 # ``prefixRelativePath``, ``casBlobRelative``, ...) lives in its own
 # dependency-free module so non-store callers — notably
@@ -138,6 +140,11 @@ type
     gaBudget = "budget"
       ## One summary row per `repro store gc --budget` run that evicted
       ## something: what it measured, what it took and what it could not.
+    gaCorrupt = "corrupt"
+      ## Store maintenance met something it does not act on: recovery
+      ## dropped an index row no reader can use (`dropCorruptPrefixRows`) or
+      ## left a symbolic link under `prefixes/` alone, or a collection left
+      ## a prefix whose path is not a real directory under the store root.
 
   GcPrefixResult* = object
     ## The outcome of collecting ONE named prefix.
@@ -163,6 +170,15 @@ type
     reclaimed*: bool
       ## True when the quarantined tree was also unlinked, i.e. the grace
       ## had already elapsed for an earlier quarantine of the same path.
+    notContained*: bool
+      ## The row's path is not a real directory under the store root: a
+      ## component of it is a symbolic link, or the prefix path is one.
+      ## Nothing was moved and the row is kept; `reason` says why.
+    deferred*: bool
+      ## The directory could not be moved this time (it lies on another
+      ## filesystem than `gc/pending-deletion/`, or the rename failed
+      ## otherwise). Nothing was moved and the row is kept; `reason` says
+      ## why.
     reason*: string
 
   GcAuditRow* = object
@@ -179,6 +195,17 @@ type
     quarantined*: seq[PrefixRow]
     quarantinedPaths*: seq[string]
     reclaimed*: seq[string]
+    notContained*: seq[string]
+      ## Unreachable prefixes left where they are because their path is not
+      ## a real directory under the store root, as "<realized_path>: <why>".
+      ## Their rows are kept.
+    deferred*: seq[string]
+      ## Unreachable prefixes whose directory could not be moved this run,
+      ## as "<realized_path>: <error>" (one on another filesystem, a busy
+      ## one). Their rows are kept and the next run tries again.
+    corruptRows*: seq[string]
+      ## Index rows no reader uses (`corruptPrefixRows`), described.
+      ## `recover` drops them.
     graceSeconds*: int
     ranAt*: int64
       ## Unix seconds when `gc` was invoked. Zero means "not invoked,"
@@ -232,6 +259,12 @@ type
     sweptStagingDirs*: seq[string]
     reinsertedPrefixes*: seq[string]
     quarantinedPrefixes*: seq[string]
+    droppedCorruptRows*: seq[string]
+      ## Index rows recovery deleted because no reader could use them
+      ## (`dropCorruptPrefixRows`), described.
+    skippedLinks*: seq[string]
+      ## Entries under `prefixes/` that are symbolic links, store-relative.
+      ## Recovery neither follows nor indexes them.
     quickCheck*: string
     indexRebuilt*: bool
     indexRecoveryReason*: string
@@ -249,6 +282,11 @@ const
     ## checks such a receipt against the path it records instead of the
     ## name its hash would give. Nothing else may write this adapter.
   DefaultGcGraceSeconds* = 5 * 60       ## five minutes per the spec
+  PrefixesRelativePath = "prefixes"
+  GcPendingRelativePath = "gc/pending-deletion"
+    ## ``prefixesRoot`` and ``gcPendingRoot`` relative to the store root,
+    ## with forward slashes, for the descriptor-relative operations of
+    ## ``contained_paths``.
   LastUseResolutionSeconds* = 24 * 3600
     ## A use of a prefix or a CAS blob is RECORDED at most once per object
     ## per this interval (the `relatime` rule). Last use is an eviction
@@ -1760,60 +1798,130 @@ proc verifyCasBlob*(s: Store; digest: PrefixIdBytes) =
 # ---------------------------------------------------------------------------
 # Index helpers
 # ---------------------------------------------------------------------------
+#
+# A row of `prefixes` is data, not an instruction. Whoever can write the
+# store root can write `index.db`, and a `realized_path` that is not
+# `prefixes/<package>/<directory>` names a path the store must never act on:
+# `/` folds `..` away, so `root / "../../elsewhere"` is a directory outside
+# the root. Such a row is corrupt. Every reader below skips it, so no caller
+# is ever handed its path, and reports it once per process
+# (`corruptRowLogHook`); `recover` drops it (`dropCorruptPrefixRows`).
+
+const PrefixRowColumns =
+  "prefix_id, package_name, version, realized_path, adapter, " &
+  "receipt_digest, created_at, rowid"
+  ## What `readPrefixRow` reads, in its order; a query may select more
+  ## columns after these.
+
+type
+  CorruptPrefixRow* = object
+    ## A row of `prefixes` that no reader uses.
+    rowid*: int64
+    realizedPath*: string
+      ## As stored, for the report; never acted on.
+    why*: string
+
+var corruptRowLogHook* {.threadvar.}: proc (message: string) {.closure, gcsafe.}
+  ## Where a skipped corrupt row is reported. ``nil`` (the default) writes
+  ## one line to stderr. Per thread, like ``casRepairLogHook``.
+
+var reportedCorruptRows {.threadvar.}: HashSet[string]
+  ## Rows already reported by this thread, so a row read on every
+  ## resolution is reported once.
+
+proc describe*(row: CorruptPrefixRow): string =
+  result = "index row " & $row.rowid & " (realized_path "
+  result.addQuoted(row.realizedPath)
+  result.add("): " & row.why)
+
+proc reportCorruptRow(s: Store; row: CorruptPrefixRow) =
+  if reportedCorruptRows.containsOrIncl(s.indexPath & "\0" & $row.rowid &
+      "\0" & row.why):
+    return
+  let message = "repro store: skipped " & row.describe() & " of " &
+    s.indexPath & "; `repro store recover` drops it"
+  if corruptRowLogHook != nil:
+    corruptRowLogHook(message)
+  else:
+    try: stderr.writeLine(message) except IOError: discard
+
+proc readPrefixRow(stmt: Statement; row: var PrefixRow): string =
+  ## Fill `row` from a statement whose columns start with
+  ## `PrefixRowColumns`. Returns "" for a usable row, otherwise why it is
+  ## corrupt, and then `row` must not be used.
+  row.realizedPath = stmt.columnText(3)
+  let shape = realizedPathShapeError(row.realizedPath)
+  if shape.len > 0:
+    return "realized_path: " & shape
+  let pid = stmt.columnBlob(0)
+  for i in 0 ..< 32: row.prefixId[i] = pid[i]
+  row.packageName = stmt.columnText(1)
+  row.version = stmt.columnText(2)
+  row.adapter = stmt.columnText(4)
+  let rd = stmt.columnBlob(5)
+  for i in 0 ..< 32: row.receiptDigest[i] = rd[i]
+  row.createdAtUnix = stmt.columnInt(6)
+  ""
+
+proc readUsablePrefixRow(s: Store; stmt: Statement; row: var PrefixRow):
+    bool =
+  ## `readPrefixRow`, reporting a corrupt row and answering false for it.
+  let why = readPrefixRow(stmt, row)
+  if why.len == 0:
+    return true
+  s.reportCorruptRow(CorruptPrefixRow(rowid: stmt.columnInt(7),
+    realizedPath: stmt.columnText(3), why: why))
+  false
 
 proc lookupPrefix*(s: Store; prefixId: PrefixIdBytes):
     tuple[found: bool; row: PrefixRow] =
+  ## The index row of `prefixId`. A corrupt row reads as absent (see
+  ## above).
   var stmt = s.db.prepare(
-    "SELECT prefix_id, package_name, version, realized_path, adapter, " &
-    "receipt_digest, created_at FROM prefixes WHERE prefix_id = ?")
+    "SELECT " & PrefixRowColumns & " FROM prefixes WHERE prefix_id = ?")
   defer: stmt.finalize()
   stmt.bindBlob(1, prefixId)
   if stmt.step() == SqliteRow:
     var row: PrefixRow
-    let pid = stmt.columnBlob(0)
-    for i in 0 ..< 32: row.prefixId[i] = pid[i]
-    row.packageName = stmt.columnText(1)
-    row.version = stmt.columnText(2)
-    row.realizedPath = stmt.columnText(3)
-    row.adapter = stmt.columnText(4)
-    let rd = stmt.columnBlob(5)
-    for i in 0 ..< 32: row.receiptDigest[i] = rd[i]
-    row.createdAtUnix = stmt.columnInt(6)
-    return (true, row)
+    if s.readUsablePrefixRow(stmt, row):
+      return (true, row)
   return (false, PrefixRow())
 
 proc listPrefixes*(s: Store): seq[PrefixRow] =
+  ## Every usable index row, by `realized_path`. Corrupt rows are skipped.
   var stmt = s.db.prepare(
-    "SELECT prefix_id, package_name, version, realized_path, adapter, " &
-    "receipt_digest, created_at FROM prefixes ORDER BY realized_path")
+    "SELECT " & PrefixRowColumns & " FROM prefixes ORDER BY realized_path")
   defer: stmt.finalize()
   while stmt.step() == SqliteRow:
     var row: PrefixRow
-    let pid = stmt.columnBlob(0)
-    for i in 0 ..< 32: row.prefixId[i] = pid[i]
-    row.packageName = stmt.columnText(1)
-    row.version = stmt.columnText(2)
-    row.realizedPath = stmt.columnText(3)
-    row.adapter = stmt.columnText(4)
-    let rd = stmt.columnBlob(5)
-    for i in 0 ..< 32: row.receiptDigest[i] = rd[i]
-    row.createdAtUnix = stmt.columnInt(6)
-    result.add(row)
+    if s.readUsablePrefixRow(stmt, row):
+      result.add(row)
+
+proc corruptPrefixRows*(s: Store): seq[CorruptPrefixRow] =
+  ## Every row of `prefixes` that no reader uses, in rowid order.
+  var stmt = s.db.prepare(
+    "SELECT " & PrefixRowColumns & " FROM prefixes ORDER BY rowid")
+  defer: stmt.finalize()
+  while stmt.step() == SqliteRow:
+    var row: PrefixRow
+    let why = readPrefixRow(stmt, row)
+    if why.len > 0:
+      result.add(CorruptPrefixRow(rowid: stmt.columnInt(7),
+        realizedPath: stmt.columnText(3), why: why))
 
 proc lookupPrefixByRealizedPath*(s: Store; realizedPath: string):
     tuple[found: bool; row: PrefixRow] =
   ## The index row whose store-relative, forward-slash `realized_path` is
-  ## exactly `realizedPath`.
+  ## exactly `realizedPath`. A corrupt row reads as absent.
   var stmt = s.db.prepare(
-    "SELECT prefix_id FROM prefixes WHERE realized_path = ?")
+    "SELECT " & PrefixRowColumns & " FROM prefixes WHERE realized_path = ?")
   defer: stmt.finalize()
   stmt.bindText(1, realizedPath)
-  if stmt.step() != SqliteRow:
-    return (false, PrefixRow())
-  var pid: PrefixIdBytes
-  let raw = stmt.columnBlob(0)
-  for i in 0 ..< 32: pid[i] = raw[i]
-  s.lookupPrefix(pid)
+  if stmt.step() == SqliteRow:
+    var row: PrefixRow
+    if s.readUsablePrefixRow(stmt, row):
+      return (true, row)
+  (false, PrefixRow())
 
 proc prefixOwningPath*(s: Store; path: string):
     tuple[found: bool; row: PrefixRow] =
@@ -2592,7 +2700,7 @@ proc verifyRealizedPrefix*(s: var Store; prefixId: PrefixIdBytes;
     return
   result.outcome = pvUnrecorded
 
-proc quarantineUnique(s: var Store; absolutePath: string): string
+proc quarantineUnique(s: var Store; relativePath: string): string
 proc appendAudit(s: var Store; action: GcAction; prefixId: PrefixIdBytes;
                  reason: string)
 
@@ -2608,24 +2716,31 @@ proc reportPrefixIntegrity(message: string) =
     try: stderr.writeLine(message) except IOError: discard
 
 proc displaceUntrustedPrefix(s: var Store; prefixId: PrefixIdBytes;
-                             absolutePath, why: string): string =
-  ## Move whatever is at ``absolutePath`` out of the way of a fresh
+                             relativePath, why: string): string =
+  ## Move whatever is at ``relativePath`` (store-relative,
+  ## ``prefixes/<package>/<directory>``) out of the way of a fresh
   ## realisation: a directory to ``gc/pending-deletion/`` (kept for the GC
   ## grace, so the evidence survives), anything else (a symlink, a file)
-  ## unlinked. Records it in ``gc_audit`` and reports it. Returns the
-  ## diagnostic.
+  ## unlinked, never followed. Records it in ``gc_audit`` and reports it.
+  ## Returns the diagnostic.
+  ##
+  ## It acts only inside the store root. When a symbolic link on the way
+  ## (``prefixes/<package>`` itself, say) leads somewhere else, it raises
+  ## ``EPathNotContained`` and moves nothing: the realisation fails rather
+  ## than act on a directory outside the store.
+  let found = containedKind(s.root, toForwardSlash(relativePath))
+  if not found.contained:
+    raise newException(EPathNotContained, "refusing to replace " &
+      relativePath & " in the store " & s.root & ": " & found.why)
   var movedTo = ""
-  var info: FileInfo
-  var present = true
-  try:
-    info = getFileInfo(extendedPath(absolutePath), followSymlink = false)
-  except OSError:
-    present = false
-  if present:
-    if info.kind == pcDir:
-      movedTo = s.quarantineUnique(absolutePath)
-    else:
-      removeFile(extendedPath(absolutePath))
+  let present = found.kind != ckAbsent
+  case found.kind
+  of ckDirectory:
+    movedTo = s.quarantineUnique(relativePath)
+  of ckLink, ckOther:
+    removeContained(s.root, toForwardSlash(relativePath))
+  of ckAbsent:
+    discard
   result = "repro store: " & why & "; " &
     (if movedTo.len > 0: "moved it to " & movedTo
      elif present: "removed it"
@@ -2777,8 +2892,9 @@ proc publishStagedPrefix(s: var Store; stage: string; row: PrefixRow;
       res.outcome = roLoserOfRace
       res.verification = check.outcome
       let existing = s.lookupPrefix(row.prefixId)
-      if existing.found:
-        res.row = existing.row
+      # No usable row (a corrupt one, skipped until recovery drops it): the
+      # row this realisation would have written describes the directory.
+      res.row = if existing.found: existing.row else: row
       return
     let why =
       if check.outcome == pvUnindexed:
@@ -2787,7 +2903,7 @@ proc publishStagedPrefix(s: var Store; stage: string; row: PrefixRow;
       else: check.diagnostic
     res.replacedUntrusted = true
     res.integrityDiagnostic = s.displaceUntrustedPrefix(row.prefixId,
-      res.absolutePath, why)
+      res.relativePath, why)
     if check.outcome != pvUnindexed:
       replacing = true
 
@@ -2857,7 +2973,7 @@ proc placePrefix(s: var Store; prefixId: PrefixIdBytes;
       return current
     of lpoUnrecognised:
       diagnostic = s.displaceUntrustedPrefix(prefixId,
-        s.absolutePrefixPath(legacy), "the directory at " & legacy &
+        legacy, "the directory at " & legacy &
         ", where the store index records this prefix, carries no receipt " &
         "recording it there")
       return legacy
@@ -2865,7 +2981,7 @@ proc placePrefix(s: var Store; prefixId: PrefixIdBytes;
       return legacy
   if occupant == lpoThisId:
     diagnostic = s.displaceUntrustedPrefix(prefixId,
-      s.absolutePrefixPath(legacy), "a directory at the 16-hex name " &
+      legacy, "a directory at the 16-hex name " &
       legacy & " claims this prefix, but the store index " &
       (if lookup.found: "records it at " & lookup.row.realizedPath
        else: "has no row for it") &
@@ -2924,7 +3040,7 @@ proc realizePrefix*(s: var Store; prefixId: PrefixIdBytes;
         # The directory is not what was published: treat it as absent.
         result.replacedUntrusted = true
         result.integrityDiagnostic = s.displaceUntrustedPrefix(prefixId,
-          result.absolutePath, check.diagnostic)
+          result.relativePath, check.diagnostic)
     # Index says we have it but the directory was wiped externally (or was
     # just displaced); fall through and re-materialize.
     replacing = true
@@ -3052,9 +3168,10 @@ type
     referrers*: int        ## indexed prefixes that reference it
 
 proc prefixUsage*(s: Store): seq[PrefixUsage] =
+  ## Every usable index row with its use, size and holders. Corrupt rows
+  ## are skipped (see "Index helpers").
   var q = s.db.prepare(
-    "SELECT prefix_id, package_name, version, realized_path, adapter, " &
-    "receipt_digest, created_at, COALESCE(last_used_at, created_at), " &
+    "SELECT " & PrefixRowColumns & ", COALESCE(last_used_at, created_at), " &
     "size_bytes, EXISTS (SELECT 1 FROM root_holds_prefix h " &
     "WHERE h.prefix_id = prefixes.prefix_id), " &
     "(SELECT COUNT(*) FROM prefix_references r " &
@@ -3062,19 +3179,12 @@ proc prefixUsage*(s: Store): seq[PrefixUsage] =
   defer: q.finalize()
   while q.step() == SqliteRow:
     var u: PrefixUsage
-    let pid = q.columnBlob(0)
-    for i in 0 ..< 32: u.row.prefixId[i] = pid[i]
-    u.row.packageName = q.columnText(1)
-    u.row.version = q.columnText(2)
-    u.row.realizedPath = q.columnText(3)
-    u.row.adapter = q.columnText(4)
-    let rd = q.columnBlob(5)
-    for i in 0 ..< 32: u.row.receiptDigest[i] = rd[i]
-    u.row.createdAtUnix = q.columnInt(6)
-    u.lastUsedUnix = q.columnInt(7)
-    u.sizeBytes = if q.columnIsNull(8): -1'i64 else: q.columnInt(8)
-    u.held = q.columnInt(9) != 0
-    u.referrers = int(q.columnInt(10))
+    if not s.readUsablePrefixRow(q, u.row):
+      continue
+    u.lastUsedUnix = q.columnInt(8)
+    u.sizeBytes = if q.columnIsNull(9): -1'i64 else: q.columnInt(9)
+    u.held = q.columnInt(10) != 0
+    u.referrers = int(q.columnInt(11))
     result.add(u)
 
 proc setPrefixSize*(s: var Store; prefixId: PrefixIdBytes; sizeBytes: int64) =
@@ -3127,25 +3237,17 @@ proc expireRoots*(s: var Store; now: int64 = 0): seq[string] =
 # ---------------------------------------------------------------------------
 
 proc deadSet*(s: Store): seq[PrefixRow] =
-  ## Prefixes no root holds and no indexed prefix references.
+  ## Prefixes no root holds and no indexed prefix references. Corrupt rows
+  ## are skipped: a collection never acts on one (see "Index helpers").
   var stmt = s.db.prepare(
-    "SELECT prefix_id, package_name, version, realized_path, adapter, " &
-    "receipt_digest, created_at FROM prefixes WHERE prefix_id NOT IN " &
+    "SELECT " & PrefixRowColumns & " FROM prefixes WHERE prefix_id NOT IN " &
     "(SELECT prefix_id FROM root_holds_prefix) AND prefix_id NOT IN " &
     "(SELECT referenced_id FROM prefix_references)")
   defer: stmt.finalize()
   while stmt.step() == SqliteRow:
     var row: PrefixRow
-    let pid = stmt.columnBlob(0)
-    for i in 0 ..< 32: row.prefixId[i] = pid[i]
-    row.packageName = stmt.columnText(1)
-    row.version = stmt.columnText(2)
-    row.realizedPath = stmt.columnText(3)
-    row.adapter = stmt.columnText(4)
-    let rd = stmt.columnBlob(5)
-    for i in 0 ..< 32: row.receiptDigest[i] = rd[i]
-    row.createdAtUnix = stmt.columnInt(6)
-    result.add(row)
+    if s.readUsablePrefixRow(stmt, row):
+      result.add(row)
 
 proc rootsHolding*(s: Store; prefixId: PrefixIdBytes): seq[string] =
   ## The root ids that currently hold `prefixId`, in id order.
@@ -3342,35 +3444,102 @@ proc listAudit*(s: Store): seq[GcAuditRow] =
     row.reason = stmt.columnText(4)
     result.add(row)
 
-proc quarantineUnique(s: var Store; absolutePath: string): string =
-  ## Renames `absolutePath` into `gc/pending-deletion/` with a unique
-  ## name so two GC passes never collide and so we can defer the final
-  ## unlink for the grace period.
-  let leaf = absolutePath.extractFilename
-  let token = s.uniqueStoreToken()
-  result = s.gcPendingRoot / (leaf & "." & token)
-  createDir(extendedPath(s.gcPendingRoot))
-  if getFileInfo(extendedPath(absolutePath), followSymlink = false).kind != pcDir:
-    raise newException(OSError, "refusing non-directory quarantine source: " & absolutePath)
-  # Rename preserves mtime. Stamp before a concurrent sweep can see the tree;
-  # the age of the original build must not consume its quarantine grace.
-  setLastModificationTime(extendedPath(absolutePath), getTime())
-  # A read-only prefix (§"Read-Only Prefixes"): moving a directory to a new
-  # parent needs write permission on the directory itself, so only its own
-  # bit is restored before the move. The rest of the tree gets its
-  # directories' bits back when it is unlinked (`removeStoreTree`), not
-  # here: a walk of the whole tree does not belong inside the GC's write
-  # transaction. No file is made writable.
-  let rootMode = getFilePermissions(extendedPath(absolutePath))
-  restoreDirectoryWriteBits(extendedPath(absolutePath), recursive = false)
+proc quarantineUnique(s: var Store; relativePath: string): string =
+  ## Rename the directory at ``relativePath`` (store-relative,
+  ## ``prefixes/<package>/<directory>``) into ``gc/pending-deletion/`` under
+  ## a unique name, so two GC passes never collide and the final unlink can
+  ## wait out the grace period. Returns its new path.
+  ##
+  ## Only by rename, and only inside the store root
+  ## (``renameContainedDir``): a source that is not a real directory under
+  ## the root raises ``EPathNotContained``, and one on another filesystem
+  ## than ``gc/pending-deletion/`` raises ``ECrossDeviceRename``. Either way
+  ## nothing moves; a tree is never copied and its original deleted.
+  ##
+  ## The rename stamps the tree's modification time first: a rename keeps
+  ## it, and the age of the original build must not consume its quarantine
+  ## grace. A read-only prefix gets back its own write bit, which a move to
+  ## a new parent needs, and gets its mode back if the move fails. The rest
+  ## of the tree gets its directories' bits back when it is unlinked
+  ## (`removeStoreTree`), not here: a walk of the whole tree does not belong
+  ## inside the GC's write transaction. No file is made writable.
+  let rel = toForwardSlash(relativePath)
+  let shape = realizedPathShapeError(rel)
+  if shape.len > 0:
+    raise newException(EPathNotContained, "refusing to quarantine " & rel &
+      ": " & shape)
+  let name = rel.rsplit('/', maxsplit = 1)[^1] & "." & s.uniqueStoreToken()
+  ensureContainedDir(s.root, GcPendingRelativePath)
+  renameContainedDir(s.root, rel, GcPendingRelativePath & "/" & name)
+  s.gcPendingRoot / name
+
+type
+  CollectOutcome = object
+    ## What `collectRowLocked` did with one prefix.
+    collected: bool
+      ## The row is deleted (and its directory, if it had one, moved).
+    movedTo: string
+      ## Where the directory went in ``gc/pending-deletion/``; "" when
+      ## there was none.
+    notContained: bool
+      ## The path is not a real directory under the store root: nothing
+      ## was done, the row is kept.
+    deferred: bool
+      ## The directory could not be renamed: the row is kept and the next
+      ## run tries again.
+    reason: string
+
+proc collectRowLocked(s: var Store; row: PrefixRow): CollectOutcome =
+  ## Inside the caller's write transaction, once the caller has decided the
+  ## prefix is collectable: move its directory to ``gc/pending-deletion/``
+  ## and delete its row, both audited.
+  ##
+  ## The directory is acted on only when it is a real directory under the
+  ## store root, reached without following a symbolic link
+  ## (``containedKind``), and it moves by rename alone (``quarantineUnique``).
+  ## A link on the way or at the path itself is never followed: the prefix
+  ## is left alone with its row (``notContained``) and reported. A path with
+  ## nothing at it, or a file, has no tree to move, so only the row goes.
+  let rel = toForwardSlash(row.realizedPath)
+  var found: Containment
   try:
-    moveDir(extendedPath(absolutePath), extendedPath(result))
-  except OSError:
-    # The prefix stays where it is, so it keeps the mode it had: a failed
-    # move must not leave a read-only prefix writable.
-    try: setFilePermissions(extendedPath(absolutePath), rootMode)
-    except OSError: discard
-    raise
+    found = containedKind(s.root, rel)
+  except OSError as err:
+    result.deferred = true
+    result.reason = "quarantine deferred: " & err.msg
+    s.appendAudit(gaQuarantine, row.prefixId, result.reason)
+    return
+  if found.contained and found.kind == ckLink:
+    found = Containment(contained: false, why: rel & " is a symbolic link")
+  if not found.contained:
+    result.notContained = true
+    result.reason = "not collected: " & found.why
+    s.appendAudit(gaCorrupt, row.prefixId, result.reason)
+    return
+  if found.kind == ckDirectory:
+    try:
+      result.movedTo = s.quarantineUnique(rel)
+    except EPathNotContained as err:
+      # Replaced by a link since the check: still not followed.
+      result.notContained = true
+      result.reason = "not collected: " & err.msg
+      s.appendAudit(gaCorrupt, row.prefixId, result.reason)
+      return
+    except OSError as err:
+      # The directory exists but cannot be renamed (a busy reader, or it
+      # lies on another filesystem). Defer; the next GC run retries.
+      result.deferred = true
+      result.reason = "quarantine deferred: " & err.msg
+      s.appendAudit(gaQuarantine, row.prefixId, result.reason)
+      return
+  # Delete the prefix row (cascades through root_holds_prefix and
+  # prefix_references).
+  var del = s.db.prepare("DELETE FROM prefixes WHERE prefix_id = ?")
+  del.bindBlob(1, row.prefixId)
+  discard del.step()
+  del.finalize()
+  s.appendAudit(gaQuarantine, row.prefixId, "moved to " & result.movedTo)
+  result.collected = true
 
 proc gcPrefix*(s: var Store; prefixId: PrefixIdBytes;
                graceSeconds = DefaultGcGraceSeconds): GcPrefixResult =
@@ -3429,25 +3598,15 @@ proc gcPrefix*(s: var Store; prefixId: PrefixIdBytes;
       return result
     result.found = true
 
-    let absPath = s.absolutePrefixPath(lookup.row.realizedPath)
-    if dirExists(extendedPath(absPath)):
-      try:
-        result.quarantinedPath = s.quarantineUnique(absPath)
-      except OSError as err:
-        s.appendAudit(gaQuarantine, prefixId,
-          "quarantine deferred: " & err.msg)
-        result.reason = "quarantine deferred: " & err.msg
-        s.db.exec("COMMIT")
-        committed = true
-        return result
-
-    var del = s.db.prepare("DELETE FROM prefixes WHERE prefix_id = ?")
-    del.bindBlob(1, prefixId)
-    discard del.step()
-    del.finalize()
-    s.appendAudit(gaQuarantine, prefixId, "moved to " & result.quarantinedPath)
+    let outcome = s.collectRowLocked(lookup.row)
     s.db.exec("COMMIT")
     committed = true
+    if not outcome.collected:
+      result.notContained = outcome.notContained
+      result.deferred = outcome.deferred
+      result.reason = outcome.reason
+      return result
+    result.quarantinedPath = outcome.movedTo
   finally:
     if not committed:
       try: s.db.exec("ROLLBACK") except CatchableError: discard
@@ -3482,7 +3641,7 @@ proc collectUnreachable(s: var Store; row: PrefixRow;
   ## the write lock is held, and return whether it was collected. A root, a
   ## new reference or another collector may have changed the dead set since
   ## it was read.
-  var movedTo = ""
+  var outcome: CollectOutcome
   s.db.exec("BEGIN IMMEDIATE")
   var committed = false
   try:
@@ -3492,34 +3651,21 @@ proc collectUnreachable(s: var Store; row: PrefixRow;
       s.db.exec("COMMIT")
       committed = true
       return false
-    let absPath = s.absolutePrefixPath(current.row.realizedPath)
-    if dirExists(extendedPath(absPath)):
-      try:
-        movedTo = s.quarantineUnique(absPath)
-      except OSError as err:
-        # The directory exists but cannot be renamed (busy reader, etc).
-        # Defer; the next GC run will retry.
-        s.appendAudit(gaQuarantine, row.prefixId,
-          "quarantine deferred: " & err.msg)
-        s.db.exec("COMMIT")
-        committed = true
-        return false
-    # Delete the prefix row (cascades through root_holds_prefix and
-    # prefix_references).
-    var del = s.db.prepare("DELETE FROM prefixes WHERE prefix_id = ?")
-    del.bindBlob(1, row.prefixId)
-    discard del.step()
-    del.finalize()
-    s.appendAudit(gaQuarantine, row.prefixId,
-      "moved to " & movedTo)
+    outcome = s.collectRowLocked(current.row)
     s.db.exec("COMMIT")
     committed = true
   finally:
     if not committed:
       try: s.db.exec("ROLLBACK") except CatchableError: discard
+  if not outcome.collected:
+    if outcome.notContained:
+      report.notContained.add(row.realizedPath & ": " & outcome.reason)
+    elif outcome.deferred:
+      report.deferred.add(row.realizedPath & ": " & outcome.reason)
+    return false
   report.quarantined.add(row)
-  if movedTo.len > 0:
-    report.quarantinedPaths.add(movedTo)
+  if outcome.movedTo.len > 0:
+    report.quarantinedPaths.add(outcome.movedTo)
   true
 
 proc gc*(s: var Store; graceSeconds = DefaultGcGraceSeconds): GcReport =
@@ -3532,8 +3678,13 @@ proc gc*(s: var Store; graceSeconds = DefaultGcGraceSeconds): GcReport =
   ## every pass that collected something. Each candidate is tried once per
   ## run: one that was skipped or deferred is not retried by a later pass,
   ## and every pass that continues has collected a prefix, so the run ends.
+  ##
+  ## Corrupt index rows (see "Index helpers") are not candidates; the
+  ## report lists them (`corruptRows`), and `recover` drops them.
   result.graceSeconds = graceSeconds
   result.ranAt = getTime().toUnix
+  for row in s.corruptPrefixRows():
+    result.corruptRows.add(row.describe())
   discard s.expireRoots(result.ranAt)
   var tried = initHashSet[PrefixIdBytes]()
   var progressed = true
@@ -3603,13 +3754,6 @@ proc sweepStaging*(s: var Store): seq[string] =
         result.add(entry)
       except OSError: discard
 
-proc relativeFromRoot(s: Store; absolutePath: string): string =
-  result = absolutePath
-  let prefix = s.root & DirSep
-  if result.startsWith(prefix):
-    result = result[prefix.len .. ^1]
-  result = toForwardSlash(result)
-
 type
   RecoveredContent = enum
     rcIntact        ## the tree matches a recorded digest
@@ -3655,6 +3799,38 @@ proc checkRecoveredContent(s: Store; dir: string; receipt: RealizationReceipt;
       getCurrentExceptionMsg()
     return rcDamaged
 
+proc dropCorruptPrefixRows*(s: var Store): seq[string] =
+  ## Delete every row of ``prefixes`` that no reader uses
+  ## (``corruptPrefixRows``) and return each one described. The path a row
+  ## names is never acted on; whatever is there is left alone. What
+  ## ``root_holds_prefix`` and ``prefix_references`` recorded for the row
+  ## goes with it (both foreign keys cascade). A real prefix directory under
+  ## ``prefixes/`` is indexed again from its receipt by the reconciliation
+  ## that follows in ``recover``.
+  s.db.exec("BEGIN IMMEDIATE")
+  var committed = false
+  try:
+    for row in s.corruptPrefixRows():
+      var del = s.db.prepare("DELETE FROM prefixes WHERE rowid = ?")
+      del.bindInt(1, row.rowid)
+      discard del.step()
+      del.finalize()
+      let described = row.describe()
+      s.appendAuditNoPrefix(gaCorrupt, "recover: dropped " & described)
+      result.add(described)
+    s.db.exec("COMMIT")
+    committed = true
+  finally:
+    if not committed:
+      try: s.db.exec("ROLLBACK") except CatchableError: discard
+
+proc skipLinkedEntry(s: var Store; report: var RecoverReport; rel: string) =
+  ## Recovery found a symbolic link where a directory of ``prefixes/``
+  ## belongs. It does not follow it, index it or move it: it reports it.
+  report.skippedLinks.add(rel)
+  s.appendAuditNoPrefix(gaCorrupt, "recover: left the symbolic link " & rel &
+    " alone")
+
 proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
   ## For each `prefixes/<pkg>/<dir>/`, re-read its receipt and check the
   ## tree against what was recorded of it (``checkRecoveredContent``). A
@@ -3663,16 +3839,44 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
   ## names it; an indexed one keeps its row, so the next realisation
   ## publishes a fresh tree in its place. An intact unindexed prefix is
   ## re-inserted with its tree digest recorded.
-  if not dirExists(extendedPath(s.prefixesRoot)):
+  ##
+  ## Only real directories are walked. ``prefixes/``, a package directory or
+  ## a prefix that is a symbolic link is not followed, indexed or moved; it
+  ## is reported (``skippedLinks``), since what it leads to is not the
+  ## store's. The listings and every move are relative to descriptors
+  ## opened without following a link (``listContained``,
+  ## ``quarantineUnique``).
+  var packages: seq[ContainedEntry]
+  try:
+    packages = listContained(s.root, PrefixesRelativePath)
+  except EPathNotContained:
+    s.skipLinkedEntry(report, PrefixesRelativePath)
     return
-  # TODO(win-longpath): walk results escape; needs review
-  for pkgKind, pkgDir in walkDir(s.prefixesRoot, relative = false):
-    if pkgKind notin {pcDir, pcLinkToDir}:
+  for pkg in packages:
+    let pkgRel = PrefixesRelativePath & "/" & pkg.name
+    case pkg.kind
+    of ckLink:
+      s.skipLinkedEntry(report, pkgRel)
       continue
-    # TODO(win-longpath): walk results escape; needs review
-    for kind, dir in walkDir(pkgDir, relative = false):
-      if kind notin {pcDir, pcLinkToDir}:
+    of ckDirectory: discard
+    of ckAbsent, ckOther: continue
+    var leaves: seq[ContainedEntry]
+    try:
+      leaves = listContained(s.root, pkgRel)
+    except EPathNotContained:
+      # Replaced by a link since it was listed.
+      s.skipLinkedEntry(report, pkgRel)
+      continue
+    let pkgDir = s.prefixesRoot / pkg.name
+    for leaf in leaves:
+      let rel = pkgRel & "/" & leaf.name
+      case leaf.kind
+      of ckLink:
+        s.skipLinkedEntry(report, rel)
         continue
+      of ckDirectory: discard
+      of ckAbsent, ckOther: continue
+      let dir = pkgDir / leaf.name
       let receiptPath = dir / ReceiptFileName
       if not fileExists(receiptPath):
         # No receipt — quarantine. A directory under prefixes/ without
@@ -3681,7 +3885,7 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
         # the directory) or a leftover from a previous schema. Move it
         # to pending-deletion either way.
         try:
-          discard s.quarantineUnique(dir)
+          discard s.quarantineUnique(rel)
           s.appendAuditNoPrefix(gaQuarantine,
             "no receipt under prefix " & dir)
           report.quarantinedPrefixes.add(dir)
@@ -3692,7 +3896,7 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
         receipt = readReceiptFile(receiptPath)
       except EReceiptCorrupt, EReceiptMissing:
         try:
-          discard s.quarantineUnique(dir)
+          discard s.quarantineUnique(rel)
           s.appendAuditNoPrefix(gaQuarantine,
             "corrupt receipt under prefix " & dir)
           report.quarantinedPrefixes.add(dir)
@@ -3704,14 +3908,13 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
       # an adopted prefix, that the receipt records this very path.
       let expectedLeaf = realizationDirName(receipt.version,
         receipt.realizationHash)
-      let relDir = s.relativeFromRoot(dir)
       let adoptedHere = receipt.adapter.startsWith(AdoptedAdapterPrefix) and
-        receipt.realizedPath == relDir
-      if not prefixDirMatchesReceipt(relDir, receipt) and not adoptedHere:
+        receipt.realizedPath == rel
+      if not prefixDirMatchesReceipt(rel, receipt) and not adoptedHere:
         try:
-          discard s.quarantineUnique(dir)
+          discard s.quarantineUnique(rel)
           s.appendAudit(gaQuarantine, receipt.realizationHash,
-            "EReceiptMismatch: dir leaf " & dir.extractFilename &
+            "EReceiptMismatch: dir leaf " & leaf.name &
             " vs receipt-derived " & expectedLeaf)
           report.quarantinedPrefixes.add(dir)
         except OSError: discard
@@ -3719,16 +3922,11 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
       let row = s.lookupPrefix(receipt.realizationHash)
       var why = ""
       var treeDigest: PrefixIdBytes
-      let content =
-        if kind == pcDir:
-          s.checkRecoveredContent(dir, receipt, row.found, why, treeDigest)
-        else:
-          # A symlink at a prefix path is no tree the store published; the
-          # use-time check (``verifyRealizedPrefix``) refuses it.
-          rcUnrecorded
+      let content = s.checkRecoveredContent(dir, receipt, row.found, why,
+        treeDigest)
       if content == rcDamaged:
         try:
-          let movedTo = s.quarantineUnique(dir)
+          let movedTo = s.quarantineUnique(rel)
           s.appendAudit(gaQuarantine, receipt.realizationHash,
             "recover: " & why & "; moved it to " & movedTo)
           report.quarantinedPrefixes.add(dir)
@@ -3748,22 +3946,16 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
         prefixId: receipt.realizationHash,
         packageName: receipt.packageName,
         version: receipt.version,
-        realizedPath: toForwardSlash(s.relativeFromRoot(dir)),
+        realizedPath: rel,
         adapter: receipt.adapter,
         receiptDigest: digest,
         createdAtUnix: receipt.createdAtUnix)
       # The directory may never have been flushed (a writer that died
       # before step 6, a bundle import's unpack): make it durable before
       # the row naming it commits. One that cannot be flushed is left
-      # unindexed for the next pass rather than indexed undurably. A
-      # symbolic link at the prefix path is not followed: only its name,
-      # in its package directory, is the store's.
+      # unindexed for the next pass rather than indexed undurably.
       try:
-        if kind == pcDir:
-          syncPlacedPrefixDurably(dir)
-        else:
-          syncDirectoryDurably(pkgDir)
-          syncDirectoryDurably(s.prefixesRoot)
+        syncPlacedPrefixDurably(dir)
       except OSError:
         continue
       s.db.exec("BEGIN IMMEDIATE")
@@ -3785,9 +3977,11 @@ proc recover*(s: var Store): RecoverReport =
   ## Implements the spec's "repro store recover" command:
   ## 1. `PRAGMA quick_check`
   ## 2. Sweep `tmp/` unconditionally.
-  ## 3. Reconcile on-disk prefix directories against `prefixes` table.
+  ## 3. Drop the index rows no reader can use (`dropCorruptPrefixRows`).
+  ## 4. Reconcile on-disk prefix directories against `prefixes` table.
   result.quickCheck = s.db.quickCheck()
   result.sweptStagingDirs = s.sweepStaging()
+  result.droppedCorruptRows = s.dropCorruptPrefixRows()
   s.reconcileUnindexedPrefixes(result)
 
 proc indexSidecarPaths(root: string): seq[string] =
@@ -3981,7 +4175,7 @@ proc realizeMultiOutput*(s: var Store; hint: StoreReceiptHint;
         result.perOutput.add(entry)
         continue
       if check.outcome == pvMismatch:
-        discard s.displaceUntrustedPrefix(p.prefixId, p.absolutePath,
+        discard s.displaceUntrustedPrefix(p.prefixId, p.relativePath,
           check.diagnostic)
     var perHint = hint
     perHint.outputName = p.spec.outputName
