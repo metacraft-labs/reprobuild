@@ -388,8 +388,36 @@ var containmentReissueKnown* = true
   ## 31), which knows the v1 scope alone, so a test can show that such a
   ## sink refuses a re-issue without it displacing an honoured containment.
 
+const
+  ContainmentV2Keys = ["scope", "host", "credentialHost", "action",
+                       "operator", "reason", "sequence", "at",
+                       "reissuesSequence", "reissuesAt", "reissuesDigest"]
+    ## A v2 statement's lines, each exactly once and in this order (its
+    ## canonical form, ``containmentStatement``).
+
+proc hasControlChar*(s: string): bool =
+  ## ``s`` carries a C0 control character or DEL.
+  for ch in s:
+    if ord(ch) < 0x20 or ord(ch) == 0x7f: return true
+  false
+
 proc containmentStatement*(c: ContainmentStatement): string =
-  proc one(s: string): string = s.replace("\n", " ")
+  ## The canonical statement: one ``key=value`` line per field, each ended
+  ## by a newline. A value carrying a control character (a ``\r`` or
+  ## ``\n`` would start a line of its own for a reader that splits on it)
+  ## is refused, so no operator or reason text can add or override a key
+  ## (A11 round 32, F3).
+  when mutated("containment-format-lenient"):
+    # FALSIFYING BUILD: round 31's writer, which replaced only ``\n``.
+    proc one(s: string): string = s.replace("\n", " ")
+  else:
+    for (k, v) in [("host", c.host), ("credentialHost", c.credentialHost),
+                   ("action", c.action), ("operator", c.operator),
+                   ("reason", c.reason), ("reissuesDigest", c.reissues.digest)]:
+      if hasControlChar(v):
+        raise newException(AttestationError, "the containment " & k &
+          " carries a control character")
+    proc one(s: string): string = s
   result = "scope=" & (if c.isReissue: ContainmentReissueScope
                       else: ContainmentScope) &
     "\nhost=" & one(c.host) & "\ncredentialHost=" &
@@ -401,11 +429,25 @@ proc containmentStatement*(c: ContainmentStatement): string =
       $c.reissues.atMs & "\nreissuesDigest=" & c.reissues.digest & "\n")
 
 proc parseContainment*(text: string): ContainmentStatement =
+  ## A containment statement, refused unless well formed. Lines end at
+  ## ``\n`` alone: a ``\r`` inside a value is part of it, never a line
+  ## break, and a key given twice is refused, so no value can override
+  ## another key. A v2 statement (a re-issue) must also carry exactly its
+  ## keys and no control character, and be byte for byte the canonical
+  ## form of what it parses to (A11 round 32, F3).
   var scope = ""
-  for line in text.splitLines():
+  var seen: seq[string]
+  let lines = when mutated("containment-format-lenient"): text.splitLines()
+              else: text.split('\n')
+  for line in lines:
     let eq = line.find('=')
     if eq <= 0: continue
     let (k, v) = (line[0 ..< eq], line[eq + 1 .. ^1])
+    when not mutated("containment-format-lenient"):
+      if k in seen:
+        raise newException(AttestationError, "the containment statement " &
+          "gives " & k & " twice")
+    seen.add(k)
     try:
       case k
       of "scope": scope = v
@@ -426,6 +468,14 @@ proc parseContainment*(text: string): ContainmentStatement =
   if scope != ContainmentScope and not v2:
     raise newException(AttestationError, "not a containment statement")
   if v2:
+    when not mutated("containment-format-lenient"):
+      if seen != @ContainmentV2Keys:
+        raise newException(AttestationError, "a containment re-issue " &
+          "statement must carry exactly " & ContainmentV2Keys.join(", ") &
+          ", in that order; it carries " & seen.join(", "))
+      if hasControlChar(text.replace("\n", "")):
+        raise newException(AttestationError, "a containment re-issue " &
+          "statement carries a control character")
     # A re-issue: of a contain, citing a whole original, and never newer
     # than itself.
     if result.action != "contain" or result.reissues.sequence == 0'u64 or
@@ -433,6 +483,10 @@ proc parseContainment*(text: string): ContainmentStatement =
         result.reissues.sequence >= result.sequence:
       raise newException(AttestationError, "a containment re-issue that " &
         "cites no earlier original containment")
+    when not mutated("containment-format-lenient"):
+      if containmentStatement(result) != text:
+        raise newException(AttestationError, "a containment re-issue " &
+          "statement that is not in its canonical form")
   elif result.isReissue:
     raise newException(AttestationError, "a v1 containment statement " &
       "cannot cite an original")

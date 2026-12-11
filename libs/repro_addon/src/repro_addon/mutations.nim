@@ -674,6 +674,26 @@
 ##     an apply that gives an essential unit the restore requirement is not refused (round 15, decision 192)
 ## ``dropin-refusal-before-writes-skipped``
 ##     the refusal of a prefix or template drop-in that re-points triggers is not called before writes (round 15)
+## ``polkit-statement-in-expression-unread``
+##     a polkit statement ASI, a label or a method body puts inside an expression is never judged (round 17, decision 58)
+## ``polkit-regex-hides-return``
+##     the polkit lexer reads a regular expression literal's ``/`` as division and a template literal as one token (round 17, F6)
+## ``polkit-property-name-as-keyword``
+##     the polkit lexer reads a property name after ``.`` (``o.do``, ``o.if(``) as a keyword (round 17, F7)
+## ``polkit-block-no-progress``
+##     the polkit reader reads a block whose statement does not advance (a stray ``)`` or ``]``) forever (round 17, F8)
+## ``polkit-modern-syntax-read``
+##     the polkit reader reads ES2015+ syntax (``class A extends /"/...``) as it reads ES5 (round 17, F9)
+## ``polkit-es5-gate-unread``
+##     the polkit lexer reads ES2015+ punctuation (``...typeof /"/``) as ES5, and a word after ``..`` as a property (round 17, F10)
+## ``acls-unchecked``
+##     a state directory entry with an extended POSIX ACL passes the digest and the backup (round 17, §11.1)
+## ``verify-skips-declared-attributes``
+##     ``addon verify`` compares a copy's bytes only, not its declared mode and group (round 17, §7.2)
+## ``addon-essential-requirement-allowed``
+##     the add-on switch gives an essential unit the restore requirement unrefused (round 17, decision 192)
+## ``dead-apply-dropin-refusal-skipped``
+##     a full apply that adopts a dead apply's units, judging none itself, skips the trigger drop-in refusal (round 17, decision 177)
 ## ``interrupted-apply-unrecorded``
 ##     an apply that raises between its hold and its release records nothing (round 14, the known gap closed)
 ## ``trigger-targets-by-name``
@@ -1504,10 +1524,18 @@
 ##     a refused re-issue still counts as the latest containment record (A11 round 31)
 ## ``contain-reissue-uncited``
 ##     contain on a contained host whose record has left writes a fresh, uncited record (A11 round 31)
-## ``contain-rerecord-never``                 contain on a contained host whose
-##                                            record is still queued answers
-##                                            "already contained" and records
-##                                            nothing (A11 round 30)
+## ``contain-queued-means-unseen``
+##     contain on a contained host whose original containment the outbox still lists records afresh, uncited, and drops every queued containment entry (round 31's reading; A11 round 32)
+## ``contain-drops-queued-original``
+##     contain drops a queued original containment with the queued re-issues, so its re-issue reaches the sink without it (A11 round 32)
+## ``contain-queue-unlocked``
+##     contain lists, records and drops the queued containment entries without the shipping lock (A11 round 32)
+## ``reissue-newest-by-arrival``
+##     the check takes the newest original containment to be the last to arrive, not the highest host sequence (A11 round 32)
+## ``reissue-stale-release-ignored``
+##     a release the check refused as stale or replayed does not stop a re-issue citing an original before it (A11 round 32)
+## ``containment-format-lenient``
+##     the containment statement is written replacing only ``\n`` and parsed splitting on ``\r`` too, accepting duplicate and unknown keys and a non-canonical re-issue statement (round 31's format; A11 round 32)
 ## ``contain-ships-before-stop``              contain ships its record before it
 ##                                            stops the agent's units (the order
 ##                                            before the operator's decision of
@@ -2445,6 +2473,17 @@ const
                           "restore-removes-filled-placeholder",
                           "restore-unbounded",
                           "essential-restore-requirement-allowed",
+                          # A13 review round 17.
+                          "polkit-statement-in-expression-unread",
+                          "polkit-regex-hides-return",
+                          "polkit-property-name-as-keyword",
+                          "polkit-block-no-progress",
+                          "polkit-modern-syntax-read",
+                          "polkit-es5-gate-unread",
+                          "acls-unchecked",
+                          "verify-skips-declared-attributes",
+                          "addon-essential-requirement-allowed",
+                          "dead-apply-dropin-refusal-skipped",
                           # A13 review round 14.
                           "interrupted-apply-unrecorded",
                           "trigger-targets-by-name",
@@ -2731,7 +2770,12 @@ const
                           "legacy-left-read-by-path",
                           "enrol-outbox-chmod-by-path",
                           "contain-ships-before-stop",
-                          "contain-rerecord-never",
+                          "contain-queued-means-unseen",
+                          "contain-drops-queued-original",
+                          "contain-queue-unlocked",
+                          "reissue-newest-by-arrival",
+                          "reissue-stale-release-ignored",
+                          "containment-format-lenient",
                           "reissue-cites-unchecked",
                           "reissue-liveness-at-reissue",
                           "reissue-staleness-skipped",

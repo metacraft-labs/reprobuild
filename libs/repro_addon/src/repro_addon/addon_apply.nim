@@ -3969,6 +3969,15 @@ proc fileEntry(class: LedgerClass; path, resource, replaced: string):
   if fileExists(path):
     result.sha256 = sha256OfFile(path)
 
+proc systemFileEntry*(r: SystemResource; class = lcEtcFile;
+                      replaced = ""): LedgerEntry =
+  ## An ``fs.systemFile``'s entry as the apply records it: what is at its
+  ## path, and for a copy the attributes it declares, which ``verify``
+  ## compares beside the bytes (spec §7.2, "Copy materialisation").
+  result = fileEntry(class, r.sfPath, r.address, replaced)
+  if result.form == "copy":
+    result.value = declaredAttributes(r.sfMode, r.sfGroup)
+
 proc dirEntry(path, resource: string): LedgerEntry =
   let st = statOwner(path)
   LedgerEntry(class: lcDir, path: path, mode: st.mode, owner: st.owner,
@@ -4335,8 +4344,8 @@ proc entriesFor(p: ResourcePlan; previous: seq[LedgerEntry];
   case r.kind
   of srkFsSystemFile:
     if fileExists(r.sfPath):
-      var f = fileEntry(if collisionMode == "dropIn": lcDropIn else: lcEtcFile,
-                        r.sfPath, r.address, replaced)
+      var f = systemFileEntry(r,
+        if collisionMode == "dropIn": lcDropIn else: lcEtcFile, replaced)
       f.observation = observation
       f.collision = collisionMode
       f.preserved = preserved
@@ -5952,9 +5961,25 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       carriedStateInstalled(carriedAt):
     # Parsed as an add-on user profile (the floor's defaults included),
     # as the reach analysis of the refusal below reads it.
-    opts.userProfileText &= carriedRequirementText(
-      parseAddOnUserProfile(opts.userProfileText), carriedAt,
-      (if opts.carriedStateRoot.len > 0: opts.carriedStateRoot else: "/"))
+    let user = parseAddOnUserProfile(opts.userProfileText)
+    let carriedRoot = if opts.carriedStateRoot.len > 0: opts.carriedStateRoot
+                      else: "/"
+    # An essential unit never requires the restore (§13 decision 192): a
+    # generation whose requirement set -- by any of its four routes --
+    # would hold one is refused here, before the requirement is composed
+    # and before anything is written. The full apply decides the same in
+    # ``runInfraApply``, which this switch reaches with
+    # ``carriedStateChecked`` set, so the check is not left to it (A13
+    # review round 17, finding 4).
+    when not mutated("addon-essential-requirement-allowed"):
+      let host = if carriedRoot == "/": liveHost() else: LiveHost()
+      let refused = essentialRequirementRefusal(user, carriedAt, carriedRoot,
+                                                host)
+      if refused.len > 0:
+        raise newException(AddonApplyError, refused.join("; ") &
+          "; nothing was written")
+    opts.userProfileText &= carriedRequirementText(user, carriedAt,
+                                                   carriedRoot)
   let stateDir = if opts.stateDir.len > 0: opts.stateDir else: DefaultStateDir
   # An operator contained the host (decision 51): no deploy agent applies,
   # whichever agent it is -- the add-on's own units or the full engine's

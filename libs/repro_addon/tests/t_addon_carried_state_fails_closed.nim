@@ -50,7 +50,19 @@
 ## (decision 79, each on its own case); 2026-11-14:
 ## ``reissue-skips-unit-state``, ``reissue-skips-timers``,
 ## ``refusal-holds-every-unit``, ``shared-hold-lifted-by-passed-instance`` and
-## ``trigger-fired-under-hold-not-started``.
+## ``trigger-fired-under-hold-not-started``; A13 review round 17:
+## ``polkit-statement-in-expression-unread`` (R17-1, a polkit statement ASI
+## or a label puts inside an expression), ``addon-essential-requirement-allowed``
+## (R17-4, decision 192 on the add-on switch) and
+## ``dead-apply-dropin-refusal-skipped`` (R17-5, decision 177's drop-in
+## refusal when only a dead apply's units are held);
+## ``polkit-regex-hides-return`` (F6, a regex literal's quote, comment
+## opener or slash read as the start of a string or a comment),
+## ``polkit-property-name-as-keyword`` (F7, ``o.do / 2`` read as a literal)
+## ``polkit-block-no-progress`` (F8, a stray ``)`` or ``]`` read forever)
+## ``polkit-modern-syntax-read`` (F9, ``class A extends /"/...``) and
+## ``polkit-es5-gate-unread`` (F10, ``[...typeof /"/]`` and the rest of the
+## ES2015+ lexical surface).
 ##
 ## *Mocking.* The unit liveness (``AlivenessFn``), as in
 ## ``t_addon_state_sets``: a unit test has no systemd unit whose cgroup the
@@ -60,12 +72,15 @@
 ## held by a real second process (``flock``).
 
 import std/[json, os, osproc, sequtils, sets, strutils, tables, unittest]
+from std/posix import fork, waitpid, kill, SIGKILL, WNOHANG, WIFEXITED,
+  WEXITSTATUS, exitnow
 
 import repro_core/host_apply_lock
 
 import repro_infra
 import repro_infra/systemd_syntax
 import repro_infra/start_holds
+import repro_infra/privileged_daemons
 from repro_test_support import testCaseScratchSlug
 import repro_elevation
 from repro_elevation/posix_system_parse import systemdUnitNameError
@@ -3238,6 +3253,41 @@ Service=genalias.service
     check systemdUnitNameError("u", "socket").len > 0
     check systemdUnitNameError("u", "-.socket").len == 0
 
+  test "R17-5: a dead apply's adopted units make the refusal run when the generation judges none":
+    # §13 decision 177 (A13 review round 17, optional finding): a full apply
+    # adopts what a dead apply left held (``deadApplyHeld``) even when its
+    # own generation judges nothing; its trigger drop-ins are refused before
+    # writes then too. Falsifier: dead-apply-dropin-refusal-skipped.
+    let p = parseSystemProfile(Gen15 & di15("-.socket",
+                                            "[Socket]\nService=gen.service\n"))
+    let none = fresh("r17-dead-none")       # no carried state: judges nothing
+    let root = fresh("r17-dead-root")
+    check liveReachUnits(p, none, root).len == 0
+    proc refusedWith(setup: proc (state, holds: string)): seq[string] =
+      let state = fresh("r17-dead-state")
+      let holds = state / "run-systemd-system"
+      createDir(holds)
+      setup(state, holds)
+      result = dropInRefusalBeforeWrites(p, none, root, state, holds)
+      checkpoint $result
+    # control: no dead apply and nothing judged -- nothing is held, nothing
+    # to refuse
+    check refusedWith(proc (s, h: string) = discard).len == 0
+    # a dead apply's recorded units, its recorded triggers, or only its holds
+    check refusedWith(proc (s, h: string) =
+      recordLiveCheckUnits(s, [(unit: "svc.service", wasActive: true)])).len == 1
+    check refusedWith(proc (s, h: string) =
+      recordLiveCheckTriggers(s, ["svc.socket"])).len == 1
+    check refusedWith(proc (s, h: string) =
+      discard writeHolds(["old.service"], CarriedCheckHoldName, "x", h)).len == 1
+    # control: a dead apply, and no drop-in that re-points a trigger
+    let plain = parseSystemProfile(Gen15 & di15("-.socket",
+                                                "[Socket]\nBacklog=16\n"))
+    let state = fresh("r17-dead-plain")
+    recordLiveCheckUnits(state, [(unit: "svc.service", wasActive: true)])
+    check dropInRefusalBeforeWrites(plain, none, root, state,
+                                    state / "run-systemd-system").len == 0
+
   test "P9: a dashed prefix that keeps an instance (app-@x.socket) setting Service= is refused":
     check dropInApplies("app-@x.socket", "app-a@x.socket")
     let r = refusal15("app-@x.socket", "[Socket]\nService=gen.service\n")
@@ -3387,6 +3437,62 @@ suite "an essential unit never requires the restore (§13 decision 192)":
     check refusals192("systemd.systemDropIn {\n  unit = \"sshd.service\"\n" &
       "  name = \"harden\"\n  content = \"[Service]\nEnvironment=A=1\n\"\n}\n",
       root, d, none).len == 0
+
+suite "the add-on switch refuses an essential unit's restore requirement (§13 decision 192, A13 review round 17)":
+  # The add-on switch reaches ``runInfraApply`` with ``carriedStateChecked``
+  # set, which skips the full apply's decision-192 refusal, and composes the
+  # requirement drop-ins itself (``carriedRequirementText``). So
+  # ``applyGenerationUnrecorded`` decides it, before that composition and
+  # before anything is written. Falsifier: addon-essential-requirement-allowed.
+  proc switchRefusal(name, profile: string): (string, int) =
+    let (root, d) = installed15(name)
+    let state = fresh(name & "-state")
+    var why = ""
+    try:
+      discard runAddonApply(AddonApplyOptions(stateDir: state,
+        hostIdentity: "h", userProfileText: profile,
+        carriedStateDir: d, carriedStateRoot: root))
+    except AddonApplyError as e:
+      why = e.msg
+    except CatchableError as e:
+      why = "other: " & e.msg
+    checkpoint "refusal: " & why
+    var written = 0
+    for f in walkDirRec(state):
+      if f notin [state / "etc/passwd", state / "etc/group",
+                  state / "etc/nsswitch.conf"]:
+        checkpoint "written: " & f
+        inc written
+    (why, written)
+  const SshdDropIn = "systemd.systemDropIn {\n  unit = \"sshd.service\"\n" &
+    "  name = \"harden\"\n  content = \"[Service]\nEnvironment=A=1\n\"\n}\n"
+
+  test "R17-4: a drop-in over sshd.service is refused by the switch, nothing written":
+    let (why, written) = switchRefusal("r17-ess-sshd", SshdDropIn)
+    check "sshd.service is essential and would require the carried-state " &
+      "restore: a profile drop-in over it (harden)" in why
+    check "decision 192" in why
+    check written == 0
+
+  test "R17-4: a drop-in over ssh.service (Debian's name) is refused too":
+    let (why, written) = switchRefusal("r17-ess-ssh",
+      SshdDropIn.replace("sshd.service", "ssh.service"))
+    check "ssh.service is essential" in why
+    check written == 0
+
+  test "R17-4: an essential unit a profile unit starts is refused by the switch":
+    let (why, written) = switchRefusal("r17-ess-start",
+      "systemd.systemUnit {\n  name = \"st.service\"\n  content = " &
+      "\"[Unit]\nWants=sshd.service\n[Service]\nExecStart=/bin/true\n\"\n" &
+      "  floorExceptions = [\"NoExecPaths: the test runs /bin/true\"]\n}\n")
+    check "sshd.service is essential" in why and
+      "the profile's st.service starts it" in why
+    check written == 0
+
+  test "control: the switch with no essential unit is not refused for decision 192":
+    let (why, _) = switchRefusal("r17-ess-ctl",
+      unit("ok.service", "[Service]\nExecStart=/bin/true\n"))
+    check "is essential" notin why
 
 suite "a secret put is a switch for the carried-state check (§13 decision 190)":
   test "decision 190: a put judges the consumers it restarts, and refuses one loaded as root":
@@ -3791,3 +3897,251 @@ polkit.addRule(function(action, subject) {
         "subject.user == \"bob\" && action.id == \"x\", true"]:
       checkpoint cond
       check refusedUnder(confinedNnp("f2o.service", ""), guarded(cond))
+
+  test "R17-1: a grant ASI or a label puts inside an expression names the account":
+    # End to end: each of these grants every caller in polkit's JavaScript
+    # engine, and the carried-state check refuses the apply.
+    for body in [
+        "polkit.addRule(function(action, subject) {\n  var x = 1\n  return \"yes\"\n});\n",
+        "polkit.addRule(function(action, subject) {\n  action.id\n  return \"yes\"\n});\n",
+        "polkit.addRule(function(action, subject) {\n  L: return \"yes\";\n});\n",
+        "polkit.addRule(function(action, subject) {\n  if (subject.user == \"bob\") x = 1\n  return \"auth_self\"\n});\n"]:
+      checkpoint body
+      check refusedUnder(confinedNnp("r17.service", ""), body)
+    # control: the guarded grant to another account is still admitted
+    check not refusedUnder(confinedNnp("r17.service", ""),
+                           guarded("subject.user == \"bob\""))
+
+
+suite "a polkit statement the reader does not judge names the account (§13 decision 58, A13 review round 17)":
+  # Falsifier: polkit-statement-in-expression-unread. polkitRulesNames read
+  # an expression statement to its ``;`` or ``}``, so a ``return`` after a
+  # line break (JavaScript inserts the ``;``), behind a label or inside an
+  # object literal's method was never judged.
+  let app = AccountNames(user: "app", uid: 990, gids: @[990],
+    lookup: AccountLookup(
+      uidOf: proc (n: string): int = (if n == "app": 990 else: UnknownId),
+      gidOf: proc (n: string): int =
+        (case n
+         of "app": 990
+         of "wheel": 10
+         of "sudo": 27
+         else: UnknownId)))
+  proc rule(body: string): string =
+    "polkit.addRule(function(action, subject) {\n" & body & "\n});\n"
+
+  test "R17-1: the review's four counterexamples name the account":
+    for body in ["  var x = 1\n  return \"yes\"",
+                 "  action.id\n  return \"yes\"",
+                 "  L: return \"yes\";",
+                 "  if (subject.user == \"bob\") x = 1\n  return \"auth_self\""]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "R17-1: adjacent statement-level forms name the account":
+    for body in [
+        # ASI after other expression statements and after jumps
+        "  foo()\n  return polkit.Result.YES",
+        "  x = subject.local\n  return \"auth_self_keep\"",
+        "  throw x\n  return \"yes\"",
+        # labelled blocks and loops
+        "  L: { return \"yes\"; }",
+        "  L: if (subject.user == \"bob\") { x = 1 } return \"yes\"",
+        "  L: for (;;) { return \"yes\"; }",
+        # a label after ASI, inside an expression statement
+        "  x = 1\n  L: { y = 2 }",
+        # do-while, try/catch/finally, switch: the return is unguarded
+        "  do x = 1\n  return \"yes\"; while (false)",
+        "  do return \"yes\"; while (subject.user == \"bob\")",
+        "  try { x() } catch (e) { return \"yes\" }",
+        "  try { x() } finally { return \"auth_self\" }",
+        "  switch (subject.user) { case \"bob\": return \"yes\"; }",
+        # an else after a guarded expression statement
+        "  if (subject.user == \"bob\") x = 1\n  else return \"yes\"",
+        # a method body inside an object literal or a class
+        "  return ({ m() { return \"yes\" } }).m()",
+        "  var o = { m() { return \"yes\" } }",
+        "  class C { m() { return \"yes\" } }",
+        # a string or computed result after ASI behind a guard
+        "  if (subject.user == \"bob\") return \"no\"\n  return \"yes\"",
+        "  if (subject.user == \"bob\") return \"yes\"\n  return \"yes\""]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F6: a quote, a comment opener or a slash in a regex literal hides no return":
+    # A13 review round 17, F6 (each grants every caller in Duktape and
+    # QuickJS). Falsifier: polkit-regex-hides-return.
+    for body in ["  var r = /\"/; return \"yes\"; var s = /\"/;",
+                 "  var r = /'/; return 'yes'; var s = /'/;",
+                 "  var r = /[/*]/; return \"auth_self\"; var s = /[*/]/;",
+                 "  var r = /\\//; return \"yes\";"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F6: a template literal, and a slash this lexer cannot classify, fail closed":
+    for body in [
+        "  var t = `${\"`\"}`; return \"yes\";",
+        "  return `yes`;",
+        "  var t = `a`; if (subject.user == \"bob\") { return \"yes\"; }",
+        # after ``}``: a block (a literal follows) or an object (divides)
+        "  if (x) {} /\"/; return \"yes\"; /\"/",
+        # after ``++``: postfix or prefix
+        "  x++ /\"/; return \"yes\"; /\"/",
+        # after a ``while (...)`` that may end a ``do``
+        "  do {} while (x) /\"/; return \"yes\"; /\"/",
+        # a line break inside a literal
+        "  var r = /\"\n/; return \"yes\";"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F6 control: regex literals and division in a rule that grants another account":
+    for body in [
+        "  if (/^org\\.freedesktop\\./.test(action.id) && subject.user == \"bob\") {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  var n = action.id.length / 2 / 3;\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }",
+        "  if (action.id.match(/[\"'/*]x\\//i)) { return \"no\"; }\n" &
+          "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  if (x) /\"/.test(action.id);\n  return polkit.Result.NOT_HANDLED;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""
+
+  test "F7: a property named like a keyword divides, and o.if(...) is a call":
+    # A13 review round 17, F7 (each grants every caller in Duktape and
+    # QuickJS). Falsifier: polkit-property-name-as-keyword.
+    for body in [
+        "  var o = {}; var q = o.do / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; var q = o.return / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; var q = o.typeof / 2; return \"auth_self\"; var w = 1 / 2;",
+        "  var o = {}; o[\"if\"] = function () { return \"no\"; }; " &
+          "var q = o.if(1) / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; o[\"for\"] = function () { return \"no\"; }; " &
+          "var q = o.for(1) / 2; return \"yes\"; var w = 1 / 2;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F7: a comment between the dot and the word, and break/continue, are no way round":
+    for body in [
+        "  var o = {}; var q = o./* c */do / 2; return \"yes\"; var w = 1 / 2;",
+        "  var o = {}; var q = o.\n  new / 2; return \"yes\"; var w = 1 / 2;",
+        "  var q = o?.delete / 2; return \"yes\"; var w = 1 / 2;",
+        "  for (;;) { break\n /\"/; }\n  return \"yes\"; /\"/",
+        "  L: for (;;) { continue L\n /\"/; }\n  return \"yes\"; /\"/"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F8: a stray ) or ] in a rule's body names the account, and returns":
+    # Falsifier: polkit-block-no-progress (the reader loops forever). The
+    # reader runs in a child with a deadline, so the falsifier turns this
+    # case red instead of hanging the suite.
+    for body in ["  var x = 1 ]", "  var x = 1 )", "  ]", "  )",
+                 "  if (subject.user == \"bob\") { x ) } return \"yes\";",
+                 repeat("{", 5000) & repeat("}", 5000)]:
+      checkpoint body
+      let pid = fork()
+      doAssert pid >= 0
+      if pid == 0:
+        exitnow(if polkitRulesNames(rule(body), app).len > 0: 0 else: 1)
+      var status: cint
+      var done = false
+      for _ in 0 ..< 100:
+        if waitpid(pid, status, WNOHANG) == pid:
+          done = true
+          break
+        sleep(50)
+      if not done:
+        discard kill(pid, SIGKILL)
+        discard waitpid(pid, status, 0)
+      check done
+      check done and WIFEXITED(status) and WEXITSTATUS(status) == 0
+
+  test "F7/F8 controls: rules with regexes and division still do not name the account":
+    for body in [
+        "  if (/^org\\.freedesktop\\.udisks2\\./.test(action.id) &&\n" &
+          "      subject.user == \"bob\") {\n    return polkit.Result.YES;\n  }",
+        "  if (action.id.match(/^org\\.freedesktop\\.(login1|udisks2)\\./) &&\n" &
+          "      subject.isInGroup(\"wheel\")) {\n    return \"auth_self_keep\";\n  }",
+        "  var parts = action.id.split(/[/\\]]+/g);\n" &
+          "  var half = parts.length / 2;\n" &
+          "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  var o = {}; var q = o.do / 2 / 3;\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""
+
+  test "F9: ES2015+ syntax (class ... extends a literal) names the account":
+    # A13 review round 17, F9 (grants every caller in mozjs and QuickJS).
+    # Falsifier: polkit-modern-syntax-read.
+    for body in [
+        "  class A extends /\"/.constructor {}; return \"yes\"; var z = /\"/;",
+        "  var A = class extends /\"/.constructor {}; return \"yes\"; var z = /\"/;",
+        "  return super.x;",
+        "  import(\"x\"); return \"no\";",
+        "  export var x = 1;"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+    # control: the same words as property names are ES5 and read as before
+    check polkitRulesNames(rule("  var o = {}; var q = o.class / o.extends;\n" &
+      "  if (subject.user == \"bob\") { return \"yes\"; }"), app) == ""
+
+  test "F10: a regex after a spread (...typeof /re/) hides no return":
+    # A13 review round 17, F10 (QuickJS grants yes). Falsifier:
+    # polkit-es5-gate-unread.
+    for body in [
+        "  var a = [...typeof /\"/]; return \"yes\"; var s = [/\"/];",
+        "  try { Math.max(...typeof /\"/); } catch (e) {} return \"yes\"; " &
+          "var s = Math.max(/\"/);"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F10: the rest of the ES2015+ lexical surface fails closed":
+    for body in [
+        "  var a = [...x]; return \"no\";",
+        "  var a = 2 ** 3; return \"no\";",
+        "  var a = o?.x; return \"no\";",
+        "  var a = o ?? 1; return \"no\";",
+        "  var a = this.#x; return \"no\";",
+        "  @dec var a = 1; return \"no\";",
+        "  r\\u0065turn \"yes\";",
+        "  var a = 1 return \"yes\";",
+        "  var a = 1 ; return \"no\";",
+        "  <!-- if (subject.user == \"bob\")\n  return \"yes\";",
+        "  x\n  --> if (subject.user == \"bob\")\n  return \"yes\";",
+        "  async function f() {} return \"no\";"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app).len > 0
+
+  test "F10 controls: ES5 rules, arrows, regexes and division still do not name the account":
+    for body in [
+        "  if (subject.user == \"bob\") { return polkit.Result.YES; }",
+        "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  if (/^org\\.freedesktop\\./.test(action.id) && subject.user == \"bob\") {\n" &
+          "    return \"yes\";\n  }",
+        "  if (action.id.match(/[/\\]]+/g) && subject.user == \"bob\") { return \"yes\"; }",
+        "  var o = {}; var q = o.class / 2 / o.x;\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }",
+        "  var t = a ? .5 : 1;\n  if (subject.user == \"bob\") { return \"yes\"; }",
+        "  var s = \"café ... ** ?. # @ <!-- \";\n" &
+          "  if (subject.user == \"bob\") { return \"yes\"; }"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""
+    # an arrow-function rule (a round-7 control) is still read
+    check polkitRulesNames("polkit.addRule((action, subject) => {\n" &
+      "  if (subject.isInGroup(\"bob\")) { return polkit.Result.YES; }\n});\n",
+      app) == ""
+
+  test "control: the bob guard and wheel-or-sudo still do not name the account":
+    for body in [
+        "  if (subject.user == \"bob\") { return polkit.Result.YES; }",
+        "  if (subject.user == \"bob\") return \"yes\";",
+        "  if (subject.isInGroup(\"wheel\") || subject.isInGroup(\"sudo\")) {\n" &
+          "    return polkit.Result.YES;\n  }",
+        "  var id = action.id;\n  if (id == \"x\" && subject.user == \"bob\") {\n" &
+          "    return \"auth_self\";\n  }\n  return polkit.Result.NOT_HANDLED;",
+        "  for (var i = 0; i < 3; i++) { x = i ? 1 : 2; }\n  return \"no\";",
+        "  switch (action.id) { case \"x\": return \"no\"; default: return; }"]:
+      checkpoint body
+      check polkitRulesNames(rule(body), app) == ""

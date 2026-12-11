@@ -3581,6 +3581,81 @@
               pkgs.python3
             ];
           };
+
+          # A lean shell for building Reprobuild and running the package recipe
+          # tests (`just test-package <name>` in reprobuild-packages): the Nim
+          # toolchain, clingo, just, `repro` itself and the sibling sources
+          # the build and the tests compile against.
+          #
+          # It leaves out what `devShells.default` carries for the rest of the
+          # suite: the cross-language convention-test toolchains (GHC, Swift,
+          # .NET, the JDK, OCaml, Zig, several LLVMs), the VM and boot tooling
+          # (QEMU, OVMF, swtpm, grub), the Windows cross compiler and the
+          # interactive extras. Those make the default shell about 19 GiB;
+          # this one is a fraction of that, which matters wherever the shell
+          # has to be fetched before work starts.
+          #
+          # The variables are taken from `devShells.default` rather than
+          # repeated, so the two shells cannot drift apart on what a sibling
+          # source or a library prefix is. The shell hook is the same sibling
+          # re-pointing the default shell starts with (see
+          # `siblingCheckoutSources`); the git-hook installation stays in the
+          # default shell, where development happens.
+          devShells.slim =
+            let
+              full = inputs.self.devShells.${system}.default;
+            in
+            pkgs.mkShell {
+              inherit (full)
+                OPENSSL_LIBDIR
+                BLAKE3_PREFIX
+                NIMCRYPTO_SRC
+                BEARSSL_SRC
+                STACKABLE_HOOKS_SRC
+                CODETRACER_TRACE_FORMAT_NIM_SRC
+                IO_MON_SRC
+                SHM_GSET_SRC
+                CLI_SPEC_SRC
+                ENTRYPOINTS_SRC
+                CONFUTILS_SRC
+                REPRO_LINUX_UAPI_INCLUDE
+                CODETRACER_PINNED_SRC
+                REPRO_CT_TEST_RUNNER_SRC
+                REPRO_TEST_ADAPTERS_SRC
+                TEST_CERTIFICATES_TOOLS_SRC
+                REPROBUILD_USE_SYSTEM_HASH_LIBS
+                RUNQUOTA_SRC
+                SHM_LEASE_SRC
+                SQLITE_PREFIX
+                XXHASH_PREFIX
+                CLINGO_PREFIX
+                ;
+              # The libraries the binaries dlopen at run time; see the comment
+              # on the default shell's LD_LIBRARY_PATH.
+              LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+                pkgs.clingo
+                pkgs.zstd
+                pkgs.openssl
+                pkgs.pcre
+              ];
+              packages = [
+                reprobuild
+                nimFork
+                pkgs.just
+                pkgs.git
+                pkgs.clingo
+                pkgs.sqlite
+                pkgs.openssl
+                pkgs.zstd
+                pkgs.pcre
+                pkgs.libblake3
+                pkgs.xxHash
+                pkgs.pkg-config
+                pkgs.patchelf
+                pkgs.curl
+              ];
+              shellHook = siblingCheckoutSourcesHook;
+            };
         };
     };
 }

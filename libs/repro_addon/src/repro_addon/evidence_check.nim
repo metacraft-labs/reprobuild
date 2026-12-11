@@ -663,8 +663,9 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
       ## enrolled key and were either honoured or refused only as stale:
       ## the only ones a re-issue may cite.
     var releasedAfterSeq = none(uint64)
-      ## The host sequence of the newest release accepted: no re-issue may
-      ## cite an original older than it.
+      ## The host sequence of the newest release this host signed for its
+      ## credential, honoured or not (refused as stale or replayed): no
+      ## re-issue may cite an original older than it (A11 round 32, F2).
     var probe = none(tuple[seq: uint64; ms: int64; verbs: int; seen: uint8])
       ## The open self-test window, if one is open: the announcement, and
       ## the bit set of the documented verbs it has absorbed.
@@ -828,6 +829,15 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
             r.field("containmentSignature"), key)
           let action = if r.trigger == "operator-contained": "contain"
                        elif r.trigger == "operator-released": "release" else: ""
+          when not mutated("reissue-stale-release-ignored"):
+            # A release the host signed for this credential ends every
+            # containment before it, whether this sink honoured it or
+            # refused it only as stale or replayed: a re-issue citing an
+            # original older than it is refused (A11 round 32, F2).
+            if v.ok and action == "release" and v.c.action == action and
+                v.c.credentialHost == h.hostId and
+                (releasedAfterSeq.isNone or v.c.sequence > releasedAfterSeq.get):
+              releasedAfterSeq = some(v.c.sequence)
           if not v.ok:
             alert("DET-AO-9", "containment-invalid", e.seq, v.why)
             when mutated("reissue-counts-when-refused"):
@@ -870,6 +880,12 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
             # original, and none a release came after.
             let cite = v.c.reissues
             var found = -1
+            # The newest original is the one with the highest host sequence,
+            # not the last to arrive: shipping is at least once, so an older
+            # original can be delivered again after a newer one (A11 round
+            # 32, F2).
+            var newest = 0'u64
+            for o in originals: newest = max(newest, o.sequence)
             when mutated("reissue-cites-unchecked"):
               found = (if originals.len > 0: originals.len - 1 else: -1)
             else:
@@ -881,7 +897,9 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
               alert("DET-AO-9", "containment-reissue-unknown", e.seq,
                 "the re-issue cites containment sequence " & $cite.sequence &
                 ", which this sink never received from the host with that digest")
-            elif found != originals.len - 1 and
+            elif (when mutated("reissue-newest-by-arrival"):
+                    found != originals.len - 1
+                  else: originals[found].sequence != newest) and
                 not mutated("reissue-cites-unchecked"):
               alert("DET-AO-9", "containment-reissue-unknown", e.seq,
                 "the re-issue cites containment sequence " & $cite.sequence &
@@ -911,7 +929,7 @@ proc runEvidenceCheck*(inp: CheckInputs): CheckReport =
               originals.add((v.c.sequence, v.c.atMs,
                 containmentDigest(r.field("containment")), e.seq,
                 e.receivedAtMs, v.c.operator, v.c.reason))
-            else:
+            elif releasedAfterSeq.isNone or v.c.sequence > releasedAfterSeq.get:
               releasedAfterSeq = some(v.c.sequence)
       let a = parseStatement(stmt)
       if det == "addon-agent-tick":

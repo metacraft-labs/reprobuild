@@ -168,6 +168,11 @@ type
                            ## target; spec §7.2); "" reads as ``copy``
     value*: string         ## sysctl: the value applied; account: the
                            ## fingerprint value of the account;
+                           ## etcFile/dropIn copy of an ``fs.systemFile``:
+                           ## the attributes it declares (``mode``,
+                           ## ``group``, ``mode group``; spec §7.2), which
+                           ## ``observeDrift`` compares with ``mode`` and
+                           ## ``owner``'s gid (``declaredAttributes``);
                            ## storePrefix: its realisation digest
                            ## (``tree-v2:<hex>``, spec §10.2), the digest
                            ## store verification expects -- kept here,
@@ -320,12 +325,54 @@ proc readLiveSysctl*(key: string): string =
   ## host's (spec §7.2 step 6, threat model G35). "" when unreadable.
   readHostSysctl(key)
 
-proc observeDrift*(e: LedgerEntry): string =
+proc declaredAttributes*(mode, group: string): string =
+  ## An ``fs.systemFile`` copy's ``value``: which of ``mode`` and ``group``
+  ## it declares (spec §7.2, "Copy materialisation").
+  var parts: seq[string]
+  if mode.len > 0: parts.add("mode")
+  if group.len > 0: parts.add("group")
+  parts.join(" ")
+
+proc declaredAttributeDrift*(e: LedgerEntry): string =
+  ## "" when a copy has the mode and group it declares, as the apply
+  ## recorded them; otherwise what differs. An attribute it does not
+  ## declare is compared by nothing: an operator's own ``chmod`` of an
+  ## undeclared copy is not drift (spec §7.2, "Copy materialisation"; A13
+  ## review round 17). Removal does not call it: it compares content only.
+  when mutated("verify-skips-declared-attributes"):
+    return ""
+  if e.class notin {lcEtcFile, lcDropIn} or e.isLink: return ""
+  let declared = e.value.splitWhitespace()
+  if declared.len == 0: return ""
+  let st = statOwner(e.path)
+  if not st.ok: return ""
+  var parts: seq[string]
+  if "mode" in declared and st.mode != e.mode:
+    parts.add("mode " & st.mode & " (declared " & e.mode & ")")
+  if "group" in declared:
+    let live = st.owner.split(':')
+    let want = e.owner.split(':')
+    if live.len != 2 or want.len != 2 or live[1] != want[1]:
+      parts.add("group " & (if live.len == 2: live[1] else: st.owner) &
+                " (declared " & (if want.len == 2: want[1] else: e.owner) &
+                ")")
+  parts.join(", ")
+
+proc observeDrift*(e: LedgerEntry; declared = false): string =
   ## "" when the object is exactly as the ledger recorded it, otherwise a
   ## one-line description of the difference. Used before every removal and
   ## by ``verify``. Classes whose state is not a file (mounts, diversions,
   ## store prefixes, retained accounts) are checked by their own owners and
-  ## report "" here.
+  ## report "" here. ``declared`` (``verify``): a copy's declared mode and
+  ## group are compared too (``declaredAttributeDrift``).
+  if declared:
+    let content = observeDrift(e)
+    if content.len > 0: return content
+    let attrs = declaredAttributeDrift(e)
+    if attrs.len > 0:
+      return attrs & ": the copy's bytes are unchanged, its declared " &
+        "attributes are not"
+    return ""
   case e.class
   of lcEtcFile, lcUnit, lcDropIn, lcRevertHold:
     if e.isLink:

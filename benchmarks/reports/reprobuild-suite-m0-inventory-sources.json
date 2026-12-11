@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3560,
-    "pureUnitConsolidationGroups": 107,
-    "pureUnitTests": 912,
+    "nimTestBinaries": 3583,
+    "pureUnitConsolidationGroups": 110,
+    "pureUnitTests": 930,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3625
+    "testEntries": 3648
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1150,20 +1150,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "repro_resources"
-      ],
-      "owner": "libs/repro_resources",
-      "sources": [
-        "libs/repro_resources/tests/t_attr_missing_interface_diagnostic.nim",
-        "libs/repro_resources/tests/t_dss72_registrar_provenance_is_marked_and_refusable.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
-      "count": 8,
+      "count": 16,
       "defines": [],
       "dependencyShape": [
         "repro_project_dsl",
@@ -1171,14 +1158,56 @@
       ],
       "owner": "libs/repro_resources",
       "sources": [
+        "libs/repro_resources/tests/t_a_contributions_record_depends_on_its_instance.nim",
+        "libs/repro_resources/tests/t_a_resource_type_records_where_it_is_declared.nim",
+        "libs/repro_resources/tests/t_a_service_instance_record_survives_a_rebuild.nim",
+        "libs/repro_resources/tests/t_an_unregistered_attrs_payload_passes_through_verbatim.nim",
         "libs/repro_resources/tests/t_dss11_cross_process_contribution_store.nim",
         "libs/repro_resources/tests/t_dss72_reuse_is_keyed_on_the_registrar.nim",
         "libs/repro_resources/tests/t_dss73_the_instance_attribute_is_durable_and_replaced.nim",
         "libs/repro_resources/tests/t_f5_the_durable_row_carries_its_provenance.nim",
         "libs/repro_resources/tests/t_l1_state_store.nim",
         "libs/repro_resources/tests/t_l8_registrations_mint_once_and_reach_argv.nim",
+        "libs/repro_resources/tests/t_resource_ops_carry_a_destroy_across_the_protocol.nim",
         "libs/repro_resources/tests/t_resource_provider_lane.nim",
-        "libs/repro_resources/tests/t_rp5b_resource_protocol_marshalling.nim"
+        "libs/repro_resources/tests/t_rp5b_resource_protocol_marshalling.nim",
+        "libs/repro_resources/tests/t_service_identity_edges_are_refused_or_stable.nim",
+        "libs/repro_resources/tests/t_the_resource_graph_payload_is_versioned_by_content.nim",
+        "libs/repro_resources/tests/t_the_resource_vocabulary_round_trips.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 8,
+      "defines": [],
+      "dependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "sources": [
+        "libs/repro_resources/tests/t_a_kept_record_keeps_what_it_depends_on.nim",
+        "libs/repro_resources/tests/t_a_process_without_the_daemon_never_reaps_a_service_instance.nim",
+        "libs/repro_resources/tests/t_a_truncated_quarantine_name_is_unidentified.nim",
+        "libs/repro_resources/tests/t_an_unusable_readiness_probe_is_never_ready.nim",
+        "libs/repro_resources/tests/t_attr_missing_interface_diagnostic.nim",
+        "libs/repro_resources/tests/t_dss72_registrar_provenance_is_marked_and_refusable.nim",
+        "libs/repro_resources/tests/t_reconcile_blocks_drift_and_keeps_its_order_canonical.nim",
+        "libs/repro_resources/tests/t_the_reap_gate_is_due_at_the_deadline.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "sources": [
+        "libs/repro_resources/tests/t_a_service_snapshot_names_its_identity_and_project.nim",
+        "libs/repro_resources/tests/t_l6_attach_decision_has_three_outcomes.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1223,6 +1252,37 @@
       "sources": [
         "libs/repro_runquota/tests/t_carried_daemon_settings.nim",
         "libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_core",
+        "repro_local_store",
+        "repro_lock",
+        "repro_selfhost"
+      ],
+      "owner": "libs/repro_selfhost",
+      "sources": [
+        "libs/repro_selfhost/tests/t_a_pin_root_holds_only_what_its_project_pins.nim",
+        "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim"
+      ],
+      "targetOs": "soAny"
+    },
+    {
+      "count": 2,
+      "defines": [],
+      "dependencyShape": [
+        "repro_core",
+        "repro_lock",
+        "repro_selfhost"
+      ],
+      "owner": "libs/repro_selfhost",
+      "sources": [
+        "libs/repro_selfhost/tests/t_an_install_refuses_an_image_it_could_not_run.nim",
+        "libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2047,10 +2107,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2031,
+      "integration": 2032,
       "platform/destructive": 218,
-      "pure unit": 912,
-      "unclassified": 431
+      "pure unit": 930,
+      "unclassified": 435
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2282,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3560,
+    "nimTestBinaryCount": 3583,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3625
+    "testEntryCount": 3648
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10598,8 +10658,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim",
-      "sourceSuiteCount": 41,
-      "staticCaseCount": 220,
+      "sourceSuiteCount": 43,
+      "staticCaseCount": 240,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -10652,7 +10712,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_contain_quiesces_before_record.nim",
       "sourceSuiteCount": 4,
-      "staticCaseCount": 15,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -10670,8 +10730,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_containment_reissue_round31.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -12148,7 +12208,7 @@
     {
       "binary": "build/test-bin/t_addon_state_sets",
       "class": "unclassified",
-      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "classificationReason": "spawns a subprocess",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -12160,7 +12220,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_state_sets.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 19,
+      "staticCaseCount": 20,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -12253,8 +12313,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_system_file_with_mode_or_group_is_a_private_copy.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 8,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -16507,6 +16567,24 @@
       "source": "libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_read_only_lfs_store_realisation_verifies_on_every_use",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_lock"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_a_read_only_lfs_store_realisation_verifies_on_every_use.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -25295,7 +25373,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 11,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34007,6 +34085,130 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_contributions_record_depends_on_its_instance",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_contributions_record_depends_on_its_instance.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_kept_record_keeps_what_it_depends_on",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_kept_record_keeps_what_it_depends_on.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_process_without_the_daemon_never_reaps_a_service_instance",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_process_without_the_daemon_never_reaps_a_service_instance.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_resource_type_records_where_it_is_declared",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_resource_type_records_where_it_is_declared.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_service_instance_record_survives_a_rebuild",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_service_instance_record_survives_a_rebuild.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_service_snapshot_names_its_identity_and_project",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_interface_artifacts",
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_service_snapshot_names_its_identity_and_project.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_truncated_quarantine_name_is_unidentified",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_a_truncated_quarantine_name_is_unidentified.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_an_in_use_hold_is_per_descriptor_and_never_inherited",
       "class": "unclassified",
       "classificationReason": "imports `osproc`, which grants out-of-process reach",
@@ -34021,6 +34223,41 @@
       "source": "libs/repro_resources/tests/t_an_in_use_hold_is_per_descriptor_and_never_inherited.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_an_unregistered_attrs_payload_passes_through_verbatim",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_an_unregistered_attrs_payload_passes_through_verbatim.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_an_unusable_readiness_probe_is_never_ready",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_an_unusable_readiness_probe_is_never_ready.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34379,6 +34616,41 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_reconcile_blocks_drift_and_keeps_its_order_canonical",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_reconcile_blocks_drift_and_keeps_its_order_canonical.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_resource_ops_carry_a_destroy_across_the_protocol",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_resource_ops_carry_a_destroy_across_the_protocol.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_resource_provider_lane",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -34454,6 +34726,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_service_identity_edges_are_refused_or_stable",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_service_identity_edges_are_refused_or_stable.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_service_registry_writes_are_concurrency_safe",
       "class": "unclassified",
       "classificationReason": "re-enters its own executable",
@@ -34469,6 +34759,59 @@
       "source": "libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_the_reap_gate_is_due_at_the_deadline",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_the_reap_gate_is_due_at_the_deadline.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_the_resource_graph_payload_is_versioned_by_content",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_the_resource_graph_payload_is_versioned_by_content.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_the_resource_vocabulary_round_trips",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_resources"
+      ],
+      "owner": "libs/repro_resources",
+      "requiresReproBinary": false,
+      "source": "libs/repro_resources/tests/t_the_resource_vocabulary_round_trips.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34503,6 +34846,84 @@
       "source": "libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_pin_root_and_prefix_are_named_by_arithmetic",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store",
+        "repro_lock",
+        "repro_selfhost",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_selfhost",
+      "requiresReproBinary": false,
+      "source": "libs/repro_selfhost/tests/t_a_pin_root_and_prefix_are_named_by_arithmetic.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_pin_root_holds_only_what_its_project_pins",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_local_store",
+        "repro_lock",
+        "repro_selfhost"
+      ],
+      "owner": "libs/repro_selfhost",
+      "requiresReproBinary": false,
+      "source": "libs/repro_selfhost/tests/t_a_pin_root_holds_only_what_its_project_pins.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_an_install_refuses_an_image_it_could_not_run",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_lock",
+        "repro_selfhost"
+      ],
+      "owner": "libs/repro_selfhost",
+      "requiresReproBinary": false,
+      "source": "libs/repro_selfhost/tests/t_an_install_refuses_an_image_it_could_not_run.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_each_pin_is_read_for_its_own_package_and_project",
+      "class": "unclassified",
+      "classificationReason": "mutates the process working directory",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock",
+        "repro_selfhost"
+      ],
+      "owner": "libs/repro_selfhost",
+      "requiresReproBinary": false,
+      "source": "libs/repro_selfhost/tests/t_each_pin_is_read_for_its_own_package_and_project.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34559,6 +34980,25 @@
       "requiresReproBinary": false,
       "source": "libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim",
       "sourceSuiteCount": 2,
+      "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_the_hand_over_recognizes_the_pinned_image_by_identity",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_lock",
+        "repro_selfhost"
+      ],
+      "owner": "libs/repro_selfhost",
+      "requiresReproBinary": false,
+      "source": "libs/repro_selfhost/tests/t_the_hand_over_recognizes_the_pinned_image_by_identity.nim",
+      "sourceSuiteCount": 5,
       "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
@@ -36114,6 +36554,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_b3_rollback_live_unit_restarts",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_system_apply",
+        "repro_system_rollback"
+      ],
+      "owner": "libs/repro_system_rollback",
+      "requiresReproBinary": false,
+      "source": "libs/repro_system_rollback/tests/t_b3_rollback_live_unit_restarts.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_b3_rollback_unit",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -36126,8 +36584,8 @@
       "owner": "libs/repro_system_rollback",
       "requiresReproBinary": false,
       "source": "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
-      "sourceSuiteCount": 7,
-      "staticCaseCount": 14,
+      "sourceSuiteCount": 12,
+      "staticCaseCount": 45,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36319,6 +36777,26 @@
       "source": "libs/repro_tool_profiles/tests/t_a_declared_alias_is_never_served_from_a_prefix_without_it.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_lock",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_a_provision_process_finds_the_monitor_shim_beside_the_declared_image.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

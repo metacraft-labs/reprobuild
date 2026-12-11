@@ -7175,6 +7175,87 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       quoteShell(checkout) & " checkout " & quoteShell(authority.pin) &
       "`), or set " &
       pkg.envName & " to a tree of that revision"
+  proc workspaceCheckoutOf(pkg: ResolvedBootstrapPackage): string =
+    # The workspace checkout of ``pkg`` the resolver or the recipe's
+    # configuration would find, "" when there is none anywhere.
+    for candidate in pkg.candidates:
+      let marked = markedPackageRoot(candidate, pkg.marker)
+      if marked.len > 0 and isWorkspaceSiblingCheckout(
+          packageCheckoutOf(marked), reprobuildRoot,
+          @workspaceRoots & configRoots):
+        return packageCheckoutOf(marked)
+      if candidate.startsWith(reprobuildParent & DirSep):
+        let rest = candidate[reprobuildParent.len + 1 .. ^1]
+        for root in configRoots:
+          if root.len == 0: continue
+          let anchored = markedPackageRoot(root / rest, pkg.marker)
+          if anchored.len > 0 and isWorkspaceSiblingCheckout(
+              packageCheckoutOf(anchored), reprobuildRoot,
+              @workspaceRoots & configRoots):
+            return packageCheckoutOf(anchored)
+    ""
+  # A package with NO workspace checkout anywhere (absent, not rejected) can
+  # only come from this engine. When the dependent or one of its libraries is
+  # absent and another member is a workspace checkout the resolver found on its
+  # own -- not a tree the caller named in `$<envName>` -- the consistent set is
+  # this engine's: take the dependent and all its libraries from the engine's
+  # copies, which were built together, and say so. Refusing instead (as
+  # before) failed every pre-push of a workspace that checks io-mon out but
+  # not nim-cli-spec, and of one that checks out nim-stackable-hooks and
+  # nim-cli-spec but not io-mon (every new agent-harbor workspace), with a
+  # remedy that named no path. A member the caller named keeps the refusal
+  # below: that choice is the caller's to change.
+  for (dependentName, libraryNames) in BootstrapPackageLibraries:
+    let d = packageIndex(dependentName)
+    if d < 0: continue
+    let dependent = resolvedPackages[d]
+    var absent: seq[string]
+    var fromWorkspace: seq[string]
+    var members = @[d]
+    for libraryName in libraryNames:
+      let l = packageIndex(libraryName)
+      if l >= 0: members.add(l)
+    for m in members:
+      let pkg = resolvedPackages[m]
+      if pkg.engineCopy and workspaceCheckoutOf(pkg).len == 0:
+        absent.add(pkg.envName)
+      elif not pkg.engineCopy and not pkg.sameAsEngine:
+        fromWorkspace.add(pkg.root)
+    if absent.len == 0 or fromWorkspace.len == 0: continue
+    # Every member needs an engine copy, or the switch would only move the mix.
+    var engineRoots: seq[string]
+    var complete = true
+    for m in members:
+      let pkg = resolvedPackages[m]
+      if samePackageRoot(markedPackageRoot(explicitSourceEnv(pkg.envName),
+          pkg.marker), pkg.root):
+        complete = false
+        break
+      let roots = engineRootsOf(identity, pkg.envName, pkg.marker)
+      if roots.len == 0:
+        complete = false
+        break
+      engineRoots.add(roots[0])
+    if not complete: continue
+    for i, m in members:
+      var pkg = resolvedPackages[m]
+      if samePackageRoot(pkg.root, engineRoots[i]):
+        continue
+      let flagAt = result.flags.find("--path:" & pkg.root)
+      if flagAt >= 0:
+        result.flags[flagAt] = "--path:" & engineRoots[i]
+      pkg.root = engineRoots[i]
+      pkg.engineCopy = true
+      pkg.sameAsEngine = true
+      resolvedPackages[m] = pkg
+    notices.add("repro: notice: " & dependent.envName & ": compiling " &
+      "against this engine's own copies of " & dependent.envName &
+      " and the libraries it builds on, not the workspace " &
+      (if fromWorkspace.len == 1: "checkout " else: "checkouts ") &
+      fromWorkspace.join(", ") & ", because " & absent.join(", ") & " " &
+      (if absent.len == 1: "has" else: "have") & " no workspace checkout " &
+      "(looked for: " & resolvedPackages[packageIndex(absent[0])].candidates.join(", ") &
+      "), and a package and the libraries it builds on come from one side")
   for (dependentName, libraryNames) in BootstrapPackageLibraries:
     let d = packageIndex(dependentName)
     if d < 0: continue

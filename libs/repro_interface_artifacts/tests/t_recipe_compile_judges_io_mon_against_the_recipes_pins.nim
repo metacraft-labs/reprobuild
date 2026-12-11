@@ -553,3 +553,136 @@ suite "a recipe compile judges io-mon against the recipe's pins":
       checkpoint("git argv: " & argv.join(" "))
       check at > 0 and argv[at - 1] == "--end-of-options"
     check probed == 2
+
+  test "a library with no workspace checkout takes the whole set from the engine":
+    # The workspace checks out io-mon (at the project's pin) and two of its
+    # libraries, but not nim-cli-spec. nim-cli-spec can then only be the
+    # engine's copy, and the workspace io-mon beside it is a mix of two
+    # revision sets that was refused, failing every pre-push of such a
+    # workspace with a remedy that named no path. The engine has its own copy
+    # of all four, built together, so the set comes from there, with a notice
+    # that names the package with no checkout.
+    fx = makeFixture()
+    removeDir(fx.ws / "nim-cli-spec")
+    var builtRoots = fx.identity.builtRoots
+    var engineLibs: seq[(string, string)]
+    for (envName, name, marker) in [
+        ("STACKABLE_HOOKS_SRC", "nim-stackable-hooks", "stackable_hooks.nim"),
+        ("SHM_GSET_SRC", "nim-shm-gset", "shm_gset.nim"),
+        ("CLI_SPEC_SRC", "nim-cli-spec", "clispec.nim")]:
+      let copy = fx.root / "store" / ("engine-" & name) / "src"
+      createDir(copy)
+      writeFile(copy / marker, "")
+      builtRoots.add((envName, copy))
+      engineLibs.add((envName, copy))
+    fx.identity.builtRoots = builtRoots
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = fx.resolve(fx.recipe)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    checkpoint("notices: " & $paths.notices)
+    check refusal == ""
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    check ("--path:" & fx.wsSrc("io-mon")) notin paths.flags
+    for (envName, copy) in engineLibs:
+      check ("--path:" & copy) in paths.flags
+      check (envName, copy) in paths.chosenRoots
+    var named = false
+    for notice in paths.notices:
+      if "CLI_SPEC_SRC" in notice and "no workspace checkout" in notice:
+        named = true
+    check named
+
+  test "an io-mon with no workspace checkout takes its libraries from the engine too":
+    # The mirror case: the workspace checks out io-mon's libraries but not
+    # io-mon itself (a fresh `repro branch --projects=agent-harbor`). io-mon
+    # can then only be the engine's copy, and the workspace libraries beside it
+    # were refused as another revision set on every first push. The engine has
+    # its own copy of all four, built together, so the set comes from there,
+    # with a notice that names io-mon as the package with no checkout.
+    fx = makeFixture()
+    removeDir(fx.ws / "io-mon")
+    var engineLibs: seq[(string, string)]
+    for (envName, name, marker) in [
+        ("STACKABLE_HOOKS_SRC", "nim-stackable-hooks", "stackable_hooks.nim"),
+        ("SHM_GSET_SRC", "nim-shm-gset", "shm_gset.nim"),
+        ("CLI_SPEC_SRC", "nim-cli-spec", "clispec.nim")]:
+      let copy = fx.root / "store" / ("engine-" & name) / "src"
+      createDir(copy)
+      writeFile(copy / marker, "")
+      fx.identity.builtRoots.add((envName, copy))
+      engineLibs.add((envName, copy))
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = fx.resolve(fx.recipe)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    checkpoint("notices: " & $paths.notices)
+    check refusal == ""
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    for (envName, copy) in engineLibs:
+      check ("--path:" & copy) in paths.flags
+    for name in ["nim-stackable-hooks", "nim-shm-gset", "nim-cli-spec"]:
+      check ("--path:" & fx.ws / name / "src") notin paths.flags
+    var named = false
+    for notice in paths.notices:
+      if "IO_MON_SRC" in notice and "no workspace checkout" in notice:
+        named = true
+    check named
+
+  test "io-mon and one of its libraries absent take the whole set from the engine":
+    # agent-harbor's workspaces check out nim-stackable-hooks and nim-cli-spec
+    # but neither io-mon nor nim-shm-gset. Both absent members can only be the
+    # engine's copies, so the two workspace libraries must be too: taking
+    # io-mon alone from the engine still left SHM_GSET_SRC (or the workspace
+    # libraries) on the other side and was refused.
+    fx = makeFixture()
+    removeDir(fx.ws / "io-mon")
+    removeDir(fx.ws / "nim-shm-gset")
+    var engineLibs: seq[(string, string)]
+    for (envName, name, marker) in [
+        ("STACKABLE_HOOKS_SRC", "nim-stackable-hooks", "stackable_hooks.nim"),
+        ("SHM_GSET_SRC", "nim-shm-gset", "shm_gset.nim"),
+        ("CLI_SPEC_SRC", "nim-cli-spec", "clispec.nim")]:
+      let copy = fx.root / "store" / ("engine-" & name) / "src"
+      createDir(copy)
+      writeFile(copy / marker, "")
+      fx.identity.builtRoots.add((envName, copy))
+      engineLibs.add((envName, copy))
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = fx.resolve(fx.recipe)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    check refusal == ""
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    for (envName, copy) in engineLibs:
+      check ("--path:" & copy) in paths.flags
+    for name in ["nim-stackable-hooks", "nim-cli-spec"]:
+      check ("--path:" & fx.ws / name / "src") notin paths.flags
+
+  test "a caller-named io-mon beside an absent library is still refused":
+    # The switch to the engine's set is only for a dependent the resolver
+    # found on its own. One the caller named in `$IO_MON_SRC` is the
+    # caller's choice, so the one-side refusal stands.
+    fx = makeFixture()
+    removeDir(fx.ws / "nim-cli-spec")
+    let cliCopy = fx.root / "store" / "engine-nim-cli-spec" / "src"
+    createDir(cliCopy)
+    writeFile(cliCopy / "clispec.nim", "")
+    fx.identity.builtRoots.add(("CLI_SPEC_SRC", cliCopy))
+    putEnv("IO_MON_SRC", fx.wsSrc("io-mon"))
+    let refusal = fx.refusalOf(fx.recipe)
+    checkpoint("refusal: " & refusal)
+    check "refusing to compile one package against a library from another " &
+      "revision set" in refusal
