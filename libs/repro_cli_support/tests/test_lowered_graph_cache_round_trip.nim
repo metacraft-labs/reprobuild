@@ -226,7 +226,7 @@ suite "lowered graph cache action round trip":
       id: "codec-version-test")
     var encoded = loweredGraphCacheBytesForTest(@[action])
     let versionOffset = loweredGraphCacheVersionOffsetForTest()
-    check encoded[versionOffset] == 24'u8
+    check encoded[versionOffset] == 25'u8
     check encoded[versionOffset + 1] == 0'u8
     # An older version could not carry the newer per-action fields (v5:
     # `envPassthrough`; v6: the dependency-policy event-interest opt-ins;
@@ -244,7 +244,8 @@ suite "lowered graph cache action round trip":
     # anchors after that; v21: the host-environment isolation flag after
     # the anchors; v22: the scratch environment list after that flag; v23:
     # the provision argv, entropy-blessed images and configuration roots
-    # after it; v24: the state-dependent-peak flag after those).
+    # after it; v24: the state-dependent-peak flag after those; v25: the
+    # declared network escape hatch after that flag).
     # Decoding such a record under
     # the current layout would silently return defaults for every action rather
     # than failing, so the rejection below is what makes a field's absence
@@ -259,7 +260,7 @@ suite "lowered graph cache action round trip":
     # what that value now spells. Poking an ancient version instead would leave
     # the one skew that can silently mis-restore a warm edge's capture unasserted
     # by anything.
-    encoded[versionOffset] = 23'u8
+    encoded[versionOffset] = 24'u8
     var rejected = false
     try:
       discard loweredGraphCacheActionsForTest(encoded)

@@ -295,7 +295,11 @@ when defined(reproProviderMode):
 const
   BuildActionPayloadMagic = [byte(ord('R')), byte(ord('B')), byte(ord('A')),
     byte(ord('P'))]
-  BuildActionPayloadVersion* = 42'u16
+  BuildActionPayloadVersion* = 43'u16
+    ## v43: ``networkEscapeHatch`` -- a string appended after
+    ## ``stateDependentPeak``: the edge's declared network escape hatch
+    ## (Sandbox-And-Monitoring.md, "The declared network escape hatch").
+    ## v42-and-earlier payloads decode with it empty, which declares none.
     ## v42: ``stateDependentPeak`` -- one strict sentinel byte appended after
     ## ``scratchEnv``: the action's tool keeps state that decides its peak,
     ## so RunQuota is asked not to cap it from its history. v41-and-earlier
@@ -2413,8 +2417,14 @@ proc buildAction*(id: string; call: PublicCliCall;
                   relocatable = false;
                   isolateHostEnvironment = false;
                   scratchEnv: openArray[string] = [];
-                  stateDependentPeak = false):
+                  stateDependentPeak = false;
+                  networkEscapeHatch = ""):
     BuildActionDef {.dynOrStatic.} =
+  ## ``networkEscapeHatch``: a non-empty justification lets the edge reach
+  ## the network, which run-time ``netDenied`` enforcement otherwise refuses
+  ## (Sandbox-And-Monitoring.md, "The declared network escape hatch
+  ## (SRE-AREQ2)"). Keyed, visible in ``repro graph`` and reported on every
+  ## run.
   ## ``stateDependentPeak``: the command's tool keeps state between runs
   ## that decides how much work a run does (an incremental build tool's
   ## output directory), so RunQuota must not cap its memory from the
@@ -2542,6 +2552,7 @@ proc buildAction*(id: string; call: PublicCliCall;
     cpuPreferredMilli: width.preferredMilli,
     widthFlag: width.flag,
     stateDependentPeak: markedStateDependent,
+    networkEscapeHatch: networkEscapeHatch,
     depfile: depfile,
     dynamicDepsFile: dynamicDepsFile,
     cacheable: cacheable,
@@ -5005,6 +5016,9 @@ proc encodeBuildActionPayloadAtVersion*(action: BuildActionDef;
   # v42: the action's peak depends on state outside the command.
   if version >= 42'u16:
     payload.writeByte(if action.stateDependentPeak: 1'u8 else: 0'u8)
+  # v43: the declared network escape hatch.
+  if version >= 43'u16:
+    payload.writeString(action.networkEscapeHatch)
 
   result.add(BuildActionPayloadMagic)
   result.writeU16Le(version)
@@ -5355,6 +5369,11 @@ proc decodeBuildActionPayload*(bytes: openArray[byte]): BuildActionDef {.dynOrSt
     # An older payload asks nothing of the memory cap: the action is capped
     # as every action was before the field.
     result.stateDependentPeak = false
+  if version >= 43'u16:
+    result.networkEscapeHatch = readString(bytes, pos)
+  else:
+    # An older payload declares no network escape hatch.
+    result.networkEscapeHatch = ""
   if pos != bytes.len:
     raisePayload("trailing build action payload bytes")
 

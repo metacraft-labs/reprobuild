@@ -33,10 +33,12 @@
 ## * After everything, the sentinels hold exactly what was planted, with the
 ##   same modification times: nothing was created, removed or written.
 ##
-## Network denial is checked as declared and audited, not enforced: the
-## engine enforces `netDenied` statically (the audit), and runtime
-## enforcement does not exist yet. What makes an online compile impossible
-## here is that the compile edge is handed only store paths.
+## Network denial is checked here as declared and audited: what makes an
+## online compile impossible in this case is that the compile edge is handed
+## only store paths. On Linux the engine also enforces `netDenied` at run
+## time (Sandbox-And-Monitoring's SRE-M1); that is graded by the
+## `test_sam_netdenied_*` tests and by
+## `test_rqe_cg5_proc_macro_connect_fails_its_consumer`, not here.
 ##
 ## Falsifying mutation, applied once by hand and reverted (see the change's
 ## report): letting the fetch edge look in `$CARGO_HOME/registry/cache`

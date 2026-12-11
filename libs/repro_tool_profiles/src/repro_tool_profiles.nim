@@ -7313,6 +7313,14 @@ const
     "randomness builtin, so it cannot reach the derivation path an " &
     "expression evaluates to or the list of locked store paths a flake " &
     "archive prints (operator decision, 2026-12-06)"
+  NixDaemonNetworkEscapeHatch* = "Nix evaluates and realises through the " &
+    "nix-daemon, which fetches and substitutes on its behalf; Nix's own " &
+    "sandbox and substituter policy govern what the daemon reaches"
+    ## The declared network escape hatch (Sandbox-And-Monitoring.md, "The
+    ## declared network escape hatch (SRE-AREQ2)") of the process edges that
+    ## run the host's Nix client: run-time `netDenied` enforcement covers
+    ## the nix-daemon's socket, without which the client cannot evaluate or
+    ## realise anything.
   NixRealiseEntropyJustification = "Nix draws randomness for its own " &
     "bookkeeping (temporary roots, connection state); the outputs are built " &
     "by the Nix daemon from the derivation, in its sandbox, so the client's " &
@@ -8034,7 +8042,7 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
       justification: NixBuiltinEntropyJustification)]
     archive.dependencyPolicy = DependencyGatheringPolicy(
       kind: dgAutomaticMonitor, ignoredInputPrefixes: nixOwnReadRoots())
-    let eval = action(evalId,
+    var eval = action(evalId,
       nixPureFlakeEvalArgv(nix, plan.flakeDir, result.drvPathFile, isolator,
         system),
       cwd = store,
@@ -8067,6 +8075,7 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
         ignoredInputPrefixes: nixOwnReadRoots()),
       env = environment,
       governingLockIdentity = lockIdentityOutsideSolvedGraph())
+    eval.networkEscapeHatch = NixDaemonNetworkEscapeHatch
     # `--write-to` refuses a path that exists, so the previous run's output
     # is removed before this one.
     var evalEdge = eval
@@ -8451,6 +8460,7 @@ proc nixToolProvisioningEdges*(useDef: InterfaceToolUse; storeRoot: string;
   # What the receipt's consumers and the engine's receipt checks read: which
   # derivation this edge realises, and the executable it puts first.
   realisation.builtinText = text
+  realisation.networkEscapeHatch = NixDaemonNetworkEscapeHatch
   if realise.hostBound:
     # Kept and served on this host, and never published to or substituted
     # from another (Edge-Determinism-And-Soft-Rebuild.md §1.4): what an

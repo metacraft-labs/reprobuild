@@ -14,7 +14,7 @@ else:
     directoryResolvesWithin, hostWideEndpointDir, requireTrustedEndpointDir,
     userEndpoint, userEndpointDir, ensureUserEndpointDir, endpointSocketName,
     userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, startLockPath,
-    openEndpointLockFile, releaseEndpointLock
+    openEndpointLockFile, releaseEndpointLock, endpointForPath
   from repro_core/file_lock import flockHolderPids
   from runquota_client import connectDefault, close
   # Only these names: the pipe-feeding guard in ``runFeedingStdin``, and the
@@ -24,7 +24,7 @@ else:
   # `user_runquota_daemon.hostPolicyDaemonRemedy`'s.)
   from std/posix import sigaction, sigemptyset, Sigaction, SIGPIPE, SIG_IGN,
     SIGTERM, Pid,
-    ENOENT
+    ENOENT, execvp
 from repro_core/target_object_check import objectCheckTripleFromVariants
 import repro_core/engine_build_info
 import repro_core
@@ -135,6 +135,53 @@ proc runIoMonitorCli(programName: string; argv: seq[string];
   ## the mount point, handed to io-mon's parser.
   io_mon_cli.runFsSnoopCli(programName, reproWordsAfterMount(argv, mount))
 
+proc envValueOf(env: openArray[(string, string)]; name: string): string =
+  ## ``name`` as the monitored command will see it: the engine's
+  ## ``--payload-env`` assignment when there is one, else this process's.
+  result = getEnv(name)
+  for (n, v) in env:
+    if n == name: result = v
+
+proc netDeniedExemptSockets(env: openArray[(string, string)]): seq[string] =
+  ## The sockets a confined action may still reach, because neither talks to
+  ## the network on its behalf (Sandbox-And-Monitoring.md, "Run-time
+  ## enforcement of `netDenied` on Linux", condition 1): the blessed harness
+  ## endpoint, and the RunQuota endpoint the action's clients resolve
+  ## (``RUNQUOTA_SOCKET``, else the host default), through which a nested
+  ## client takes a sub-lease of its action's grant.
+  let blessed = blessedEndpointOf(envValueOf(env, BlessedDaemonEnvVar))
+  if blessed.len > 0:
+    result.add(blessed)
+  when defined(posix):
+    try:
+      let overridePath = envValueOf(env, "RUNQUOTA_SOCKET")
+      let endpoint =
+        if overridePath.len > 0: endpointForPath(overridePath)
+        else: defaultEndpoint()
+      if endpoint.path.len > 0:
+        result.add(endpoint.path)
+    except CatchableError:
+      discard
+
+proc execConfinedUnmonitored(programName: string; rest: seq[string]): int =
+  ## Replace this (confined) process with the command after ``--``.
+  let sep = rest.find("--")
+  if sep < 0 or sep + 1 >= rest.len:
+    stderr.writeLine(programName & ": no command after --")
+    return 2
+  when defined(posix):
+    let command = rest[sep + 1 .. ^1]
+    let args = allocCStringArray(command)
+    discard execvp(command[0].cstring, args)
+    let err = osLastError()
+    deallocCStringArray(args)
+    stderr.writeLine(programName & ": cannot run " & command[0] & ": " &
+      osErrorMsg(err))
+    127
+  else:
+    stderr.writeLine(programName & ": confinement is POSIX-only")
+    2
+
 proc runInternalIoMonitorCli(programName: string; argv: seq[string];
                              mount: openArray[string]): int =
   ## ``repro internal io monitor``: the monitor the engine wraps an action
@@ -150,6 +197,16 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
   ## declared, with no shell between the two
   ## (``repro_build_engine.deferRuntimeLibraryEnvForShell``).
   let taken = takeMonitorPayloadEnv(reproWordsAfterMount(argv, mount))
+  if taken.netDeniedReport.len > 0:
+    # Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
+    # Linux (SRE-M1)": confine before anything else. This process returns
+    # either as the confined child, or unconfined when the mechanism is not
+    # available here (the report then says why, and the engine keeps the
+    # result out of the cache). The supervisor never returns.
+    let entered = enterNetDeniedConfinement(taken.netDeniedReport,
+      netDeniedExemptSockets(taken.env))
+    if entered.entry == nceNoReport:
+      stderr.writeLine(programName & ": " & entered.note)
   # The source roots the engine withheld from the action
   # (``--payload-unset-env``), which a packaged wrapper may have filled back
   # in before this process started.
@@ -157,6 +214,10 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
     delEnv(name)
   for (name, value) in taken.env:
     putEnv(name, value)
+  if taken.netDeniedUnmonitored:
+    # An enforced action the engine does not monitor: run it confined and
+    # unmonitored (`repro_build_engine.NetDeniedUnmonitoredFlag`).
+    return execConfinedUnmonitored(programName, taken.rest)
   io_mon_cli.runFsSnoopCli(programName, taken.rest)
 
 import repro_provider_runtime
@@ -3623,6 +3684,9 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
     # RunQuota not to cap it from its history; applied here for the same
     # reason as the width.
     result.stateDependentPeak = payload.stateDependentPeak
+    # The declared network escape hatch (SRE-AREQ2): the engine keys it,
+    # reports it, and runs the edge without network enforcement.
+    result.networkEscapeHatch = payload.networkEscapeHatch
     result.cacheEntryIdentity = payload.cacheEntryIdentity
     # M9.N Batch B: propagate the convention-supplied tool-identity
     # refs through to the engine-side ``BuildAction``. The engine
@@ -5738,7 +5802,10 @@ const
   # passthrough resolution and the stage-2 census both read this field,
   # and a census that answers differently cold and warm is not a
   # measurement.
-  LoweredGraphCacheVersion = 24'u16
+  LoweredGraphCacheVersion = 25'u16
+    # v25: ``BuildAction.networkEscapeHatch`` (a string) after
+    # ``stateDependentPeak``. A v24 record decoded without it would run a
+    # hatched edge under network enforcement on the warm path only.
     # v24: ``BuildAction.stateDependentPeak`` (a byte) after the
     # configuration roots. A v23 record decoded without it would cap a cargo
     # edge from its history on the warm path only, so a compile after a run
@@ -7625,6 +7692,7 @@ proc writeBuildAction(outp: var seq[byte]; action: BuildAction) =
     outp.add(byte(ord(root.kind)))
     outp.writeStringSeq(root.credentials)
   outp.add(if action.stateDependentPeak: 1'u8 else: 0'u8)
+  outp.writeString(action.networkEscapeHatch)
 
 proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
   result = BuildAction(
@@ -7760,6 +7828,7 @@ proc readBuildAction(bytes: openArray[byte]; pos: var int): BuildAction =
     raiseEnvelopeError(eeMalformed,
       "invalid lowered action state-dependent-peak sentinel")
   result.stateDependentPeak = stateDependentByte == 1'u8
+  result.networkEscapeHatch = readString(bytes, pos)
 
 proc encodeLoweredAction*(action: BuildAction): seq[byte] =
   ## One lowered action as the lowered-graph cache stores it.
@@ -8188,6 +8257,20 @@ proc memoryCapWarningLines*(buildResult: BuildRunResult): seq[string] =
       (if note.startsWith("memory cap not enforced"):
         "; Reprobuild's actions run without it"
        else: "; no peak is recorded for the actions of this build"))
+
+proc networkEscapeHatchLines*(buildResult: BuildRunResult): seq[string] =
+  ## AT MOST ONE line per build naming every action that ran under its
+  ## declared network escape hatch, with its justification
+  ## (Sandbox-And-Monitoring.md, "The declared network escape hatch
+  ## (SRE-AREQ2)": reported whenever it is used).
+  if buildResult.networkEscapeHatches.len == 0:
+    return
+  var parts: seq[string] = @[]
+  for use in buildResult.networkEscapeHatches:
+    parts.add(use.actionId & " (" & use.justification & ")")
+  result.add("repro build: network escape hatch used by " &
+    $buildResult.networkEscapeHatches.len & " action(s), which ran " &
+    "without network enforcement: " & parts.join("; "))
 
 proc portableCacheWarningLines*(buildResult: BuildRunResult): seq[string] =
   ## The build output's portable-cache warning: AT MOST ONE line, naming the
@@ -15504,6 +15587,9 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     # A configured portable cache that could not be asked, once per build
     # (Binary-Caches.md §"Preferred Consumption Model").
     for line in portableCacheWarningLines(runResult):
+      logSummary(line)
+    # The network escape hatch, once per build (SRE-AREQ2).
+    for line in networkEscapeHatchLines(runResult):
       logSummary(line)
     # STAGE 2: report the undeclared-environment population beside the
     # resource-authority line, for the same reason — a state the build
@@ -38006,7 +38092,8 @@ proc buildPoolsJson(pools: openArray[BuildPool]): JsonNode =
   for pool in pools:
     result.add(buildPoolJson(pool))
 
-proc buildActionJson(action: BuildAction): JsonNode =
+proc buildActionJson*(action: BuildAction): JsonNode =
+  ## One action of ``repro graph --json``.
   var identityError = actionCacheIdentityError(action)
   var binaryCacheKey = ""
   if identityError.len == 0 and action.cacheEntryIdentity.isSome:
@@ -38055,7 +38142,11 @@ proc buildActionJson(action: BuildAction): JsonNode =
       action.toolIdentityRefKinds.mapIt($it)),
     "dependencyPolicy": dependencyPolicyJson(action.dependencyPolicy),
     "builtinText": action.builtinText,
-    "builtinEntries": jsonStringSeq(action.builtinEntries)
+    "builtinEntries": jsonStringSeq(action.builtinEntries),
+    # Sandbox-And-Monitoring.md §"The Network Dimension": the mode, and the
+    # declared escape hatch (SRE-AREQ2), visible in the plan.
+    "networkMode": $action.networkMode,
+    "networkEscapeHatch": action.networkEscapeHatch
   }
 
 when defined(reproMaterializedCacheTest):

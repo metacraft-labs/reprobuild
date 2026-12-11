@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3585,
+    "nimTestBinaries": 3588,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 930,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3650
+    "testEntries": 3653
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2107,7 +2107,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2034,
+      "integration": 2037,
       "platform/destructive": 218,
       "pure unit": 930,
       "unclassified": 435
@@ -2342,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3585,
+    "nimTestBinaryCount": 3588,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3650
+    "testEntryCount": 3653
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -8899,7 +8899,7 @@
             "oracleTarget",
             "t"
           ],
-          "line": 197,
+          "line": 202,
           "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
           "patterns": [
             "rustc"
@@ -8916,7 +8916,7 @@
             "oracleTarget",
             "t"
           ],
-          "line": 302,
+          "line": 307,
           "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
           "patterns": [
             "rustc"
@@ -8933,7 +8933,7 @@
             "oracleTarget",
             "t"
           ],
-          "line": 331,
+          "line": 336,
           "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
           "patterns": [
             "rustc"
@@ -64604,7 +64604,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
@@ -70604,6 +70604,66 @@
       "source": "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netdenied_compile_edge_connect_is_refused_and_reported",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netdenied_unenforced_backend_fails_cache_write",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

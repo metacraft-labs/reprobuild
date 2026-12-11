@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23743,
-      "suite": 5597
+      "case": 23754,
+      "suite": 5600
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28305,
+      "nim-unittest": 28318,
       "python-pytest": 7,
-      "python-unittest": 1025
+      "python-unittest": 1026
     },
-    "itemsTotal": 29340,
+    "itemsTotal": 29354,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -525,25 +525,59 @@
           "startLine": 325
         }
       ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim::an-unenforced-netdenied-action-is-never-written-to-the-cache::test_sam_netdenied_unenforced_backend_fails_cache_write:",
+      "occurrences": 2,
+      "sites": [
+        {
+          "file": "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
+          "startLine": 106
+        },
+        {
+          "file": "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
+          "startLine": 141
+        }
+      ]
+    },
+    {
+      "detail": "more than one declaration reduces to this identity; the surface's id is a slug and carries no line, so these declarations are not separately addressable through it. Check the sites before calling it a source-side duplication: discovery is a static scan and is blind to `when` selection, so declarations in mutually exclusive branches collide here while at most one of them exists in any given build. That is a limitation of the identity (it has no configuration dimension), not necessarily a defect in the source",
+      "id": "nim-unittest/nim/std/unittest/tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim::the-network-escape-hatch::test_sam_network_escape_hatch_is_declared_visible_isolated_and_",
+      "occurrences": 3,
+      "sites": [
+        {
+          "file": "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
+          "startLine": 86
+        },
+        {
+          "file": "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
+          "startLine": 129
+        },
+        {
+          "file": "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
+          "startLine": 158
+        }
+      ]
     }
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23743,
-    "casesAddressableThroughTheSurface": 22415,
-    "collidingIdentities": 30,
-    "distinctCaseIdentities": 23711,
+    "caseItemsInCatalog": 23754,
+    "casesAddressableThroughTheSurface": 22425,
+    "collidingIdentities": 32,
+    "distinctCaseIdentities": 23719,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3568,
-      "compared": 3577,
+      "agree": 3571,
+      "compared": 3580,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3577,
+    "sourcesAddressableThroughTheSurface": 3580,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3585,
-    "trackedStaticCaseCount": 22831
+    "trackedNimSuiteSources": 3588,
+    "trackedStaticCaseCount": 22841
   },
   "schemaVersion": 2,
   "surface": {
@@ -3835,6 +3869,9 @@
     "tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim",
     "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+    "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
+    "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
+    "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
     "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
     "tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim",
     "tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim",

@@ -484,11 +484,21 @@ proc monitoredConfig(repoRoot, cacheRoot: string): BuildEngineConfig =
   result.monitorCliPath = tools.monitorCliPath
   result.monitorCliArgs = tools.monitorCliArgs
 
+const DaemonPeerHatch = "the edge's subject is how the engine grades a " &
+  "connection to a daemon peer, which only an edge that declares the network " &
+  "escape hatch can make"
+  ## Every edge of this file reaches a daemon or an INET peer on purpose: what
+  ## is graded is the EVIDENCE such a connection leaves. Under run-time
+  ## `netDenied` enforcement (Sandbox-And-Monitoring.md, SRE-M1) no edge
+  ## reaches such a peer unless it declares the network escape hatch, so each
+  ## does; the hatch changes how the edge runs, not how its evidence is
+  ## graded.
+
 proc clientEdge(f: Fixture; id, mode, address, logName: string): BuildAction =
   ## NOTE what is NOT here: no declared inputs, no tool ref. Under
   ## `dgAutomaticMonitor` this edge's evidence — and therefore its
   ## completeness — comes from the monitor and nowhere else.
-  action(id, [f.clientPath, mode, address, f.logPath(logName)],
+  result = action(id, [f.clientPath, mode, address, f.logPath(logName)],
     cwd = f.workRoot,
     inputs = [],
     outputs = [],
@@ -498,6 +508,7 @@ proc clientEdge(f: Fixture; id, mode, address, logName: string): BuildAction =
     actionCachePolicy = ffpHybrid,
     dependencyPolicy = automaticMonitorGatheringPolicy(),
     governingLockIdentity = lockIdentityOutsideSolvedGraph())
+  result.networkEscapeHatch = DaemonPeerHatch
 
 proc reportEdge(f: Fixture; repoRoot, id, address, logName,
                 capturePath: string): BuildAction =
@@ -519,7 +530,7 @@ proc reportEdge(f: Fixture; repoRoot, id, address, logName,
   argv.add(tools.monitorCliArgs)
   argv.add(["--depfile", capturePath, "--",
     f.clientPath, "unix", address, f.logPath(logName)])
-  action(id, argv,
+  result = action(id, argv,
     cwd = f.workRoot,
     inputs = [],
     outputs = [],
@@ -538,10 +549,11 @@ proc reportEdge(f: Fixture; repoRoot, id, address, logName,
             logicalName: "iomon", path: capturePath, required: true)],
           completeness: decComplete)]),
     governingLockIdentity = lockIdentityOutsideSolvedGraph())
+  result.networkEscapeHatch = DaemonPeerHatch
 
 proc publishedRecordExists(f: Fixture; edge: BuildAction): bool =
   var cache = openActionCache(f.cacheRoot / "action-cache")
-  cache.readHotRecord(edge.weakFingerprint).found
+  cache.readHotRecord(withNetworkEscapeHatchIdentity(edge).weakFingerprint).found
 
 proc attributionDiagnostics(res: ActionResult): seq[string] =
   res.evidence.diagnostics.filterIt(it.contains("ipc peer attributed"))

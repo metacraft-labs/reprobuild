@@ -501,33 +501,43 @@ suite "project DSL build action payload":
     check image37[^4 .. ^1] == @[0'u8, 0, 0, 0]
     check image37[^20 .. ^5] == @[3'u8, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0]
-    # The current payload (v42) ends, after the passthrough list (v36):
+    # The current payload (v43) ends, after the passthrough list (v36):
     # the canonical work key (v37, an empty string: 4 bytes), the
     # relocatable byte (v38), the empty package tool references and their
     # empty kinds list (v39, a u32 count of zero each), the
     # isolate-host-environment byte (v40), the empty scratch-environment
-    # list (v41, a u32 count of zero) and the state-dependent-peak byte
-    # (v42), each 0 for this action. The version is pinned beside it: a
-    # version that appends another field fails here rather than quietly
-    # testing nothing at the boundary.
-    check BuildActionPayloadVersion == 42'u16
-    check currentImage[^1] == 0'u8
-    check currentImage[^5 .. ^2] == @[0'u8, 0, 0, 0]
-    check currentImage[^6] == 0'u8
-    check currentImage[^14 .. ^7] == @[0'u8, 0, 0, 0, 0, 0, 0, 0]
-    check currentImage[^15] == 0'u8
-    check currentImage[^19 .. ^16] == @[0'u8, 0, 0, 0]
-    check currentImage[^35 .. ^20] == @[3'u8, 0, 0, 0, 0, 0, 0, 0,
+    # list (v41, a u32 count of zero), the state-dependent-peak byte (v42)
+    # and the empty network escape hatch (v43, an empty string: 4 bytes),
+    # each 0 for this action. The version is pinned beside it: a version
+    # that appends another field fails here rather than quietly testing
+    # nothing at the boundary.
+    check BuildActionPayloadVersion == 43'u16
+    check currentImage[^4 .. ^1] == @[0'u8, 0, 0, 0]
+    check currentImage[^5] == 0'u8
+    check currentImage[^9 .. ^6] == @[0'u8, 0, 0, 0]
+    check currentImage[^10] == 0'u8
+    check currentImage[^18 .. ^11] == @[0'u8, 0, 0, 0, 0, 0, 0, 0]
+    check currentImage[^19] == 0'u8
+    check currentImage[^23 .. ^20] == @[0'u8, 0, 0, 0]
+    check currentImage[^39 .. ^24] == @[3'u8, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0]
     var relocated = action
     relocated.relocatable = true
     let relocatedImage = encodeBuildActionPayload(relocated)
-    check relocatedImage[^15] == 1'u8
+    check relocatedImage[^19] == 1'u8
     check decodeBuildActionPayload(relocatedImage).relocatable
     var corrupt = relocatedImage
-    corrupt[^15] = 2'u8
+    corrupt[^19] = 2'u8
     expect BuildActionPayloadError:
       discard decodeBuildActionPayload(corrupt)
+    # v43: a declared network escape hatch round-trips, and a v42 image of
+    # the same action decodes with none.
+    var hatched = action
+    hatched.networkEscapeHatch = "fetches the fixture schema"
+    check decodeBuildActionPayload(encodeBuildActionPayload(hatched)).
+      networkEscapeHatch == "fetches the fixture schema"
+    check decodeBuildActionPayload(encodeBuildActionPayloadAtVersion(
+      hatched, 42'u16)).networkEscapeHatch == ""
 
   test "version 4 payloads decode with default CLI argument formatting":
     let decoded = decodeBuildActionPayload(encodeBuildActionPayloadAtVersion(

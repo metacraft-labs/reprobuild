@@ -31,6 +31,7 @@ repo in this workspace, so you can open them.
 9. [Measure honestly](#9-measuring)
 10. [Work done outside the graph is invisible to it](#10-outside)
 11. [☐ Tool-owned caches — where the tool's own cache goes](#11-toolcaches)
+12. [A build step does not reach the network](#12-network)
 
 ---
 
@@ -1273,6 +1274,68 @@ path is a fixed string in the recipe buys nothing and adds a second
 name to keep in sync. In particular, do not add one "in case the path
 moves later": a rename costs one cold build, and the guard against that
 costs a permanent naming obligation on every edge.
+
+---
+
+## <a name="12-network"></a>12. A build step does not reach the network
+
+On Linux, every process step runs with its network closed. The step gets a
+network namespace of its own that holds only a loopback, so a TCP or UDP
+connection reaches only a server the step started itself. The unix sockets
+the host's daemons listen on (a database, the Docker daemon, the Nix
+daemon, a name-service cache) are not sockets in the step's view. A
+supervisor outside the step refuses every connection the step makes to
+anything else, and records it.
+
+A refused attempt makes the step a **build error** that names the
+destination, even when the process exits 0. When the code that tried is a
+library the step loaded from its declared inputs, the error names that
+library too. The usual case is a Rust proc-macro that queries a database
+while it expands (`sqlx::query!` without `SQLX_OFFLINE`): the compile of
+the crate that uses the macro fails, and the error names the macro's
+library and the database's address.
+
+A server the step starts for itself, such as a test fixture on
+`127.0.0.1:0` or a socket in the step's own scratch directory, works as
+usual. Two host sockets stay reachable, because neither talks to the
+network for the step: the RunQuota daemon, which nested `runquota`
+clients use, and a harness endpoint named in
+`REPRO_MONITOR_BLESSED_DAEMON`.
+
+### The escape hatch
+
+A step that really must reach the network declares it, with a reason:
+
+```nim
+buildAction("fetch-fixtures", ...,
+  networkEscapeHatch = "the integration suite talks to the staging API")
+```
+
+A `create-action` record can carry the same `networkEscapeHatch` field.
+Cargo plan edges take one per package (`networkEscapeHatches` in their
+configuration). The hatch is never ambient: no environment variable or
+global switch turns the network on. A step that declares it:
+
+- runs without the network closed;
+- shows the reason in `repro graph --json` (`networkEscapeHatch`);
+- is keyed apart from the same step without it, so a result made with the
+  network never answers the step without it, and the reverse;
+- is reported on every run: `repro build` prints one line naming every
+  such step, and the build's trace records `network-escape-hatch`.
+
+Prefer removing the dependency to declaring the hatch. A step that fetches
+belongs on the lock-generation path, as a fetch edge whose result is
+content-addressed and pinned. A macro that needs a database at compile
+time usually has an offline mode.
+
+### When the network cannot be closed
+
+The mechanism needs unprivileged user namespaces and seccomp user
+notification, which current Linux kernels have. On a host without them, a
+step runs unconfined and is reported **unenforced**: the trace records
+`network-unenforced` with the cause, and the step's result is never
+written to the action cache, so it is never served to another build.
+Off Linux, steps are not confined yet.
 
 ---
 

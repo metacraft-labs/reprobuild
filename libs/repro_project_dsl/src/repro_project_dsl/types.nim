@@ -1794,6 +1794,13 @@ type
       ## the width fields it reaches the action's key only through the
       ## payload that carries it, so setting it re-runs the edge once.
       ## Payload codec v42.
+    networkEscapeHatch*: string
+      ## Sandbox-And-Monitoring.md, "The declared network escape hatch
+      ## (SRE-AREQ2)": a non-empty justification lets this edge reach the
+      ## network, which run-time ``netDenied`` enforcement otherwise refuses
+      ## (``buildAction(networkEscapeHatch = "<why>")``). Keyed, shown by
+      ## ``repro graph`` and reported on every run (the engine's
+      ## ``BuildAction.networkEscapeHatch``). Payload codec v43.
     depfile*: string
     dynamicDepsFile*: string
     cacheable*: bool

@@ -1697,9 +1697,22 @@ proc configFor(lp: LaunchPath; repoRoot, cacheRoot: string):
 ## checked against `ReprobuildConsumedInterest` in a `static:` block — so this
 ## fixture, which declares nothing, still asks for all eight.
 
+const InProcessHostHatch = "this case's subject is the in-process monitor " &
+  "host, which only an action outside run-time network enforcement can use"
+  ## Under run-time `netDenied` enforcement (Sandbox-And-Monitoring.md,
+  ## SRE-M1) an enforced action is never hosted in the engine, whose process
+  ## cannot enter namespaces: the `repro internal io monitor` wrapper confines
+  ## it on every launch path. A case whose subject is L1's in-process host
+  ## (HM-4) therefore runs an action that declares the network escape hatch;
+  ## every other case runs an enforced one, so the wrapper's confinement is
+  ## on every other launch path these cases take.
+
 proc monitoredFixtureAction(id, fixtureBin, marker, outPath, workRoot: string;
-                            holdMs: int; cpuMilli: uint32): BuildAction =
-  action(id, [fixtureBin, marker, outPath, $holdMs],
+                            holdMs: int; cpuMilli: uint32;
+                            hostable = false): BuildAction =
+  ## `hostable`: declare the network escape hatch, so the engine may host
+  ## the action in-process (`InProcessHostHatch`).
+  result = action(id, [fixtureBin, marker, outPath, $holdMs],
     cwd = workRoot,
     inputs = [marker.extractFilename],
     outputs = [outPath.extractFilename],
@@ -1707,6 +1720,8 @@ proc monitoredFixtureAction(id, fixtureBin, marker, outPath, workRoot: string;
     cpuMilli = cpuMilli,
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     dependencyPolicy = automaticMonitorGatheringPolicy())
+  if hostable:
+    result.networkEscapeHatch = InProcessHostHatch
 
 proc mentionsPath(paths: seq[string]; wanted: string): bool =
   for p in paths:
@@ -3035,7 +3050,8 @@ suite "every_launch_path_is_monitored":
         writeFile(workRoot / "out.txt.stale", "stale\n")
         let act = monitoredFixtureAction("monitored-" & $ord(lp.kind),
           fixtureBin, marker, workRoot / "out.txt", workRoot,
-          holdMs = 0, cpuMilli = 100'u32)
+          holdMs = 0, cpuMilli = 100'u32,
+          hostable = lp.kind == lpBypassRunQuota)
         let run = runBuild(graph([act]), config)
         check run.results.len == 1
         let res = run.results[0]
@@ -3097,8 +3113,11 @@ suite "every_launch_path_is_monitored":
       createDir(workRoot)
       let marker = workRoot / "marker.txt"
       writeFile(marker, "explicit bypass marker\n")
+      # It ends on L1 (the explicit bypass), whose oracle asserts the
+      # in-process host.
       let act = monitoredFixtureAction("explicit-bypass", fixtureBin,
-        marker, workRoot / "out.txt", workRoot, holdMs = 0, cpuMilli = 100'u32)
+        marker, workRoot / "out.txt", workRoot, holdMs = 0, cpuMilli = 100'u32,
+        hostable = true)
       let config = configFor(LaunchPath(kind: lpInlineRunQuota), repoRoot,
         cacheRoot)
       var run: BuildRunResult

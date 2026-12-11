@@ -44,13 +44,18 @@
 ##    units' outputs are ELF, the target units' hold WebAssembly modules;
 ##    cargo builds the same workspace for the target; and a rebuild is all
 ##    cache hits.
-## A proc-macro that connects out is not a case of this file. The design
-## makes it a build error of its consumer's edge, and the engine does not
-## deny the network at run time yet, so that test,
-## `test_rqe_cg5_proc_macro_connect_fails_its_consumer`, is held until the
-## runtime enforcement of Sandbox-And-Monitoring's network dimension lands
-## (the operator's decision of 2026-12-09); today the consumer's edge is
-## kept out of the cache (`monitor-loss`).
+## 6. `test_rqe_cg5_proc_macro_connect_fails_its_consumer`: a workspace
+##    member `netmac` is a proc-macro that, while it expands, connects to a
+##    TCP listener of this test and expands to the same value either way.
+##    Built through the engine, `netmac`'s compile succeeds and `app`'s
+##    compile, where the macro runs, fails as a build error naming the
+##    macro's library and the listener's address, and the listener accepts
+##    nothing (run-time `netDenied` enforcement, Sandbox-And-Monitoring's
+##    SRE-M1). Built again with `app` declaring the network escape hatch
+##    (`networkEscapeHatches`), `app`'s compile succeeds, the macro's
+##    connection is accepted, the build reports the hatch, and `app`'s edge
+##    is keyed apart from the unhatched one. Positive control: cargo builds
+##    the workspace outside the engine and the macro does connect.
 ##
 ## The cross-target half against the `rust-std` target sysroot (Rust.md
 ## § "Cross-compiling", fetched and merged for a target the toolchain lacks)
@@ -392,3 +397,121 @@ suite "proc-macros and build scripts as host units":
       report(settled, "cross settled")
       for r in settled.results:
         check r.status in {asCacheHit, asUpToDate}
+
+  test "test_rqe_cg5_proc_macro_connect_fails_its_consumer: a proc-macro " &
+      "that connects out fails its consumer's edge":
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    let t = findTools(repoRoot)
+    require t.cargo.len > 0 and t.rustc.len > 0
+    require t.cc.len > 0 and t.cxx.len > 0 and t.ar.len > 0
+    let work = createTempDir("cg5-proc-macro-net-", "")
+    defer: removeTestTree(work)
+    let listener = startListener()
+    defer: listener.stop()
+    let ws = work / "ws"
+    writeFileIn(ws, "Cargo.toml",
+      "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n" &
+      "\n[dependencies]\nnetmac = { path = \"netmac\" }\n\n" &
+      "[workspace]\nmembers = [\"netmac\"]\n")
+    writeFileIn(ws, "src/main.rs",
+      "fn main() { println!(\"{}\", netmac::probe!()); }\n")
+    writeFileIn(ws, "netmac/Cargo.toml",
+      "[package]\nname = \"netmac\"\nversion = \"0.1.0\"\n" &
+      "edition = \"2021\"\n\n[lib]\nproc-macro = true\n")
+    # The macro tries the listener and expands to the same value whether or
+    # not the connection was made, so only the engine can fail the compile.
+    writeFileIn(ws, "netmac/src/lib.rs",
+      "extern crate proc_macro;\n" &
+      "use proc_macro::TokenStream;\n" &
+      "#[proc_macro]\n" &
+      "pub fn probe(_input: TokenStream) -> TokenStream {\n" &
+      "    let _ = std::net::TcpStream::connect(\"" & listener.address &
+      "\");\n" &
+      "    \"1u32\".parse().unwrap()\n}\n")
+    let devEnv = @[("PATH", storeOnlyPath()),
+      ("TMPDIR", getEnv("TMPDIR", work))]
+    let lock = runClosed([t.cargo, "generate-lockfile", "--offline"], ws,
+      devEnv & cargoHomeEnv(work / "lock"))
+    checkpoint lock.output
+    require lock.code == 0
+    let record = runClosed([t.wrapper, "--cargo-plan", "--plan",
+      ".plan/app.rbsz", "--scratch", ".plan/scratch", "--cargo", t.cargo,
+      "--rustc", t.rustc, "--"], ws, devEnv)
+    checkpoint record.output
+    require record.code == 0
+    # The record run compiles nothing, so the macro never ran.
+    check listener.accepted == 0
+    let plan = readCargoPlan(ws / ".plan" / "app.rbsz")
+    # Positive control: the macro does connect when cargo builds the
+    # workspace outside the engine, so a later count of zero means the
+    # connection was stopped, not that the macro never ran.
+    let real = runClosed([t.cargo, "build", "--offline", "-j", "1",
+      "--target-dir", work / "oracle-target"], ws,
+      devEnv & cargoHomeEnv(work / "oracle"))
+    checkpoint real.output
+    require real.code == 0
+    check listener.accepted > 0
+    listener.resetCount()
+
+    let outRoot = work / "edges-out"
+    let tcBin = toolchainBin(work, t)
+    let cfg = edgesConfig(t, ws, "", outRoot, tcBin, @[], devEnv)
+    # Not refused: a macro's network use is seen only when it runs.
+    let edges = cargoPlanEdges(plan, cfg)
+    var macId, appId: string
+    for e in edges.units:
+      if e.unit.package == "netmac": macId = e.action.id
+      if e.unit.package == "app": appId = e.action.id
+    require macId.len > 0 and appId.len > 0
+
+    let tools = prepareMonitorTools(repoRoot, work / "monitor",
+      "cg5-proc-macro-net")
+    putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
+    let config = engineConfig(tools, work / "engine-cache")
+    var actions: seq[BuildAction]
+    for e in edges.units: actions.add e.action
+    let run = runBuild(graph(actions), config)
+    report(run, "net")
+    var macAt, appAt = -1
+    for i, r in run.results:
+      if r.id == macId: macAt = i
+      if r.id == appId: appAt = i
+    require macAt >= 0 and appAt >= 0
+    check run.results[macAt].status == asSucceeded
+    # A build error naming the crate and the destination (item h).
+    check run.results[appAt].status == asFailed
+    check "netmac" in run.results[appAt].reason
+    check listener.address in run.results[appAt].reason
+    check listener.accepted == 0
+
+    # With the escape hatch, declared for the package whose compile runs the
+    # macro: the connection is made, and reported.
+    listener.resetCount()
+    var hatchedCfg = cfg
+    hatchedCfg.networkEscapeHatches = @[("app",
+      "the macro checks its queries against the fixture database")]
+    let hatchedEdges = cargoPlanEdges(plan, hatchedCfg)
+    var hatchedActions: seq[BuildAction]
+    var hatchedAppAt = -1
+    for e in hatchedEdges.units:
+      if e.unit.package == "app":
+        hatchedAppAt = hatchedActions.len
+        check e.spec.networkEscapeHatch == e.action.networkEscapeHatch
+      hatchedActions.add e.action
+    require hatchedAppAt >= 0
+    let hatchedApp = hatchedActions[hatchedAppAt]
+    require hatchedApp.id == appId
+    check hatchedApp.networkEscapeHatch.len > 0
+    let hatched = runBuild(graph(hatchedActions),
+      engineConfig(tools, work / "engine-cache-hatched"))
+    report(hatched, "net hatched")
+    for r in hatched.results:
+      check r.status == asSucceeded
+    check listener.accepted > 0
+    check hatched.networkEscapeHatches.len == 1
+    check hatched.networkEscapeHatches[0].actionId == appId
+    # Keyed apart from the unhatched edge.
+    for a in actions:
+      if a.id == appId:
+        check withNetworkEscapeHatchIdentity(hatchedApp).weakFingerprint !=
+          withNetworkEscapeHatchIdentity(a).weakFingerprint

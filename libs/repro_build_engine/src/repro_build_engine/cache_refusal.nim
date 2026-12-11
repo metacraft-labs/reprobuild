@@ -94,6 +94,11 @@ type
       ## ``traceCacheIneligibility`` — but ordinal order IS the order those
       ## strings are joined in, which several tests pin, so an insertion
       ## reshuffles reported text for no gain.
+    cirNetworkUnenforced = "network-unenforced"
+      ## A ``netDenied`` action that should have run under run-time
+      ## enforcement and did not (Sandbox-And-Monitoring.md, "Run-time
+      ## enforcement of `netDenied` on Linux (SRE-M1)", "Consequences"):
+      ## nothing it produced is served to a later build.
 
   CacheRefusal* = object
     ## Whether, and why, an action's cache publication is withheld. See the

@@ -775,6 +775,13 @@ proc devEnvForeignProgressPath*(protocolRoot: string): string =
   ## inputs and is serialised by the edge lock.
   protocolRoot / "foreign-env.progress"
 
+const NixDevEnvNetworkEscapeHatch* = "activating a flake dev shell " &
+  "evaluates it through the nix-daemon, which fetches and substitutes on " &
+  "its behalf"
+  ## The dev-env introspection edge's declared network escape hatch
+  ## (Sandbox-And-Monitoring.md, "The declared network escape hatch
+  ## (SRE-AREQ2)").
+
 proc devEnvIntrospectionAction(config: DevEnvEdgeConfig;
                                provider: ProviderCompileArtifact;
                                providerArtifactPath, providerArtifactId,
@@ -815,7 +822,7 @@ proc devEnvIntrospectionAction(config: DevEnvEdgeConfig;
   if config.developOverridesPath.len > 0 and
       fileExists(extendedPath(config.developOverridesPath)):
     inputs.add(config.developOverridesPath)
-  action("__repro_dev_env_introspection", argv,
+  result = action("__repro_dev_env_introspection", argv,
     # Named-Lock-Files §7.2 — see `lockIdentityOutsideSolvedGraph`.
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = config.workDir,
@@ -842,6 +849,9 @@ proc devEnvIntrospectionAction(config: DevEnvEdgeConfig;
     # Boundary").
     contentKeyedToolCaches = (let nixCache = nixUserCacheDir();
       if nixCache.len > 0: @[nixCache] else: @[]))
+  # Activating a flake evaluates it through the nix-daemon
+  # (Sandbox-And-Monitoring.md, "The declared network escape hatch").
+  result.networkEscapeHatch = NixDevEnvNetworkEscapeHatch
 
 proc shellRenderAction(config: DevEnvEdgeConfig; artifactPath,
                        shellFragmentPath, navigatorStatsPath: string): BuildAction =

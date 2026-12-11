@@ -170,6 +170,14 @@ type
     interpreter*: string
       ## absolute: the `repro-rustc-wrapper` whose `--build-script-run` is
       ## the run edge's process
+    networkEscapeHatches*: seq[(string, string)]
+      ## (package, justification): the packages whose edges declare the
+      ## network escape hatch (Sandbox-And-Monitoring.md, "The declared
+      ## network escape hatch (SRE-AREQ2)") -- the compile edge of each of
+      ## the package's units and its build script's compile and run edges.
+      ## For a proc-macro that must reach the network while it expands, it
+      ## is the package that runs the macro, whose compile is where the
+      ## macro runs (Build-Engine-And-Scheduler RQE-CG5 item h).
 
   BuildScriptRefusal* = object of CatchableError
     ## Build scripts of the plan these edges do not build.
@@ -718,4 +726,18 @@ proc cargoPlanEdges*(plan: CargoPlan; cfg: BuildScriptEdgesConfig):
     for (id, why) in refused: e.msg.add "\n  " & id & " " & why
     e.refused = refused
     raise e
-  (buildScriptEdges(plan, cfg), planUnitEdges(plan, cfg.units))
+  result = (buildScriptEdges(plan, cfg), planUnitEdges(plan, cfg.units))
+  if cfg.networkEscapeHatches.len > 0:
+    proc hatchOf(package: string): string =
+      for (p, why) in cfg.networkEscapeHatches:
+        if p == package: return why
+    for e in result.units.mitems:
+      let why = hatchOf(e.unit.package)
+      if why.len > 0:
+        e.spec.networkEscapeHatch = why
+        e.action.networkEscapeHatch = why
+    for s in result.scripts.mitems:
+      let why = hatchOf(s.compileUnit.package)
+      if why.len > 0:
+        s.compile.networkEscapeHatch = why
+        s.runAction.networkEscapeHatch = why

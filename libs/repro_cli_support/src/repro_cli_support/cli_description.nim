@@ -2277,7 +2277,13 @@ proc withEnginePayloadEnv(body: NimNode): NimNode {.compileTime.} =
     flag payloadUnsetEnv is seq[string], format = equals,
       visibility = hidden,
       help = "NAME: removed from the monitored command's environment " &
-        "(written by the engine)")
+        "(written by the engine)"
+    flag netDeniedReport is string, format = equals, visibility = hidden,
+      help = "Confine the monitored command's network and write the " &
+        "supervisor's report here (written by the engine)"
+    boolFlag netDeniedUnmonitored is bool, visibility = hidden,
+      help = "Run the confined command without monitoring it (written by " &
+        "the engine)")
   result = body
   for stmt in result:
     if stmt.kind in {nnkCall, nnkCommand} and stmt.len >= 2 and

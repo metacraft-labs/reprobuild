@@ -174,6 +174,8 @@ import repro_build_engine/monitor_flush
 # because a private field is writable from anywhere in its declaring module, so
 # declared here it would seal nothing. Read its header before adding a refusal.
 import repro_build_engine/cache_refusal
+import repro_build_engine/net_confine
+export net_confine
 import repro_build_engine/nim_edge_isolation
 import repro_build_engine/embedded_root_scan
 import repro_build_engine/termination_signals
@@ -935,6 +937,25 @@ type
       ## retrieved. Per the amendment this is deliberately NOT a sixth
       ## observed-input class — a network access is not a filesystem fact
       ## — so it is recorded alongside the path set, never inside it.
+    networkEscapeHatch*: string
+      ## Sandbox-And-Monitoring.md, "The declared network escape hatch
+      ## (SRE-AREQ2)": a non-empty justification lets this ``netDenied``
+      ## action reach the network. It is declared here and nowhere else (no
+      ## environment variable or global switch sets it); it is visible in
+      ## the plan (``repro graph --json``); it is mixed into the action's
+      ## weak fingerprint (``withNetworkEscapeHatchIdentity``), so a hatched
+      ## result never answers the unhatched edge; and every run records it
+      ## (trace ``network-escape-hatch``,
+      ## ``BuildRunResult.networkEscapeHatches``). A hatched action runs
+      ## without run-time network enforcement (``netDeniedEnforced``). The
+      ## graph audit refuses a blank justification and a hatch on a
+      ## ``netFetch`` action.
+    netDeniedReport*: string
+      ## Where this run's network supervisor writes its report
+      ## (``net_confine``), set by ``monitoredAction`` for an action it
+      ## launched under run-time ``netDenied`` enforcement; "" otherwise.
+      ## A launch detail of one run, like a monitor capture path: never
+      ## keyed, never persisted.
 
   BuildPool* = object
     name*: string
@@ -2571,6 +2592,16 @@ type
       ## reason, so the build output and report say it once, while each
       ## edge's trace carries its own `portable-lookup-failed`
       ## (Binary-Caches.md §"Preferred Consumption Model").
+    networkEscapeHatches*: seq[NetworkEscapeHatchUse]
+      ## Every action of this build that ran under its declared network
+      ## escape hatch (``BuildAction.networkEscapeHatch``), in launch order.
+      ## The build output names them once per build
+      ## (Sandbox-And-Monitoring.md, "The declared network escape hatch").
+
+  NetworkEscapeHatchUse* = object
+    ## One run of an action under its declared network escape hatch.
+    actionId*: string
+    justification*: string
 
   BuildProgressEvent* = object
     kind*: BuildProgressKind
@@ -5128,8 +5159,22 @@ proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
   ##      network-touching edges exist on the generation path only; an
   ##      arbitrary compile or copy edge promoting itself to ``netFetch``
   ##      would put one inside a build that believes itself pinned.
+  ##
+  ## And two about the escape hatch (SRE-AREQ2): a blank justification
+  ## declares nothing, and a ``netFetch`` action declares its tracked
+  ## destinations instead.
   result = @[]
   for action in g.actions:
+    if action.networkEscapeHatch.len > 0:
+      if action.networkEscapeHatch.strip().len == 0:
+        result.add(NetworkPolicyAuditFinding(actionId: action.id,
+          kind: action.kind,
+          reason: "networkEscapeHatch has a blank justification"))
+      elif action.networkMode == netFetch:
+        result.add(NetworkPolicyAuditFinding(actionId: action.id,
+          kind: action.kind,
+          reason: "a netFetch action declares tracked destinations; " &
+            "networkEscapeHatch is for a netDenied action"))
     case action.networkMode
     of netFetch:
       if action.kind notin NetworkFetchCapableKinds:
@@ -5158,6 +5203,38 @@ proc formatNetworkPolicyAudit*(
     " action(s) — Sandbox-And-Monitoring.md §\"The Network Dimension\""
   for f in findings:
     result.add("\n      " & f.actionId & " (" & $f.kind & "): " & f.reason)
+
+proc hasNetworkEscapeHatch*(action: BuildAction): bool =
+  ## Whether the action declares the network escape hatch.
+  action.networkEscapeHatch.strip().len > 0
+
+proc netDeniedEnforced*(action: BuildAction): bool =
+  ## Whether the engine enforces ``netDenied`` on this action at run time
+  ## (Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
+  ## Linux (SRE-M1)"): on Linux, a process action, or a built-in edge that
+  ## runs one process, that is ``netDenied`` and declares no escape hatch.
+  ## A built-in that runs in the engine's own process runs no recipe code.
+  when defined(linux):
+    action.networkMode == netDenied and not action.hasNetworkEscapeHatch and
+      (action.kind == bakProcess or
+        (action.kind == bakForeignProvision and action.provisionArgv.len > 0))
+  else:
+    false
+
+proc withNetworkEscapeHatchIdentity*(action: BuildAction): BuildAction =
+  ## The action keyed on its escape hatch: the weak fingerprint mixes
+  ## ``network-escape-hatch-v1`` and the justification, so a result made
+  ## with the hatch never answers the edge without it, and the reverse.
+  ## The identity for an action that declares none. Applied by the engine
+  ## before any cache route, with the other launch identities.
+  result = action
+  if action.networkEscapeHatch.len == 0:
+    return
+  let framed = "network-escape-hatch-v1\x1e" &
+    toHex(action.weakFingerprint.bytes) & "\x1e" &
+    $action.networkEscapeHatch.len & "\x1f" & action.networkEscapeHatch
+  result.weakFingerprint = blake3DomainDigest(framed.textBytes(),
+    hdActionFingerprint)
 
 # ---------------------------------------------------------------------------
 # Package-Model.md §"Rule Generators And Dynamic Rule Discovery" — explicit
@@ -6535,6 +6612,10 @@ type
     stateDependentPeak*: bool
       ## As `BuildAction.stateDependentPeak`. Not keyed, as for a lowered
       ## edge.
+    networkEscapeHatch*: string
+      ## As `BuildAction.networkEscapeHatch`: the edge's declared network
+      ## escape hatch (Sandbox-And-Monitoring.md, "The declared network
+      ## escape hatch"). Keyed by the engine, as for a declared edge.
     commandStatsId*: string
     cacheable*: bool
     actionCachePolicy*: FileFingerprintPolicy
@@ -6657,6 +6738,7 @@ proc createdAction*(spec: CreatedActionSpec;
   result.scratchDirs = spec.scratchDirs
   result.removeBeforeRun = spec.removeBeforeRun
   result.targetNames = spec.targetNames
+  result.networkEscapeHatch = spec.networkEscapeHatch
 
 proc createActionRecord*(spec: CreatedActionSpec): string =
   ## The single-line JSON payload of the ``create-action`` record of
@@ -6691,6 +6773,8 @@ proc createActionRecord*(spec: CreatedActionSpec): string =
     node["cpuPreferredMilli"] = %spec.cpuPreferredMilli
   if spec.widthFlag.len > 0: node["widthFlag"] = %spec.widthFlag
   if spec.stateDependentPeak: node["stateDependentPeak"] = %true
+  if spec.networkEscapeHatch.len > 0:
+    node["networkEscapeHatch"] = %spec.networkEscapeHatch
   if spec.commandStatsId.len > 0:
     node["commandStatsId"] = %spec.commandStatsId
   if spec.cacheable: node["cacheable"] = %true
@@ -6707,7 +6791,8 @@ const CreatedActionFields = ["id", "argv", "cwd", "inputs", "outputs",
   "optionalOutputs", "deps", "env", "envPassthrough", "scratchDirs",
   "removeBeforeRun", "targetNames", "isolateHostEnvironment", "pool", "poolUnits", "cpuMilli",
   "cpuMinMilli", "cpuPreferredMilli", "widthFlag", "stateDependentPeak",
-  "commandStatsId", "cacheable", "actionCachePolicy", "dependencyPolicy"]
+  "commandStatsId", "cacheable", "actionCachePolicy", "dependencyPolicy",
+  "networkEscapeHatch"]
   ## Every member a record may have. Any other is refused, not ignored: a
   ## misspelt `isolateHostEnvironment` would otherwise launch the action
   ## with the engine's whole environment and key it as if it had not.
@@ -6786,6 +6871,7 @@ proc parseCreatedActionSpec*(payload: string): CreatedActionSpec =
   result.cpuPreferredMilli = uintField("cpuPreferredMilli", 0'u32)
   result.widthFlag = stringField("widthFlag")
   result.stateDependentPeak = boolField("stateDependentPeak")
+  result.networkEscapeHatch = stringField("networkEscapeHatch")
   result.commandStatsId = stringField("commandStatsId")
   result.cacheable = boolField("cacheable")
   # The input-check policy, as a declared edge's `actionCachePolicy`:
@@ -17003,6 +17089,27 @@ proc monitorEvidenceRequirement(action: BuildAction;
     evidenceScope:
       if config != nil: monitorEvidenceScope(config[]) else: esFull)
 
+const NetDeniedUnmonitoredFlag* = "--net-denied-unmonitored"
+  ## ``repro internal io monitor --net-denied-report=<f>
+  ## --net-denied-unmonitored -- <cmd>``: confine ``<cmd>`` and run it
+  ## without monitoring it, for an enforced action the engine does not
+  ## monitor (a dependency policy outside ``MonitorPolicyKinds``, or a
+  ## capture of its own). The engine's own flag, as
+  ## ``NetDeniedReportFlag`` is.
+
+proc netDeniedReportPathFor(capturePath: string): string =
+  ## The supervisor's report beside a monitor capture: private to this run
+  ## for the same reason the capture is.
+  capturePath & ".net-denied"
+
+proc netDeniedFlag(action: BuildAction; capturePath: string): seq[string] =
+  ## ``--net-denied-report=<file>`` for an action under run-time
+  ## ``netDenied`` enforcement (``netDeniedEnforced``), else nothing.
+  if action.netDeniedEnforced:
+    @[NetDeniedReportFlag & netDeniedReportPathFor(capturePath)]
+  else:
+    @[]
+
 proc monitorDriverPrefix(config: BuildEngineConfig; monitorCli: string;
                          action: BuildAction; capturePath: string;
                          siteTablePath = ""): seq[string] =
@@ -17034,7 +17141,90 @@ proc monitorDriverPrefix(config: BuildEngineConfig; monitorCli: string;
     @["--depfile", capturePath,
       "--interest", interestToTokens(monitorInterest(action))] &
     monitorEvidenceFlag(monitorEvidenceScope(config)) & siteTableFlag &
-    @["--"]
+    netDeniedFlag(action, capturePath) & @["--"]
+
+proc confinedUnmonitored(action: BuildAction; config: BuildEngineConfig;
+                         cacheRoot: string): BuildAction =
+  ## ``action`` under run-time ``netDenied`` enforcement although the engine
+  ## does not monitor it: its argv runs through the monitor driver in
+  ## confinement-only mode (``NetDeniedUnmonitoredFlag``). Unchanged for an
+  ## action that is not enforced, that is not a process, or when no driver
+  ## is wired (the engine then reports it unenforced, ``settleNetDenied``).
+  result = action
+  if action.kind != bakProcess or not action.netDeniedEnforced:
+    return
+  let monitorCli = monitorCliPath(config)
+  if monitorCli.len == 0:
+    return
+  let dir = cacheRoot / "monitor-depfiles"
+  try:
+    createDir(extendedPath(dir))
+    let report = createTempFile("." & sanitizeActionId(action.id) &
+      ".net-denied-", ".tmp", extendedPath(dir))
+    report.cfile.close()
+    result.netDeniedReport = dir / report.path.extractFilename
+  except CatchableError:
+    return
+  result.argv = @[monitorCli] & config.monitorCliArgs &
+    @[NetDeniedReportFlag & result.netDeniedReport, NetDeniedUnmonitoredFlag,
+      "--"] & action.argv
+
+proc netDeniedInputCandidates(action: BuildAction): seq[string] =
+  ## The action's declared inputs as absolute paths, each also resolved
+  ## through its symlinks: the names a code object mapped in a refused
+  ## process can carry (``netDeniedFailureReason``).
+  for input in action.inputs:
+    let path = materialPath(action.cwd, input)
+    result.add(path)
+    try:
+      let real = expandFilename(path)
+      if real != path: result.add(real)
+    except CatchableError:
+      discard
+
+proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
+    tuple[failure, unenforced: string, refuseCache: bool] =
+  ## What run-time ``netDenied`` enforcement says of a finished action
+  ## (Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
+  ## Linux (SRE-M1)", "Consequences"): ``failure`` names the refused
+  ## attempts, which make the action a build error; ``unenforced`` says why
+  ## an action that should have been enforced was not; ``refuseCache`` keeps
+  ## its result out of the cache. All empty for an action that is not
+  ## enforced, or that was and attempted nothing.
+  ##
+  ## An engine configured with NO monitor driver (``monitorCliPath`` empty:
+  ## a library embedding; every ``repro`` entry point configures one) has
+  ## no confinement to apply at all. Its runs are reported unenforced, and
+  ## the cache is left as it was, as it is for that embedding's unmonitored
+  ## actions: the spec's "a configuration with no monitor driver".
+  if not action.netDeniedEnforced:
+    return
+  if action.netDeniedReport.len == 0:
+    if hosted:
+      result.unenforced =
+        "hosted in the engine's process, which cannot enter namespaces"
+      result.refuseCache = true
+    elif driverConfigured:
+      # A driver is configured and still nothing confined the action (the
+      # engine could not create its report): unenforced, like a host that
+      # cannot confine.
+      result.unenforced = "the monitor driver was not given a network report"
+      result.refuseCache = true
+    else:
+      result.unenforced = "no monitor driver is configured to confine it"
+    return
+  let report = readNetDeniedReport(action.netDeniedReport)
+  try:
+    removeFile(extendedPath(action.netDeniedReport))
+  except CatchableError:
+    discard
+  # Refusals fail the action even from an incomplete report: each one was
+  # an attempt the supervisor saw.
+  result.failure = netDeniedFailureReason(report,
+    netDeniedInputCandidates(action))
+  if report.kind != ndrEnforced:
+    result.unenforced = report.cause
+    result.refuseCache = true
 
 proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
                      cacheRoot: string;
@@ -17065,6 +17255,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
   result.action = action
   result.action.provisionWrapperLen = 0
   if action.dependencyPolicy.kind notin MonitorPolicyKinds:
+    result.action = confinedUnmonitored(action, config, cacheRoot)
     return
   # Built-in actions (``kind != bakProcess`` — copy-file, write-text, stamp,
   # workspace-vcs, preserve-tree, binary-cache-substitute) run entirely
@@ -17121,6 +17312,8 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
       result.capturePath)
     result.action.provisionArgv = wrapper & action.provisionArgv
     result.action.provisionWrapperLen = wrapper.len
+    if action.netDeniedEnforced:
+      result.action.netDeniedReport = netDeniedReportPathFor(result.capturePath)
     return
   if action.kind != bakProcess:
     return
@@ -17128,6 +17321,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
   # produce iomon evidence themselves. Preserve that prewired evidence path
   # instead of wrapping the command and overwriting it with monitor output.
   if action.monitorDepfile.len > 0:
+    result.action = confinedUnmonitored(action, config, cacheRoot)
     return
   # Windows: automatic monitor dependency gathering now works on Windows via
   # the IAT-patching shim + CreateRemoteThread injection (see the shared
@@ -17211,6 +17405,9 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
       # What the driver is handed, and why on its argv: `monitorDriverPrefix`.
       result.action.argv = monitorDriverPrefix(config, monitorCli, action,
         result.capturePath, siteTablePath) & action.argv
+      if action.netDeniedEnforced:
+        result.action.netDeniedReport =
+          netDeniedReportPathFor(result.capturePath)
     # M9.R.13c.2: shim-library env seed is layered at LAUNCH time via
     # ``launchChildEnv`` (NOT here on ``result.action.env``). The seed
     # MUST NOT enter the action's fingerprint — the absolute path of
@@ -18384,7 +18581,8 @@ const
     ## runs, and the command would inherit that.
 
 proc takeMonitorPayloadEnv*(args: openArray[string]):
-    tuple[rest: seq[string], env: seq[(string, string)], unset: seq[string]] =
+    tuple[rest: seq[string], env: seq[(string, string)], unset: seq[string],
+          netDeniedReport: string, netDeniedUnmonitored: bool] =
   ## Split ``repro internal io monitor``'s arguments into the
   ## ``--payload-env=NAME=VALUE`` assignments and ``--payload-unset-env=NAME``
   ## removals that come before the command's ``--`` and everything else, in
@@ -18399,6 +18597,15 @@ proc takeMonitorPayloadEnv*(args: openArray[string]):
   for arg in args:
     if not inCommand and arg == "--":
       inCommand = true
+    elif not inCommand and arg.startsWith(NetDeniedReportFlag) and
+        arg.len > NetDeniedReportFlag.len:
+      # Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
+      # Linux": the supervisor's report (`net_confine`).
+      result.netDeniedReport = arg[NetDeniedReportFlag.len .. ^1]
+      continue
+    elif not inCommand and arg == NetDeniedUnmonitoredFlag:
+      result.netDeniedUnmonitored = true
+      continue
     elif not inCommand and arg.startsWith(MonitorPayloadUnsetEnvFlag) and
         arg.len > MonitorPayloadUnsetEnvFlag.len:
       result.unset.add(arg[MonitorPayloadUnsetEnvFlag.len .. ^1])
@@ -24412,8 +24619,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   for i in 0 ..< buildGraph.actions.len:
     # `@FILE:` expansion first: the optional-output mix below wraps the
     # weak fingerprint, so it has to wrap the one keyed on the expanded argv.
-    buildGraph.actions[i] = withCanonicalWorkIdentity(
-      withOptionalOutputIdentity(withArgFilesExpanded(buildGraph.actions[i])))
+    buildGraph.actions[i] = withNetworkEscapeHatchIdentity(
+      withCanonicalWorkIdentity(withOptionalOutputIdentity(
+        withArgFilesExpanded(buildGraph.actions[i]))))
     buildGraph.actions[i].applyUnsafePreserveOutputs(
       config.unsafePreserveOutputs)
     if buildGraph.actions[i].unsafePreserveOutputs:
@@ -27199,6 +27407,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # the end of the build for the publications that had not finished by then.
   var monitorFlushFailures = initTable[string, string]()
   var wrappedMonitorCaptures = initTable[string, string]()
+  # Actions that ran unenforced although `netDeniedEnforced` (their cache
+  # publication is refused, `settleNetDenied`).
+  var netUnenforcedIds = initHashSet[string]()
   var launchedSucceeded = initHashSet[string]()
   var runQuotaDaemonReachable: Option[bool]
 
@@ -28591,8 +28802,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## before threading the new action through every scheduler bookkeeping
     ## structure. The producer id participates only in the trace message
     ## so the materialisation can be attributed back to its source.
-    var newAction = withCanonicalWorkIdentity(withOptionalOutputIdentity(
-      withArgFilesExpanded(incomingAction)))
+    var newAction = withNetworkEscapeHatchIdentity(withCanonicalWorkIdentity(
+      withOptionalOutputIdentity(withArgFilesExpanded(incomingAction))))
     # A dynamically created step is selected by the preserve-outputs
     # selector exactly as a declared one (see `preservingIds`).
     newAction.applyUnsafePreserveOutputs(config.unsafePreserveOutputs)
@@ -28888,7 +29099,22 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       else:
         previousCacheDecision
     statuses[id] = finished.status
-    if finished.status != asSucceeded and
+    let builtinNetCheck = settleNetDenied(plan.action, false,
+      config.monitorCliPath.len > 0)
+    var builtinNetRefused = false
+    if builtinNetCheck.failure.len > 0:
+      builtinNetRefused = true
+      runResult.results[idx].status = asFailed
+      runResult.results[idx].reason = builtinNetCheck.failure
+      runResult.results[idx].stderr = [runResult.results[idx].stderr,
+        builtinNetCheck.failure].join("\n").strip()
+      statuses[id] = asFailed
+      runResult.trace(id, "network-violation", builtinNetCheck.failure)
+    if builtinNetCheck.unenforced.len > 0:
+      if builtinNetCheck.refuseCache:
+        netUnenforcedIds.incl(id)
+      runResult.trace(id, "network-unenforced", builtinNetCheck.unenforced)
+    if (finished.status != asSucceeded or builtinNetRefused) and
         wrappedMonitorCaptures.getOrDefault(id).len > 0:
       # A built-in that ran its process under the monitor and failed: its
       # capture still lands where `repro why` looks, as a failed process's
@@ -28897,7 +29123,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         tempPath: wrappedMonitorCaptures[id],
         destPath: plan.action.monitorDepfile))
       runResult.results[idx].monitorDepfilePath = plan.action.monitorDepfile
-    if finished.status == asSucceeded:
+    if finished.status == asSucceeded and not builtinNetRefused:
       invalidateCachedOutputs(plan.action)
       if plan.action.kind == bakLockUpdate:
         # HL-10: the node rewrites tracked sources (``repro.lock``,
@@ -28923,6 +29149,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         sourceTreeSpellings = addr sourceTreeSpellings,
         nixFetchedUrls = finished.nixFetchedUrls)
       finishStat("repro evidence collect", evidenceStart)
+      if id in netUnenforcedIds:
+        evidence.refuseCachePublication(cirNetworkUnenforced)
       if builtinCapture.len > 0:
         enqueueMonitorFlush(MonitorFlushJob(actionId: id,
           tempPath: builtinCapture, destPath: plan.action.monitorDepfile))
@@ -30246,6 +30474,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # group of its own, unless hosting is `required`, which then fails
           # it at the launch site instead of quietly not hosting.
           (action.canonicalWorkKey.len == 0 or
+            config.monitorHosting == mhmRequired) and
+          # The engine is multi-threaded and cannot enter namespaces, so an
+          # action under run-time `netDenied` enforcement keeps the wrapper,
+          # which confines it -- unless hosting is `required`, which then
+          # runs it hosted and reports it unenforced (`settleNetDenied`).
+          (not action.netDeniedEnforced or
             config.monitorHosting == mhmRequired)
 
         action.ensureOutputParents()
@@ -30322,6 +30556,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           completed = terminalCount()
           launchedAny = true
           continue
+        if plan.action.hasNetworkEscapeHatch:
+          # SRE-AREQ2: every run of a hatched action is reported.
+          runResult.trace(id, "network-escape-hatch",
+            plan.action.networkEscapeHatch)
+          runResult.networkEscapeHatches.add(NetworkEscapeHatchUse(
+            actionId: id, justification: plan.action.networkEscapeHatch))
 
         if plan.action.kind != bakProcess:
           var concurrentExec: ConcurrentBuiltinExecutor
@@ -31017,7 +31257,26 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         else:
           previousCacheDecision
       statuses[finished.id] = finished.status
-      if finished.status == asSucceeded:
+      # Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
+      # Linux": a refused attempt fails the action whatever its exit status;
+      # an action that ran unenforced is never written to the cache.
+      let netCheck = settleNetDenied(runningItem.action,
+        runningItem.processKind == rpkMonitorHost,
+        config.monitorCliPath.len > 0)
+      var netRefused = false
+      if netCheck.failure.len > 0:
+        netRefused = true
+        runResult.results[idx].status = asFailed
+        runResult.results[idx].reason = netCheck.failure
+        runResult.results[idx].stderr =
+          [runResult.results[idx].stderr, netCheck.failure].join("\n").strip()
+        statuses[finished.id] = asFailed
+        runResult.trace(finished.id, "network-violation", netCheck.failure)
+      if netCheck.unenforced.len > 0:
+        if netCheck.refuseCache:
+          netUnenforcedIds.incl(finished.id)
+        runResult.trace(finished.id, "network-unenforced", netCheck.unenforced)
+      if finished.status == asSucceeded and not netRefused:
         let action = runningItem.action
         invalidateCachedOutputs(action)
         if failedForMissingOutputs(finished.id, action):
@@ -31100,6 +31359,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           evidence.evidence.diagnostics.add(
             "monitor depfile flush failed; action-cache publish skipped so " &
             "the next build re-executes: " & monitorFlushFailures[finished.id])
+        if finished.id in netUnenforcedIds:
+          evidence.refuseCachePublication(cirNetworkUnenforced)
         runResult.results[idx].evidence = evidence.evidence
         traceVolatileRuntimeDrops(finished.id, evidence.evidence)
         if not evidence.publishable:
