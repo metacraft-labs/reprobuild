@@ -10440,6 +10440,22 @@ proc loweredGraphCacheKey*(artifact: ProjectInterfaceArtifact;
   if producerSignature.len > 0:
     payload.addCacheField("package-ref-producers")
     payload.addCacheField(producerSignature)
+  # The lock that governs the lowered actions. Lowering stamps every action
+  # with the identity of that lock (or of the slice of it the action's
+  # closure reaches), and the action's weak fingerprint is keyed on it, so a
+  # graph lowered under one lock and served under another runs every action
+  # under the first lock's key. ``pins`` above covers only the provisioning
+  # records: a lock with none -- every path-provisioned build -- changes
+  # nothing else this key reads when it is re-pinned, so its identity is a
+  # field of its own. Appended only when a committed lock is there, for the
+  # reason given at the environment signature: a build governed by no lock
+  # keeps its key byte-identical, and its actions carry the identity of no
+  # lock either.
+  if projectRoot.len > 0:
+    let governing = workspaceGoverningLockIdentity(projectRoot)
+    if governing != lockIdentityOutsideSolvedGraph():
+      payload.addCacheField("governing-lock")
+      payload.addCacheField($governing)
   digestHex(blake3DomainDigest(payload.bytesOf(), hdMetadataEnvelope))
 
 proc buildToolStoreRoot*(mode: ToolProvisioningMode;
