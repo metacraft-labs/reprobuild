@@ -823,11 +823,18 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     check run.link.launched
     check readFile(c / "obj" / "main.o") == "object of int different;\n"
 
-  test "a fixed-output fetch resolves without running; a plain one runs":
+  test "a fixed-output fetch resolves without running; a plain one runs before its reader is looked up":
     ## A fetch reaches the network, so it is never locally cacheable. A
     ## FIXED-OUTPUT one (its content verified against declared hashes) is
     ## still resolvable by its record, so nothing downstream has to wait for
     ## it — and it never runs when nothing needs its bytes.
+    ##
+    ## A PLAIN fetch is never served from a record, so the walk before the
+    ## build resolves nothing below it. Its reader is looked up at dispatch,
+    ## once the fetch has run here (`latePortableLookup`), against the bytes
+    ## the fetch produced: they are the publisher's, so the reader is served.
+    ## That it runs when the fetch gets other bytes is pinned by "adversarial:
+    ## a plain fetch that gets other bytes makes its reader run".
     proc fetchGraph(p: string; fixed: bool): seq[BuildAction] =
       createDir(p / "upstream" / "pkg")
       writeFile(p / "upstream" / "pkg" / "index.js", "module.exports=1\n")
@@ -885,10 +892,22 @@ suite "Cache-Scope P3.4 — lookup without materialization":
         restorer = restorerFor(remote("fb" & tag)))
       checkpoint(tag & "\n" & served.trace)
       for r in served.results:
-        if fixed:
+        if fixed or r.id == "t-pmc-bundle":
           check not r.launched
+          check r.status == asCacheHit
         else:
           check r.launched
+          check r.status == asSucceeded
+      if not fixed:
+        # Not resolved before the build; looked up only after the fetch ran.
+        let fetched = served.trace.find(
+          "\"t-pmc-fetch\", event: \"asSucceeded\"")
+        let resolved = served.trace.find(
+          "\"t-pmc-bundle\", event: \"portable-resolved\"")
+        check fetched >= 0
+        check resolved > fetched
+        check readFile(b / "fetched" / "pkg" / "index.js") ==
+          "module.exports=1\n"
       check readFile(b / "bin" / "bundle.js") == "bundled\n"
       # Nothing downstream needed the fetched bytes, so they never came.
       check dirExists(b / "fetched") == not fixed
@@ -915,7 +934,7 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     check "portable-memo-host-bound" in trace
     check "portable-memo-published" notin trace
 
-  test "a preserve-tree producer is not published, so a consumer runs it and its reader":
+  test "a preserve-tree producer is not published, so a consumer runs it before its reader is looked up":
     # Owner decision 2026-10-31 (Edge-Derived-Identities.md §10 decision 23
     # rider): a builtin publishes only when its kind reads exactly its
     # declared inputs. `preserve-tree` copies its sources' mode bits and
@@ -923,8 +942,14 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     # case used to assert that the reader of the produced tree was served on
     # another checkout through the producer's published manifest; with the
     # producer refused, the reader's input under `tree/` has no published
-    # identity, and both run. (The manifest-resolution path itself needs a
+    # identity, so the walk before the build resolves neither, and the
+    # producer runs. (The manifest-resolution path itself needs a
     # publishable directory producer, which no allowed builtin kind is.)
+    # The reader is then looked up at dispatch (`latePortableLookup`), its
+    # input identified from the tree the producer just wrote here; that tree
+    # has the publisher's bytes, so the reader is served. That it runs when
+    # the tree differs is pinned by "adversarial: a preserve-tree producer
+    # that copies other bytes makes its reader run".
     proc treeGraph(p: string): seq[BuildAction] =
       # The source tree the builtin copies from, identical on both hosts.
       createDir(p / "tree-src" / "sub")
@@ -984,8 +1009,18 @@ suite "Cache-Scope P3.4 — lookup without materialization":
       restorer = restorerFor(remote("tree-b")))
     checkpoint(served.trace)
     for r in served.results:
-      check r.launched
-      check r.status == asSucceeded
+      if r.id == "t-pmc-tree":
+        check r.launched
+        check r.status == asSucceeded
+      else:
+        check not r.launched
+        check r.status == asCacheHit
+    # Not resolved before the build; looked up only after the producer ran.
+    let produced = served.trace.find("\"t-pmc-tree\", event: \"asSucceeded\"")
+    let resolved = served.trace.find(
+      "\"t-pmc-use\", event: \"portable-resolved\"")
+    check produced >= 0
+    check resolved > produced
     check dirExists(b / "tree")
     check readFile(b / "bin" / "use") == "used the tree\n"
 
@@ -1046,6 +1081,124 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     check run.link.launched
     check fileExists(d / "obj" / "main.o")
     check fileExists(d / "bin" / "app")
+
+  # ADVERSARIAL: a consumer whose upstream is not served from a record (a
+  # plain fetch, a refused preserve-tree producer) must not be served on a
+  # checkout where that upstream produces OTHER bytes than the publishing
+  # checkout's — not through a stale copy of the publisher's bytes planted
+  # on disk before the build (what the pre-pass would see if it read the
+  # disk), and not through the dispatch-time lookup after the upstream ran.
+  # Each case plants the publisher's bytes on B's disk before the build and
+  # has B's upstream write other ones; with the same bytes the consumer is
+  # served (the two cases above).
+  proc advRun(p: string; actions: seq[BuildAction];
+              publisher: PortableMemoPublisher = nil;
+              lookup: PortableMemoLookup = nil;
+              restorer: PortableMemoRestorer = nil):
+      tuple[results: seq[ActionResult], trace: string] =
+    var config = defaultBuildEngineConfig(p.parentDir / "cache")
+    config.maxParallelism = 1
+    config.portableRoots = rootsOf(p)
+    config.portableMemoPublisher = publisher
+    config.portableLookup = lookup != nil
+    config.portableMemoLookup = lookup
+    config.portableMemoRestorer = restorer
+    let built = runBuild(graph(actions, newSeq[BuildPool]()), config)
+    for event in built.trace:
+      result.trace.add($event & "\n")
+    result.results = built.results
+
+  test "adversarial: a plain fetch that gets other bytes makes its reader run":
+    proc fetchGraph(p, fetched: string): seq[BuildAction] =
+      createDir(p / "bin")
+      let fetch = BuildAction(
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        kind: bakWriteText, id: "t-pmc-adv-fetch", deps: @[],
+        inputs: @[], outputs: @[p / "fetched" / "pkg" / "index.js"],
+        cwd: p, cacheable: false, fixedOutput: false,
+        publishToBinaryCache: false, actionCachePolicy: ffpChecksum,
+        weakFingerprint: fingerprintForPayload("t-pmc-adv-fetch"),
+        builtinText: fetched)
+      let bundle = BuildAction(
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        kind: bakWriteText, id: "t-pmc-adv-bundle", deps: @["t-pmc-adv-fetch"],
+        inputs: @[p / "fetched" / "pkg" / "index.js"],
+        outputs: @[p / "bin" / "bundle.js"],
+        cwd: p, cacheable: true, publishToBinaryCache: true,
+        actionCachePolicy: ffpChecksum,
+        weakFingerprint: fingerprintForPayload("t-pmc-adv-bundle"),
+        builtinText: "bundled\n")
+      @[fetch, bundle]
+    let a = project("adv-fetch-a", "int main;\n")
+    let first = advRun(a, fetchGraph(a, "module.exports=1\n"),
+      publisher = publisherFor(remote("adv-fa")))
+    checkpoint(first.trace)
+    for r in first.results:
+      require r.status == asSucceeded
+    require "portable-memo-published" in first.trace
+    let b = project("adv-fetch-b/elsewhere", "int main;\n")
+    # A stale copy of A's fetched bytes, left from some earlier build.
+    createDir(b / "fetched" / "pkg")
+    writeFile(b / "fetched" / "pkg" / "index.js", "module.exports=1\n")
+    let served = advRun(b, fetchGraph(b, "module.exports=2\n"),
+      lookup = lookupFor(remote("adv-fb")),
+      restorer = restorerFor(remote("adv-fb")))
+    checkpoint(served.trace)
+    for r in served.results:
+      check r.launched
+      check r.status == asSucceeded
+    check "t-pmc-adv-bundle\", event: \"asCacheHit" notin served.trace
+    check readFile(b / "fetched" / "pkg" / "index.js") == "module.exports=2\n"
+
+  test "adversarial: a preserve-tree producer that copies other bytes makes its reader run":
+    proc treeGraph(p, aText: string): seq[BuildAction] =
+      createDir(p / "tree-src" / "sub")
+      writeFile(p / "tree-src" / "a.txt", aText)
+      writeFile(p / "tree-src" / "sub" / "b.txt", "B\n")
+      createDir(p / "bin")
+      let tree = BuildAction(
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        kind: bakPreserveTree, id: "t-pmc-adv-tree", deps: @[],
+        inputs: @[p / "tree-src" / "a.txt", p / "tree-src" / "sub" / "b.txt"],
+        outputs: @[p / ".repro" / "preserve-tree" / "t-pmc-adv-tree.manifest"],
+        declaredOutputs: @[p / "tree"],
+        cwd: p, cacheable: true, publishToBinaryCache: false,
+        actionCachePolicy: ffpChecksum,
+        weakFingerprint: fingerprintForPayload("t-pmc-adv-tree"),
+        builtinText: "tree-src\ntree",
+        builtinEntries: @["a.txt", "sub/b.txt"])
+      let use = BuildAction(
+        governingLockIdentity: lockIdentityOutsideSolvedGraph(),
+        kind: bakWriteText, id: "t-pmc-adv-use", deps: @["t-pmc-adv-tree"],
+        inputs: @[p / "tree" / "a.txt", p / "tree" / "sub" / "b.txt"],
+        outputs: @[p / "bin" / "use"],
+        cwd: p, cacheable: true, publishToBinaryCache: true,
+        actionCachePolicy: ffpChecksum,
+        weakFingerprint: fingerprintForPayload("t-pmc-adv-use"),
+        builtinText: "used the tree\n")
+      @[tree, use]
+    let a = project("adv-tree-a", "int main;\n")
+    let first = advRun(a, treeGraph(a, "A\n"),
+      publisher = publisherFor(remote("adv-ta")))
+    checkpoint(first.trace)
+    for r in first.results:
+      require r.status == asSucceeded
+    require "portable-memo-publish-refused" in first.trace
+    require "portable-memo-published" in first.trace
+    let b = project("adv-tree-b/elsewhere", "int main;\n")
+    # A stale copy of A's tree, left from some earlier build.
+    createDir(b / "tree" / "sub")
+    writeFile(b / "tree" / "a.txt", "A\n")
+    writeFile(b / "tree" / "sub" / "b.txt", "B\n")
+    let served = advRun(b, treeGraph(b, "A changed\n"),
+      lookup = lookupFor(remote("adv-tb")),
+      restorer = restorerFor(remote("adv-tb")))
+    checkpoint(served.trace)
+    for r in served.results:
+      check r.launched
+      check r.status == asSucceeded
+    check "t-pmc-adv-use\", event: \"asCacheHit" notin served.trace
+    check readFile(b / "tree" / "a.txt") == "A changed\n"
 
 if baseUrl.len > 0:
   stopServer(srvProc)
