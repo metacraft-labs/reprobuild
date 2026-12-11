@@ -144,6 +144,7 @@ proc resolveProfileNimConfig*(nimExe, profileRoot, repoRootAbs,
   requireTrustedProfileConfiguration(profileRoot)
   var argv = @[nimExe, "dump", "--dump.format:json", "--hints:off",
     "--warnings:off"]
+  argv.add ProfileConfigSkipFlags
   for define in ProfileCompileDefines:
     argv.add "-d:" & define
   for path in profileNimPaths(repoRootAbs):
@@ -188,7 +189,9 @@ proc profileProbeArgv*(nimExe, profileRoot, nimcacheDir: string;
   ## search paths the compile resolves on this host
   ## (`resolveProfileNimConfig`).
   ##
-  ## The configuration files are NOT skipped: Nim evaluates them under the
+  ## The profile's own configuration files are NOT skipped (those above its
+  ## directory and the user's are, as in the compile:
+  ## `ProfileConfigSkipFlags`): Nim evaluates them under the
   ## target's definitions, exactly as a compile on that platform would, so
   ## a `config.nims` that defines a symbol only `when defined(macosx)`
   ## defines it in the darwin probes and nowhere else (with its value). An
@@ -203,6 +206,7 @@ proc profileProbeArgv*(nimExe, profileRoot, nimcacheDir: string;
     "--os:" & t.nimOs, "--cpu:" & t.nimCpu,
     "--nimcache:" & nimcacheDir,
     "-d:" & ProfilePlatformProbeDefine]
+  result.add ProfileConfigSkipFlags
   for define in ProfileCompileDefines:
     result.add "-d:" & define
   for path in config.searchPaths:

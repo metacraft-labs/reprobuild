@@ -26,6 +26,8 @@ when defined(posix):
 
 from ./nix_store_roots import nixStoreDir
 from ./paths import extendedPath
+from ./windows_acl import PathAcl, PathAclReader, AdminSids,
+  ContentWriteRights, foreignGrant, untrustedReason
 
 # Trust in the configuration files above a recipe.
 #
@@ -149,6 +151,64 @@ proc recipeConfigEntryRefusal*(fileOwner, fileMode: int;
       "another account can replace it"
   ""
 
+proc windowsConfigEntryRefusal*(file, dir: PathAcl; me: string): string =
+  ## The reason a file Nim reads for a profile compile on Windows -- the
+  ## profile module or a configuration file beside it -- may not be used, or
+  ## "" when it may: `recipeConfigEntryRefusal`'s rule, read from owners and
+  ## DACLs (`repro_core/windows_acl`). `me` is this process's user SID.
+  ##
+  ## * The file, or the junction or symbolic link in its place, must be
+  ##   this user's or an administrator's (SYSTEM, Administrators,
+  ##   TrustedInstaller). Anyone else wrote it.
+  ## * Its DACL must not let another principal change its bytes.
+  ## * Its directory must be this user's or an administrator's, and its DACL
+  ##   must not let another principal take it over or remove what is in it.
+  ##   Creating entries there is allowed -- `%PROGRAMDATA%` lets every user
+  ##   create files -- because a file another account creates is that
+  ##   account's, and refused by the first rule.
+  ##
+  ## Pure, so the rule is tested on every platform.
+  if file.ownerSid notin AdminSids and file.ownerSid != me:
+    return "it belongs to another account (" & file.ownerSid & ")"
+  if not file.hasDacl:
+    return "it has no DACL, which lets every account change it"
+  let grant = foreignGrant(file.aces, ContentWriteRights, me)
+  if grant.len > 0:
+    return "it is writable by other accounts: " & grant
+  let dirWhy = untrustedReason(dir.ownerSid, dir.hasDacl, dir.aces, me)
+  if dirWhy.len > 0:
+    return "its directory can be changed by other accounts: " & dirWhy
+  ""
+
+proc requireTrustedProfileFilesAcls*(modulePath: string;
+                                     reader: PathAclReader; me: string) =
+  ## Refuse a profile compile on Windows when the profile module
+  ## `modulePath`, or a configuration file Nim evaluates in its directory
+  ## (`recipeConfigProjectFiles`), was written or can be changed by an
+  ## account other than `me` or an administrator
+  ## (`windowsConfigEntryRefusal`). Raises `RecipeConfigurationRefusedError`
+  ## naming the file and the reason.
+  ##
+  ## The files above the profile's directory are not read by a profile
+  ## compile (`--skipParentCfg`), so they are not examined here. `reader` is
+  ## `readPathAcl` in production; a test passes stand-in facts. A junction
+  ## or symbolic link is judged as itself: what it names is not examined.
+  var paths = @[absolutePath(modulePath)]
+  for path in recipeConfigProjectFiles(modulePath):
+    paths.add(path)
+  for path in paths:
+    let facts = reader(path)
+    if not facts.exists or (facts.directory and not facts.reparsePoint):
+      continue
+    let why = windowsConfigEntryRefusal(facts, reader(parentDir(path)), me)
+    if why.len > 0:
+      raise newException(RecipeConfigurationRefusedError,
+        "refusing to compile the profile " & absolutePath(modulePath) &
+        ": Nim would read " & path & " with this user's privileges, and " &
+        why & "; remove that file if it is not yours, or keep the profile " &
+        "in a directory only you and administrators can change, and build " &
+        "again")
+
 proc recipeConfigInsideStoreObject*(path, storeDir: string): bool =
   ## Whether the resolved `path` lies inside a Nix store object: below an
   ## entry of `storeDir`, not directly in it. A store object is immutable
@@ -212,8 +272,11 @@ proc requireTrustedRecipeConfiguration*(modulePath: string;
   ## `compiled` names the kind of module in the refusal ("recipe",
   ## "profile"), so the message says which compile was refused.
   ##
-  ## POSIX only. On Windows ownership is an ACL, and the per-user profile
-  ## and the checkout's own ACLs are what bound who can write there.
+  ## POSIX only. On Windows ownership is an ACL: a profile compile checks
+  ## the profile and its directory's configuration files by their owners
+  ## and DACLs (`requireTrustedProfileFilesAcls`); for a recipe compile the
+  ## per-user profile and the checkout's own ACLs are what bound who can
+  ## write there.
   when defined(posix):
     let me = int(geteuid())
     proc refuse(path, why: string; owner, mode: int; extra = "") =

@@ -53,90 +53,12 @@ type
     ## an administrator or the writer. ``dir`` is that directory.
     dir*: string
 
-const
-  # The SIDs of the principals that own the system: LocalSystem,
-  # BUILTIN\Administrators and NT SERVICE\TrustedInstaller.
-  AdminSids* = ["S-1-5-18", "S-1-5-32-544",
-    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"]
-  # Rights that let a holder replace or redirect what is in a directory.
-  RightDelete = 0x0001_0000'u32
-  RightWriteDac = 0x0004_0000'u32
-  RightWriteOwner = 0x0008_0000'u32
-  RightDeleteChild = 0x0000_0040'u32
-  RightGenericAll = 0x1000_0000'u32
-  TakeOverRights* = RightDelete or RightWriteDac or RightWriteOwner or
-    RightDeleteChild or RightGenericAll
-  # Rights that let a holder change a file's bytes.
-  ContentWriteRights* = TakeOverRights or 0x0000_0002'u32 or # FILE_WRITE_DATA
-    0x0000_0004'u32 or                                     # FILE_APPEND_DATA
-    0x4000_0000'u32                                        # GENERIC_WRITE
-  AceInheritOnly* = 0x08'u8
-
-type AceView* = object
-  ## One ACE of a DACL, reduced to what the trust rules read.
-  allow*: bool        ## an allow ACE whose layout is read (see ``aceViewKind``)
-  unknown*: bool      ## an ACE type this module cannot read: fails closed
-  aceType*: uint8
-  inheritOnly*: bool  ## applies to children only, not to this object
-  sid*: string        ## the trustee, as a string SID
-  mask*: uint32
-
-proc aceViewKind*(aceType: uint8): tuple[allow, unknown: bool] =
-  ## How the trust rules treat an ACE type
-  ## (<https://learn.microsoft.com/windows/win32/secauthz/ace-header>).
-  ## ACCESS_ALLOWED (0) and ACCESS_ALLOWED_CALLBACK (9) share the
-  ## header-mask-SID layout and are read. The deny types (1, 6, 10, 12)
-  ## grant nothing. Everything else (the object allow types 5 and 11, whose
-  ## SID sits after optional GUIDs, and any type a later Windows adds) is
-  ## unknown, and an unknown ACE makes the object untrusted rather than
-  ## being skipped.
-  case aceType
-  of 0, 9: (true, false)
-  of 1, 6, 10, 12: (false, false)
-  else: (false, true)
-
-proc foreignGrant(aces: openArray[AceView]; rights: uint32;
-                  writerSid: string): string =
-  ## Why an ACE lets a principal other than an administrator or
-  ## ``writerSid`` use one of ``rights`` on the object itself; "" when none
-  ## does.
-  for a in aces:
-    if a.inheritOnly:
-      continue
-    if a.unknown:
-      return "its DACL holds an ACE of type " & $a.aceType &
-        " that this check cannot read"
-    if not a.allow or a.sid in AdminSids or a.sid == writerSid:
-      continue
-    if (a.mask and rights) != 0:
-      return "its DACL grants " & a.sid & " access mask 0x" &
-        toHex(a.mask and rights, 8)
-  ""
-
-proc untrustedReason*(ownerSid: string; hasDacl: bool; aces: openArray[AceView];
-                      writerSid: string): string =
-  ## "" when a directory owned by ``ownerSid`` with this DACL can be taken
-  ## over or emptied only by an administrator or ``writerSid``; otherwise
-  ## why not. A missing (NULL) DACL grants everyone everything. Pure, so
-  ## the rule is tested on every platform.
-  if ownerSid notin AdminSids and ownerSid != writerSid:
-    return "it is owned by " & ownerSid
-  if not hasDacl:
-    return "it has no DACL, which grants everyone full control"
-  foreignGrant(aces, TakeOverRights, writerSid)
-
-proc keepsDacl*(ownerSid: string; links: int; hasDacl: bool;
-                aces: openArray[AceView]; writerSid: string): bool =
-  ## Whether the replacement of an existing file takes over its DACL. Only
-  ## a restriction an administrator made is worth keeping, so the file
-  ## must be owned by an administrator or the writer, have no other hard
-  ## link (a user who can create files in the folder can hard-link an
-  ## administrator's file there, and with it that file's DACL), and grant
-  ## no one else a right to change its bytes. Otherwise the new file gets
-  ## the DACL its folder hands down. Pure, so the rule is tested on every
-  ## platform.
-  (ownerSid in AdminSids or ownerSid == writerSid) and links == 1 and
-    hasDacl and foreignGrant(aces, ContentWriteRights, writerSid) == ""
+# The trust rules (``untrustedReason``, ``keepsDacl``) and the ACE view they
+# read are shared with the system state directory's and the profile
+# compile's checks (`repro_core/windows_acl`).
+import repro_core/windows_acl
+export AdminSids, TakeOverRights, ContentWriteRights, AceInheritOnly, AceView,
+  aceViewKind, untrustedReason, keepsDacl
 
 when defined(windows):
   import std/winlean
@@ -163,16 +85,6 @@ when defined(windows):
       fileSizeHigh, fileSizeLow: uint32
       numberOfLinks: uint32
       fileIndexHigh, fileIndexLow: uint32
-    AclHeader {.pure.} = object
-      aclRevision, sbz1: uint8
-      aclSize, aceCount, sbz2: uint16
-    AceHeader {.pure.} = object
-      aceType, aceFlags: uint8
-      aceSize: uint16
-    AccessAce {.pure.} = object
-      header: AceHeader
-      mask: uint32
-      sidStart: uint32
 
   const
     FileOpen = 1'u32
@@ -272,24 +184,6 @@ when defined(windows):
     # SID pointer.
     sidString(cast[ptr pointer](addr buf[0])[])
 
-  proc readAces(dacl: pointer): seq[AceView] =
-    ## The ACEs of ``dacl`` (nil: none), as ``AceView``s.
-    if dacl == nil:
-      return
-    let header = cast[ptr AclHeader](dacl)
-    var p = cast[uint](dacl) + uint(sizeof(AclHeader))
-    for _ in 0 ..< int(header.aceCount):
-      let ace = cast[ptr AceHeader](p)
-      let (allow, unknown) = aceViewKind(ace.aceType)
-      var view = AceView(allow: allow, unknown: unknown, aceType: ace.aceType,
-                         inheritOnly: (ace.aceFlags and AceInheritOnly) != 0)
-      if allow:
-        let a = cast[ptr AccessAce](p)
-        view.mask = a.mask
-        view.sid = sidString(addr a.sidStart)
-      result.add(view)
-      p += uint(ace.aceSize)
-
   proc judgeDirectory(h: Handle; shown, writer: string) =
     ## Raise ``UntrustedDirectory`` unless ``untrustedReason`` clears the
     ## directory behind ``h``.
@@ -300,7 +194,7 @@ when defined(windows):
     if rc != 0:
       raiseOSError(OSErrorCode(int32(rc)), "GetSecurityInfo " & shown)
     defer: discard localFree(sd)
-    let why = untrustedReason(sidString(owner), dacl != nil, readAces(dacl),
+    let why = untrustedReason(sidString(owner), dacl != nil, readDaclAces(dacl),
                               writer)
     if why.len > 0:
       var e = newException(UntrustedDirectory, "refusing to write under " &
@@ -480,7 +374,7 @@ when defined(windows):
         if rc != 0:
           raiseOSError(OSErrorCode(int32(rc)), "GetSecurityInfo " & path)
         if keepsDacl(sidString(owner), links, keptDacl != nil,
-                     readAces(keptDacl), writerSid()):
+                     readDaclAces(keptDacl), writerSid()):
           var rev: uint32
           discard getSecurityDescriptorControl(keptSd, keptControl, rev)
         else:

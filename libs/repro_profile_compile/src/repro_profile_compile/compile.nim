@@ -19,6 +19,10 @@
 import std/[os, osproc, streams, strtabs, strutils]
 from repro_core/paths import extendedPath
 import repro_core/installed_prefix_nim
+when defined(windows):
+  from repro_core/windows_acl import readPathAcl
+  from repro_core/peer_identity import currentUserSid
+  from repro_core/nim_configuration_trust import requireTrustedProfileFilesAcls
 from repro_core/nim_configuration_trust import
   RecipeConfigurationRefusedError, requireTrustedRecipeConfiguration
 export RecipeConfigurationRefusedError
@@ -289,6 +293,18 @@ const ProfileCompileDefines*: seq[string] = @["reproEvalMode"]
   ## `repro_profile`, whose modules import it, and without a mode define it
   ## is the thin mode.
 
+const ProfileConfigSkipFlags* = ["--skipParentCfg", "--skipUserCfg"]
+  ## On every Nim run over a profile -- the compile (`profileCompileArgv`),
+  ## the configuration dump and the platform probes (`platforms.nim`) --
+  ## Nim reads no `nim.cfg` or `config.nims` above the profile's directory,
+  ## and none of this user's own (`~/.config/nim`). Those files are not the
+  ## profile's: a directory above it can be one every account may create
+  ## files in (`%PROGRAMDATA%`, `/tmp`). The profile's own directory is
+  ## still read --
+  ## its `config.nims`, which reprobuild stages to include its own
+  ## configuration when the profile has none (`stageProfileFiles`), and its
+  ## `<name>.nims` -- and is held to `requireTrustedProfileConfiguration`.
+
 proc profileCompileArgv*(nimExe, profileRoot, nimcacheDir, outBinary,
                          repoRoot: string; cCompiler = "";
                          cFlags: openArray[string] = []): seq[string] =
@@ -313,6 +329,7 @@ proc profileCompileArgv*(nimExe, profileRoot, nimcacheDir, outBinary,
   result = @[nimExe, "c", "--hints:off", "--warnings:off", "--forceBuild:on",
     "--nimcache:" & nimcacheDir,
     "--out:" & outBinary]
+  result.add ProfileConfigSkipFlags
   result.add nimCCompilerFlags(cCompiler)
   for flag in cFlags:
     result.add "--passC:" & flag
@@ -782,12 +799,21 @@ proc requireTrustedProfileConfiguration*(profileRoot: string) =
   ## privileges, and a profile kept or unpacked under `/tmp` has `/tmp`
   ## among its ancestors. The profile's own `config.nims` is evaluated on
   ## purpose, so the chain is checked rather than skipped, by the rule the
-  ## recipe compiles apply (`repro_core/nim_configuration_trust`). Called
+  ## recipe compiles apply (`repro_core/nim_configuration_trust`); the files
+  ## above the profile are no longer evaluated at all
+  ## (`ProfileConfigSkipFlags`), and are still refused when another account
+  ## can replace them. On Windows the profile module and the configuration
+  ## files beside it are also judged by their owners and DACLs
+  ## (`requireTrustedProfileFilesAcls`). Called
   ## after `stageProfileFiles`, so the file
   ## checked in the profile's directory is the one Nim reads, the staged
   ## wrapper included: in a directory another account can write and that is
   ## not sticky, even a file this compile staged could be replaced.
   requireTrustedRecipeConfiguration(profileRoot, compiled = "profile")
+  when defined(windows):
+    # The profile itself is held to the rule too: a system profile lies
+    # under `%PROGRAMDATA%`, where every user may create files.
+    requireTrustedProfileFilesAcls(profileRoot, readPathAcl, currentUserSid())
 
 proc compileProfileExecutable*(profileRoot, nimcacheDir, outBinary: string;
                                repoRoot: string;
