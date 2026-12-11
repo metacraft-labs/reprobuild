@@ -24,6 +24,15 @@
 ##   ``t_shim_answers_test_protocol``, where nim-entrypoints' own listing
 ##   answers the selector.
 ##
+## Two answers below are pinned as they are today, not as promises; each
+## names its open question where it is asserted:
+##
+## * under the selector, ``std/unittest`` exits 0 having run no test
+##   (``NotAddressedExitToday``). The module header says what the shim does
+##   with such a command line, not what exit code the program then has.
+## * the plain ``--list`` prints a name with a line break across two lines
+##   and exits 0; only ``--list-json`` carries such a name whole.
+##
 ## Every case drives a graph-built fixture over its command line and reads its
 ## standard output, standard error, exit code and result file separately: a
 ## list that lands on standard error is not a list a tool can read, and an
@@ -91,8 +100,18 @@ const
     "failures::fails_a_check",
     "failures::raises"]
   SuiteBodyOutput = "entry-suite-body-output"
-  ShimRefusalCodes = [64, 70]
-    ## The exit codes the shim's own selector handling used to refuse with.
+  NotAddressedExitToday = 0
+    ## The exit code of a classic program without nim-entrypoints whose first
+    ## argument is the selector. The shim has stood down by then, so the code
+    ## is ``std/unittest``'s (the codetracer Nim fork,
+    ## https://github.com/metacraft-labs/nim, branch ``codetracer``,
+    ## ``lib/pure/unittest.nim``, "A command line for a protocol or an entry
+    ## selector"): it runs no test, writes no answer file and leaves the exit
+    ## code alone. That documentation says a caller reads such a run as no
+    ## answer, never as a pass, and names no exit code; whether a person who
+    ## mistypes the selector should get a non-zero one is an open question.
+    ## Pinned here so a change is seen, not because 0 is promised. Any shim
+    ## refusal (64, 70) differs from it.
 
 proc ranAnyTest(captured: Captured): bool =
   ## A console report of any case, or the line ``entry::passes`` prints from
@@ -113,8 +132,9 @@ proc stoodDownProblems(captured: Captured;
                        names: seq[string] = EntryCasesNames): seq[string] =
   ## Everything that shows the shim read one of its flags: anything of its own
   ## on a stream, a refusal, a run or a result. Empty when it stood down.
-  if captured.exitCode in ShimRefusalCodes:
-    result.add("exit " & $captured.exitCode & " is a shim refusal")
+  if captured.exitCode != NotAddressedExitToday:
+    result.add("exit " & $captured.exitCode & ", not the " &
+      $NotAddressedExitToday & " of a run nothing answered")
   if captured.listsAnyName(names):
     result.add("standard output lists a test name")
   if "ct_test_unittest_parallel" in captured.stderrText:
@@ -258,6 +278,14 @@ suite "t_tests_entry_lists_and_selects_exactly":
     except JsonParsingError:
       fail()
     check names == @["names::ordinary", "names::line\nbreak"]
+    # The plain list, as it is today: the name spans two lines, so a reader
+    # of this list sees three names, one of them not a test, and exit 0. Not
+    # a promise: whether ``--list`` should refuse such a name, or only
+    # ``--list-json`` be documented to carry it, is an open question.
+    let plain = runFixture(unlistableNameFixture(), ["--list"])
+    check plain.exitCode == 0
+    check outputLines(plain.stdoutText) ==
+      @["names::ordinary", "names::line", "break"]
     # Under the selector the shim neither lists it nor refuses it.
     let selected = runFixture(unlistableNameFixture(),
       ["--entrypoint=tests", "--list"])

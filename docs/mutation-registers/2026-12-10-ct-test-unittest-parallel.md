@@ -72,8 +72,25 @@ list reads three tests, one of which does not exist. `--list-json` carries the
 name whole (`"names::line\nbreak"`). Only the removed tests entry refused such
 a name (exit 70). The classic `--list` never did, and its documentation says
 nothing about it. The rewritten case asserts the catalog and the stand-down,
-not the broken plain list. Either `--list` refuses such a name or the header
+and pins the plain list as it is today (three lines, exit 0) with a comment
+that it is not a promise. Either `--list` refuses such a name or the header
 says that `--list-json` is the only listing that carries it.
+
+## FINDING F3 — a selector nothing answers exits 0
+
+With the selector first, a classic program without nim-entrypoints runs no
+test, writes no result file, prints only its suite banners and the suite
+bodies' own output, and exits 0 (measured for `--entrypoint=tests` alone and
+followed by `--list`, `--list-test-cases`, `--run` or `--run-exact=`, for
+`--entrypoint tests --list`, and for `--entrypoint=list`, `--entrypoint=nope`,
+`--entrypoint=main` and a bare `--entrypoint`). The shim has
+stood down, so the code is `std/unittest`'s, which documents that it runs no
+test and writes no answer and names no exit code. Reprobuild's own per-test
+collection relies on that 0: it asks `--entrypoint=list` first and runs a
+binary that prints no entry list as a whole. A person who types the
+selector at a binary without entries sees what looks like a pass. The
+stand-down cases pin the 0 as today's answer, with a comment that it is not
+a promise.
 
 ## The tests this change adds
 
