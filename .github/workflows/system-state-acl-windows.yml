@@ -66,6 +66,19 @@ jobs:
         shell: pwsh
         run: whoami /user /groups
 
+      # The protected state is created owned by Administrators (O:BA), which
+      # only a member of Administrators can do. An elevated service account
+      # that is not one (NETWORK SERVICE) is refused by repro, correctly, so
+      # the real-ACL test cannot pass there: say so instead of failing on
+      # every check.
+      - name: The job runs as a member of Administrators
+        shell: pwsh
+        run: |
+          $groups = whoami /groups
+          if (-not ($groups -match 'S-1-5-32-544')) {
+            throw "this job must run as a member of BUILTIN\Administrators (S-1-5-32-544); the runner's account is $(whoami). The real-ACL test needs it to create Administrators-owned directories."
+          }
+
       - name: Mint installation token for Windows dev environment
         id: ci_token
         uses: actions/create-github-app-token@v2

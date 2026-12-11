@@ -54,6 +54,7 @@ proc refusal(stateDir: string): string =
     prepareSystemState(stateDir)
   except ESystemStateDirInvalid as e:
     result = e.msg
+    checkpoint "prepareSystemState refused: " & result
 
 suite "the Windows system state on NTFS":
   let reproRoot = pd / "repro"
