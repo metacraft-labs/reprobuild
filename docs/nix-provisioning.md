@@ -66,10 +66,16 @@ provisioning:
     executablePath = "bin/cargo",
     expressionFile = "nix/rust-1.97.1/default.nix",
     version = "1.97.1"
+  nixPackage "reprobuild-stdlib-rust-1.98.1",
+    executablePath = "bin/cargo",
+    expressionFile = "nix/rust-1.98.1/default.nix",
+    version = "1.98.1"
 ```
 
-With these, `uses: "cargo >=1.85"` realizes 1.94.0 and `uses: "cargo >=1.95"`
-realizes 1.97.1.
+With these, `uses: "cargo >=1.85"` realizes 1.94.0, `uses: "cargo >=1.95"`
+realizes 1.97.1 (the first eligible entry, though 1.98.1 is eligible too)
+and `uses: "cargo >=1.98"` realizes 1.98.1. The releases after the default
+are listed oldest first.
 
 The resulting tool profile records the effective selector, realized
 `/nix/store` outputs, selected executable, and lock identity. The original

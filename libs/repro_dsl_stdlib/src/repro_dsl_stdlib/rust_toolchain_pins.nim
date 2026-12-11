@@ -55,9 +55,25 @@ const
     ## For crates that need a newer stable compiler than the default
     ## (``std::hint::cold_path`` is stable from 1.95, for example).
 
+  RustRelease1981* = RustRelease(version: "1.98.1",
+    # https://static.rust-lang.org/dist/rust-1.98.1-<triple>.tar.xz.sha256,
+    # read 2026-12-11 and equal to the ``xz_hash`` rows of
+    # https://static.rust-lang.org/dist/channel-rust-1.98.toml.
+    sha256X8664Linux:
+      "5326b36c53de11d148c8f8dab6553a3d1006c2cfd32123683073fad3c302605b",
+    sha256Aarch64Linux:
+      "0b514a8cc1cbcd939bff0f151661fe58b6ea5c7a7f645a5098c69e32e8c1e0a2",
+    sha256Aarch64Darwin:
+      "8f7c9de34c12c66dc55a6dbdd63b2b9645d4418775d4b975b0078a602f66e3e8",
+    sha256X8664Darwin:
+      "0d5aea6011d3b553e5aa71580b0cd7f9f0614eef17f7e5767e6bc161541ed85f")
+    ## The release after 1.97.1, for crates whose MSRV has moved past
+    ## 1.97.
+
   RustDefaultRelease* = RustRelease1940
-  RustReleases* = [RustRelease1940, RustRelease1971]
-    ## Default first: the order of the ``nixPackage`` arms.
+  RustReleases* = [RustRelease1940, RustRelease1971, RustRelease1981]
+    ## Default first, then oldest first: the order of the ``nixPackage``
+    ## arms.
 
   RustNixPlatform* =
     when defined(linux) and defined(amd64): "x86_64-linux"

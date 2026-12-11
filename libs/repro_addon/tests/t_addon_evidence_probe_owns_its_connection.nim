@@ -24,9 +24,18 @@
 ## each, a SIGSEGV in the child or a probe reading the flush's reply); they
 ## stay as the reviewer's reproducer, green with the fix.
 ##
+## An undelivered probe (no connection, or no reply on it: every reply is
+## read as refused or answered, so an undelivered one never had a reply) is
+## the conservative outcome a loaded host can produce; it says nothing of
+## the credential. The enrolled cases print its cause (``lastError``) and
+## retry it once; it counts as wrong only when the retry is undelivered or
+## answered too. A probe read as answered fails at once, never retried
+## (A11 round 32: one undelivered probe in 600, on a host at load 45-65,
+## had turned the case red with no cause recorded).
+##
 ## Mocks: none. The sink is the real in-process sink fixture over real TLS.
 
-import std/[asyncdispatch, os, osproc, strtabs, strutils, unittest]
+import std/[asyncdispatch, os, osproc, sequtils, strtabs, strutils, unittest]
 
 import repro_peer_cache/evidence
 import repro_peer_cache/evidence_record
@@ -50,11 +59,18 @@ proc childRun(mode: string): int =
   if mode != "unenrolled": sink.enrol(h)
   # Wrong: a probe read as answered, or -- on an enrolled credential, whose
   # verbs the sink receives -- one that is not a confirmed refusal (A11
-  # review round 3: an undelivered probe used to read as refused).
+  # review round 3: an undelivered probe used to read as refused), after
+  # one retry of an undelivered one.
   var wrong = 0
   for i in 0 ..< Iterations:
     if mode == "credential-check":
-      let c = runCredentialCheck(h.site, h.conf, "race")
+      var c = runCredentialCheck(h.site, h.conf, "race")
+      if not credentialCheckOk(c) and
+          not c.answered.anyIt(it[1] == poAnswered):
+        # Only undelivered probes: their causes, then the check once more.
+        echo "iteration ", i, ": undelivered, retried: ", c.answered, " ",
+          c.probeErrors
+        c = runCredentialCheck(h.site, h.conf, "race")
       if not credentialCheckOk(c):
         inc wrong
         echo "iteration ", i, ": ", c.answered, " ", c.probeErrors
@@ -64,8 +80,15 @@ proc childRun(mode: string): int =
       "credential-probe", [("host", "race")], nowMs = 1))
     discard a.drain(1 + (i * 7) mod 60)     # the deadline lands anywhere
     for op in ForbiddenOperation:
-      let got = try: waitFor a.probeForbiddenOperation(op)
+      var got = try: waitFor a.probeForbiddenOperation(op)
                 except CatchableError: poUndelivered
+      if mode == "enrolled" and got == poUndelivered:
+        echo "iteration ", i, ": ", op, " undelivered (", a.lastError,
+          "), retried"
+        got = try: waitFor a.probeForbiddenOperation(op)
+              except CatchableError: poUndelivered
+        if got == poUndelivered:
+          echo "iteration ", i, ": ", op, " undelivered again (", a.lastError, ")"
       if got == poAnswered or (mode == "enrolled" and got != poRefused):
         inc wrong
         echo "iteration ", i, ": ", op, " read as ", got

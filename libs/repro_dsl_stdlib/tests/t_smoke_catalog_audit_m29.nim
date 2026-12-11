@@ -309,6 +309,7 @@ suite "M29 Part B — catalog audit":
         "python3-opentelemetry-1.34.0",
         "rust-1.94.0",
         "rust-1.97.1",
+        "rust-1.98.1",
       ]
       # § 5.3 mode 2: not flakes, re-evaluated on every build; only their
       # realisation is cached. A stdlib expression added here is a

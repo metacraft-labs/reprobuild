@@ -87,11 +87,24 @@
 ##   for a library whose ``api:`` block declares ``linkKind static``. It is
 ##   rendered only when a caller sets it, so the every-parameter argv gains
 ##   ``--app:staticlib`` and no other call's argv changed.
+## * ``gcc``, ``clang`` and ``zig cc`` gained the optional ``noDebugInfo``
+##   (``-g0``) and ``linkNoDebugInfo`` (``-Wl,-S``) flags, and ``nim c`` the
+##   optional ``debuggerNative`` flag (``--debugger:native``): eec0aacecb,
+##   "debug information is a build parameter", which did not refresh this
+##   golden. Each is rendered only when a caller sets it, so only the
+##   every-parameter argv gains them.
+## * Every command renders its ``scratchEnv`` names: the variables each of
+##   its edges is given a fresh directory of its own for, which decide where
+##   the tool keeps its scratch state (56cb17f992 added the field without
+##   rendering it, which failed this test's coverage guard). No stdlib
+##   command declares any yet, so each renders ``scratchEnv=[]`` and no argv
+##   changed.
 ##
 ## The negative controls prove the comparison can fail: a model with one
 ## flag's ``alias`` changed, one with a flag's ``format`` changed, one with a
-## command's input-check policy changed, and one with an extra package must
-## each render differently from the golden, at that place. The positive
+## command's input-check policy changed, one with a command's scratch
+## variables changed, and one with an extra package must each render
+## differently from the golden, at that place. The positive
 ## control proves the rendering ignores what it claims to ignore: every
 ## source line moved, the rendering is still the golden.
 ##
@@ -211,6 +224,28 @@ suite "CS-M1: the clispec extraction leaves external tools unchanged":
     let difference = firstDifference(golden, actual)
     checkpoint("mutated " & mutated & ": " & difference)
     check difference.contains("inputCheckPolicy=acfpChecksum")
+
+  test "negative control: a changed scratch declaration makes the comparison fail":
+    # A profile that adds ``scratchEnv "HOME"`` changes the ``HOME`` every
+    # edge of the command runs with, and what its keys bind, without
+    # touching its argv; the guard must still see it.
+    var packages = registeredPackages()
+    var mutated = ""
+    block search:
+      for pkg in packages.mitems:
+        for exe in pkg.executables.mitems:
+          for cmd in exe.commands.mitems:
+            if "HOME" notin cmd.ext.scratchEnv:
+              cmd.ext.scratchEnv.add("HOME")
+              mutated = pkg.packageName & "/" & exe.exportName
+              break search
+    check mutated.len > 0
+    let actual = surfaceOf(packages)
+    check actual != golden
+    let difference = firstDifference(golden, actual)
+    checkpoint("mutated " & mutated & ": " & difference)
+    check difference.contains("scratchEnv=")
+    check difference.contains("\"HOME\"")
 
   test "negative control: a new package with a command makes the comparison fail":
     var packages = registeredPackages()

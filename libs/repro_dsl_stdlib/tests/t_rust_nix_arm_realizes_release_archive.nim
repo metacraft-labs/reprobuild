@@ -13,7 +13,7 @@
 ## ranges the ``tarball`` arms pin).
 ##
 ## THE RELEASES. The catalog offers more than one release (1.94.0, the
-## default, and 1.97.1). Each has a Nix arm of its own that declares its
+## default, 1.97.1 and 1.98.1). Each has a Nix arm of its own that declares its
 ## ``version``, so a ``uses:`` range selects among them exactly as it
 ## selects among the ``tarball`` arms; the cases below check that the two
 ## channels offer the same releases, in the same order, from the same

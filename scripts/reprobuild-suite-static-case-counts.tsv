@@ -684,7 +684,7 @@ libs/repro_dsl_stdlib/tests/t_python3_opentelemetry_windows_realization.nim	nim	
 libs/repro_dsl_stdlib/tests/t_repeated_variant_assignment_last_wins.nim	nim	10
 libs/repro_dsl_stdlib/tests/t_reprobuild_nim_fork_guard.nim	nim	5
 libs/repro_dsl_stdlib/tests/t_rust_nix_arm_realizes_release_archive.nim	nim	7
-libs/repro_dsl_stdlib/tests/t_rust_windows_arm64_tarball_arms.nim	nim	8
+libs/repro_dsl_stdlib/tests/t_rust_windows_arm64_tarball_arms.nim	nim	9
 libs/repro_dsl_stdlib/tests/t_s7_nim_c_declares_its_nimcache_as_derived.nim	nim	5
 libs/repro_dsl_stdlib/tests/t_sevenzip_bootstrap_matches_stdlib_catalog.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_shared_library_is_written_under_its_soname.nim	nim	21
@@ -3343,7 +3343,7 @@ tests/unit/t_constructor_fetch_tool_refs.nim	nim	9
 tests/unit/t_cross_build_root_lock.nim	nim	1
 tests/unit/t_cross_prefix_runtime_closure.nim	nim	2
 tests/unit/t_cross_repo_runtime_tool_closure.nim	nim	2
-tests/unit/t_cs_m1_external_tool_argv_unchanged.nim	nim	6
+tests/unit/t_cs_m1_external_tool_argv_unchanged.nim	nim	7
 tests/unit/t_cs_m6_cli_model_type_checks_in_reprobuild_macros.nim	nim	2
 tests/unit/t_cs_m6_no_hand_written_argv_parsing.nim	nim	3
 tests/unit/t_cs_m6_spec_pages_match_declarations.nim	nim	16
@@ -3552,7 +3552,7 @@ tests/unit/t_runquota_grant_wait_wedged_connected.nim	nim	2
 tests/unit/t_runquota_queue_wait_is_loud_and_bounded.nim	nim	22
 tests/unit/t_runquota_width_flag_and_frontier.nim	nim	17
 tests/unit/t_rx_runquotad_forwards_custom_pools.nim	nim	6
-tests/unit/t_same_project_fragment_selectors.nim	nim	12
+tests/unit/t_same_project_fragment_selectors.nim	nim	18
 tests/unit/t_script_launcher.nim	nim	3
 tests/unit/t_settings_values_layers_and_role_reports.nim	nim	5
 tests/unit/t_several_recipe_modules_init_without_a_solve_each.nim	nim	3

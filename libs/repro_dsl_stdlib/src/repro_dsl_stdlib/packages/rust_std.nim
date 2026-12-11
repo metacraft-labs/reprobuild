@@ -61,6 +61,7 @@ const
   RustStdVersion* = RustDefaultRelease.version
     ## The default release of ``rustc.nim`` (see the header).
   RustStdVersion1971 = RustRelease1971.version
+  RustStdVersion1981 = RustRelease1981.version
 
   RustStdComponents* = [
     RustStdComponent(version: RustStdVersion,
@@ -103,12 +104,34 @@ const
                      triple: "aarch64-pc-windows-gnullvm",
                      cpu: "aarch64", os: "windows",
                      sha256: "c4dc5a9242d94ea880e01a67c0dac09bc4e8c91d97e50036bc93f5cd56cfe036"),
+    RustStdComponent(version: RustStdVersion1981,
+                     triple: "armv7-unknown-linux-musleabihf",
+                     cpu: "armv7", os: "linux",
+                     sha256: "4a91d98eb5ec0583d8366eb7c0a602aae7e51be1fbe50038461e479027985a46"),
+    RustStdComponent(version: RustStdVersion1981,
+                     triple: "aarch64-unknown-linux-musl",
+                     cpu: "aarch64", os: "linux",
+                     sha256: "630ed4ccdc9877864aa3bd8689161dffd8987c7a923bf01e50c7d8affef7ae47"),
+    RustStdComponent(version: RustStdVersion1981,
+                     triple: "x86_64-unknown-linux-musl",
+                     cpu: "x86_64", os: "linux",
+                     sha256: "ac111ad77967e98d0362e49a2c19121f3f54e4e68c247b90995e665687ebede8"),
+    RustStdComponent(version: RustStdVersion1981,
+                     triple: "x86_64-pc-windows-gnullvm",
+                     cpu: "x86_64", os: "windows",
+                     sha256: "f3cee243d92270c40025e29e90e8f82f28fa1f6178de30918df98d9034068775"),
+    RustStdComponent(version: RustStdVersion1981,
+                     triple: "aarch64-pc-windows-gnullvm",
+                     cpu: "aarch64", os: "windows",
+                     sha256: "8ab835356a1ea8b47413c9f1a6e7fdfe11d9c22795b5b6e5b741500e9a897179"),
   ]
     ## The digests are upstream's ``<archive>.sha256`` files, read 2026-10-30
-    ## (1.94.0) and 2026-11-11 (1.97.1; equal to the ``hash`` rows of
-    ## channel-rust-1.97.toml). The ``*-pc-windows-gnullvm`` rows were read
-    ## 2026-11-18, each equal to the ``hash`` row of its release's
-    ## channel-rust-<ver>.toml. The default release's rows come first.
+    ## (1.94.0), 2026-11-11 (1.97.1; equal to the ``hash`` rows of
+    ## channel-rust-1.97.toml) and 2026-12-11 (1.98.1, every row; equal to
+    ## the ``hash`` rows of channel-rust-1.98.toml). The 1.94.0 and 1.97.1
+    ## ``*-pc-windows-gnullvm`` rows were read 2026-11-18, each equal to the
+    ## ``hash`` row of its release's channel-rust-<ver>.toml. The default
+    ## release's rows come first, then each other release's, oldest first.
     ## The ``.tar.gz`` archive rather than the ``.tar.xz`` one: tar execs the
     ## decompressor, and ``gzip`` is a catalog package every from-source
     ## recipe already declares, where ``xz`` is not one at all.
@@ -158,6 +181,13 @@ const
   X86_64Sha256V1971 = RustStdComponents[7].sha256
   WinX86_64Sha256V1971 = RustStdComponents[8].sha256
   WinAarch64Sha256V1971 = RustStdComponents[9].sha256
+  RustStdDistBase1981 = "https://static.rust-lang.org/dist/rust-std-" &
+    RustStdVersion1981 & "-"
+  Armv7Sha256V1981 = RustStdComponents[10].sha256
+  Aarch64Sha256V1981 = RustStdComponents[11].sha256
+  X86_64Sha256V1981 = RustStdComponents[12].sha256
+  WinX86_64Sha256V1981 = RustStdComponents[13].sha256
+  WinAarch64Sha256V1981 = RustStdComponents[14].sha256
 
 package `rust-std`:
   ## Linux targets, the components the add-on appliances need, and the two
@@ -292,3 +322,60 @@ package `rust-std`:
       lockIdentity = "tarball:rust-std@" & RustStdVersion1971 &
         ":windows-aarch64:sha256:" & WinAarch64Sha256V1971,
       version = RustStdVersion1971
+    # Rust 1.98.1's components, after 1.97.1's so a range both admit keeps
+    # selecting those.
+    tarball url = RustStdDistBase1981 & "armv7-unknown-linux-musleabihf.tar.gz",
+      sha256 = Armv7Sha256V1981,
+      archiveType = "tar.gz",
+      stripComponents = 1,
+      executablePath = "lib/rustlib/armv7-unknown-linux-musleabihf/lib/self-contained/libc.a",
+      packageId = "rust-std@" & RustStdVersion1981,
+      cpu = "armv7",
+      os = "linux",
+      lockIdentity = "tarball:rust-std@" & RustStdVersion1981 &
+        ":linux-armv7:sha256:" & Armv7Sha256V1981,
+      version = RustStdVersion1981
+    tarball url = RustStdDistBase1981 & "aarch64-unknown-linux-musl.tar.gz",
+      sha256 = Aarch64Sha256V1981,
+      archiveType = "tar.gz",
+      stripComponents = 1,
+      executablePath = "lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained/libc.a",
+      packageId = "rust-std@" & RustStdVersion1981,
+      cpu = "aarch64",
+      os = "linux",
+      lockIdentity = "tarball:rust-std@" & RustStdVersion1981 &
+        ":linux-aarch64:sha256:" & Aarch64Sha256V1981,
+      version = RustStdVersion1981
+    tarball url = RustStdDistBase1981 & "x86_64-unknown-linux-musl.tar.gz",
+      sha256 = X86_64Sha256V1981,
+      archiveType = "tar.gz",
+      stripComponents = 1,
+      executablePath = "lib/rustlib/x86_64-unknown-linux-musl/lib/self-contained/libc.a",
+      packageId = "rust-std@" & RustStdVersion1981,
+      cpu = "x86_64",
+      os = "linux",
+      lockIdentity = "tarball:rust-std@" & RustStdVersion1981 &
+        ":linux-x86_64:sha256:" & X86_64Sha256V1981,
+      version = RustStdVersion1981
+    tarball url = RustStdDistBase1981 & "x86_64-pc-windows-gnullvm.tar.gz",
+      sha256 = WinX86_64Sha256V1981,
+      archiveType = "tar.gz",
+      stripComponents = 1,
+      executablePath = "lib/rustlib/x86_64-pc-windows-gnullvm/lib/self-contained/crt2.o",
+      packageId = "rust-std@" & RustStdVersion1981,
+      cpu = "x86_64",
+      os = "windows",
+      lockIdentity = "tarball:rust-std@" & RustStdVersion1981 &
+        ":windows-x86_64:sha256:" & WinX86_64Sha256V1981,
+      version = RustStdVersion1981
+    tarball url = RustStdDistBase1981 & "aarch64-pc-windows-gnullvm.tar.gz",
+      sha256 = WinAarch64Sha256V1981,
+      archiveType = "tar.gz",
+      stripComponents = 1,
+      executablePath = "lib/rustlib/aarch64-pc-windows-gnullvm/lib/self-contained/crt2.o",
+      packageId = "rust-std@" & RustStdVersion1981,
+      cpu = "aarch64",
+      os = "windows",
+      lockIdentity = "tarball:rust-std@" & RustStdVersion1981 &
+        ":windows-aarch64:sha256:" & WinAarch64Sha256V1981,
+      version = RustStdVersion1981
