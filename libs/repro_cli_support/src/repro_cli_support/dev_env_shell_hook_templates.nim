@@ -33,13 +33,19 @@
 ##    * nushell: ``$env.config.hooks.env_change.PWD`` (chpwd) +
 ##      ``pre_prompt`` (precmd-equivalent).
 ##
-## M76 short-circuits via ``$__REPRO_PROJECT_ROOT`` equality only;
-## the cache-key fast path (``$__REPRO_APPLIED``) arrives in M77.
-## The current M76 check still prevents the "every prompt re-spawns
-## repro" pathology — the second prompt after a cd into a project sees
-## ``__REPRO_PROJECT_ROOT == candidate_root`` and returns immediately
-## without calling ``repro``. That assertion is the load-bearing
-## acceptance gate in ``t_e2e_shell_hook_cd_activate_deactivate.nim``.
+## The hook short-circuits on ``$__REPRO_PROJECT_ROOT`` equality, which
+## prevents the "every prompt re-spawns repro" pathology — the second
+## prompt after a cd into a project sees ``__REPRO_PROJECT_ROOT ==
+## candidate_root`` and returns without calling ``repro``. That
+## assertion is the load-bearing acceptance gate in
+## ``t_e2e_shell_hook_cd_activate_deactivate.nim``. For an activation
+## it made itself, the bash/zsh hook first checks, with ``test``
+## builtins and no spawn, whether a key input of the active project was
+## written at or after the activation's prompt watch manifest, or
+## appeared or disappeared since; if one was, it deactivates and
+## activates again, so an edit inside the project is picked up at the
+## next prompt. A frozen activation (``repro store export
+## --freeze-dev-env``) is not checked.
 ##
 ## Quoting: the templates embed the ``repro`` binary path via per-
 ## shell quoting compatible with each shell's literal-string syntax.
@@ -91,11 +97,56 @@ proc nuSingleQuote(value: string): string =
 # bash / zsh shared body
 # ---------------------------------------------------------------------
 
+# The in-project check's scan, shared by bash and zsh (see the check in
+# ``bashHookBody``): `test` and `read` builtins only, so it spawns nothing.
+const posixKeyInputScan = """
+__repro_scan() {
+  # $1: an activation's prompt watch manifest; $2: its project root.
+  # Sets __repro_sig to one letter per key input, for the kind of path it
+  # is now, and succeeds as soon as an input was written at or after $1.
+  local __repro_entry
+  __repro_sig=""
+  for __repro_entry in repro.nim reprobuild.nim .repro/foreign-env/repro.nim \
+      .repro/dev-env.lock .repro/local/develop-overrides.json \
+      .git/reprobuild/develop-overrides.json repro-tool-provisioning.toml \
+      repro-workspace.toml repro-workspace.local.toml; do
+    __repro_scan_one f "$2/$__repro_entry" "$1" && return 0
+  done
+  while IFS= read -r __repro_entry || [ -n "$__repro_entry" ]; do
+    case "$__repro_entry" in
+      "d "*) __repro_scan_one d "${__repro_entry#d }" "$1" && return 0 ;;
+      "p "*) __repro_scan_one p "${__repro_entry#p }" "$1" && return 0 ;;
+    esac
+  done < "$1"
+  return 1
+}
+__repro_scan_one() {
+  # $1: f (a key input), p (a path the activation read or probed) or d (a
+  # directory it listed); $2: the path; $3: the prompt watch manifest.
+  local __repro_kind=-
+  if [ -d "$2" ]; then __repro_kind=d
+  elif [ -e "$2" ]; then __repro_kind=f
+  fi
+  if [ -L "$2" ]; then
+    case "$__repro_kind" in
+      d) __repro_kind=k ;;
+      f) __repro_kind=l ;;
+      *) __repro_kind=u ;;
+    esac
+  fi
+  __repro_sig="$__repro_sig$__repro_kind"
+  case "$1$__repro_kind" in
+    ?-|?u|[fp][dk]) return 1 ;;
+  esac
+  [ ! "$2" -ot "$3" ]
+}
+"""
+
 proc bashHookBody(reproExpr: string): string =
   ## ``reproExpr`` is a shell expression that evaluates to the repro
   ## binary path/name. The caller passes either a quoted absolute path
   ## or the bare literal ``repro`` (PATH lookup).
-  result = ""
+  result = posixKeyInputScan
   result.add("__repro_shell_hook() {\n")
   result.add("  local __repro_candidate=\"\" __repro_walk=\"$PWD\"\n")
   result.add("  while [ -n \"$__repro_walk\" ] && \\\n")
@@ -114,10 +165,47 @@ proc bashHookBody(reproExpr: string): string =
   result.add("    fi\n")
   result.add("    __repro_walk=$(dirname -- \"$__repro_walk\")\n")
   result.add("  done\n")
-  # If a project was previously active and we are now either out of
-  # any project, or into a different one, deactivate first.
+  # Still inside the active project: has a key input moved since the
+  # activation? Only for an activation this hook made and recorded in
+  # ``__REPRO_WATCH_SIG`` (``<__REPRO_APPLIED>:<kinds>``): a frozen one
+  # (`docs/store-bundles.md` section 6) never sets it and stays in force with
+  # no engine run, as that section promises. The project file, the lock
+  # slice, the develop overrides, the tool-provisioning and workspace files at
+  # the root, and every path of the activation's prompt watch manifest are
+  # compared with that manifest, which `dev-env export` writes before it stats
+  # them for the key. `! -ot`, not `-nt`: inode times move in clock ticks, so
+  # a write in the manifest's own tick can still postdate that stat. A changed
+  # kind catches a removal; a directory the activation only probed is
+  # compared by kind alone, as the key does. An ``unsettled-`` key is the
+  # export's verdict that an input may have moved while it ran, so it is
+  # activated again. Builtins only: an unchanged project costs a few `stat`s
+  # and spawns nothing (`t_e2e_shell_hook_cd_activate_deactivate.nim`). A
+  # moved input deactivates and activates again, as a cd out and back in
+  # would.
+  result.add("  local __repro_moved=\"\" __repro_sig=\"\" __repro_watch=\"\"\n")
+  result.add("  local __repro_seen=\"${__REPRO_WATCH_SIG:-}\"\n")
   result.add("  if [ -n \"${__REPRO_PROJECT_ROOT:-}\" ] && \\\n")
-  result.add("     [ \"${__REPRO_PROJECT_ROOT}\" != \"$__repro_candidate\" ]; then\n")
+  result.add("     [ \"${__REPRO_PROJECT_ROOT}\" = \"$__repro_candidate\" ] && \\\n")
+  result.add("     [ -n \"${__REPRO_APPLIED:-}\" ] && \\\n")
+  result.add("     [ \"${__repro_seen%%:*}\" = \"$__REPRO_APPLIED\" ] && \\\n")
+  result.add("     [ -f \"${__REPRO_ACTIVE_MANIFEST:-}\" ]; then\n")
+  result.add("    __repro_watch=${__REPRO_ACTIVE_MANIFEST%[/\\\\]*}/dev-env.prompt-watch\n")
+  result.add("    if [ -f \"$__repro_watch\" ]; then\n")
+  result.add("      case \"$__REPRO_APPLIED\" in\n")
+  result.add("        unsettled-*) __repro_moved=1 ;;\n")
+  result.add("        *) if __repro_scan \"$__repro_watch\" \"$__repro_candidate\" || \\\n")
+  result.add("              [ \"$__repro_sig\" != \"${__repro_seen#*:}\" ]; then\n")
+  result.add("             __repro_moved=1\n")
+  result.add("           fi ;;\n")
+  result.add("      esac\n")
+  result.add("    fi\n")
+  result.add("  fi\n")
+  # If a project was previously active and we are now either out of
+  # any project, or into a different one, or a key input of the active
+  # one moved, deactivate first.
+  result.add("  if [ -n \"${__REPRO_PROJECT_ROOT:-}\" ] && \\\n")
+  result.add("     { [ \"${__REPRO_PROJECT_ROOT}\" != \"$__repro_candidate\" ] || \\\n")
+  result.add("       [ -n \"$__repro_moved\" ]; }; then\n")
   result.add("    if [ -n \"${__REPRO_ACTIVE_MANIFEST:-}\" ]; then\n")
   # Capture stderr so a malformed manifest doesn't silently fail.
   # The user sees deactivation diagnostics on their shell stderr.
@@ -131,12 +219,14 @@ proc bashHookBody(reproExpr: string): string =
   result.add("    unset __REPRO_PROJECT_ROOT\n")
   result.add("    unset __REPRO_APPLIED\n")
   result.add("    unset __REPRO_ACTIVE_MANIFEST\n")
+  result.add("    unset __REPRO_WATCH_SIG\n")
   result.add("  fi\n")
   # Activate (or re-activate) only when the candidate is non-empty AND
   # different from the currently-active project root. This is the
-  # M76 short-circuit: when the user runs additional prompts inside
-  # an already-active project, ``__REPRO_PROJECT_ROOT == candidate``
-  # so we return without spawning ``repro``.
+  # short-circuit: when the user runs additional prompts inside an
+  # already-active project whose inputs have not moved,
+  # ``__REPRO_PROJECT_ROOT == candidate`` so we return without spawning
+  # ``repro``. A moved input unset ``__REPRO_PROJECT_ROOT`` above.
   result.add("  if [ -n \"$__repro_candidate\" ] && \\\n")
   result.add("     [ \"$__repro_candidate\" != \"${__REPRO_PROJECT_ROOT:-}\" ]; then\n")
   result.add("    local __repro_pre_env\n")
@@ -158,6 +248,17 @@ proc bashHookBody(reproExpr: string): string =
   result.add("      eval \"$__repro_export\"\n")
   result.add("      if [ -n \"${__REPRO_APPLIED:-}\" ]; then\n")
   result.add("        export __REPRO_PROJECT_ROOT=\"$__repro_candidate\"\n")
+  # Arm the in-project check above for this activation: its key, and the
+  # kind of each input now. With no prompt watch manifest to compare with,
+  # the activation stays unchecked, as before the check existed.
+  result.add("        unset __REPRO_WATCH_SIG\n")
+  result.add("        if [ -f \"${__REPRO_ACTIVE_MANIFEST:-}\" ]; then\n")
+  result.add("          __repro_watch=${__REPRO_ACTIVE_MANIFEST%[/\\\\]*}/dev-env.prompt-watch\n")
+  result.add("          if [ -f \"$__repro_watch\" ]; then\n")
+  result.add("            __repro_scan \"$__repro_watch\" \"$__repro_candidate\" || :\n")
+  result.add("            export __REPRO_WATCH_SIG=\"$__REPRO_APPLIED:$__repro_sig\"\n")
+  result.add("          fi\n")
+  result.add("        fi\n")
   result.add("      fi\n")
   result.add("    fi\n")
   result.add("  fi\n")
