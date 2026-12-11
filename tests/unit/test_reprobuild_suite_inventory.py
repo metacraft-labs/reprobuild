@@ -10390,5 +10390,222 @@ class PythonImportScanTests(unittest.TestCase):
         )
 
 
+class RecordedEnvironmentTests(unittest.TestCase):
+    """The recorded environment never carries a credential.
+
+    Every document the inventory writes is written to be read by someone
+    else: the inventory is committed, and the build-local detail and reports
+    are what a measurement is shared with. `NIX_CONFIG` is how a forge
+    credential reaches Nix (`access-tokens = github.com=<token>`), so the
+    inventory records whether it is set and which settings it names, never
+    a value.
+    """
+
+    SENTINEL = "mcl-fake-credential-a7d3e91c05b2"
+
+    def assert_sentinel_absent(self, where, text):
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", "replace")
+        self.assertNotIn(
+            self.SENTINEL, text, f"{where} carries a credential value"
+        )
+
+    def test_no_output_document_carries_a_credential_from_the_environment(self):
+        token = self.SENTINEL
+        nix_config = "\n".join(
+            [
+                "# CI credential for GitHub " + token + "-comment",
+                "experimental-features = nix-command flakes",
+                "access-tokens = github.com=" + token + "-nix-config",
+                "!include /run/credentials/" + token + "-include.conf",
+                "access-tokens github.com=" + token + "-malformed",
+                "",
+            ]
+        )
+        environment = {
+            "NIX_CONFIG": nix_config,
+            # A credential in a variable that should hold something else:
+            # a checkout URL with a token where a path belongs, a token
+            # where a count belongs.
+            "RUNQUOTA_SRC": (
+                "https://x-access-token:" + token + "-path@github.com/o/r"
+            ),
+            "REPROBUILD_TEST_THREADS": token + "-count",
+        }
+
+        def fake_run_logged_command(
+            root, command, log_path, timeout_seconds, env=None
+        ):
+            self.assertEqual(env["NIX_CONFIG"], nix_config)
+            return 0, False
+
+        with tempfile.TemporaryDirectory(prefix="repro-m0-environment-") as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / "repro_tests.nim").write_text("", encoding="utf-8")
+            # A run an earlier version of the script recorded with the values
+            # copied verbatim. Regeneration carries earlier runs forward, so
+            # this one is written out again too.
+            json_path = root / inventory.DEFAULT_JSON
+            json_path.parent.mkdir(parents=True)
+            json_path.write_text(
+                json.dumps(
+                    {
+                        "timing": {
+                            "sourceFingerprint": inventory.source_fingerprint(root),
+                            "runs": [
+                                {
+                                    "label": "continuation",
+                                    "command": "bash scripts/run_tests.sh",
+                                    "attemptIndex": 1,
+                                    "attemptKind": "continuation",
+                                    "exitCode": 0,
+                                    "timedOut": False,
+                                    "elapsedMs": 1000,
+                                    "log": "bench-results/continuation.log",
+                                    "summaryJson": None,
+                                    "environment": dict(environment),
+                                }
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, environment),
+                mock.patch.object(
+                    inventory,
+                    "run_logged_command",
+                    side_effect=fake_run_logged_command,
+                ),
+                contextlib.redirect_stdout(stdout),
+            ):
+                status = inventory.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--run-suite",
+                        "--no-catalog",
+                        "--warm-runs",
+                        "1",
+                    ]
+                )
+            self.assertEqual(status, 0)
+            self.assert_sentinel_absent("standard output", stdout.getvalue())
+
+            written = sorted(
+                path
+                for path in root.rglob("*")
+                if path.is_file() and ".git" not in path.relative_to(root).parts
+            )
+            self.assertIn(json_path, written)
+            self.assertIn(root / inventory.DEFAULT_CASE_CATALOG, written)
+            self.assertIn(root / inventory.DEFAULT_REPORT, written)
+            self.assertIn(root / inventory.DEFAULT_ENVIRONMENT_REPORT, written)
+            for path in written:
+                with self.subTest(document=path.relative_to(root).as_posix()):
+                    self.assert_sentinel_absent(
+                        path.relative_to(root).as_posix(), path.read_bytes()
+                    )
+
+            # Not vacuous: the variables are still recorded, as set, with
+            # the names of the Nix settings.
+            expected_nix_config = {
+                "set": True,
+                "settingNames": [
+                    "!include",
+                    "access-tokens",
+                    "experimental-features",
+                ],
+            }
+            tracked = json.loads(json_path.read_text(encoding="utf-8"))
+            runs = tracked["timing"]["runs"]
+            self.assertEqual(len(runs), 3)
+            for run in runs:
+                with self.subTest(run=run["label"]):
+                    self.assertEqual(
+                        run["environment"]["NIX_CONFIG"], expected_nix_config
+                    )
+                    self.assertTrue(run["environment"]["RUNQUOTA_SRC"]["set"])
+                    self.assertTrue(
+                        run["environment"]["REPROBUILD_TEST_THREADS"]["set"]
+                    )
+            detail = json.loads(
+                (root / inventory.DEFAULT_CASE_CATALOG).read_text(encoding="utf-8")
+            )
+            self.assertEqual(
+                detail["runtime"]["environment"]["NIX_CONFIG"],
+                expected_nix_config,
+            )
+            self.assertIn(
+                "settings: !include, access-tokens, experimental-features",
+                (root / inventory.DEFAULT_ENVIRONMENT_REPORT).read_text(
+                    encoding="utf-8"
+                ),
+            )
+
+    def test_every_tracked_variable_records_only_a_value_of_its_kind(self):
+        """A value is copied only when it has its variable's declared shape.
+
+        Every tracked variable is set to a credential where its own kind of
+        value belongs, and must come back as set with the value left out.
+        Values of the right shape are what a reader of the measurement
+        needs, and are recorded as they are.
+        """
+        token = self.SENTINEL
+        wrong_shape = {
+            "count": token,
+            "flag": token,
+            "path": "https://x-access-token:" + token + "@github.com/o/r",
+            "nix-settings": "access-tokens = github.com=" + token,
+        }
+        right_shape = {
+            "count": "4",
+            "flag": "1",
+            "path": "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-src",
+        }
+        kinds = set(inventory.TRACKED_ENVIRONMENT.values())
+        self.assertEqual(kinds, set(wrong_shape))
+        self.assertEqual(kinds - {"nix-settings"}, set(right_shape))
+
+        environment = {
+            name: wrong_shape[kind]
+            for name, kind in inventory.TRACKED_ENVIRONMENT.items()
+        }
+        metadata = inventory.runtime_metadata(environment)
+        self.assert_sentinel_absent(
+            "runtime_metadata", json.dumps(metadata, sort_keys=True)
+        )
+        recorded = metadata["environment"]
+        self.assertEqual(set(recorded), set(inventory.TRACKED_ENVIRONMENT))
+        for name, kind in inventory.TRACKED_ENVIRONMENT.items():
+            with self.subTest(variable=name, kind=kind):
+                if kind == "nix-settings":
+                    self.assertEqual(
+                        recorded[name],
+                        {"set": True, "settingNames": ["access-tokens"]},
+                    )
+                else:
+                    self.assertEqual(
+                        recorded[name],
+                        {"set": True, "valueWithheld": f"not a {kind}"},
+                    )
+        # Reading a record back (a run carried forward) changes nothing.
+        self.assertEqual(inventory.recorded_environment(recorded), recorded)
+
+        environment = {
+            name: right_shape[kind]
+            for name, kind in inventory.TRACKED_ENVIRONMENT.items()
+            if kind in right_shape
+        }
+        recorded = inventory.runtime_metadata(environment)["environment"]
+        self.assertEqual(recorded, environment)
+        # Reading a record back (a run carried forward) changes nothing.
+        self.assertEqual(inventory.recorded_environment(recorded), recorded)
+
+
 if __name__ == "__main__":
     unittest.main()

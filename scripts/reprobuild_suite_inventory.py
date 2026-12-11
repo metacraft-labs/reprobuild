@@ -1051,38 +1051,145 @@ def external_source_checkouts(
     return result
 
 
+# The environment variables the inventory records, each with the KIND of
+# value it may record for it. Every document this script writes is written to
+# be read by someone else: the inventory is committed, and the build-local
+# detail and reports are what a measurement is shared with. So a value is
+# copied only when its kind makes it a plain fact about the run that cannot
+# carry a credential, and only when the value has that kind's shape:
+#
+# ``count``         a decimal count: parallelism, test threads, build cores.
+# ``flag``          a switch such as ``1`` or ``true``.
+# ``path``          an absolute path of a temporary directory or of a sibling
+#                   source checkout: a location, not a credential. The
+#                   checkouts are also recorded, by revision, under
+#                   ``sourceCheckouts``.
+# ``nix-settings``  Nix settings inline, in ``nix.conf`` syntax. They are
+#                   how a forge credential reaches Nix (``access-tokens``),
+#                   so only the setting NAMES are recorded, never a value.
+#
+# A value without its kind's shape is recorded as set, with the value left
+# out, so an unexpected value never reaches a report verbatim. A variable
+# added here has to name its kind, and no kind copies a value unchecked.
+TRACKED_ENVIRONMENT: dict[str, str] = {
+    "TMPDIR": "path",
+    "TMP": "path",
+    "TEMP": "path",
+    "REPROBUILD_MAX_PARALLELISM": "count",
+    "REPROBUILD_TEST_THREADS": "count",
+    "REPROBUILD_TEST_WARM_REUSE": "flag",
+    "REPROBUILD_BENCH_LIVE": "flag",
+    "NIX_BUILD_CORES": "count",
+    "NIX_CONFIG": "nix-settings",
+    "CODETRACER_ROOT": "path",
+    "CODETRACER_SRC": "path",
+    "CODETRACER_TEST_ISONIM_ROOT": "path",
+    "CODETRACER_TRACE_FORMAT_NIM_SRC": "path",
+    "CODETRACER_RESULTS_SRC": "path",
+    "IO_MON_SRC": "path",
+    "RUNQUOTA_SRC": "path",
+    "CLI_SPEC_SRC": "path",
+    "ENTRYPOINTS_SRC": "path",
+    "EXEC_PROTOCOLS_SRC": "path",
+    "CONFUTILS_SRC": "path",
+    "SHM_GSET_SRC": "path",
+    "NIM_STACKABLE_HOOKS_SRC": "path",
+    "STACKABLE_HOOKS_SRC": "path",
+    "REPRO_TEST_ADAPTERS_SRC": "path",
+    "TEST_CERTIFICATES_TOOLS_SRC": "path",
+    "REPRO_CT_TEST_RUNNER_SRC": "path",
+}
+
+# The shape a value of each copying kind must have to be recorded. A path is
+# ``/`` or a drive letter followed by ordinary path characters: no
+# ``scheme://``, no ``user:secret@``, no whitespace or control characters.
+ENVIRONMENT_VALUE_SHAPES: dict[str, re.Pattern[str]] = {
+    "count": re.compile(r"[0-9]{1,6}"),
+    "flag": re.compile(r"0|1|true|false|yes|no|on|off", re.IGNORECASE),
+    "path": re.compile(r"(?:[A-Za-z]:)?[/\\][\w.+~/\\-]*"),
+}
+
+# A Nix setting name: lowercase words joined by hyphens (``access-tokens``,
+# ``extra-substituters``, ``http2``). Text of any other shape in the name
+# position of a line is not recorded.
+NIX_SETTING_NAME_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+
+
+def nix_setting_names(text: str) -> list[str]:
+    """The setting names in ``nix.conf``-syntax ``text``, never their values.
+
+    The line grammar is the one Nix applies to ``NIX_CONFIG``: ``#`` starts a
+    comment, a setting is ``name = value``, and ``include`` / ``!include``
+    read another file. The directive is recorded, not the file it names.
+    """
+    names: set[str] = set()
+    for line in text.splitlines():
+        tokens = line.split("#", 1)[0].split()
+        if not tokens:
+            continue
+        if tokens[0] in ("include", "!include"):
+            names.add(tokens[0])
+        elif (
+            len(tokens) >= 2
+            and tokens[1] == "="
+            and NIX_SETTING_NAME_RE.fullmatch(tokens[0])
+        ):
+            names.add(tokens[0])
+    return sorted(names)
+
+
+def recorded_environment(environ: Mapping[str, Any]) -> dict[str, Any]:
+    """What the inventory records of each ``TRACKED_ENVIRONMENT`` variable.
+
+    A value of its kind's shape is recorded as is; ``NIX_CONFIG`` becomes
+    ``{"set": true, "settingNames": [...]}``; any other value becomes
+    ``{"set": true, "valueWithheld": "not a <kind>"}``.
+
+    ``environ`` is a process environment, or the ``environment`` record of a
+    run read back from an earlier inventory (``load_previous_timing``). A
+    record this function wrote passes through unchanged, and a value an
+    earlier version of this script copied verbatim is reduced here, so a run
+    carried forward cannot bring one back.
+    """
+    record: dict[str, Any] = {}
+    for name, kind in TRACKED_ENVIRONMENT.items():
+        if name not in environ:
+            continue
+        value = environ[name]
+        if kind == "nix-settings":
+            if isinstance(value, str):
+                names = nix_setting_names(value)
+            else:
+                earlier = value.get("settingNames") if isinstance(value, dict) else None
+                names = sorted(
+                    {
+                        item
+                        for item in (earlier if isinstance(earlier, list) else [])
+                        if isinstance(item, str) and NIX_SETTING_NAME_RE.fullmatch(item)
+                    }
+                )
+            record[name] = {"set": True, "settingNames": names}
+        elif isinstance(value, str) and ENVIRONMENT_VALUE_SHAPES[kind].fullmatch(value):
+            record[name] = value
+        else:
+            record[name] = {"set": True, "valueWithheld": f"not a {kind}"}
+    return record
+
+
+def describe_recorded_environment_value(value: Any) -> str:
+    """One line for a ``recorded_environment`` value in a markdown table."""
+    if not isinstance(value, dict):
+        return str(value)
+    if "settingNames" in value:
+        names = ", ".join(value["settingNames"]) or "none"
+        return f"set; value not recorded; settings: {names}"
+    return f"set; value not recorded ({value.get('valueWithheld', 'withheld')})"
+
+
 def runtime_metadata(
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     environment = os.environ if environ is None else environ
-    tracked_env = [
-        "TMPDIR",
-        "TMP",
-        "TEMP",
-        "REPROBUILD_MAX_PARALLELISM",
-        "REPROBUILD_TEST_THREADS",
-        "REPROBUILD_TEST_WARM_REUSE",
-        "REPROBUILD_BENCH_LIVE",
-        "NIX_BUILD_CORES",
-        "NIX_CONFIG",
-        "CODETRACER_ROOT",
-        "CODETRACER_SRC",
-        "CODETRACER_TEST_ISONIM_ROOT",
-        "CODETRACER_TRACE_FORMAT_NIM_SRC",
-        "CODETRACER_RESULTS_SRC",
-        "IO_MON_SRC",
-        "RUNQUOTA_SRC",
-        "CLI_SPEC_SRC",
-        "ENTRYPOINTS_SRC",
-        "EXEC_PROTOCOLS_SRC",
-        "CONFUTILS_SRC",
-        "SHM_GSET_SRC",
-        "NIM_STACKABLE_HOOKS_SRC",
-        "STACKABLE_HOOKS_SRC",
-        "REPRO_TEST_ADAPTERS_SRC",
-        "TEST_CERTIFICATES_TOOLS_SRC",
-        "REPRO_CT_TEST_RUNNER_SRC",
-    ]
     tools: dict[str, str] = {"python": f"Python {platform.python_version()}"}
     for name, command in {
         "git": ["git", "--version"],
@@ -1114,9 +1221,7 @@ def runtime_metadata(
             "logicalCpuCount": os.cpu_count(),
         },
         "tools": tools,
-        "environment": {
-            key: environment[key] for key in tracked_env if key in environment
-        },
+        "environment": recorded_environment(environment),
         "sourceCheckouts": external_source_checkouts(environment),
     }
 
@@ -5557,6 +5662,15 @@ def load_previous_timing(root: Path, json_path: Path, append: bool) -> dict[str,
     if isinstance(timing, dict) and isinstance(timing.get("runs"), list):
         if timing.get("sourceFingerprint") != source_fingerprint(root):
             return None
+        # These runs are written out again. One recorded by an earlier
+        # version of this script may hold a value copied verbatim, so its
+        # environment is recorded afresh under today's rules.
+        for run in timing["runs"]:
+            if isinstance(run, dict) and "environment" in run:
+                earlier = run["environment"]
+                run["environment"] = recorded_environment(
+                    earlier if isinstance(earlier, Mapping) else {}
+                )
         return enrich_timing_runs(root, timing)
     return None
 
@@ -5595,7 +5709,8 @@ def run_suite(root: Path, warm_runs: int, clean_first: bool, timeout_seconds: in
         run_env = os.environ.copy()
         # Authoritative M0 measurements may not accept the benchmark-policy
         # module's default opt-in skip. Force its live path for every cold and
-        # warm pass and record the exact child environment below.
+        # warm pass and record the child environment below, in the form
+        # `TRACKED_ENVIRONMENT` allows.
         run_env["REPROBUILD_BENCH_LIVE"] = "1"
         if index > 0:
             run_env["REPROBUILD_TEST_WARM_REUSE"] = "1"
@@ -7527,7 +7642,10 @@ def render_environment_report(
     lines.extend(
         md_table(
             ["Variable", "Value"],
-            [[key, str(environment[key])] for key in sorted(environment)]
+            [
+                [key, describe_recorded_environment_value(environment[key])]
+                for key in sorted(environment)
+            ]
             or [["(none recorded)", ""]],
         )
     )
