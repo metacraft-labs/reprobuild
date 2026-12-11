@@ -229,19 +229,40 @@ launcher lists both directories. The strategy-3 scripts and the Windows
 launcher hand their search path to the whole launched process, so the
 library `clingo` loads is found too.
 
-**The search path stops at the launched process.** It is not handed on to
-the programs that process starts: a RUNPATH-bound program a launched shell
-runs binds its own libraries, not a library of the same soname in the
-launcher's directories. On Linux the strategy-3 script therefore starts the
-program through its own ELF loader (`PT_INTERP`) with `--library-path`
-instead of exporting `LD_LIBRARY_PATH`, which glibc searches before every
-`DT_RUNPATH` and every descendant inherits. The caller's own
+**On Linux the search path stops at the launched process when a glibc or
+musl loader can start the program.** The strategy-3 script then starts the
+program through that loader (its `PT_INTERP`) with `--library-path` instead
+of exporting `LD_LIBRARY_PATH`, which glibc searches before every
+`DT_RUNPATH` and every descendant inherits. The programs the launched
+process starts get the caller's environment unchanged, so a RUNPATH-bound
+program a launched shell runs binds its own libraries, not a library of the
+same soname in the launcher's directories. The caller's own
 `LD_LIBRARY_PATH` still follows the plan's directories for the launched
-program and reaches its descendants unchanged. The program's `argv[0]` is
-its executable path, as before; `/proc/self/exe` names the loader. An
-executable no glibc or musl loader can start (a shebang script, a static
-binary) keeps the exported variable as the compatibility fallback, and so
-does the macOS script.
+program.
+
+**Every other launcher still hands its search path to descendants.** A
+script for an executable no glibc or musl loader can start (a shebang
+script, a static binary, another loader or a missing one) exports
+`LD_LIBRARY_PATH`, the macOS script exports `DYLD_LIBRARY_PATH`, and the
+Windows launcher prepends the directories to the `PATH` its program
+inherits. The programs those commands start search the launcher's
+directories too, so a RUNPATH-bound descendant can still bind a library of
+the same soname from them.
+
+**Starting through the loader changes what the program sees of itself.**
+
+- `/proc/self/exe` names the loader, not the program; `argv[0]` is still
+  the executable path. Code that finds its own binary through
+  `/proc/self/exe` (Node's `process.execPath` and `child_process.fork`,
+  Rust's `std::env::current_exe`, Nim's `getAppFilename`, Chromium and
+  Electron helper processes) gets the loader's path, and re-executing that
+  path starts the loader on the program's arguments instead of the program.
+- A launched program that execs another one (an exec wrapper) does not
+  pass the directories on: the program it execs searches only its own
+  RUNPATH and what the caller's environment names.
+- A setuid, setgid or file-capability program runs without its elevated
+  privileges: the kernel grants them only when the program file itself is
+  executed, and here the loader is.
 
 **An unresolved dependency raises.** A package that declares a runtime library
 for this host but has no realized prefix is a planner bug, and omitting its
