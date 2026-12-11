@@ -881,8 +881,10 @@ const
   # builds of the same edge that saw DIFFERENT path-sets (different strong
   # fingerprints) never clobber each other's record via last-rename-wins
   # (Action-Cache-Per-Edge-Store.md §3, §8). Distinct path-sets are few, so
-  # the directory is capped at `MaxRecFilesPerEdge` files (oldest by durable
-  # write sequence evicted beyond the cap), keeping the disk store small.
+  # the directory is capped at `MaxRecFilesPerEdge` files, keeping the disk
+  # store small: beyond the cap, superseded input states of a path-set go
+  # first, oldest by durable write sequence, and a path-set's newest
+  # container only when there are more path-sets than the cap (`capRecFiles`).
   PerEdgeRecFileExt = ".rec"
   MaxRecFilesPerEdge = 8
   # Action-Cache-Per-Edge-Store.md §5.5 C1: "Give the newest container a
@@ -5582,13 +5584,44 @@ proc writeRecFileAtomically(cache: ActionCache; dirPath, finalName: string;
       try: removeFile(extendedPath(obsPath))
       except OSError: discard
 
+proc containerShapeKey(records: openArray[ActionResultRecord]): string =
+  ## The dependency shape a per-edge container records: the sorted, distinct
+  ## set of the file paths and environment variable names its records
+  ## observed, without the identities recorded for them. Two containers of
+  ## one edge with the same key are two input states of one path-set, and
+  ## the newer supersedes the older. "" when the container holds no record.
+  if records.len == 0:
+    return ""
+  var members: seq[string] = @[]
+  for record in records:
+    for input in record.inputs:
+      members.add("f\x1f" & input.path)
+    for env in record.envInputs:
+      members.add("e\x1f" & env.name)
+  members.sort()
+  var last = ""
+  for i, member in members:
+    if i > 0 and member == last:
+      continue
+    result.add(member)
+    result.add('\x1e')
+    last = member
+  if result.len == 0:
+    # A record that observed nothing is a shape of its own: every such
+    # container of the edge is the same (empty) path-set.
+    result = "\x1e"
+
 proc capRecFiles(cache: ActionCache; dirPath: string): seq[string]
     {.discardable.} =
   ## Bound the per-edge directory: keep at most `MaxRecFilesPerEdge` `.rec`
-  ## files, evicting the OLDEST by DURABLE write sequence beyond the cap (the
-  ## same total order the lookup uses, so eviction never drops a record the
-  ## lookup would have considered newest). Distinct path-sets are few, so this
-  ## rarely fires; it guarantees the disk store stays small even if an
+  ## files. Beyond the cap it evicts, OLDEST first by DURABLE write sequence
+  ## (the same total order the lookup uses, so eviction never drops a record
+  ## the lookup would have considered newest), the containers a newer
+  ## container of the same path-set supersedes, and only then, when the edge
+  ## holds more distinct path-sets than the cap, the newest container of the
+  ## oldest path-set. So the input-state history of one dependency shape never
+  ## evicts another shape's container. Distinct path-sets are few, so the last
+  ## step rarely fires; it guarantees the disk store stays small even if an
   ## adversarial stream of distinct path-sets accumulates.
   ##
   ## This is also where the §5.5 C1 newest-alias is (re)published, for two
@@ -5606,16 +5639,19 @@ proc capRecFiles(cache: ActionCache; dirPath: string): seq[string]
   ## order, and it requires the cap to run BEFORE the insert for the record
   ## just written, so a record can never be published to the index and then
   ## immediately capped by its own writer.
-  var entries: seq[tuple[seq: uint64; strongHex, path: string]] = @[]
+  var entries: seq[tuple[seq: uint64; strongHex, path, shape: string]] = @[]
   for kind, path in walkDir(extendedPath(dirPath)):
     if kind == pcFile and path.endsWith(PerEdgeRecFileExt):
       var writeSequence = 0'u64
+      var shape = ""
       try:
-        writeSequence = decodePerEdgeFileWithSeq(bytes(readFile(path))).writeSequence
+        let decoded = decodePerEdgeFileWithSeq(bytes(readFile(path)))
+        writeSequence = decoded.writeSequence
+        shape = containerShapeKey(decoded.records)
       except OSError, IOError:
         discard
       entries.add((seq: writeSequence, strongHex: path.splitFile.name,
-        path: path))
+        path: path, shape: shape))
   # Reap sidecars whose `.rec` is gone BEFORE the cap check. An older binary's
   # eviction removes the record without knowing the sidecar exists, and an
   # edge directory almost never holds more than `MaxRecFilesPerEdge` files --
@@ -5635,12 +5671,44 @@ proc capRecFiles(cache: ActionCache; dirPath: string): seq[string]
   # The SAME total order the union read and the lookup use: `(writeSequence,
   # strongFpHex)`. Sorting unconditionally (rather than only above the cap)
   # is what lets the alias below name the newest survivor in every case.
-  entries.sort(proc (a, b: tuple[seq: uint64; strongHex, path: string]): int =
+  entries.sort(proc (a, b: tuple[seq: uint64; strongHex, path, shape: string]): int =
     result = cmp(a.seq, b.seq)
     if result == 0:
       result = cmp(a.strongHex, b.strongHex))
   if entries.len > MaxRecFilesPerEdge:
-    for i in 0 ..< entries.len - MaxRecFilesPerEdge:
+    # A container is one (path-set, input state) pair, so the edit history of
+    # one dependency shape accumulates containers that the next build of that
+    # shape can never use: a newer input state of the same path-set
+    # supersedes them. Counting them against the cap by recency alone let
+    # eight edits of one shape evict every other shape the edge had, and the
+    # return to that shape re-ran the edge although its container was valid
+    # moments before. So the cap evicts, oldest first, the containers some
+    # newer container of the same path-set supersedes (and any container
+    # with no readable record, which no lookup can use); a shape's NEWEST
+    # container goes only when the edge holds more distinct shapes than the
+    # cap, and then by recency, as before. The newest container of all is
+    # the newest of its shape, so it is never the one evicted.
+    var newestOfShape = initTable[string, int]()
+    for i, entry in entries:
+      if entry.shape.len > 0:
+        newestOfShape[entry.shape] = i
+    var evicted = newSeq[bool](entries.len)
+    var remaining = entries.len
+    for i in 0 ..< entries.len:
+      if remaining <= MaxRecFilesPerEdge:
+        break
+      if entries[i].shape.len == 0 or newestOfShape[entries[i].shape] != i:
+        evicted[i] = true
+        dec remaining
+    for i in 0 ..< entries.len:
+      if remaining <= MaxRecFilesPerEdge:
+        break
+      if not evicted[i]:
+        evicted[i] = true
+        dec remaining
+    for i in 0 ..< entries.len:
+      if not evicted[i]:
+        continue
       # A per-computation record owns its computation directory
       # (`recordComputationDir`); it goes right after the record, before the
       # caller tombstones the key. Read before the unlink, the only moment
@@ -5675,7 +5743,11 @@ proc capRecFiles(cache: ActionCache; dirPath: string): seq[string]
             removeFile(extendedPath(sidecar))
           except OSError:
             discard
-    entries = entries[entries.len - MaxRecFilesPerEdge .. ^1]
+    var survivors: seq[tuple[seq: uint64; strongHex, path, shape: string]] = @[]
+    for i, entry in entries:
+      if not evicted[i]:
+        survivors.add(entry)
+    entries = survivors
   if entries.len == 0:
     return
   var alias = NewestAlias(
