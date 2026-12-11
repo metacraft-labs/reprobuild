@@ -209,12 +209,12 @@ proc timerTrigger(g: Guest): string =
         "repro-agent-fetch.timer 2>/dev/null; true").strip()
 
 proc waitAgentIdle(g: Guest; timeoutSec: int) =
-  ## Until neither agent unit is running or queued.
+  ## Until neither agent unit is running or queued. A job ``OnSuccess=``
+  ## queued is not active yet, but it is in flight: the queued jobs count.
   discard g.exec("for i in $(seq 1 " & $timeoutSec & "); do " &
     "busy=0; for u in repro-agent-fetch.service repro-agent-apply.service; do " &
     "case \"$(systemctl show -p ActiveState --value $u)\" in " &
     "activating|active|deactivating|reloading) busy=1;; esac; done; " &
-    # A job OnSuccess= queued is not active yet, but it is in flight.
     "systemctl list-jobs --no-legend 2>/dev/null | grep -q 'repro-agent-' " &
     "&& busy=1; " &
     "[ $busy = 0 ] && break; sleep 1; done", timeoutSec + 30)
@@ -278,8 +278,9 @@ proc bootstrapWithAgent*(g: Guest; repro: string; step: StepFn;
   # enough: a later switch re-arms it (the apply's step 7), and its own
   # cycle then applied the gate's newest sequence before the gate's tick
   # ran ("tick 11 ... already converged", A9 review round 5, finding 6).
-  # `tickUnits` stops it again at each tick's end, and refuses a cycle the
-  # timer ran since. (Not a mask: the add-on observes its own unit files
+  # `tickUnits` stops it at the start of each tick (a reboot arms it again)
+  # and again at each tick's end, and names a cycle the timer ran since.
+  # (Not a mask: the add-on observes its own unit files
   # and refuses to write over a mask.)
   discard g.exec("systemctl stop repro-agent-fetch.timer")
   # The baseline the first tick compares with (A9 review round 7, finding
@@ -297,6 +298,17 @@ type TickResult* = object
   sequence*: int
   fetchLog*: string
   applyLog*: string
+  timerAtStart*: string
+    ## The fetch timer's state when the tick began, and the system's
+    ## (``ActiveState``, ``NextElapseUSecMonotonic``, ``is-system-running``)
+    ## with the guest's monotonic clock: whether a cycle of its own could
+    ## fire during the tick, and when.
+  endedAt*: string     ## the guest's CLOCK_MONOTONIC (us) when the tick ended
+  timerAfterFetch*: string
+    ## As ``timerAtStart``, once the tick's fetch had finished.
+  timerAtEnd*: string
+    ## As ``timerAtStart``, when the apply had ended and before the helper
+    ## stopped the timer again: whether the switch re-armed it.
 
 proc fetchStartMonotonic(g: Guest): string =
   ## When the fetch unit's main process last started, in the guest's
@@ -313,6 +325,32 @@ proc guestMonotonic(g: Guest): string =
   let r = g.exec("awk '/^now at [0-9]+ nsecs/ {print int($3 / 1000); exit}' " &
                  "/proc/timer_list")
   if r.exitCode == 0: r.stdout.strip() else: ""
+
+proc timerState*(g: Guest): string =
+  ## The fetch timer's activity and schedule, the system's state, and the
+  ## guest's CLOCK_MONOTONIC (us), on one line.
+  g.exec("printf 'now=%s ' \"$(awk '/^now at [0-9]+ nsecs/ " &
+    "{print int($3 / 1000); exit}' /proc/timer_list)\"; " &
+    "systemctl show -p ActiveState -p NextElapseUSecMonotonic " &
+    "-p LastTriggerUSecMonotonic -p TimersMonotonic " &
+    "repro-agent-fetch.timer 2>&1 | " &
+    "tr '\\n' ' '; printf 'system=%s' \"$(systemctl is-system-running " &
+    "2>&1)\"; true").stdout.strip()
+
+proc agentUnitsJournal*(g: Guest): string =
+  ## The guest journal of the agent's units for this boot, on the monotonic
+  ## clock the timer's triggers are read on, and the fetch timer's state:
+  ## what an audit of a renamed tick outcome (``timer-cycle-intervened``)
+  ## reads to tell which cycle ran and what armed the timer.
+  "guest journal of the agent units (this boot, monotonic):\n" &
+    g.exec("journalctl -b -q --no-pager -o short-monotonic " &
+      "-u repro-agent-fetch.timer -u repro-agent-fetch.service " &
+      "-u repro-agent-apply.service 2>&1 | tail -n 200").stdout &
+    "repro-agent-fetch.timer:\n" &
+    g.exec("systemctl show -p ActiveState -p TimersMonotonic " &
+      "-p NextElapseUSecMonotonic -p LastTriggerUSecMonotonic " &
+      "repro-agent-fetch.timer 2>&1; printf 'is-system-running: '; " &
+      "systemctl is-system-running 2>&1; true").stdout
 
 proc tickUnits*(g: Guest; timeoutSec = 1800): TickResult =
   ## One cycle of the real units: start the fetch (a oneshot, so this
@@ -353,6 +391,7 @@ proc tickUnits*(g: Guest; timeoutSec = 1800): TickResult =
   # outcome -- not only a converged one.
   var timerFired = ""
   let trigStart = g.timerTrigger()
+  result.timerAtStart = g.timerState()
   if variant != "tick-trusts-the-timer":
     let (sameBoot, prev) = g.timerBaseline()
     if prev.len == 0:
@@ -365,6 +404,19 @@ proc tickUnits*(g: Guest; timeoutSec = 1800): TickResult =
         trigStart & " us monotonic, " & prev &
         (if sameBoot: " when the gate last stopped it)"
          else: ": none since this boot, the gate's last stop being before it)")
+  # The timer is stopped between ticks, but a reboot starts it again
+  # (``repro-addon.target`` wants it), and every fetch the gate starts
+  # after that moves its next elapse to that fetch's start plus
+  # ``OnUnitActiveSec=`` and up to ``RandomizedDelaySec=`` (30 s + 0-30 s,
+  # systemd.timer(5): a waiting timer recomputes when the unit it triggers
+  # changes state). A tick longer than that -- DET-AO-7's, a 15 s confirm
+  # and a rollback -- then saw a cycle of the timer's own and was named
+  # ``timer-cycle-intervened`` on debian-12 whenever the delay drew short.
+  # The trigger was read above, so a cycle the timer already ran
+  # is still named; stopping it here only keeps it from starting one inside
+  # this tick. Variant ``tick-leaves-timer-armed`` restores the old helper.
+  if variant != "tick-leaves-timer-armed":
+    discard g.exec("systemctl stop repro-agent-fetch.timer 2>/dev/null; true")
   discard g.exec("rm -f " & TickStatus)
   let since = g.run("date +%s").strip()
   # The apply unit's invocation before this tick, so a failure left over
@@ -389,6 +441,7 @@ proc tickUnits*(g: Guest; timeoutSec = 1800): TickResult =
     result.message = f.stdout & f.stderr & result.fetchLog
     g.recordTimerBaseline(timeoutSec)
     return
+  result.timerAfterFetch = g.timerState()
   if not oldHelper:
     let fetchAfter = g.fetchStartMonotonic()
     var fresh = false
@@ -419,6 +472,8 @@ proc tickUnits*(g: Guest; timeoutSec = 1800): TickResult =
     "sleep 1; done", timeoutSec + 30)
   result.applyLog = g.exec("journalctl -q -o cat --since @" & since &
     " -u repro-agent-apply.service").stdout
+  result.endedAt = g.guestMonotonic()
+  result.timerAtEnd = g.timerState()
   # The apply may have re-armed the timer: stop it again, let what it
   # started settle, and record its last trigger for the next tick.
   g.recordTimerBaseline(timeoutSec)
@@ -447,7 +502,8 @@ proc tickUnits*(g: Guest; timeoutSec = 1800): TickResult =
     let was = result.outcome
     result.outcome = "timer-cycle-intervened"
     result.message = timerFired & ": a cycle the gate did not start ran, " &
-      "and this tick's outcome (" & was & ") may be its doing\n" & result.message
+      "and this tick's outcome (" & was & ") may be its doing\n" &
+      result.message & "\n" & g.agentUnitsJournal()
 
 proc `$`*(t: TickResult): string =
   t.outcome & " (exit " & $t.exitCode & ", " & t.errorCode & ") seq " &

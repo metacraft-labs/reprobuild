@@ -88,6 +88,8 @@ EXPECT = {
                 "gate-level REPRO_A13_MUTATION=tick-joins-in-flight (the old helper)"),
     "tickproof": ("e2e_addon_tick_observes_a_fresh_cycle", "red",
                   "gate-level REPRO_A13_MUTATION=tick-skips-idle-wait (the proof alone)"),
+    "tickarmed": ("e2e_addon_tick_observes_a_fresh_cycle", "red",
+                  "gate-level REPRO_A13_MUTATION=tick-leaves-timer-armed (no stop at the tick's start)"),
     "agente2e": ("e2e_addon_agent_end_to_end", "green",
                  "none (A8 cross-check: tickUnits changed)"),
     "revinode": ("e2e_addon_to_reproos_conversion_keeps_state", "red",
@@ -157,6 +159,7 @@ TARGET = {
     "revslash": "the slashing-protection history was carried",
     "tickold": "the tick observes a fresh cycle, which applies sequence 3",
     "tickproof": "__requires_alt__",
+    "tickarmed": "__requires_alt__",
     "revinode": "__requires_alt__",
     "revslashnodg": "__requires_alt__",
     "mutrestorereq": "install-unit alone: with only install-unit's drop-in",
@@ -202,6 +205,10 @@ ALT_TARGETS = {
     # The old helper reports the stale sequence; the proof alone reports it
     # as a stale cycle. Both are red on the fresh-cycle step.
     "tickproof": [("the tick observes a fresh cycle", "stale-cycle")],
+    # The timer a reboot armed fires while the tick after the reboot holds
+    # its apply: that tick, and only for that reason, is named.
+    "tickarmed": [("a tick after a reboot, which armed the timer, observes "
+                   "only its own cycle", "triggered during this tick")],
     "revslash": [("eth-validator.service passes its health check",
                   "Duplicate instances exists in the network")],
 }
@@ -901,8 +908,9 @@ other gate's record must say which gate-level mutation it ran."""
 # 2026-11-14-addon-a13-round7-split-757b04f116.json; adopt and conv on all
 # three bases at 757b04f116, the same count on each; convseam at
 # bc83794147, confirm, parity, refused and validator at a2a1d662ae,
-# agente2e and tickctl at cc02f0def7, floorupgrade at e63ec50fdd,
-# hardreset at 757b04f116). A later gate that records more steps still
+# agente2e at cc02f0def7, floorupgrade at e63ec50fdd,
+# hardreset at 757b04f116; tickctl's from 2026-12-11, when the gate gained
+# the tick after a reboot: 13 steps then, 14 with its timer guard). A later gate that records more steps still
 # passes; one that records fewer, or stops before its end, does not.
 GREEN = {
     "adopt": (48, "after the rollback the state directories are unchanged"),
@@ -922,7 +930,8 @@ GREEN = {
     "parity": (59, "the add-on guest's re-assert materialises the token and "
                    "starts the failed vaultwarden again"),
     "refused": (26, "uninstall"),
-    "tickctl": (6, "the file holds sequence 3's content"),
+    "tickctl": (14, "a tick after a reboot, which armed the timer, observes "
+                    "only its own cycle"),
     "validator": (32, "positive control: a second database's real double "
                       "sign is found"),
 }

@@ -200,6 +200,11 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   discard g.exec("ln -sfn /nonexistent-a11 /etc/repro/static")
   g.rebootGuest()
   discard g.waitReasserted()
+  # The reboot started the fetch timer again (``repro-addon.target`` wants
+  # it): stop it and take a new baseline before DET-AO-5 starts a fetch of
+  # its own outside ``tickUnits``, so no cycle of the timer's runs beside
+  # it (as the sequence-floor gate does after its reboot).
+  g.recordTimerBaseline()
   # A retargeted static link that dangles reads ``degraded``, one that
   # resolves ``drift``: DET-AO-4 trips on either.
   control("DET-AO-4", "addon-reassert", "", since)
@@ -254,8 +259,22 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
                     storeRepro & " system addon test-sleep 864000",
                     health = "tcp:127.0.0.1:9", floorWaiver = false)))
     t7 = g.tickUnits()
+    # The DET-AO-7 tick is the gate's longest (a 15 s confirm, then the
+    # rollback): its timing against the fetch timer, and the agent units'
+    # journal, are kept whatever the outcome, so a renamed outcome
+    # (``timer-cycle-intervened``) can be audited from the record.
+    record["detAo7Tick"] = %*{"timerAtStart": t7.timerAtStart,
+      "timerAfterFetch": t7.timerAfterFetch,
+      "timerAtEnd": t7.timerAtEnd, "endedAt": t7.endedAt,
+      "journal": g.agentUnitsJournal()}
   step("DET-AO-7: the failing switch is aoRolledBack",
        t7.outcome == "aoRolledBack", $t7)
+  # The switch and its rollback leave a stopped fetch timer stopped: the
+  # rollback re-applies a generation that carries the timer, but neither
+  # starts nor restarts it (measured on debian-12, systemd 252, where a
+  # rollback was once suspected of re-arming it).
+  step("DET-AO-7: the switch and its rollback left the fetch timer stopped",
+       "ActiveState=inactive" in t7.timerAtEnd, t7.timerAtEnd)
   # Rolled back for the control's reason: the confirm step's health check
   # failed (a unit that could not start would roll back without it).
   let rbDelta = g.rolledBackRecords() - rb7

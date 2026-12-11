@@ -29,6 +29,11 @@
 ## ``tick-compares-previous-end`` (round 5's comparison: no baseline at
 ## bootstrap, none at the tick's end, only a converged tick named): red.
 ##
+## And (the detectors gate's DET-AO-7 tick) a tick after a reboot,
+## which arms the timer again: the helper stops it before its fetch, so a
+## tick longer than the timer's interval still observes only its own cycle.
+## Variant ``tick-leaves-timer-armed`` (no stop): red.
+##
 ## Variants (gate-level ``REPRO_A13_MUTATION``):
 ##
 ## - ``tick-joins-in-flight`` (the old helper: no wait, no proof): the tick
@@ -42,7 +47,7 @@
 ## *Mocking.* None: the real units under the guest's systemd, the real
 ## producer; the hold is the fetch unit's own test seam.
 
-import std/[json, os, unittest]
+import std/[json, os, strutils, unittest]
 
 import repro_test_support/reasoned_skip
 
@@ -53,6 +58,10 @@ const
   Gate = "e2e_addon_tick_observes_a_fresh_cycle"
   Path = "/etc/repro/a13-tick"
   ReleaseAfterSec = 20
+  HeldForTimerSec = 600
+    ## The longest the tick after a reboot holds its apply waiting for the
+    ## armed fetch timer to fire: past this gate's ``OnBootSec=2min`` and
+    ## ``OnUnitActiveSec=`` plus ``RandomizedDelaySec=``.
 
 proc fireTimerOnce(g: Guest; waitFor: string) =
   ## Let the fetch timer itself fire once (a runtime ``OnActiveSec=1s``),
@@ -159,6 +168,49 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   record["refusedTick"] = %($tr)
   step("a cycle before a refused sequence is named, whatever the outcome",
        tr.outcome == "timer-cycle-intervened", $tr)
+  # A reboot starts the fetch timer again (``repro-addon.target`` wants
+  # it), and the fetch a tick starts then moves its next elapse to that
+  # start plus ``OnUnitActiveSec=`` (30 s in the detectors gate) and up to
+  # ``RandomizedDelaySec=30s``.
+  # A tick longer than that saw the timer's own cycle: the detectors gate's
+  # DET-AO-7 tick (a 15 s confirm and a rollback, ~31 s on debian-12) was
+  # named ``timer-cycle-intervened`` whenever the random delay came out
+  # short. Staged here so
+  # that it does not depend on the delay: the tick's apply is held until
+  # the timer has triggered, or at once when the timer is inactive (then
+  # nothing can trigger during the tick), within HeldForTimerSec. The
+  # helper stops the armed timer before its fetch, so the tick observes
+  # its own cycle; variant ``tick-leaves-timer-armed`` (no stop): the
+  # timer fires during the hold, and the tick is named red.
+  discard producer.publish(PublishSpec(sequence: 8,
+    profileText: canonicalFile(Path, "eight\n")))
+  g.rebootGuest()
+  discard g.waitReasserted()
+  step("after the reboot the fetch timer is armed again",
+       g.exec("systemctl is-active repro-agent-fetch.timer").stdout.strip() ==
+         "active", "")
+  g.armApplySeam("agent-apply-after-verify")
+  discard g.run("setsid sh -c 'for i in $(seq 1 600); do grep -qx " &
+    "agent-apply-after-verify " & ApplySeamDir & "/test-paused-at 2>/dev/null " &
+    "&& break; sleep 1; done; for i in $(seq 1 " & $HeldForTimerSec & "); do " &
+    "[ \"$(systemctl is-active repro-agent-fetch.timer)\" != active ] && break; " &
+    "case \"$(systemctl show -p LastTriggerUSecMonotonic --value " &
+    "repro-agent-fetch.timer)\" in \"\"|0) ;; *) sleep 5; break;; esac; " &
+    "sleep 1; done; touch " & ApplySeamDir &
+    "/test-resume' >/dev/null 2>&1 < /dev/null &")
+  let tb = g.tickUnits()
+  record["afterRebootTick"] = %($tb)
+  # The staging holds only if the timer had not fired yet in this boot when
+  # the tick began: a trigger before it is named as an earlier cycle, not
+  # as one inside the tick, and would test something else.
+  step("when the tick after the reboot began, the timer had not triggered " &
+       "in this boot", "LastTriggerUSecMonotonic=0 " in tb.timerAtStart or
+         "LastTriggerUSecMonotonic= " in tb.timerAtStart, tb.timerAtStart)
+  step("a tick after a reboot, which armed the timer, observes only its " &
+       "own cycle", tb.outcome == "aoApplied" and tb.sequence == 8,
+       $tb & "\ntimer at the tick's start: " & tb.timerAtStart &
+       "\nafter its fetch: " & tb.timerAfterFetch &
+       "\nat its end: " & tb.timerAtEnd & "\n" & g.agentUnitsJournal())
 
 suite Gate:
   test "a tick observes a cycle it started, after the publish":

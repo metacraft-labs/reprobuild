@@ -299,7 +299,8 @@ def green(kind, base="debian-13"):
     elif kind == "tickctl":
         rec = base_record(TICK, base, with_gate_mutation=False)
         rec["variant"] = ""
-        rec["steps"] = padded([], 6, "the file holds sequence 3's content")
+        rec["steps"] = padded([], 14, "a tick after a reboot, which armed "
+                              "the timer, observes only its own cycle")
     elif kind == "agente2e":
         rec = base_record("e2e_addon_agent_end_to_end", base)
         rec["steps"] = padded([], 17, "the sequence floor is 4")
@@ -364,6 +365,16 @@ def red_record(kind, base="debian-13"):
                         red("a carried unit without default dependencies "
                             "waits for the restore (held at its seam) and "
                             "does not start when it fails")]
+    elif kind == "tickarmed":
+        rec = base_record(TICK, base, with_gate_mutation=False)
+        rec["variant"] = "tick-leaves-timer-armed"
+        rec["steps"] = [ok("bootstrap"),
+                        red("a tick after a reboot, which armed the timer, "
+                            "observes only its own cycle",
+                            "timer-cycle-intervened (exit 0, ) seq 8: "
+                            "repro-agent-fetch.timer triggered during this "
+                            "tick (last trigger 2min 17.5s us monotonic, 0 "
+                            "when the tick began)")]
     elif kind == "tickold":
         rec = base_record(TICK, base, with_gate_mutation=False)
         rec["variant"] = "tick-joins-in-flight"
@@ -708,6 +719,7 @@ GREEN_KINDS = ["adopt", "conv", "convseam", "confirm", "floorupgrade",
                "hardreset", "refused", "tickctl", "agente2e", "validator",
                "parity", "heldwin"]
 RED_KINDS = ["mutexec", "mutimport", "mutstate", "mutunordered", "tickold",
+             "tickarmed",
              "mutreceipt", "mutliveset", "mutcallsite", "muttplconv", "muttpladopt",
              "mutholdwin", "mutnoedges", "mutreissuetgt", "mutreissuesock",
              "muttrigconv", "muttrigheld", "mutrestartignored",
@@ -914,6 +926,13 @@ class TheRecordsBuild(unittest.TestCase):
         rec = red_record("tickold")
         rec["variant"] = "tick-skips-idle-wait"
         self.assertRejected("tickold-debian-13", rec, "tick-joins-in-flight")
+
+    def test_the_armed_timer_cell_is_red_only_for_the_timer(self):
+        # Red at the tick after the reboot, but for another reason (a stale
+        # cycle, say) is not the variant caught.
+        rec = red_record("tickarmed")
+        rec["steps"][-1]["detail"] = "stale-cycle: the fetch joined a cycle"
+        self.assertRejected("tickarmed-debian-13", rec)
 
     def test_a_green_cell_under_a_mutation(self):
         rec = green("tickctl")
