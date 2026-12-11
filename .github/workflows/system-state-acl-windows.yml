@@ -94,14 +94,14 @@ jobs:
           nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/t_host_apply_lock_belongs_to_administrators --out:build/test-bin/t_host_apply_lock_belongs_to_administrators.exe libs/repro_core/tests/t_host_apply_lock_belongs_to_administrators.nim
           if ($LASTEXITCODE -ne 0) { throw "t_host_apply_lock_belongs_to_administrators failed with exit code $LASTEXITCODE" }
 
-      - name: The shared rules: state preparation
+      - name: "The shared rules: state preparation"
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/test-bin | Out-Null
           nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/t_system_state_is_created_protected_before_anything_reads_it --out:build/test-bin/t_system_state_is_created_protected_before_anything_reads_it.exe libs/repro_infra/tests/t_system_state_is_created_protected_before_anything_reads_it.nim
           if ($LASTEXITCODE -ne 0) { throw "t_system_state_is_created_protected_before_anything_reads_it failed with exit code $LASTEXITCODE" }
 
-      - name: The shared rules: profile files and their directory
+      - name: "The shared rules: profile files and their directory"
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force build/test-bin | Out-Null
