@@ -229,6 +229,20 @@ launcher lists both directories. The strategy-3 scripts and the Windows
 launcher hand their search path to the whole launched process, so the
 library `clingo` loads is found too.
 
+**The search path stops at the launched process.** It is not handed on to
+the programs that process starts: a RUNPATH-bound program a launched shell
+runs binds its own libraries, not a library of the same soname in the
+launcher's directories. On Linux the strategy-3 script therefore starts the
+program through its own ELF loader (`PT_INTERP`) with `--library-path`
+instead of exporting `LD_LIBRARY_PATH`, which glibc searches before every
+`DT_RUNPATH` and every descendant inherits. The caller's own
+`LD_LIBRARY_PATH` still follows the plan's directories for the launched
+program and reaches its descendants unchanged. The program's `argv[0]` is
+its executable path, as before; `/proc/self/exe` names the loader. An
+executable no glibc or musl loader can start (a shebang script, a static
+binary) keeps the exported variable as the compatibility fallback, and so
+does the macOS script.
+
 **An unresolved dependency raises.** A package that declares a runtime library
 for this host but has no realized prefix is a planner bug, and omitting its
 directory would produce a launcher that looks complete and dies at load time

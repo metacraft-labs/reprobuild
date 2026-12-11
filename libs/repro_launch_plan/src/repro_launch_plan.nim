@@ -11,7 +11,11 @@
 ##   * `launchPlanIdBytes` / `launchPlanIdHex` — content-addressed key.
 ##   * `decideBinding` — pure binding-decision algorithm per platform.
 ##   * `generatePosixLauncherScript` — deterministic strategy-3 script
-##     bytes used by Linux and macOS.
+##     bytes used by Linux and macOS. On Linux it starts the program
+##     through its own loader with `--library-path`
+##     (`scopedLibraryPathLoader`), so the plan's runtime library
+##     directories reach the launched program and not its descendants.
+##   * `elfProgramInterpreter` — the `PT_INTERP` loader of an ELF file.
 ##   * `parseElf` / `rewriteRunpathInPlace` — minimal ELF64 RUNPATH
 ##     rewriter used by strategy 1 on Linux.
 ##   * `parseMacho` / `rewriteFirstRpath` — minimal Mach-O LC_RPATH

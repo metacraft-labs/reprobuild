@@ -200,3 +200,73 @@ proc rewriteRunpathInPlace*(view: var ElfDynView; newRunpath: string) =
   for _ in 0 ..< (existing.len - newRunpath.len):
     view.data[pos] = 0
     inc pos
+
+proc readBytesAt(f: File; pos: int64; count: int): seq[byte] =
+  result = newSeq[byte](count)
+  if count == 0:
+    return
+  f.setFilePos(pos)
+  result.setLen(f.readBytes(result, 0, count))
+
+proc elfProgramInterpreter*(path: string): string =
+  ## The ``PT_INTERP`` of the ELF file at ``path``: the dynamic loader the
+  ## kernel starts it through. "" when the file cannot be read, is not ELF,
+  ## or names no interpreter (a static executable, most shared objects, a
+  ## shebang script). Reads the file header and the program headers only;
+  ## ELF32 and ELF64 in either byte order (gABI "Program Header"). Never
+  ## raises: every malformed or out-of-range field reads as "no interpreter".
+  const
+    PtInterp = 3'u32
+    MaxProgramHeaders = 4096'i64
+    MaxInterpreterLen = 4096'i64
+  var f: File
+  try:
+    if not open(f, path, fmRead):
+      return ""
+  except CatchableError:
+    return ""
+  try:
+    let size = getFileSize(f)
+    let head = readBytesAt(f, 0, 64)
+    if head.len < 52 or head[0] != 0x7f'u8 or head[1] != byte(ord('E')) or
+        head[2] != byte(ord('L')) or head[3] != byte(ord('F')):
+      return ""
+    if head[4] notin [1'u8, 2'u8] or head[5] notin [1'u8, 2'u8]:
+      return ""
+    let is64 = head[4] == 2'u8
+    let le = head[5] == 1'u8
+    if is64 and head.len < 64:
+      return ""
+    let phOff =
+      if is64: cast[int64](readU64(head, 32, le))
+      else: int64(readU32(head, 28, le))
+    let phEntSize = int64(readU16(head, if is64: 54 else: 42, le))
+    let phNum = int64(readU16(head, if is64: 56 else: 44, le))
+    let need = if is64: 56'i64 else: 32'i64
+    if phOff <= 0 or phOff > size or phEntSize < need or phNum <= 0 or
+        phNum > MaxProgramHeaders or phOff + phEntSize * phNum > size:
+      return ""
+    for i in 0'i64 ..< phNum:
+      let ph = readBytesAt(f, phOff + i * phEntSize, int(need))
+      if ph.len < int(need):
+        return ""
+      if readU32(ph, 0, le) != PtInterp:
+        continue
+      let at =
+        if is64: cast[int64](readU64(ph, 8, le))
+        else: int64(readU32(ph, 4, le))
+      let len =
+        if is64: cast[int64](readU64(ph, 32, le))
+        else: int64(readU32(ph, 16, le))
+      if at <= 0 or at > size or len <= 0 or len > MaxInterpreterLen or
+          at + len > size:
+        return ""
+      for b in readBytesAt(f, at, int(len)):
+        if b == 0'u8:
+          break
+        result.add(char(b))
+      return
+  except CatchableError:
+    result = ""
+  finally:
+    close(f)
