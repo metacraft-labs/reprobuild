@@ -1671,13 +1671,14 @@
 ##                                            unit may hold any existing
 ##                                            group off the documented
 ##                                            list, not only the groups the
-##                                            profile creates
+##                                            add-on created for the
+##                                            profile
 ## ``dynamic-user-held-by-any-unit``          on the host, any unit's
 ##                                            dynamic user (and group) is
-##                                            exempt, not only the unit's
-##                                            own, and the add-on's own
-##                                            units' dynamic users are not
-##                                            reserved
+##                                            exempt, not only those the
+##                                            profile's units hold, and the
+##                                            add-on's own units' dynamic
+##                                            users are not reserved
 ## ``dynamic-user-root-commands``             a DynamicUser=yes unit may
 ##                                            run a command with the ``+``,
 ##                                            ``!`` or ``!!`` prefix
@@ -1689,6 +1690,27 @@
 ## ``dynamic-user-units-unheld``              a waived DynamicUser=yes unit
 ##                                            and its activators get no
 ##                                            start hold during the switch's
+##                                            check
+## ``dynamic-user-adopted-groups-admitted``   on the host, a DynamicUser=yes
+##                                            unit may hold every group the
+##                                            profile declares, one the host
+##                                            already had and the add-on
+##                                            adopted included, not only
+##                                            those the add-on created
+## ``dynamic-user-held-by-own-unit-only``     on the host, only the judged
+##                                            unit's own dynamic ids are
+##                                            exempt: one another instance
+##                                            of the same template, or
+##                                            another unit of the profile
+##                                            naming the same User=, holds
+##                                            while it runs counts as an
+##                                            existing account, and a
+##                                            re-apply is refused
+## ``dynamic-user-permissions-start-only``    a DynamicUser=yes unit may
+##                                            turn PermissionsStartOnly= on,
+##                                            which runs every command but
+##                                            ExecStart= as root, at parse
+##                                            time and in the effective
 ##                                            check
 ## =========================================  ==============================
 
@@ -2923,25 +2945,36 @@ const
                           # while such a unit runs is refused
                           # (t_addon_dynamic_user_never_privileged).
                           "dynamic-user-allocated-is-existing",
-                          # DynamicUser=y and =t read as false (#645;
+                          # DynamicUser=y and =t read as false (SEC-645;
                           # t_addon_dynamic_user_never_privileged).
                           "dynamic-user-short-booleans",
                           # Any existing group off the list admitted on the
-                          # host (#645; t_addon_dynamic_user_never_privileged).
+                          # host (SEC-645; t_addon_dynamic_user_never_privileged).
                           "dynamic-user-existing-groups-admitted",
                           # Another unit's dynamic user exempt, the add-on's
-                          # own unreserved (#645;
+                          # own unreserved (SEC-645;
                           # t_addon_dynamic_user_never_privileged).
                           "dynamic-user-held-by-any-unit",
                           # '+', '!' and '!!' let in under DynamicUser=yes
-                          # (#645; t_addon_dynamic_user_never_privileged).
+                          # (SEC-645; t_addon_dynamic_user_never_privileged).
                           "dynamic-user-root-commands",
-                          # Drop-ins onto foreign units unjudged (#645;
+                          # Drop-ins onto foreign units unjudged (SEC-645;
                           # t_addon_dynamic_user_never_privileged).
                           "dynamic-user-drop-ins-unjudged",
-                          # Waived DynamicUser=yes units unheld (#645;
+                          # Waived DynamicUser=yes units unheld (SEC-645;
                           # t_addon_dynamic_user_never_privileged).
-                          "dynamic-user-units-unheld"]
+                          "dynamic-user-units-unheld",
+                          # Every group the profile declares admitted on the
+                          # host, an adopted one too (SEC-645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-adopted-groups-admitted",
+                          # Only the judged unit's own dynamic ids exempt,
+                          # not those of the profile's other units (SEC-645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-held-by-own-unit-only",
+                          # PermissionsStartOnly= let in under DynamicUser=yes
+                          # (SEC-645; t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-permissions-start-only"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

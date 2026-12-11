@@ -611,8 +611,10 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
                       dynamicUserOf: proc (uid: int): string =
                         systemDynamicUserOf;
                       ownUid = UnknownId; ownGid = UnknownId;
-                      profileGroups: seq[string] = @[];
-                      reservedNames: seq[string] = @[]):
+                      createdGroups: seq[string] = @[];
+                      reservedNames: seq[string] = @[];
+                      heldUids: seq[int] = @[];
+                      heldGids: seq[int] = @[]):
                       seq[string] =
   ## Why the account ``unit`` runs with these settings (as ``systemctl
   ## show`` prints them) breaks the floor, one line each: it runs as uid 0,
@@ -630,13 +632,18 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
   ## account rules of ``service_account.dynamicUserAccountProblems`` apply
   ## as well, over these databases: no existing account, no
   ## ``reservedNames`` (the add-on's own units' dynamic users), and no
-  ## group the host has unless the profile creates it (``profileGroups``)
-  ## or ``unit`` itself holds it. ``ownUid`` and ``ownGid`` are the ids
-  ## ``systemctl show`` prints for ``unit`` (``showId``): while ``unit``
-  ## runs, getent knows its own dynamic user and group through
-  ## nss-systemd, and only those -- the ids ``unit`` holds, named so by
-  ## systemd's record (``dynamicUserOf``) -- are not existing ones. Another
-  ## unit's dynamic user is: taking it shares that unit's uid and files.
+  ## group the host has unless the add-on created it for the profile
+  ## (``createdGroups``) or a unit of the profile holds it. ``ownUid`` and
+  ## ``ownGid`` are the ids ``systemctl show`` prints for ``unit``
+  ## (``showId``), ``heldUids`` and ``heldGids`` those it prints for the
+  ## other units of the profile and the instances of its templates that
+  ## hold their ids (``profileDynamicIds``): while such a unit runs, getent
+  ## knows its dynamic user and group through nss-systemd, and those ids --
+  ## named so by systemd's record (``dynamicUserOf``) -- are not existing
+  ## ones for the profile's units, which systemd lets share them (the
+  ## instances of a template, units naming the same ``User=``). The dynamic
+  ## user of a unit outside the profile is an existing one: taking it
+  ## shares that unit's uid and files.
   let dyn = systemdBoolTrue(dynamicUser)
   if dyn and mutated("dynamic-user-trusted"):
     # Falsifying build: round 5's reading, under which DynamicUser=yes
@@ -687,33 +694,40 @@ proc accountProblems*(user, group, supplementaryGroups, dynamicUser,
     # judged here over the host's own databases: a host account of the
     # configured name, which the profile alone cannot show, is refused
     # however unprivileged it is, and so is every group the host has that
-    # the profile does not create. The unit's own dynamic user and group
-    # are not existing ones: while it runs, getent knows them through
-    # nss-systemd, at the ids ``systemctl show`` prints for the unit and
-    # systemd's record (``dynamicUserOf``) names so. Those of another unit
+    # the add-on did not create for the profile. The dynamic users and
+    # groups the profile's own units hold are not existing ones: while one
+    # runs, getent knows its ids through nss-systemd, at the ids
+    # ``systemctl show`` prints for that unit and systemd's record
+    # (``dynamicUserOf``) names so. Those of a unit outside the profile
     # are, whoever holds them.
-    proc ownDynamic(id, own: int; n: string): bool =
+    proc ownDynamic(id, own: int; held: seq[int]; n: string): bool =
       when mutated("dynamic-user-allocated-is-existing"):
         result = false
       elif mutated("dynamic-user-held-by-any-unit"):
         # Falsifying build: the first cut, any allocated dynamic user of
         # that name -- another unit's as well.
         result = id in DynamicUids and dynamicUserOf(id) == n
-      else:
+      elif mutated("dynamic-user-held-by-own-unit-only"):
+        # Falsifying build: the second cut, only the ids the judged unit
+        # holds itself -- an instance of the same template, or a unit of
+        # the profile naming the same User=, that runs is another's.
         result = id in DynamicUids and id == own and dynamicUserOf(id) == n
+      else:
+        result = id in DynamicUids and (id == own or id in held) and
+          dynamicUserOf(id) == n
     var dl: AccountLookup
     dl.uidOf = proc (n: string): int =
       result = uidOf(n)
-      if ownDynamic(result, ownUid, n): result = UnknownId
+      if ownDynamic(result, ownUid, heldUids, n): result = UnknownId
     dl.gidOf = proc (g: string): int =
       result = gidOf(g)
-      if ownDynamic(result, ownGid, g): result = UnknownId
+      if ownDynamic(result, ownGid, heldGids, g): result = UnknownId
     dl.authoritative = true
     try:
       let existingRefused =
         not mutated("dynamic-user-existing-groups-admitted")
       for p in dynamicUserAccountProblems(user, group, supplementaryGroups,
-                                          unit, dl, profileGroups,
+                                          unit, dl, createdGroups,
                                           existingGroupsRefused = existingRefused,
                                           reservedNames = reservedNames):
         result.add(p)
@@ -1876,12 +1890,17 @@ type
     dynamicUserOf*: proc (uid: int): string
       ## the name systemd's record of the allocated dynamic user ``uid``
       ## holds, "" when none (``systemDynamicUserOf``)
-    profileGroups*: seq[string]
-      ## the groups the profile creates (``profileGroupNames``): the only
-      ## groups the host has that a ``DynamicUser=yes`` unit may hold
+    createdGroups*: seq[string]
+      ## the groups the add-on created for the profile
+      ## (``addon_apply.addonCreatedGroups``): the only groups the host has
+      ## that a ``DynamicUser=yes`` unit may hold
     reservedNames*: seq[string]
       ## the add-on's own units' dynamic users, which no unit of the
       ## profile may take, as its user or a group
+    heldUids*, heldGids*: seq[int]
+      ## the dynamic ids the profile's units, and the instances of its
+      ## templates, hold (``addon_apply.profileDynamicIds``): theirs to
+      ## share, not existing accounts or groups
     otherWritable*: seq[string]
       ## the writable places of every other floored unit of the generation
     ownUnits*: HashSet[string]
@@ -2127,8 +2146,8 @@ proc effectiveFloorProblems*(e: EffectiveInput): seq[string] =
           (if e.gidOf != nil: e.gidOf else: systemGid),
           (if e.userOfUid != nil: e.userOfUid else: systemUserOfUid),
           (if e.dynamicUserOf != nil: e.dynamicUserOf else: systemDynamicUserOf),
-          showId(show, "UID"), showId(show, "GID"), e.profileGroups,
-          e.reservedNames):
+          showId(show, "UID"), showId(show, "GID"), e.createdGroups,
+          e.reservedNames, e.heldUids, e.heldGids):
         problem2("account", "User,Group,DynamicUser,SupplementaryGroups", p)
     except AccountLookupFailed as x:
       problem2("account", "User,Group,DynamicUser,SupplementaryGroups", "the account databases cannot be read (" & x.msg & "); refused")

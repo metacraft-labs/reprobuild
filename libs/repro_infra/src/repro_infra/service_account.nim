@@ -316,11 +316,12 @@ proc dynamicUserName*(user, unitName: string; ok: var bool): string =
   if u.len > 0: u else: unitParts(unitName).prefix
 
 proc profileGroupNames*(p: SystemProfile): seq[string] =
-  ## The groups the profile ``p`` creates by name: each ``passwd.group``
-  ## and each ``linux.sysusersEntry`` of kind ``group``. The groups a
-  ## ``DynamicUser=yes`` unit may hold on a host that has them
-  ## (``dynamicUserAccountProblems``); a user's own group is not one of
-  ## them, a ``passwd.group`` of that name is.
+  ## The groups the profile ``p`` declares by name: each ``passwd.group``
+  ## and each ``linux.sysusersEntry`` of kind ``group``; a user's own group
+  ## is not one of them, a ``passwd.group`` of that name is. Declaring a
+  ## group does not create it: the add-on adopts one the host already has.
+  ## Those it created are the groups a ``DynamicUser=yes`` unit may hold on
+  ## the host (``dynamicUserAccountProblems``'s ``createdGroups``).
   for r in p.resources:
     let n = case r.kind
             of srkPasswdGroup: r.pgName
@@ -331,7 +332,7 @@ proc profileGroupNames*(p: SystemProfile): seq[string] =
 proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
                                  unitName: string;
                                  lookup: AccountLookup;
-                                 profileGroups: openArray[string] = [];
+                                 createdGroups: openArray[string] = [];
                                  existingGroupsRefused = false;
                                  reservedNames: openArray[string] = []):
                                  seq[string] =
@@ -352,12 +353,15 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
   ##   ``DynamicUserRefusedGroups``, by name or by a gid ``lookup`` gives
   ##   one of them, nor a group by number;
   ## - with ``existingGroupsRefused`` (the host's databases, where every
-  ##   group is known), no group ``lookup`` knows at all, unless the
-  ##   profile creates it (``profileGroups``, ``profileGroupNames``): the
-  ##   groups a dynamic account may hold are a name the host does not have
-  ##   (a dynamic group, for ``Group=``) and the profile's own. At parse
-  ##   time the profile alone is known, so the list decides there and the
-  ##   host's groups are judged when the switch checks the units;
+  ##   group is known), no group ``lookup`` knows at all, unless the add-on
+  ##   created it for the profile (``createdGroups``: a ``passwd.group`` or
+  ##   sysusers group the host did not have before the add-on made it; one
+  ##   the host already had, which the add-on adopted, is an existing
+  ##   group): the groups a dynamic account may hold are a name the host
+  ##   does not have (a dynamic group, for ``Group=``) and those the add-on
+  ##   created. At parse time the profile alone is known, so the list
+  ##   decides there and the host's groups are judged when the switch
+  ##   checks the units;
   ## - neither the user nor a group may be one of ``reservedNames``: the
   ##   dynamic users of other units (systemd gives every unit that names
   ##   the same dynamic user or group the same id, and with it that unit's
@@ -369,7 +373,7 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
   ## lifts these, the whole-floor waiver included: a waiver takes the
   ## floor's settings off a unit, and a unit that needs an existing account
   ## or one of these groups names a static ``User=`` instead.
-  let allowed = @profileGroups
+  let allowed = @createdGroups
   let reserved = @reservedNames
   var ok: bool
   let name = dynamicUserName(user, unitName, ok)
@@ -408,8 +412,8 @@ proc dynamicUserAccountProblems*(user, group, supplementaryGroups,
       elif existingGroupsRefused and gid >= 0 and g notin allowed:
         res.add("DynamicUser=yes with " & what & " holds the existing " &
           "group " & g & " (gid " & $gid & "); a dynamic account may hold " &
-          "only a group the profile creates or a name the host does not " &
-          "have")
+          "only a group the add-on created for the profile or a name the " &
+          "host does not have")
   proc judgeSetting(key, value: string; res: var seq[string]) =
     var okG: bool
     let g = expandSpecifiers(value, unitName, okG)

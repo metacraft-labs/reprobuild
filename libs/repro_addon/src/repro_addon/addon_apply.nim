@@ -697,6 +697,18 @@ proc privilegedCommands(files: openArray[string]): seq[string] =
   for k in ExecProps:
     for l in byKey.getOrDefault(k): result.add(l)
 
+proc permissionsStartOnly*(files: openArray[string]): string =
+  ## The ``PermissionsStartOnly=`` assignment of a unit's ``files`` (in
+  ## systemd's order) that leaves it on, as ``Key=value``, or "": the last
+  ## assignment wins. With it on, systemd runs every command but
+  ## ``ExecStart=`` without the user change and the sandboxing, as root,
+  ## and reports no property for it (``systemctl show``), so it is read
+  ## from the files.
+  for f in files:
+    for (k, v) in serviceDirectives(f):
+      if k == "PermissionsStartOnly":
+        result = if systemdBoolTrue(v): k & "=" & v.strip() else: ""
+
 proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
   ## Why the account the floored unit ``r`` of ``p`` runs as breaks the
   ## floor, as far as the profile alone says (A9 review round 6, finding
@@ -801,6 +813,14 @@ proc dynamicUserFilesRefusal(p: SystemProfile; unitName: string;
   if privileged.len > 0:
     return "DynamicUser=yes with " & privileged[0] & ": the '+', '!' and " &
       "'!!' prefixes run a command as root, not as the dynamic account" &
+      NoWaiver & " (a unit that needs a command as root names a static " &
+      "User= instead)"
+  let startOnly =
+    when mutated("dynamic-user-permissions-start-only"): ""
+    else: permissionsStartOnly(files)
+  if startOnly.len > 0:
+    return "DynamicUser=yes with " & startOnly & ": systemd runs every " &
+      "command but ExecStart= as root, not as the dynamic account" &
       NoWaiver & " (a unit that needs a command as root names a static " &
       "User= instead)"
   ""
@@ -3689,6 +3709,92 @@ proc everyUnitBootHoldProblems*(resources: openArray[SystemResource];
     except CatchableError as ex:
       result.add(refusalLine(n, "show", "-", ex.msg))
 
+proc addonCreatedGroups*(profile: openArray[SystemResource];
+                         groupsBefore: Table[string, string];
+                         ledger: openArray[LedgerEntry]): seq[string] =
+  ## The groups of the user profile ``profile`` (``profileGroupNames``) that
+  ## the add-on created, the only groups the host has that a
+  ## ``DynamicUser=yes`` unit may hold (``dynamicUserAccountProblems``'s
+  ## ``createdGroups``): one this switch creates, which the host did not
+  ## have before it (``groupsBefore``: each group's ``accounts`` fingerprint
+  ## before the switch, "" when /etc/group had none), or one an earlier
+  ## switch created, which its ledger records so (``ledger``: an account
+  ## entry ``group:<name>`` with nothing ``replaced``). A group the host
+  ## already had, which the add-on adopted, is an existing group, however
+  ## the profile declares it; so is a declared group with neither record.
+  let declared = profileGroupNames(SystemProfile(resources: @profile))
+  when mutated("dynamic-user-adopted-groups-admitted"):
+    # Falsifying build: the first cut, every group the profile declares --
+    # one the host already had and the add-on adopted included.
+    return declared
+  for g in declared:
+    var created = g in groupsBefore and groupsBefore[g].len == 0
+    for e in ledger:
+      if created: break
+      if e.class == lcAccount and e.path == "group:" & g and
+          e.replaced.len == 0:
+        created = true
+    if created: result.add(g)
+
+proc hostIdHoldingInstances(tmpl: string): seq[string] =
+  ## The instances of the template ``tmpl`` (``a@.service``) that hold their
+  ## ids now: active, activating, reloading or deactivating (``systemctl
+  ## list-units``; a unit keeps its dynamic user until it has stopped).
+  ## Empty when systemd does not say.
+  let at = tmpl.find('@')
+  if at <= 0: return
+  try:
+    let r = runSystemctl(@["list-units", "--plain", "--no-legend",
+      "--no-pager", "--state=active,activating,reloading,deactivating", "--",
+      tmpl[0 .. at] & "*" & tmpl[at + 1 .. ^1]])
+    if r.exitCode != 0: return
+    result = parseRunningInstances(tmpl, r.output)
+  except CatchableError: discard
+
+proc hostUnitIds(unit: string): string =
+  ## ``systemctl show`` of ``unit``'s ``UID`` and ``GID`` only.
+  let r = runSystemctl(@["show", "--no-pager", "-p", "UID", "-p", "GID",
+                         "--", unit])
+  if r.exitCode != 0:
+    raise newException(IOError, "systemctl show " & unit & " exited " &
+                       $r.exitCode)
+  r.output
+
+proc profileDynamicIds*(profile: openArray[SystemResource];
+                        showText: proc (unit: string): string;
+                        instances: proc (tmpl: string): seq[string]):
+                        tuple[uids, gids: seq[int]] =
+  ## The dynamic ids the units of the user profile ``profile`` hold now
+  ## (``effective_floor.accountProblems``'s ``heldUids`` and ``heldGids``):
+  ## the ``UID`` and ``GID`` ``systemctl show`` prints (``showText``) for
+  ## each unit the profile installs and, for a template, each instance of it
+  ## that holds its ids (``instances``) or that the generation names. systemd
+  ## lets these units share a dynamic user -- a template's instances share
+  ## the one named after its prefix, units naming the same ``User=`` share
+  ## that one --, so while one of them runs, another of them is not judged
+  ## to take an existing account. Only the profile's own units count: an
+  ## id another unit holds stays an existing account, and a unit of the
+  ## profile that cannot be shown holds none here, so the check refuses
+  ## rather than admits.
+  let prof = @profile
+  var units: seq[string]
+  for r in prof:
+    if r.kind != srkSystemdSystemUnit or r.suCollision == "dropIn": continue
+    if r.suName.contains("@."):
+      for i in instances(r.suName) & floorInstancesOf(r.suName, prof):
+        if i notin units: units.add(i)
+    elif r.suName notin units:
+      units.add(r.suName)
+  for u in units:
+    try:
+      let show = parseShow(showText(u))
+      let uid = showId(show, "UID")
+      let gid = showId(show, "GID")
+      if uid in DynamicUids and uid notin result.uids: result.uids.add(uid)
+      if gid in DynamicUids and gid notin result.gids: result.gids.add(gid)
+    except CatchableError:
+      discard
+
 proc dynamicUserUnitProblems*(profile: openArray[SystemResource];
                               judged: HashSet[string];
                               showText: proc (unit: string): string;
@@ -3696,7 +3802,10 @@ proc dynamicUserUnitProblems*(profile: openArray[SystemResource];
                               groupsOf: proc (name: string): seq[string];
                               gidOf: proc (group: string): int;
                               userOfUid: proc (uid: int): string;
-                              dynamicUserOf: proc (uid: int): string):
+                              dynamicUserOf: proc (uid: int): string;
+                              createdGroups: seq[string] = @[];
+                              heldUids: seq[int] = @[];
+                              heldGids: seq[int] = @[]):
                               seq[string] =
   ## The effective half of ``dynamicUserRefusal``, one refusal line each.
   ## Judged: every unit of the user profile ``profile`` the floor does not
@@ -3706,16 +3815,21 @@ proc dynamicUserUnitProblems*(profile: openArray[SystemResource];
   ## (``showText``: ``systemctl show --all``), whenever systemd runs it with
   ## ``DynamicUser=yes``, whatever the profile spells. Its account is judged
   ## over the host's databases (``effective_floor.accountProblems``: no
-  ## existing account, no group the host has unless the profile creates it
-  ## or the unit itself holds it, none of ``AddonDynamicUsers``), and so
-  ## are its commands (no ``+``, ``!`` or ``!!``:
-  ## ``privilegedExecProblems``). The add-on's own units are not the
+  ## existing account, no group the host has unless the add-on created it
+  ## for the profile (``createdGroups``: ``addonCreatedGroups``), none of
+  ## ``AddonDynamicUsers``; a dynamic id the unit, or another unit of the
+  ## profile, holds is the profile's to share: ``heldUids``, ``heldGids``,
+  ## from ``profileDynamicIds``), and so are its commands: no ``+``, ``!``
+  ## or ``!!`` (``privilegedExecProblems``), and no ``PermissionsStartOnly=``
+  ## turned on, read from the files systemd loaded, as it shows no property
+  ## for it (``permissionsStartOnly``). The add-on's own units are not the
   ## profile's, and are judged only when a drop-in of the profile modifies
-  ## one.
+  ## one. A drop-in onto a dashed prefix (``foo-.service.d``) names no unit
+  ## systemd can show: the units it reaches are judged only as units of the
+  ## profile, or through a drop-in that names them.
   when mutated("dynamic-user-waiver-covers-groups"):
     return
   let prof = @profile
-  let groups = profileGroupNames(SystemProfile(resources: prof))
   var names: seq[string]
   proc consider(n: string) =
     let t = floorTemplateOf(n)
@@ -3763,8 +3877,8 @@ proc dynamicUserUnitProblems*(profile: openArray[SystemResource];
       for p in accountProblems(show.getOrDefault("User"),
           show.getOrDefault("Group"), show.getOrDefault("SupplementaryGroups"),
           "yes", name, uidOf, groupsOf, gidOf, userOfUid, dynamicUserOf,
-          showId(show, "UID"), showId(show, "GID"), groups,
-          reservedDynamicUsers()):
+          showId(show, "UID"), showId(show, "GID"), createdGroups,
+          reservedDynamicUsers(), heldUids, heldGids):
         result.add(refusalLine(name, "account",
           "User,Group,DynamicUser,SupplementaryGroups", p))
     except AccountLookupFailed as x:
@@ -3774,6 +3888,25 @@ proc dynamicUserUnitProblems*(profile: openArray[SystemResource];
     when not mutated("dynamic-user-root-commands"):
       for (k, p) in privilegedExecProblems(parseShowLines(text)):
         result.add(refusalLine(name, "commands", k, p))
+    when not mutated("dynamic-user-permissions-start-only"):
+      # PermissionsStartOnly= runs every command but ExecStart= as root,
+      # and systemd shows no property for it: read from the files it loaded,
+      # in its order (the last assignment wins). A file it loaded that
+      # cannot be read is refused, not taken for one without it.
+      var files: seq[string]
+      for f in @[show.getOrDefault("FragmentPath")] &
+               show.getOrDefault("DropInPaths").splitWhitespace():
+        if f.len == 0: continue
+        try: files.add(readFile(f))
+        except IOError, OSError:
+          result.add(refusalLine(name, "unreadable",
+            "FragmentPath,DropInPaths",
+            "cannot read " & f & ", which systemd loaded"))
+      let startOnly = permissionsStartOnly(files)
+      if startOnly.len > 0:
+        result.add(refusalLine(name, "commands", "PermissionsStartOnly",
+          startOnly & " with DynamicUser=yes: systemd runs every command " &
+          "but ExecStart= as root, not as the dynamic account"))
 
 proc dynamicUserHeldUnits*(profile: openArray[SystemResource]): seq[string] =
   ## The units of the user profile ``profile`` that the profile runs with
@@ -3802,14 +3935,18 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
                           ledgerDirs = initHashSet[string]();
                           recreated: ptr seq[tuple[path, unit: string; v: SystemdView]] = nil;
                           acceptRecreatedLogged: proc (path, unit: string; v: SystemdView): bool = nil;
-                          profileResources: seq[SystemResource] = @[]):
+                          profileResources: seq[SystemResource] = @[];
+                          createdGroups: seq[string] = @[]):
                           seq[string] =
   ## ``owned``: the store objects the generation owns with a recorded
   ## digest; an ``EnvironmentFile=`` or a read-only bind source must lie in
   ## one (A9 review round 7, findings 1 and 5).
   ## ``profileResources``: the user profile's part of ``resources``, whose
   ## units and drop-in targets the ``DynamicUser=yes`` pass judges
-  ## (``dynamicUserUnitProblems``) and whose groups are the profile's own.
+  ## (``dynamicUserUnitProblems``), and whose units' dynamic ids are theirs
+  ## to share (``profileDynamicIds``). ``createdGroups``: the profile's
+  ## groups the add-on created (``addonCreatedGroups``), the only groups the
+  ## host has that a ``DynamicUser=yes`` unit may hold.
   ## Every floored unit of the generation as systemd now reads it, against
   ## the floor it is rendered under (``effective_floor``; spec §10.1, A9
   ## review rounds 3 and 4): one problem line per difference. For a
@@ -3820,7 +3957,8 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
   ## floored unit from starting, and before step 7.
   var groups = initTable[string, seq[string]]()
   var groupsRead = false
-  let profileGroups = profileGroupNames(SystemProfile(resources: profileResources))
+  let held = profileDynamicIds(profileResources, hostUnitIds,
+                               hostIdHoldingInstances)
   var own = initHashSet[string]()
   for d in resources:
     if d.kind == srkSystemdSystemDropIn: own.incl(targetPathOf(d))
@@ -3917,7 +4055,8 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
         version: r.suFloorVersion, exceptions: r.suFloorExceptions,
         fragment: unitPath(r.suName), denied: denied, uidOf: systemUid,
         groupsOf: systemGroups, gidOf: systemGid, ownUnits: ownUnits,
-        profileGroups: profileGroups, reservedNames: reservedDynamicUsers(),
+        createdGroups: createdGroups, reservedNames: reservedDynamicUsers(),
+        heldUids: held.uids, heldGids: held.gids,
         limitCeilings: limits, storeObjects: owned, ownFiles: ownFiles,
         adoptedFiles: adopted, startsOf: startsOf, conflictsOf: conflictsOf,
         orderedBeforeOf: orderedBeforeOf, createdDirs: created, ledgerDirs: ledgerDirs,
@@ -4090,7 +4229,8 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
   # that systemd loaded with DynamicUser=yes is judged here as systemd
   # loaded it, over the host's own databases.
   result.add(dynamicUserUnitProblems(profileResources, judged, showUnitText,
-    systemUid, systemGroups, systemGid, systemUserOfUid, systemDynamicUserOf))
+    systemUid, systemGroups, systemGid, systemUserOfUid, systemDynamicUserOf,
+    createdGroups, held.uids, held.gids))
 
 proc retargetedAddresses*(previous, wanted: openArray[SystemResource]):
     seq[tuple[address, was, now: string]] =
@@ -8815,6 +8955,18 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           for le in previous.entries:
             if le.class == lcDir: ledgerDirs.incl(normalisedPath(le.path))
           var recreated: seq[tuple[path, unit: string; v: SystemdView]]
+          # The profile's groups the add-on created (SEC-645): absent from the
+          # host before this switch, or created by an earlier one (its
+          # ledger's account entry replaced nothing). One it adopted is an
+          # existing group to a DynamicUser=yes unit.
+          var groupsBefore = initTable[string, string]()
+          for p in plans:
+            if p.r.kind == srkPasswdGroup:
+              groupsBefore[p.r.pgName] = p.accountBefore
+            elif p.r.kind == srkLinuxSysusersEntry and p.r.seKind == "group":
+              groupsBefore[p.r.seName] = p.accountBefore
+          let createdGroups = addonCreatedGroups(userResources, groupsBefore,
+                                                 previous.entries)
           let notHeld = effectiveFloorCheck(composed.resources, ownedObjects,
                                             adoptedFiles, readCreatedDirs(stateDir),
                                             addr createdPending, ledgerDirs,
@@ -8841,7 +8993,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                 acceptRecreated(stateDir, path, unit, v.invocationId)
                 true
               except CatchableError: false,
-            profileResources = userResources)
+            profileResources = userResources, createdGroups = createdGroups)
           # The carried-state reach, cross-checked against the units as
           # systemd loaded them (A13 review round 5, finding 1): wherever
           # carried state is on this host, a unit the static analysis took

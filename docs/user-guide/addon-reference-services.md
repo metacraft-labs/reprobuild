@@ -339,11 +339,17 @@ included. They apply to every spelling systemd reads as true: `1`, `yes`,
   `tape`, `tss`, `utmp`, `mail` and `crontab`. On the host, any other
   group that already exists is refused too, such as `www-data` or a
   database's group. The groups the account may hold are the ones the
-  profile creates (`passwd.group`, or a `linux.sysusersEntry` group) and,
-  for `Group=`, a name the host does not have, which systemd allocates as
-  a dynamic group;
+  add-on created for the profile and, for `Group=`, a name the host does
+  not have, which systemd allocates as a dynamic group. The add-on created
+  a group when the profile declares it (`passwd.group`, or a
+  `linux.sysusersEntry` group) and `/etc/group` did not have it before the
+  switch that added it. A group the host already had is adopted, not
+  created, and stays an existing group even when the profile declares it;
 - no command may carry the `+`, `!` or `!!` prefix. Each runs the command
-  as root instead of the dynamic account.
+  as root instead of the dynamic account;
+- `PermissionsStartOnly=` may not be turned on. It runs every command but
+  `ExecStart=` as root. `systemctl show` does not print it, so the switch
+  reads it from the unit files systemd loaded.
 
 The profile is refused for what it shows itself, including a drop-in onto
 a unit the profile does not install (a package's unit) that turns
@@ -351,18 +357,41 @@ a unit the profile does not install (a package's unit) that turns
 starts, it also judges every unit of the profile that the floor does not
 cover, and every unit a drop-in of the profile modifies, as systemd loaded
 it, whatever the profile spells. That check reads the host's accounts and
-groups, and the command flags systemd reports. For a unit a drop-in
-modifies, the package's own settings count as well. A unit with its whole
-floor waived that runs with `DynamicUser=yes`, and the socket, timer and
-path units that start it, are held until that check passes.
+groups, the command flags systemd reports, and the unit files it loaded.
+For a unit a drop-in modifies, the package's own settings count as well.
+A unit with its whole floor waived that runs with `DynamicUser=yes`, and
+the socket, timer and path units that start it, are held until that check
+passes.
 
-The dynamic user and group systemd has already allocated to a running
-unit are not existing ones for that unit, so a switch while it runs is
-not refused for them. They are existing ones for any other unit. These
-rules judge the account and the commands. The capabilities a unit with
-its whole floor waived grants are left to its waiver. A service that
-needs an existing account, one of these groups or a command as root names
-a static `User=` and no `DynamicUser=yes`.
+The dynamic user and group systemd has already allocated are not existing
+ones for the units of the profile that share them, so a switch while they
+run is not refused for them. systemd shares a dynamic user between the
+instances of a template, which take the name before the `@`, and between
+units that name the same `User=`. A running instance therefore does not
+make the next switch refuse its template, and a running unit does not make
+it refuse a stopped unit with the same `User=`. A dynamic user or group
+that a unit outside the profile holds is an existing one.
+
+These rules have limits:
+
+- they judge the account and the commands. The capabilities a unit with
+  its whole floor waived grants are left to its waiver;
+- the switch judges the host as it finds it. A name that the account
+  databases do not return when the switch checks, because a directory
+  service is unreachable or the name is added later, counts as one the
+  host does not have. A unit outside the profile that names the same
+  dynamic user is seen only while it runs and no unit of the profile
+  holds that user;
+- a drop-in for a prefix of unit names (`foo-.service.d`) is judged when
+  the profile is admitted. The switch does not judge the units it reaches,
+  unless the profile installs them or another of its drop-ins names them.
+
+A service that needs an existing account, one of these groups or a command
+as root names a static `User=` and no `DynamicUser=yes`. A profile that an
+earlier version admitted with a `DynamicUser=yes` unit holding a group the
+host already had, or with `PermissionsStartOnly=` turned on, is refused at
+its next switch: give that unit a static `User=`, or drop the group or the
+setting.
 
 ## Weakening the floor is an operator's apply
 

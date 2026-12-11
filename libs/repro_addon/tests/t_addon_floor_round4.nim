@@ -131,7 +131,7 @@ suite "round 4: the effective-unit check is the authority":
     e.groupsOf = proc (n: string): seq[string] = @["shadow"]
     check problemsOf(e) == ""
     # A static group named like the dynamic user is the group systemd uses
-    # (no Group=), and one the profile does not create is refused (#645).
+    # (no Group=), and one the add-on did not create is refused (SEC-645).
     e.gidOf = goodInput().gidOf
     check "existing group a (gid 1000)" in problemsOf(e)
 
