@@ -380,6 +380,26 @@ proc repairShipLock*(site: ShipSite) =
     if delegatedStateFileExists(site.stateDir, name):
       ensureDelegatedStateFile(site.stateDir, name)
 
+proc lockShipping*(site: ShipSite; waitMs: int): ReproFileLock =
+  ## The shipping lock, taken from outside a shipping run: ``contain``
+  ## holds it while it lists the queued containment records, writes its
+  ## own and drops those it supersedes, so no shipping run reads an entry
+  ## in between (A11 round 32, F1). As root, the lock file is made, or
+  ## repaired, as the shipping user's own before and after it is taken, as
+  ## ``moveLegacyShipState`` does. Raises ``ELockTimeout`` when a shipping
+  ## run holds it past ``waitMs``, ``IOError``/``OSError`` when it cannot
+  ## be taken at all.
+  let name = extractFilename(shipLockPath(site))
+  if geteuid() == 0:
+    ensureDelegatedStateFile(site.stateDir, name)
+  result = acquireExclusiveLockWithin(shipLockPath(site), waitMs)
+  if geteuid() == 0:
+    try:
+      ensureDelegatedStateFile(site.stateDir, name)
+    except CatchableError:
+      releaseExclusiveFileLock(result)
+      raise
+
 proc moveLegacyShipState*(site: ShipSite;
                           lockWaitMs = ShipLockWaitSec * 1000): LegacyMove =
   ## The shipping state of a host an engine before §13 decision 181

@@ -219,15 +219,15 @@ did:
    never keeps the agent running: the record stays queued on the host and
    is shipped as soon as the sink takes it, and `contain` says so. Until it
    arrives, the sink's detectors read the agent as silent. Once the sink is
-   back, run `contain` again. While its earlier record has still not left
-   the host, it records the containment again and replaces the queued
-   record, so the sink receives a fresh one (the sink refuses a
-   containment record made more than ten minutes before it arrives). Once
-   the record has reached the sink, running `contain` again re-issues it:
-   the new record names the one the sink received, and the sink judges the
-   containment from that original's arrival, so re-running `contain` is
-   always safe. This is also the remedy when the sink's check reports
-   `containment-stale`. A sink older than this version does not know
+   back, run `contain` again. On a host that is already contained,
+   `contain` re-issues the containment: the new record names the first
+   containment record, and the sink judges the containment from that
+   record's arrival, so re-running `contain` is always safe. The sink
+   refuses a containment record made more than ten minutes before it
+   arrives, and the re-issue is fresh, so this is also the remedy when the
+   sink's check reports `containment-stale`. If the first record has not
+   left the host yet, it stays queued and is shipped before its re-issue;
+   an older re-issue still queued is replaced. A sink older than this version does not know
    re-issued records: it keeps the host contained and reports one
    `containment-invalid` alert per re-issue, which you can acknowledge. While the
    containment lasts the units do not start again, not after a reboot
