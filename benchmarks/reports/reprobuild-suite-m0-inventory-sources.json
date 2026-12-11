@@ -10768,7 +10768,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_crash_recovery_records.nim",
       "sourceSuiteCount": 9,
-      "staticCaseCount": 25,
+      "staticCaseCount": 26,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -10859,7 +10859,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_dynamic_user_never_privileged.nim",
       "sourceSuiteCount": 12,
-      "staticCaseCount": 36,
+      "staticCaseCount": 41,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -1712,6 +1712,20 @@
 ##                                            ExecStart= as root, at parse
 ##                                            time and in the effective
 ##                                            check
+## ``dynamic-user-ignored-booleans-count``    a later PermissionsStartOnly=
+##                                            or DynamicUser= line systemd
+##                                            ignores (empty, or no
+##                                            boolean) turns the setting
+##                                            off, at parse time and in the
+##                                            effective check, though
+##                                            systemd keeps the earlier yes
+## ``dynamic-user-created-from-etc-group``    on the host, a group the
+##                                            switch found without an
+##                                            /etc/group line counts as one
+##                                            it created, one the name
+##                                            service (LDAP, sssd,
+##                                            nss-systemd) already had
+##                                            included
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -2974,7 +2988,15 @@ const
                           "dynamic-user-held-by-own-unit-only",
                           # PermissionsStartOnly= let in under DynamicUser=yes
                           # (SEC-645; t_addon_dynamic_user_never_privileged).
-                          "dynamic-user-permissions-start-only"]
+                          "dynamic-user-permissions-start-only",
+                          # A later empty or invalid PermissionsStartOnly= or
+                          # DynamicUser= turns it off (SEC-645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-ignored-booleans-count",
+                          # A group only the name service had counts as
+                          # created (SEC-645;
+                          # t_addon_dynamic_user_never_privileged).
+                          "dynamic-user-created-from-etc-group"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

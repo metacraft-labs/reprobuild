@@ -342,14 +342,22 @@ included. They apply to every spelling systemd reads as true: `1`, `yes`,
   add-on created for the profile and, for `Group=`, a name the host does
   not have, which systemd allocates as a dynamic group. The add-on created
   a group when the profile declares it (`passwd.group`, or a
-  `linux.sysusersEntry` group) and `/etc/group` did not have it before the
-  switch that added it. A group the host already had is adopted, not
-  created, and stays an existing group even when the profile declares it;
+  `linux.sysusersEntry` group) and the host did not have it before the
+  switch that added it: neither `/etc/group` nor the host's name service
+  (`getent group`, which also answers from LDAP, sssd or nss-systemd) knew
+  it. A group the host already had is adopted, not created, and stays an
+  existing group even when the profile declares it. So does a group whose
+  lookup failed before the switch;
 - no command may carry the `+`, `!` or `!!` prefix. Each runs the command
   as root instead of the dynamic account;
 - `PermissionsStartOnly=` may not be turned on. It runs every command but
   `ExecStart=` as root. `systemctl show` does not print it, so the switch
   reads it from the unit files systemd loaded.
+
+Each setting is read the way systemd reads it. systemd ignores a
+`DynamicUser=` or `PermissionsStartOnly=` line that is empty or not a
+boolean, and keeps the earlier value. So a later `PermissionsStartOnly=`
+with no value does not turn an earlier `yes` off.
 
 The profile is refused for what it shows itself, including a drop-in onto
 a unit the profile does not install (a package's unit) that turns

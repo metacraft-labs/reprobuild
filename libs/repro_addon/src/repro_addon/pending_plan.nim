@@ -60,6 +60,11 @@ type
     groupBefore*: string
     diversion*: string        ## the path's dpkg diversion at plan time
     unitClass*: string        ## where systemd loaded the unit from
+    nssBefore*: string
+      ## sysusers (group): the host's name service's answer for the group
+      ## before the switch: "present", "absent", or "" -- it could not
+      ## answer, or an older build wrote the plan -- which no check reads
+      ## as absent.
 
   PendingPlan* = object
     targetOwnText*: string
@@ -89,7 +94,7 @@ type
 
 const
   PendingPlanHeader* = "# repro-addon-pending-plan v1"
-  SavedPlanFields = 20
+  SavedPlanFields = 21
 
 proc pendingPlanDir*(stateDir: string): string =
   stateDir / "addon" / "pending.d"
@@ -110,7 +115,7 @@ proc renderPlanFile(p: PendingPlan): string =
       joinList(s.preLinks), s.baseUnitState, s.baseActiveState,
       s.observation, s.observedSha256, s.reason, s.verdict, s.collision,
       s.preserved, s.form, s.sysctlBefore, s.accountKey, s.accountBefore,
-      s.groupBefore, s.diversion, s.unitClass]
+      s.groupBefore, s.diversion, s.unitClass, s.nssBefore]
     var line = "plan"
     for f in fields:
       line.add('\t')
@@ -143,19 +148,22 @@ proc parsePlanFile(text: string; into: var PendingPlan) =
         "malformed pending plan line " & $(i + 1))
       into.activeUnits = splitList(unescapeField(f[1]))
     of "plan":
-      if f.len != SavedPlanFields + 1:
+      # A line an older build wrote has no ``nssBefore`` (one field fewer):
+      # its group reads as unobserved.
+      if f.len notin [SavedPlanFields, SavedPlanFields + 1]:
         raise newException(PendingPlanError, "malformed pending plan line " &
           $(i + 1) & ": " & $(f.len - 1) & " fields, expected " &
           $SavedPlanFields)
       var u: seq[string]
       for x in f[1 .. ^1]: u.add(unescapeField(x))
+      if u.len < SavedPlanFields: u.add("")
       into.plans.add(SavedPlan(address: u[0], targetPath: u[1],
         replaced: u[2], newDirs: splitList(u[3]), preLinks: splitList(u[4]),
         baseUnitState: u[5], baseActiveState: u[6], observation: u[7],
         observedSha256: u[8], reason: u[9], verdict: u[10], collision: u[11],
         preserved: u[12], form: u[13], sysctlBefore: u[14],
         accountKey: u[15], accountBefore: u[16], groupBefore: u[17],
-        diversion: u[18], unitClass: u[19]))
+        diversion: u[18], unitClass: u[19], nssBefore: u[20]))
     else:
       raise newException(PendingPlanError, "unknown pending plan line " &
         $(i + 1) & ": " & f[0])

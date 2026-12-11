@@ -56,7 +56,8 @@ suite "write-ahead plan (§7.7)":
     plans: @[SavedPlan(address: "fs.systemFile:/etc/x", targetPath: "/etc/x",
       replaced: "f 0644 0:0 sha256:ab", newDirs: @["/etc/d1", "/etc/d1/d2"],
       observation: "unowned", observedSha256: "ab", reason: "why\nnot",
-      verdict: "adopt", collision: "adopt", preserved: "/p/ab", form: "copy")])
+      verdict: "adopt", collision: "adopt", preserved: "/p/ab", form: "copy",
+      nssBefore: "absent")])
 
   test "round-trips every field, including tabs and newlines":
     writePendingPlan(root, plan)
@@ -69,8 +70,26 @@ suite "write-ahead plan (§7.7)":
     check back.plans.len == 1
     check back.plans[0].newDirs == @["/etc/d1", "/etc/d1/d2"]
     check back.plans[0].reason == "why\nnot"
+    check back.plans[0].nssBefore == "absent"
     check back.savedPlanFor("fs.systemFile:/etc/x").found
     check not back.savedPlanFor("nope").found
+
+  test "a plan line an older build wrote, without nssBefore, reads as unobserved":
+    # One field fewer: the name service's answer for a sysusers group
+    # before the switch was not recorded, which no check reads as absent.
+    writePendingPlan(root, plan)
+    let path = pendingPlanDir(root) / "plan"
+    var lines = readFile(path).splitLines()
+    for i in 0 ..< lines.len:
+      if lines[i].startsWith("plan\t"):
+        check lines[i].endsWith("\tabsent")
+        lines[i] = lines[i][0 ..< lines[i].rfind('\t')]
+    writeFile(path, lines.join("\n"))
+    let back = readPendingPlan(root)
+    check back.plans.len == 1
+    check back.plans[0].nssBefore == ""
+    check back.plans[0].verdict == "adopt"
+    check back.plans[0].reason == "why\nnot"
 
   test "an incomplete plan is refused, never half-read":
     removeFile(pendingPlanDir(root) / "from-ledger")

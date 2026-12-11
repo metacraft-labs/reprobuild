@@ -21,18 +21,23 @@
 ##   names after the unit when ``User=`` is empty), waived and unwaived; a
 ##   privileged group the profile gives the dynamic account; the dynamic
 ##   users of the add-on's own units, as the user or a group; a ``+``, ``!``
-##   or ``!!`` command, or ``PermissionsStartOnly=`` turned on; and the same
-##   in a drop-in onto a unit the profile does not install (a package's);
+##   or ``!!`` command, or ``PermissionsStartOnly=`` turned on -- each
+##   setting read as systemd reads it, so a later empty or invalid
+##   ``DynamicUser=`` or ``PermissionsStartOnly=`` line, which systemd
+##   ignores, leaves the earlier ``yes``; and the same in a drop-in onto a
+##   unit the profile does not install (a package's);
 ## - on the host (``effective_floor.accountProblems``, which the effective
 ##   check runs for floored units, and ``dynamicUserUnitProblems``, its pass
 ##   over every other unit of the profile and every unit a drop-in of the
 ##   profile modifies): an account only the host has, a privileged gid
 ##   under another name, any group the host has that the add-on did not
 ##   create for the profile -- one the host already had, which the add-on
-##   adopted, included (``addonCreatedGroups``) --, the dynamic user or
-##   group of a unit outside the profile, a command flag that runs as root,
-##   and ``PermissionsStartOnly=`` turned on in the files systemd loaded --
-##   judged on what systemd loaded, whatever the profile spells;
+##   adopted, included, whether /etc/group listed it or only the host's
+##   name service knew it (``addonCreatedGroups``, from the switch's own
+##   getent answers: ``SwitchGroup``, ``nssGroupBefore``) --, the dynamic
+##   user or group of a unit outside the profile, a command flag that runs
+##   as root, and ``PermissionsStartOnly=`` turned on in the files systemd
+##   loaded -- judged on what systemd loaded, whatever the profile spells;
 ## - and while the switch's check runs, a waived ``DynamicUser=yes`` unit
 ##   and its activators are held (``dynamicUserHeldUnits``).
 ##
@@ -100,6 +105,17 @@
 ##     dynamic-user-permissions-start-only \
 ##     "PermissionsStartOnly= turned on is refused, waived or not" \
 ##     "the pass refuses PermissionsStartOnly= in the files systemd loaded"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-ignored-booleans-count \
+##     "a later empty or invalid DynamicUser= leaves it on" \
+##     "a later empty or invalid PermissionsStartOnly= leaves it on" \
+##     "the pass keeps PermissionsStartOnly= on past an empty or invalid line"
+##
+##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
+##     dynamic-user-created-from-etc-group \
+##     "a group only the name service had is not created" \
+##     "the pass refuses a group only the host's name service had"
 ##
 ##   scripts/run_addon_unit_mutation.sh t_addon_dynamic_user_never_privileged \
 ##     dynamic-user-drop-ins-unjudged \
@@ -230,6 +246,23 @@ suite "DynamicUser= in every spelling systemd reads as true":
       check refused(unitStanza("a.service", "DynamicUser=" & spelling &
         "\nGroup=disk\n" & Exec, Waived)) == ""
 
+  test "a later empty or invalid DynamicUser= leaves it on":
+    # systemd ignores a DynamicUser= that is no boolean, an empty one
+    # included ("Failed to parse boolean value, ignoring"), and keeps the
+    # earlier yes: in the same file, or in a drop-in onto the unit.
+    for later in ["", "bogus", "yess", "2"]:
+      checkpoint "DynamicUser=yes, then DynamicUser=" & later
+      check "privileged group disk" in refused(unitStanza("a.service",
+        "DynamicUser=yes\nDynamicUser=" & later & "\nGroup=disk\n" & Exec,
+        Waived))
+      check "privileged group disk" in refused(unitStanza("a.service",
+        "DynamicUser=yes\nGroup=disk\n" & Exec, Waived) &
+        dropInStanza("a.service", "[Service]\nDynamicUser=" & later & "\n"))
+    # A valid no after it turns it off: the waiver decides.
+    check refused(unitStanza("a.service",
+      "DynamicUser=yes\nGroup=disk\n" & Exec, Waived) &
+      dropInStanza("a.service", "[Service]\nDynamicUser=no\n")) == ""
+
 suite "DynamicUser=yes and an existing account, at admission":
   test "an existing account is refused, waived or not":
     let profileUser = "passwd.user {\n  name = \"app\"\n}\n"
@@ -352,6 +385,18 @@ suite "DynamicUser=yes and PermissionsStartOnly=, at admission":
     check refused("passwd.user {\n  name = \"app\"\n}\n" &
       unitStanza("a.service", "User=app\nPermissionsStartOnly=yes\n" & Exec,
                  Waived)) == ""
+
+  test "a later empty or invalid PermissionsStartOnly= leaves it on":
+    # systemd ignores a PermissionsStartOnly= that is no boolean, an empty
+    # one included, and keeps the earlier yes.
+    for later in ["", "bogus", "yess", "2"]:
+      checkpoint "PermissionsStartOnly=yes, then PermissionsStartOnly=" & later
+      check "PermissionsStartOnly=yes" in refused(dynUnit(
+        "PermissionsStartOnly=yes\nPermissionsStartOnly=" & later & "\n",
+        Waived))
+      check "PermissionsStartOnly=yes" in refused(dynUnit(
+        "PermissionsStartOnly=yes\n", Waived) & dropInStanza("a.service",
+        "[Service]\nPermissionsStartOnly=" & later & "\n"))
 
 suite "DynamicUser=yes in a drop-in onto a unit the profile does not install":
   test "a drop-in onto a package's unit is judged when it turns DynamicUser on":
@@ -574,15 +619,21 @@ suite "the groups the add-on created for the profile (addonCreatedGroups)":
     # This switch: the host had www-data, which the add-on adopts; it had
     # neither app-data nor sys-data, which the switch creates. old-data has
     # no record at all.
-    let before = {"www-data": "33:", "app-data": "", "sys-data": ""}.toTable
+    let before = @[
+      SwitchGroup(name: "www-data", etcGroupBefore: "33:"),
+      SwitchGroup(name: "app-data", nssAbsent: true),
+      SwitchGroup(name: "sys-data", nssAbsent: true)]
     check addonCreatedGroups(resources, before, []) ==
       @["app-data", "sys-data"]
     # A later switch: every group exists now, and the ledger tells them
     # apart -- www-data adopted (it replaced the host's), app-data created
     # by its passwd.group (it replaced nothing), sys-data by the sysusers
     # fragment (a resource-less entry), old-data adopted.
-    let now = {"www-data": "33:", "app-data": "1000:", "sys-data": "990:",
-               "old-data": "1001:"}.toTable
+    let now = @[
+      SwitchGroup(name: "www-data", etcGroupBefore: "33:"),
+      SwitchGroup(name: "app-data", etcGroupBefore: "1000:"),
+      SwitchGroup(name: "sys-data", etcGroupBefore: "990:"),
+      SwitchGroup(name: "old-data", etcGroupBefore: "1001:")]
     let ledger = @[
       LedgerEntry(class: lcAccount, path: "group:www-data", value: "33:",
                   resource: "passwd.group.www-data", replaced: "33:"),
@@ -598,6 +649,38 @@ suite "the groups the add-on created for the profile (addonCreatedGroups)":
     # Without the ledger, a group that exists now is no group the add-on
     # created.
     check addonCreatedGroups(resources, now, []).len == 0
+
+  test "a group only the name service had is not created":
+    # getent knows ldap-data (from LDAP, sssd or nss-systemd) while
+    # /etc/group has no line for it: a passwd.group's decision adopts it,
+    # and systemd-sysusers leaves it alone -- the switch creates nothing.
+    let resources = parseAddOnUserProfile(
+      "passwd.group {\n  name = \"ldap-data\"\n}\n" &
+      "linux.sysusersEntry {\n  kind = \"group\"\n  name = \"sss-data\"\n}\n" &
+      "passwd.group {\n  name = \"new-data\"\n}\n" & dynUnit("")).resources
+    let nssOnly = @[
+      SwitchGroup(name: "ldap-data", nssAbsent: false, etcGroupBefore: ""),
+      SwitchGroup(name: "sss-data", nssAbsent: false, etcGroupBefore: ""),
+      SwitchGroup(name: "new-data", nssAbsent: true, etcGroupBefore: "")]
+    check addonCreatedGroups(resources, nssOnly, []) == @["new-data"]
+    # Declared twice, it is created only when both found it absent.
+    let twice = parseAddOnUserProfile(
+      "passwd.group {\n  name = \"new-data\"\n}\n" &
+      "linux.sysusersEntry {\n  kind = \"group\"\n  name = \"new-data\"\n}\n" &
+      dynUnit("")).resources
+    check addonCreatedGroups(twice, @[
+      SwitchGroup(name: "new-data", nssAbsent: true),
+      SwitchGroup(name: "new-data", nssAbsent: false)], []).len == 0
+    check addonCreatedGroups(twice, @[
+      SwitchGroup(name: "new-data", nssAbsent: true),
+      SwitchGroup(name: "new-data", nssAbsent: true)], []) == @["new-data"]
+    # The name service's answer before the switch: a lookup that cannot
+    # answer is no "absent".
+    check nssGroupBefore("ldap-data", proc (g: string): int = 5000) ==
+      "present"
+    check nssGroupBefore("new-data", proc (g: string): int = -1) == "absent"
+    check nssGroupBefore("sss-data", proc (g: string): int =
+      raise newException(AccountLookupFailed, "getent: backend down")) == ""
 
 # ``systemctl show --all``, as the pass reads it: only the lines it judges.
 proc showOf(dynamic = "yes"; user = ""; group = ""; supplementary = "";
@@ -687,18 +770,42 @@ suite "the switch's DynamicUser=yes pass (dynamicUserUnitProblems)":
     let declared = "passwd.group {\n  name = \"www-data\"\n}\n" &
       "passwd.group {\n  name = \"app-data\"\n}\n" & profile
     let resources = parseSystemProfile(declared, addOnDefaults = true).resources
-    let hadBoth = {"www-data": "33:", "app-data": "1000:"}.toTable
+    let hadBoth = @[SwitchGroup(name: "www-data", etcGroupBefore: "33:"),
+                    SwitchGroup(name: "app-data", etcGroupBefore: "1000:")]
     let adopted = pass(declared,
                        created = addonCreatedGroups(resources, hadBoth, []))
     check "existing group www-data (gid 33)" in lineFor(adopted, "w.service")
     check "existing group app-data (gid 1000)" in lineFor(adopted, "p.service")
     # The host had no app-data before the switch, which creates it:
     # p.service may hold it.
-    let hadOne = {"www-data": "33:", "app-data": ""}.toTable
+    let hadOne = @[SwitchGroup(name: "www-data", etcGroupBefore: "33:"),
+                   SwitchGroup(name: "app-data", nssAbsent: true)]
     let mine = pass(declared,
                     created = addonCreatedGroups(resources, hadOne, []))
     check lineFor(mine, "p.service") == ""
     check "existing group www-data" in lineFor(mine, "w.service")
+
+  test "the pass refuses a group only the host's name service had":
+    # getent knows app-data (gid 1000; through LDAP, sssd or nss-systemd)
+    # and /etc/group has no line for it. The profile declares it, as a
+    # passwd.group (the add-on adopts it) or a sysusers group
+    # (systemd-sysusers leaves it alone): p.service may not hold it.
+    shows = {"p.service": showOf(group = "app-data")}.toTable
+    for decl in ["passwd.group {\n  name = \"app-data\"\n}\n",
+        "linux.sysusersEntry {\n  kind = \"group\"\n  name = \"app-data\"\n}\n"]:
+      checkpoint decl
+      let profile = decl & unitStanza("p.service", Exec, Waived)
+      let resources = parseSystemProfile(profile, addOnDefaults = true).resources
+      let known = @[SwitchGroup(name: "app-data", nssAbsent: false,
+                                etcGroupBefore: "")]
+      check "existing group app-data (gid 1000)" in lineFor(pass(profile,
+        created = addonCreatedGroups(resources, known, [])), "p.service")
+      # The control: the name service had none either, so the switch
+      # created it.
+      let absent = @[SwitchGroup(name: "app-data", nssAbsent: true,
+                                 etcGroupBefore: "")]
+      check lineFor(pass(profile,
+        created = addonCreatedGroups(resources, absent, [])), "p.service") == ""
 
   test "the add-on's own dynamic users are refused on the host":
     # Units of the profile that systemd runs as the fetch unit's dynamic
@@ -806,6 +913,39 @@ suite "the switch's DynamicUser=yes pass (dynamicUserUnitProblems)":
       lineFor(got, "m.service")
     # Without DynamicUser=yes, the pass leaves the unit to the floor.
     check lineFor(got, "n.service") == ""
+
+  test "the pass keeps PermissionsStartOnly= on past an empty or invalid line":
+    # systemd ignores a PermissionsStartOnly= that is no boolean, an empty
+    # one included, and keeps the earlier yes: a drop-in it loaded after
+    # the unit file, or a later line in the same file.
+    let dir = createTempDir("t_dynamic_user_", "")
+    defer: removeDir(dir)
+    writeFile(dir / "on.service", "[Service]\nPermissionsStartOnly=yes\n")
+    writeFile(dir / "empty.conf", "[Service]\nPermissionsStartOnly=\n")
+    writeFile(dir / "bogus.conf", "[Service]\nPermissionsStartOnly=bogus\n")
+    writeFile(dir / "both.service",
+      "[Service]\nPermissionsStartOnly=on\nPermissionsStartOnly=\n")
+    writeFile(dir / "off.conf", "[Service]\nPermissionsStartOnly=0\n")
+    shows = {"e.service": showOf(fragment = dir / "on.service",
+                                 dropIns = @[dir / "empty.conf"]),
+             "b.service": showOf(fragment = dir / "on.service",
+                                 dropIns = @[dir / "bogus.conf"]),
+             "s.service": showOf(fragment = dir / "both.service"),
+             "o.service": showOf(fragment = dir / "on.service",
+                                 dropIns = @[dir / "bogus.conf",
+                                             dir / "off.conf"])}.toTable
+    let got = pass(unitStanza("e.service", Exec, Waived) &
+      unitStanza("b.service", Exec, Waived) &
+      unitStanza("s.service", Exec, Waived) &
+      unitStanza("o.service", Exec, Waived))
+    check "PermissionsStartOnly=yes with DynamicUser=yes" in
+      lineFor(got, "e.service")
+    check "PermissionsStartOnly=yes with DynamicUser=yes" in
+      lineFor(got, "b.service")
+    check "PermissionsStartOnly=on with DynamicUser=yes" in
+      lineFor(got, "s.service")
+    # A valid false after them turns it off.
+    check lineFor(got, "o.service") == ""
 
   test "the pass judges a unit a drop-in of the profile modifies":
     # pkg.service is a package's: its file is the host's, and systemd runs

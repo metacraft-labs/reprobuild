@@ -77,6 +77,7 @@ import repro_elevation
 import repro_elevation/posix_system_driver
 import repro_infra
 import repro_infra/systemd_syntax
+from repro_infra/systemd_values import SettingRead, parseSystemdBoolean
 import repro_infra/addon_diagnostics
 import repro_infra/planner
 import repro_infra/start_holds
@@ -641,13 +642,22 @@ proc accountSettingsOf(files: openArray[string]):
   ## The account settings a unit runs with, as systemd reads them from
   ## ``files`` in order: the last ``User=``, ``Group=`` and ``DynamicUser=``
   ## winning and ``SupplementaryGroups=`` accumulating (an empty one resets
-  ## it).
+  ## it). systemd ignores a ``DynamicUser=`` that is no boolean, an empty
+  ## one included, and keeps the earlier value (``parseSystemdBoolean``).
   for f in files:
     for (k, v) in serviceDirectives(f):
       case k
       of "User": result.user = v.strip()
       of "Group": result.group = v.strip()
-      of "DynamicUser": result.dynamic = v.strip().toLowerAscii()
+      of "DynamicUser":
+        var on: bool
+        when mutated("dynamic-user-ignored-booleans-count"):
+          # Falsifying build: round 2's reading, the last line winning even
+          # when systemd ignores it.
+          result.dynamic = v.strip().toLowerAscii()
+        else:
+          if parseSystemdBoolean(v, on) == srValid:
+            result.dynamic = v.strip().toLowerAscii()
       of "SupplementaryGroups":
         if v.strip().len == 0: result.supplementary.setLen(0)
         else: result.supplementary.add(v.splitWhitespace())
@@ -700,14 +710,23 @@ proc privilegedCommands(files: openArray[string]): seq[string] =
 proc permissionsStartOnly*(files: openArray[string]): string =
   ## The ``PermissionsStartOnly=`` assignment of a unit's ``files`` (in
   ## systemd's order) that leaves it on, as ``Key=value``, or "": the last
-  ## assignment wins. With it on, systemd runs every command but
+  ## assignment systemd accepts wins; it ignores one that is no boolean, an
+  ## empty one included, and keeps the earlier value
+  ## (``parseSystemdBoolean``). With it on, systemd runs every command but
   ## ``ExecStart=`` without the user change and the sandboxing, as root,
   ## and reports no property for it (``systemctl show``), so it is read
   ## from the files.
   for f in files:
     for (k, v) in serviceDirectives(f):
       if k == "PermissionsStartOnly":
-        result = if systemdBoolTrue(v): k & "=" & v.strip() else: ""
+        var on: bool
+        when mutated("dynamic-user-ignored-booleans-count"):
+          # Falsifying build: round 2's reading, the last line winning even
+          # when systemd ignores it.
+          result = if systemdBoolTrue(v): k & "=" & v.strip() else: ""
+        else:
+          if parseSystemdBoolean(v, on) == srValid:
+            result = if on: k & "=" & v.strip() else: ""
 
 proc floorAccountRefusal*(p: SystemProfile; r: SystemResource): string =
   ## Why the account the floored unit ``r`` of ``p`` runs as breaks the
@@ -1607,6 +1626,8 @@ type
     accountBefore: string       ## sysusers: the account's fingerprint
                                 ## value before, "" when absent
     groupBefore: string         ## sysusers (user): the same-named group's
+    nssBefore: string           ## sysusers (group): the name service's
+                                ## answer for it before (``nssGroupBefore``)
     closureRelocated: bool      ## a unit an older closure realiser bound
                                 ## (``legacyClosureRenderings``): rewritten
                                 ## at the store-published prefix, the same
@@ -1635,7 +1656,7 @@ proc toSaved(p: ResourcePlan; dec: CollisionDecision;
     reason: dec.reason, verdict: $dec.verdict, collision: p.collision,
     preserved: p.preserved, form: p.form, sysctlBefore: p.sysctlBefore,
     accountKey: p.accountKey, accountBefore: p.accountBefore,
-    groupBefore: p.groupBefore)
+    groupBefore: p.groupBefore, nssBefore: p.nssBefore)
 
 proc overlaySaved(p: var ResourcePlan; s: SavedPlan) =
   ## Replace what ``preObserve`` just saw with what the interrupted switch
@@ -1651,6 +1672,7 @@ proc overlaySaved(p: var ResourcePlan; s: SavedPlan) =
   p.accountKey = s.accountKey
   p.accountBefore = s.accountBefore
   p.groupBefore = s.groupBefore
+  p.nssBefore = s.nssBefore
 
 proc savedDecision(s: SavedPlan; fileBacked = true): CollisionDecision =
   ## The interrupted switch's decision, as it made it. The bytes an
@@ -3709,26 +3731,65 @@ proc everyUnitBootHoldProblems*(resources: openArray[SystemResource];
     except CatchableError as ex:
       result.add(refusalLine(n, "show", "-", ex.msg))
 
+proc nssGroupBefore*(name: string; gidOf: proc (group: string): int): string =
+  ## The host's name service's answer for the group ``name`` before a
+  ## switch (``gidOf``: ``systemGid``, getent, which answers from
+  ## /etc/group and from LDAP, sssd or nss-systemd alike): "present",
+  ## "absent", or "" when it could not answer (getent missing, a backend
+  ## down), which no check reads as absent.
+  try:
+    result = if gidOf(name) < 0: "absent" else: "present"
+  except CatchableError:
+    result = ""
+
+type
+  SwitchGroup* = object
+    ## One group resource of a switch, as ``addonCreatedGroups`` reads it.
+    name*: string
+    nssAbsent*: bool
+      ## The host's name service had no such group before the switch: the
+      ## ``create`` decision of a ``passwd.group`` (``decideAccount``, from
+      ## getent), "absent" for a sysusers group (``nssGroupBefore``). False
+      ## when it had one, or could not answer.
+    etcGroupBefore*: string
+      ## /etc/group's line for it before the switch (its ``accounts``
+      ## fingerprint), "" when it had none. On its own no evidence that the
+      ## switch creates it: the name service answers from more than
+      ## /etc/group.
+
 proc addonCreatedGroups*(profile: openArray[SystemResource];
-                         groupsBefore: Table[string, string];
+                         switchGroups: openArray[SwitchGroup];
                          ledger: openArray[LedgerEntry]): seq[string] =
   ## The groups of the user profile ``profile`` (``profileGroupNames``) that
   ## the add-on created, the only groups the host has that a
   ## ``DynamicUser=yes`` unit may hold (``dynamicUserAccountProblems``'s
-  ## ``createdGroups``): one this switch creates, which the host did not
-  ## have before it (``groupsBefore``: each group's ``accounts`` fingerprint
-  ## before the switch, "" when /etc/group had none), or one an earlier
-  ## switch created, which its ledger records so (``ledger``: an account
-  ## entry ``group:<name>`` with nothing ``replaced``). A group the host
-  ## already had, which the add-on adopted, is an existing group, however
-  ## the profile declares it; so is a declared group with neither record.
+  ## ``createdGroups``): one this switch creates, which neither the host's
+  ## name service nor /etc/group had before it (``switchGroups``, each group
+  ## resource of the switch; a group two of them declare, only when both
+  ## found it absent), or one an earlier switch created, which its ledger
+  ## records so (``ledger``: an account entry ``group:<name>`` with nothing
+  ## ``replaced``). A group the host already had -- in /etc/group or only
+  ## through its name service -- which the add-on adopted (or
+  ## systemd-sysusers left alone), is an existing group, however the
+  ## profile declares it; so is one whose lookup could not answer, and a
+  ## declared group with no record.
   let declared = profileGroupNames(SystemProfile(resources: @profile))
   when mutated("dynamic-user-adopted-groups-admitted"):
     # Falsifying build: the first cut, every group the profile declares --
     # one the host already had and the add-on adopted included.
     return declared
+  var absentBefore, presentBefore: HashSet[string]
+  for s in switchGroups:
+    when mutated("dynamic-user-created-from-etc-group"):
+      # Falsifying build: round 2's reading, absent when /etc/group had no
+      # line for it -- a group only the name service knew included.
+      let absent = s.etcGroupBefore.len == 0
+    else:
+      let absent = s.nssAbsent and s.etcGroupBefore.len == 0
+    if absent: absentBefore.incl(s.name)
+    else: presentBefore.incl(s.name)
   for g in declared:
-    var created = g in groupsBefore and groupsBefore[g].len == 0
+    var created = g in absentBefore and g notin presentBefore
     for e in ledger:
       if created: break
       if e.class == lcAccount and e.path == "group:" & g and
@@ -4282,6 +4343,11 @@ proc preObserve(p: var ResourcePlan; driver: CollisionDriver;
     p.accountBefore = accountFingerprintValue(p.r.seKind, p.r.seName)
     if p.r.seKind == "user":
       p.groupBefore = accountFingerprintValue("group", p.r.seName)
+    else:
+      # Whether the switch creates the group: systemd-sysusers leaves one
+      # the name service knows alone, which /etc/group need not list
+      # (``addonCreatedGroups``).
+      p.nssBefore = nssGroupBefore(p.r.seName, systemGid)
   of srkSystemdUnitState:
     let u = driver.unitProvision(p.r.usName)
     p.baseUnitState = u.unitFileState
@@ -8956,16 +9022,24 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
             if le.class == lcDir: ledgerDirs.incl(normalisedPath(le.path))
           var recreated: seq[tuple[path, unit: string; v: SystemdView]]
           # The profile's groups the add-on created (SEC-645): absent from the
-          # host before this switch, or created by an earlier one (its
-          # ledger's account entry replaced nothing). One it adopted is an
-          # existing group to a DynamicUser=yes unit.
-          var groupsBefore = initTable[string, string]()
+          # host before this switch -- its name service and /etc/group --,
+          # or created by an earlier one (its ledger's account entry
+          # replaced nothing). One it adopted is an existing group to a
+          # DynamicUser=yes unit. A passwd.group's own decision says which
+          # (``create``, from getent), and for a sysusers group the name
+          # service's answer before the switch; a replay reads both from
+          # the interrupted switch's plan.
+          var switchGroups: seq[SwitchGroup]
           for p in plans:
             if p.r.kind == srkPasswdGroup:
-              groupsBefore[p.r.pgName] = p.accountBefore
+              switchGroups.add(SwitchGroup(name: p.r.pgName,
+                nssAbsent: p.verdict == $cvCreate,
+                etcGroupBefore: p.accountBefore))
             elif p.r.kind == srkLinuxSysusersEntry and p.r.seKind == "group":
-              groupsBefore[p.r.seName] = p.accountBefore
-          let createdGroups = addonCreatedGroups(userResources, groupsBefore,
+              switchGroups.add(SwitchGroup(name: p.r.seName,
+                nssAbsent: p.nssBefore == "absent",
+                etcGroupBefore: p.accountBefore))
+          let createdGroups = addonCreatedGroups(userResources, switchGroups,
                                                  previous.entries)
           let notHeld = effectiveFloorCheck(composed.resources, ownedObjects,
                                             adoptedFiles, readCreatedDirs(stateDir),
