@@ -125,6 +125,7 @@ requireCovered(ReproCliCommandExt, @["sourceFile",
   "sourceLine",    # excluded: a line number (module header)
   "dependencyPolicy", "nonDeterminism",
   "subTools", "inputCheckPolicy", "envPassthrough", "envPassthroughRefs",
+  "scratchEnv",
   "nonDeterminismJustification",
   "providerEntrypointId", "optionalOutputFlags", "removeBeforeRunFlags",
   "outputFlags", "typedOutputs"])
@@ -196,6 +197,9 @@ proc renderCommand*(cmd: CliCommandDef): string =
   # decide which of the host's variables reach the tool.
   result.add("    envPassthrough=" & quoted(cmd.ext.envPassthrough) &
     " refs=" & quoted(cmd.ext.envPassthroughRefs) & "\n")
+  # The variables every edge of the command is given a fresh directory of
+  # its own for: they decide where the tool keeps its scratch state.
+  result.add("    scratchEnv=" & quoted(cmd.ext.scratchEnv) & "\n")
   result.add("    outputs=" & quoted(cmd.ext.outputFlags) & "\n")
   result.add("    optionalOutputs=" & quoted(cmd.ext.optionalOutputFlags) &
     "\n")
