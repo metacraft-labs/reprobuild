@@ -668,8 +668,11 @@ const AddonDynamicUsers* = [EvidenceShipUser,
   ## its files; none may, as its user or a group, and the profile creates
   ## no account or group of these names.
 
-proc reservedDynamicUsers(): seq[string] =
-  ## ``AddonDynamicUsers``, as the checks read it.
+proc reservedDynamicUsers*(): seq[string] =
+  ## ``AddonDynamicUsers``, as every check reads it: the admission
+  ## (``parseAddOnUserProfile``), the effective check of the floored units
+  ## (``effectiveFloorCheck``) and the switch's pass over the others
+  ## (``dynamicUserUnitProblems``).
   when mutated("dynamic-user-held-by-any-unit"):
     # Falsifying build: the first cut, which reserved none of them.
     @[]

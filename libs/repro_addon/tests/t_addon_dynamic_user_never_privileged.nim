@@ -382,14 +382,15 @@ proc hostRecord(uid: int): string =
 proc onHost(user, group, supplementary: string; unit = "a.service";
             ownUid = -1; ownGid = -1; profileGroups: seq[string] = @[]):
             seq[string] =
-  ## ``accountProblems`` for a DynamicUser=yes unit over the host above;
+  ## ``accountProblems`` for a DynamicUser=yes unit over the host above,
+  ## with the names the add-on's checks reserve (``reservedDynamicUsers``);
   ## ``ownUid`` and ``ownGid``: the ids ``systemctl show`` prints for the
   ## unit (-1: not running).
   accountProblems(user, group, supplementary, "yes", unit, hostUid,
                   hostGroups, hostGid, dynamicUserOf = hostRecord,
                   ownUid = ownUid, ownGid = ownGid,
                   profileGroups = profileGroups,
-                  reservedNames = @AddonDynamicUsers)
+                  reservedNames = reservedDynamicUsers())
 
 suite "DynamicUser=yes on the host (the effective half)":
   test "an account only the host has is refused":
@@ -439,17 +440,6 @@ suite "DynamicUser=yes on the host (the effective half)":
       "existing group web (gid 61300)")
     check onHost("fresh", "", "web").join("\n").contains(
       "existing group web (gid 61300)")
-
-  test "the add-on's own dynamic users are refused on the host":
-    for n in AddonNames:
-      checkpoint n
-      check onHost(n, "", "").join("\n").contains(
-        "takes " & n & ", the dynamic user of another unit")
-      check onHost("fresh", n, "").join("\n").contains(
-        "holds " & n & ", the dynamic group of another unit")
-    # Even while the fetch unit runs and a.service were to share its ids.
-    check onHost("repro-agent-fetch", "", "", ownUid = 61500,
-                 ownGid = 61500).join("\n").contains("takes repro-agent-fetch")
 
   test "the control: a name nobody has, with a group the profile creates":
     check onHost("", "", "").len == 0
@@ -536,6 +526,35 @@ suite "the switch's DynamicUser=yes pass (dynamicUserUnitProblems)":
     let mine = pass("passwd.group {\n  name = \"app-data\"\n}\n" & profile)
     check lineFor(mine, "p.service") == ""
     check "existing group www-data" in lineFor(mine, "w.service")
+
+  test "the add-on's own dynamic users are refused on the host":
+    # Units of the profile that systemd runs as the fetch unit's dynamic
+    # user (sharing its ids while it runs: what systemd does when two units
+    # name the same one), or with the add-on's dynamic users as groups. The
+    # pass reserves those names itself (``reservedDynamicUsers``).
+    shows = {"w.service": showOf(user = "repro-agent-fetch", uid = "61500",
+                                 gid = "61500"),
+             "v.service": showOf(group = "repro-addon-evidence"),
+             "u.service": showOf(supplementary = "repro-agent-fetch")}.toTable
+    let got = pass(unitStanza("w.service", Exec, Waived) &
+      unitStanza("v.service", Exec, Waived) &
+      unitStanza("u.service", Exec, Waived))
+    check "takes repro-agent-fetch, the dynamic user of another unit" in
+      lineFor(got, "w.service")
+    check "holds repro-addon-evidence, the dynamic group of another unit" in
+      lineFor(got, "v.service")
+    check "holds repro-agent-fetch, the dynamic group of another unit" in
+      lineFor(got, "u.service")
+    # The account rule the effective check runs for the floored units, with
+    # the same names.
+    for n in AddonNames:
+      checkpoint n
+      check onHost(n, "", "").join("\n").contains(
+        "takes " & n & ", the dynamic user of another unit")
+      check onHost("fresh", n, "").join("\n").contains(
+        "holds " & n & ", the dynamic group of another unit")
+    check onHost("repro-agent-fetch", "", "", ownUid = 61500,
+                 ownGid = 61500).join("\n").contains("takes repro-agent-fetch")
 
   test "the pass refuses a command flag that runs as root":
     for flags in ["privileged", "no-setuid", "ambient",
