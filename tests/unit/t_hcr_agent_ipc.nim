@@ -221,3 +221,30 @@ suite "HCR agent IPC":
       check not fileExists(socketPath)
     else:
       skip("Windows HCR agents use named pipes, which have no sun_path limit; the bound is POSIX-only")
+
+  test "the Windows agent pipe is admitted only when this user owns it":
+    # The rule connectHcrAgentWindowsPipe applies to the owner SID it reads
+    # from the pipe handle (reprobuild-pm spec/HCR/HCR-Overview.md §5.2,
+    # "Windows, the coordinator's end"). The pipe itself is exercised on
+    # Windows by tests/windows/windows_hcr_coordinator_admits_only_this_users_agent_pipe.nim.
+    const
+      path = "\\\\.\\pipe\\repro-hcr-4242"
+      own = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+      other = "S-1-5-21-1111111111-2222222222-3333333333-1002"
+      administrators = "S-1-5-32-544"
+    requireHcrAgentPipeOwner(path, own, own) # positive control
+    for owner in [other, administrators, ""]:
+      checkpoint "owner " & owner
+      try:
+        requireHcrAgentPipeOwner(path, owner, own)
+        check false
+      except HcrAgentPeerError as err:
+        checkpoint err.msg
+        check path in err.msg
+        check own in err.msg
+        if owner.len > 0:
+          check owner in err.msg
+        else:
+          check "<no owner>" in err.msg
+    expect HcrAgentPeerError:
+      requireHcrAgentPipeOwner(path, own, "")

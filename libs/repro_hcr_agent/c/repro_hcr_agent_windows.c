@@ -1022,7 +1022,7 @@ static PSECURITY_DESCRIPTOR repro_hcr_current_user_pipe_security(void) {
   DWORD needed = 0;
   TOKEN_USER *token_user = NULL;
   LPWSTR sid = NULL;
-  wchar_t sddl[256];
+  wchar_t sddl[512];
   PSECURITY_DESCRIPTOR descriptor = NULL;
   HANDLE heap = GetProcessHeap();
 
@@ -1044,8 +1044,14 @@ static PSECURITY_DESCRIPTOR repro_hcr_current_user_pipe_security(void) {
     CloseHandle(token);
     return NULL;
   }
+  /* The owner is set explicitly to the user SID. Without `O:` the owner is
+   * the token's default, which for an elevated administrator is
+   * BUILTIN\Administrators, and the coordinator admits the pipe only when its
+   * owner is the coordinator's user SID (repro_hcr_agent/ipc.nim,
+   * connectHcrAgentWindowsPipe; reprobuild-pm spec/HCR/HCR-Overview.md
+   * section 5.2 "Who may use the channel"). */
   if (swprintf_s(sddl, sizeof(sddl) / sizeof(sddl[0]),
-                 L"D:P(A;;GA;;;%ls)", sid) <= 0 ||
+                 L"O:%lsD:P(A;;GA;;;%ls)", sid, sid) <= 0 ||
       !ConvertStringSecurityDescriptorToSecurityDescriptorW(
           sddl, SDDL_REVISION_1, &descriptor, NULL)) {
     descriptor = NULL;

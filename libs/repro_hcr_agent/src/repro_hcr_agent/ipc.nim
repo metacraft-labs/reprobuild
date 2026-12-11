@@ -5,6 +5,9 @@ when defined(posix):
   from repro_core/paths import unixSocketPathMaxLen, unixSocketPathFits
   from repro_core/peer_identity import socketPeerCredentials
   import repro_core/owned_directory
+when defined(windows):
+  import std/winlean
+  from repro_core/peer_identity import currentUserSid, kernelObjectOwnerSid
 
 import repro_hcr_agent/protocol
 
@@ -240,6 +243,26 @@ proc hcrAgentWindowsPipeName*(pid: int): string =
   ## reversed (the coordinator listens on ``REPRO_HCR_AGENT_SOCKET``).
   "\\\\.\\pipe\\repro-hcr-" & $pid
 
+proc requireHcrAgentPipeOwner*(path, ownerSid, ownSid: string) =
+  ## The coordinator's admission rule for the Windows agent pipe it opened:
+  ## the pipe's owner SID, read from the connected handle, must be the
+  ## coordinator's own user SID. A pipe name is not an identity -- another
+  ## local account can create ``\\.\pipe\repro-hcr-<pid>`` before the agent
+  ## does -- so the owner the kernel recorded is what identifies the server.
+  ## Raises ``HcrAgentPeerError`` naming both SIDs. reprobuild-pm
+  ## ``spec/HCR/HCR-Overview.md`` §5.2 "Who may use the channel", "Windows,
+  ## the coordinator's end".
+  if ownSid.len == 0:
+    raise newException(HcrAgentPeerError,
+      "refusing HCR agent pipe " & path &
+        ": this process's user SID is unknown")
+  if ownerSid != ownSid:
+    raise newException(HcrAgentPeerError,
+      "refusing HCR agent pipe " & path & ": it is owned by " &
+        (if ownerSid.len == 0: "<no owner>" else: ownerSid) &
+        ", not by this user (" & ownSid & "); another account may have " &
+        "created the pipe name before the agent did")
+
 when defined(windows):
   type
     HcrWindowsHandle = pointer
@@ -313,6 +336,7 @@ when defined(windows):
       raise newException(ValueError, "HCR agent pipe timeout cannot be negative")
     let path = hcrAgentWindowsPipeName(pid)
     var wide = pipeNameWide(path)
+    let ownSid = currentUserSid()
     var waited = 0
     while true:
       let handle = CreateFileW(
@@ -321,7 +345,26 @@ when defined(windows):
         0, nil, HcrOpenExisting,
         HcrSecuritySqosPresent or HcrSecurityIdentification, nil)
       if handle != invalidWindowsHandle():
-        return HcrAgentPipeConnection(handle: handle)
+        # Establish who serves the pipe before any frame crosses it, from
+        # the owner the kernel recorded (GENERIC_READ includes READ_CONTROL).
+        # Not GetNamedPipeServerProcessId: see repro_core/peer_identity. A
+        # refused pipe is not retried: its name is taken, and the agent's
+        # FILE_FLAG_FIRST_PIPE_INSTANCE keeps the real agent off it.
+        var connection = HcrAgentPipeConnection(handle: handle)
+        var ownerSid: string
+        try:
+          ownerSid = kernelObjectOwnerSid(cast[winlean.Handle](handle))
+        except OSError as failure:
+          connection.close()
+          raise newException(HcrAgentPeerError,
+            "refusing HCR agent pipe " & path &
+              ": its owner cannot be read (" & failure.msg & ")")
+        try:
+          requireHcrAgentPipeOwner(path, ownerSid, ownSid)
+        except HcrAgentPeerError:
+          connection.close()
+          raise
+        return connection
       let failure = GetLastError()
       if failure != HcrErrorFileNotFound and failure != HcrErrorPipeBusy:
         raise newException(OSError,

@@ -365,6 +365,18 @@ jobs:
             throw "HX-W-4 unwind/CFG gate failed with exit code $LASTEXITCODE"
           }
 
+      # A second local account creates the agent's pipe name first; the
+      # coordinator must refuse it by the pipe's owner. Creates a temporary
+      # local account, so it needs a job identity in Administrators, the same
+      # as agent-protocol-windows.yml's peer-identity gate.
+      - name: The Windows HCR coordinator admits only this user's agent pipe
+        shell: pwsh
+        run: |
+          nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/windows-hcr-agent-pipe-owner --out:build/test-bin/windows_hcr_coordinator_admits_only_this_users_agent_pipe.exe tests/windows/windows_hcr_coordinator_admits_only_this_users_agent_pipe.nim
+          if ($LASTEXITCODE -ne 0) {
+            throw "Windows HCR agent-pipe owner gate failed with exit code $LASTEXITCODE"
+          }
+
       - name: Inject the Windows HCR agent and complete its handshake
         shell: pwsh
         run: |
