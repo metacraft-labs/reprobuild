@@ -279,6 +279,48 @@ def describe_nix_environment(nix_env: dict[str, str]) -> str:
     return "Nix configuration: " + "; ".join(parts)
 
 
+REDACTED = "<redacted>"
+
+# Nix quotes a configuration line it cannot parse whole ("syntax error in
+# configuration line '<the line>' in <its source>"), and the line may hold a
+# credential: one missing ``=`` in an ``access-tokens`` line puts the token
+# into Nix's error. The line goes and its source stays; it runs to the last
+# "' in " of the error line, or to the end of the line.
+NIX_QUOTED_CONFIGURATION_LINE = re.compile(
+    r"(configuration line ')(?:.*(?=' in )|.*)")
+
+# An ``access-tokens`` value quoted anywhere else, as ``access-tokens = v``
+# or ``access-tokens v``. A setting merely NAMED (``'access-tokens'``) has no
+# value after it and is left alone.
+NIX_ACCESS_TOKENS_VALUE = re.compile(
+    r"\b((?:extra-)?access-tokens)([ \t]*=[ \t]*|[ \t]+)[^'\"\n]*")
+
+
+def redact_nix_output(text: str, nix_env: dict[str, str]) -> str:
+    """What a failed Nix command printed, fit to answer: without the
+    request's Nix configuration values (``request_nix_environment``) -- each
+    whole value, each of its lines and each entry of a path list -- and
+    without any configuration line or ``access-tokens`` value Nix quoted,
+    whichever file or variable it came from (an ``!include``-d file's lines
+    are no value of the request). Everything else Nix said stays: it is what
+    makes the error actionable."""
+    pieces = set()
+    for value in nix_env.values():
+        pieces.add(value.strip())
+        for line in value.splitlines():
+            pieces.add(line.strip())
+        for entry in value.split(os.pathsep):
+            pieces.add(entry.strip())
+    # Longest first, so a value is never left half-replaced by one of its own
+    # lines; pieces too short to be a credential or a path are not words
+    # worth deleting from the rest of the text.
+    for piece in sorted((p for p in pieces if len(p) >= 4), key=len,
+                        reverse=True):
+        text = text.replace(piece, REDACTED)
+    text = NIX_QUOTED_CONFIGURATION_LINE.sub(r"\1" + REDACTED, text)
+    return NIX_ACCESS_TOKENS_VALUE.sub(r"\1\2" + REDACTED, text)
+
+
 def host_tool_environment(nix_env: dict[str, str] | None = None) -> dict[str, str]:
     """The environment of one request's Nix command: the helper's own,
     without provisioned target libraries, and with the request's Nix
@@ -343,7 +385,10 @@ def run_command(argv, cwd: Path, nix_env: dict[str, str] | None = None,
         check=False,
     )
     if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip()
+        # The answer quotes Nix, and Nix quotes the configuration it was
+        # given: ``redact_nix_output`` keeps the request's values out of it.
+        detail = redact_nix_output(
+            proc.stderr.strip() or proc.stdout.strip(), nix_env)
         raise RuntimeError(f"{argv[0]} exited {proc.returncode}: {detail}\n"
                            f"({describe_nix_environment(nix_env)})")
     paths = [line.strip() for line in proc.stdout.splitlines() if line.strip()]

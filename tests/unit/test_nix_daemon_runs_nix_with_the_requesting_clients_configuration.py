@@ -30,6 +30,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -48,6 +49,10 @@ NAMES = ("NIX_CONFIG", "NIX_USER_CONF_FILES", "NIX_CONF_DIR",
 # What the process that started the helper had: a credential from an earlier
 # job. No request may ever be run with it.
 STALE = "access-tokens = github.com=stale-token-of-the-starting-job"
+
+# The real ``nix``, found before any test puts its stand-in first on PATH. The
+# cases that need Nix's own wording of a configuration error run it.
+REAL_NIX = shutil.which("nix")
 
 FAKE_NIX = """#!{python}
 import json, os, sys
@@ -200,6 +205,72 @@ class HelperRunsNixWithTheClientsConfiguration(unittest.TestCase):
         self.assertEqual(retried["status"], "error")
         self.assertEqual([r["env"]["NIX_CONFIG"] for r in self.records()],
                          [secret, "other"])
+
+    def real_nix_helper(self):
+        """The helper running the REAL ``nix``: Nix quotes a configuration
+        line it cannot parse, and no stand-in can say what Nix says. Nix
+        fails while it reads its configuration, before any fetch, so no
+        network is needed."""
+        self.helper_env["PATH"] = (os.path.dirname(REAL_NIX) + os.pathsep +
+                                   os.environ.get("PATH", ""))
+        return self.in_process()
+
+    @unittest.skipUnless(REAL_NIX, "needs the real nix on PATH")
+    def test_a_configuration_line_nix_rejects_is_not_quoted_with_its_token(self):
+        # One missing `=` makes the line unparsable; Nix's error quotes it.
+        helper = self.real_nix_helper()
+        answer = self.request(
+            helper, helper.ResolveCache(), "nixpkgs#hello",
+            client_environment(
+                NIX_CONFIG="access-tokens example.invalid=SENTINEL_VALUE"))
+        self.assertEqual(answer["status"], "error", answer)
+        # Still actionable: which line failed and where it came from ...
+        self.assertIn("syntax error in configuration line", answer["error"])
+        self.assertIn('in "NIX_CONFIG"', answer["error"])
+        self.assertIn("the requesting client's NIX_CONFIG", answer["error"])
+        # ... and nothing of the line's value.
+        self.assertNotIn("SENTINEL_VALUE", answer["error"])
+        self.assertNotIn("example.invalid", answer["error"])
+
+    @unittest.skipUnless(REAL_NIX, "needs the real nix on PATH")
+    def test_a_rejected_line_of_a_configuration_file_is_not_quoted(self):
+        # The token is in a file the request names, not in any value the
+        # request carries: Nix's quoted line is dropped all the same.
+        helper = self.real_nix_helper()
+        conf = self.root / "client-nix.conf"
+        conf.write_text("access-tokens example.invalid=SENTINEL_FILE_VALUE\n",
+                        encoding="utf-8")
+        answer = self.request(
+            helper, helper.ResolveCache(), "nixpkgs#hello",
+            client_environment(NIX_USER_CONF_FILES=str(conf)))
+        self.assertEqual(answer["status"], "error", answer)
+        self.assertIn("syntax error in configuration line", answer["error"])
+        self.assertIn("the requesting client's NIX_USER_CONF_FILES",
+                      answer["error"])
+        self.assertNotIn("SENTINEL_FILE_VALUE", answer["error"])
+
+    def test_an_access_tokens_value_nix_quotes_is_not_answered(self):
+        # However Nix words it, an `access-tokens` value it quotes and a
+        # value of the request's configuration stay out of the answer; the
+        # setting's NAME stays in.
+        helper = self.in_process()
+        said = ("error: the setting 'access-tokens' is invalid: "
+                "access-tokens = github.com=ghs_quoted_value\n"
+                "while reading /run/secrets/client-nix.conf")
+        redacted = helper.redact_nix_output(
+            said, {"NIX_USER_CONF_FILES": "/run/secrets/client-nix.conf"})
+        self.assertNotIn("ghs_quoted_value", redacted)
+        self.assertNotIn("/run/secrets/client-nix.conf", redacted)
+        self.assertIn("the setting 'access-tokens' is invalid", redacted)
+        # Any rejected line goes, not only an `access-tokens` one: a
+        # substituter URL can carry its credential in its userinfo.
+        said = ("error: syntax error in configuration line 'extra-substituters "
+                "https://reader:quoted_password@cache.invalid' in "
+                "\"/etc/nix/nix.conf\"")
+        redacted = helper.redact_nix_output(said, {})
+        self.assertNotIn("quoted_password", redacted)
+        self.assertIn("syntax error in configuration line", redacted)
+        self.assertIn('in "/etc/nix/nix.conf"', redacted)
 
     def test_only_nix_configuration_variables_are_accepted(self):
         helper = self.in_process()
