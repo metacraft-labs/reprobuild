@@ -673,11 +673,15 @@ a short list of the protocols the binary answers, carried in its own file.
 The note is read, and the program is never run, so a binary built for
 another machine gets its scripts too. A program whose note lists
 `complete-request/1` is asked for candidates through
-`--exec-protocol=complete-request/1`, and any other program through
-clispec's `__complete`. A program that registers nim-entrypoints'
-`describeProgram` lists it when its build enables the `complete` entry
-(nim-entrypoints builds `main` alone unless the build names more, for
-example `-d:entrypoint=main,complete,completion,help-json,config-schema`).
+`--exec-protocol=complete-request/1`. A program whose note does not list
+it gets no scripts, because a script may call only a word the program is
+known to answer: the build succeeds, and the edge's log says why it wrote
+none. A program that carries no note at all is asked through clispec's
+`__complete`. A program that registers nim-entrypoints'
+`describeProgram` lists `complete-request/1` when its build enables the
+`complete` entry (nim-entrypoints builds `main` alone unless the build
+names more, for example
+`-d:entrypoint=main,complete,completion,help-json,config-schema`).
 The compile is the one whose `--out:` file is named after the executable's
 binary; two such compiles in one package are refused. An executable no Nim
 compile builds gets no scripts. Under `repro build --target=<triple>` the
@@ -690,7 +694,11 @@ write each other's files.
 The packaging producers (`debPackage`, `rpmPackage`, `archPackage`,
 `tarballPackage`, `appImagePackage`, `installedPrefix`, `msiPackage` and
 `scoopPackage`) install these scripts on their own, for every executable
-component built by such a compile; the recipe declares nothing for them. The scripts are named after,
+component built by such a compile; the recipe declares nothing for them.
+A package of an executable whose note does not list `complete-request/1`
+fails at that executable's completion step, which names the missing
+scripts: enable the program's `complete` entry, or set
+`omitShellCompletion = true` (below). The scripts are named after,
 and complete, the name the package installs the executable under. `<p>`
 below is that name:
 

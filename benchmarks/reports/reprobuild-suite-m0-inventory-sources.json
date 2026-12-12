@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3595,
+    "nimTestBinaries": 3596,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 931,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3660
+    "testEntries": 3661
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2123,7 +2123,7 @@
       "integration": 2042,
       "platform/destructive": 218,
       "pure unit": 931,
-      "unclassified": 436
+      "unclassified": 437
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2355,9 +2355,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3595,
+    "nimTestBinaryCount": 3596,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3660
+    "testEntryCount": 3661
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -32818,6 +32818,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_completion_edge_outputs",
+      "class": "unclassified",
+      "classificationReason": "imports `completion_edge_fixtures`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_project_dsl",
+      "requiresReproBinary": false,
+      "source": "libs/repro_project_dsl/tests/t_completion_edge_outputs.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_completion_files",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -32830,7 +32850,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_project_dsl/tests/t_completion_files.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -70608,6 +70628,7 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_test_support"
       ],
       "owner": "tests/integration",

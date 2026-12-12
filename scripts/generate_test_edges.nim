@@ -588,6 +588,9 @@ proc isProviderModePath(path: string): bool =
     # -- all three exist only under this define.
     "libs/repro_project_dsl/tests/" &
       "t_service_lowers_typed_edges_into_the_graph_fragment.nim",
+    # Drives ``buildPackageFragment`` and ``cliCompletionFilesOf``, which
+    # exist only under this define, to read the completion edges' outputs.
+    "libs/repro_project_dsl/tests/t_completion_edge_outputs.nim",
     # Shared-Development-Services L2: drives ``buildPackageDevEnv`` over a
     # fixture whose ``devEnv:`` body declares parameterised activities, and
     # asserts on ``servicePlaceholder`` -- the dev-env ``activity`` surface

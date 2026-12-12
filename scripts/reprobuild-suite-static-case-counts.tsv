@@ -1219,7 +1219,8 @@ libs/repro_project_dsl/tests/dsl_port/t_l9_supervision_surface_refuses_near_miss
 libs/repro_project_dsl/tests/t_activity_params_reach_the_services_they_declare.nim	nim	17
 libs/repro_project_dsl/tests/t_canonical_work_key.nim	nim	7
 libs/repro_project_dsl/tests/t_certificate_export_table_resolution.nim	nim	8
-libs/repro_project_dsl/tests/t_completion_files.nim	nim	7
+libs/repro_project_dsl/tests/t_completion_edge_outputs.nim	nim	3
+libs/repro_project_dsl/tests/t_completion_files.nim	nim	8
 libs/repro_project_dsl/tests/t_dependency_lists_are_not_merged_at_serialization.nim	nim	5
 libs/repro_project_dsl/tests/t_dsl_bare_executable_no_body.nim	nim	7
 libs/repro_project_dsl/tests/t_dsl_cross_project_binding_guard.nim	nim	5

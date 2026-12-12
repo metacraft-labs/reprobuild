@@ -5,7 +5,9 @@
 ##
 ## * a binary whose note lists ``complete-request/1`` gives
 ##   ``--exec-protocol=complete-request/1``; one whose note lists other
-##   protocols, or that carries no note, gives clispec's ``__complete``;
+##   protocols, or none (the note of a nim-entrypoints program built with
+##   ``main`` alone), gets no files, and files an earlier run wrote are
+##   removed; one that carries no note gives clispec's ``__complete``;
 ## * a binary that cannot be read fails instead of silently giving
 ##   ``__complete``;
 ## * each script is clispec's ``cliCompletionScript`` for that shell, program
@@ -34,10 +36,16 @@ const
     ## self-description entries.
   OtherNote = "exec-protocols/1\nhelp-json/1\n\n"
     ## A note that lists protocols, but not a completion request.
+  EmptyNote = "exec-protocols/1\n\n"
+    ## The note of a nim-entrypoints program built with ``main`` alone.
 
-proc listsCompleteRequest(binary: string): bool =
-  ## What the producer program passes ``runProducer``.
-  readExecProtocols(binary).answers(CompleteRequestProtocol)
+proc noteCompletion(binary: string): NoteCompletion =
+  ## What the producer program passes ``runProducer``
+  ## (``apps/repro-completion-files``).
+  let note = readExecProtocols(binary)
+  if note.answers(CompleteRequestProtocol): ncListed
+  elif note.documents.len > 0: ncUnlisted
+  else: ncNoNote
 
 proc scratchDir(): string =
   createTempDir("t-completion-files-", "")
@@ -55,14 +63,17 @@ suite "t_completion_files":
     check completionFileName(cshZsh, "my-prog") == "_my-prog"
 
   test "the entry word follows the note's complete-request/1":
-    check completionEntryOf(true) == "--exec-protocol=complete-request/1"
-    check completionEntryOf(false) == DefaultCompletionEntry
+    check completionEntryOf(ncListed) == "--exec-protocol=complete-request/1"
+    check completionEntryOf(ncUnlisted) == ""
+    check completionEntryOf(ncNoNote) == DefaultCompletionEntry
     check DefaultCompletionEntry == "__complete"
     let dir = scratchDir()
     defer: removeDir(dir)
-    check listsCompleteRequest(fakeBinary(dir, "described", DescribedNote))
-    check not listsCompleteRequest(fakeBinary(dir, "other", OtherNote))
-    check not listsCompleteRequest(fakeBinary(dir, "none", ""))
+    check noteCompletion(fakeBinary(dir, "described", DescribedNote)) ==
+      ncListed
+    check noteCompletion(fakeBinary(dir, "other", OtherNote)) == ncUnlisted
+    check noteCompletion(fakeBinary(dir, "empty", EmptyNote)) == ncUnlisted
+    check noteCompletion(fakeBinary(dir, "none", "")) == ncNoNote
 
   test "each script is clispec's, byte for byte":
     for entry in [ProtocolCompletionEntry, DefaultCompletionEntry]:
@@ -79,37 +90,60 @@ suite "t_completion_files":
     defer: removeDir(dir)
     let described = fakeBinary(dir, "described", DescribedNote)
     check runProducer(["--program=tool", "--binary=" & described,
-      "--out-dir=" & dir / "a"], listsCompleteRequest) == 0
+      "--out-dir=" & dir / "a"], noteCompletion) == 0
     for (name, text) in completionScripts("tool", ProtocolCompletionEntry):
       check readFile(dir / "a" / name) == text
-    # A note without the protocol, and no note at all: clispec's word.
-    for (label, note) in [("b", OtherNote), ("c", "")]:
+    # No note at all: clispec's word.
+    let bare = fakeBinary(dir, "bin-c", "")
+    check runProducer(["--program=tool", "--binary=" & bare,
+      "--out-dir=" & dir / "c"], noteCompletion) == 0
+    for (name, text) in completionScripts("tool", DefaultCompletionEntry):
+      check readFile(dir / "c" / name) == text
+
+  test "a note without complete-request/1 gets no files, and loses old ones":
+    let dir = scratchDir()
+    defer: removeDir(dir)
+    for (label, note) in [("other", OtherNote), ("empty", EmptyNote)]:
       let binary = fakeBinary(dir, "bin-" & label, note)
       check runProducer(["--program=tool", "--binary=" & binary,
-        "--out-dir=" & dir / label], listsCompleteRequest) == 0
-      for (name, text) in completionScripts("tool", DefaultCompletionEntry):
-        check readFile(dir / label / name) == text
+        "--out-dir=" & dir / label], noteCompletion) == 0
+      for name in completionFileNames("tool"):
+        checkpoint(label & " " & name)
+        check not fileExists(dir / label / name)
+    # Files an earlier run wrote for the same program would still call the
+    # old word: they are removed, and a neighbour's file is left alone.
+    let stale = dir / "stale"
+    let described = fakeBinary(dir, "described", DescribedNote)
+    check runProducer(["--program=tool", "--binary=" & described,
+      "--out-dir=" & stale], noteCompletion) == 0
+    writeFile(stale / "other.bash", "kept")
+    check runProducer(["--program=tool",
+      "--binary=" & fakeBinary(dir, "main-only", EmptyNote),
+      "--out-dir=" & stale], noteCompletion) == 0
+    for name in completionFileNames("tool"):
+      check not fileExists(stale / name)
+    check readFile(stale / "other.bash") == "kept"
 
   test "usage errors exit 2; a bad name or binary exits 1 and writes nothing":
     let dir = scratchDir()
     defer: removeDir(dir)
     let binary = fakeBinary(dir, "described", DescribedNote)
-    check runProducer([], listsCompleteRequest) == 2
-    check runProducer(["--program=tool"], listsCompleteRequest) == 2
+    check runProducer([], noteCompletion) == 2
+    check runProducer(["--program=tool"], noteCompletion) == 2
     check runProducer(["--program=tool", "--out-dir=" & dir],
-      listsCompleteRequest) == 2
+      noteCompletion) == 2
     check runProducer(["--program=tool", "--binary=" & binary,
-      "--out-dir=" & dir, "--bogus=1"], listsCompleteRequest) == 2
+      "--out-dir=" & dir, "--bogus=1"], noteCompletion) == 2
     check runProducer(["--program=tool", "--program=again",
-      "--binary=" & binary, "--out-dir=" & dir], listsCompleteRequest) == 2
+      "--binary=" & binary, "--out-dir=" & dir], noteCompletion) == 2
     check runProducer(["--program", "--binary=" & binary,
-      "--out-dir=" & dir], listsCompleteRequest) == 2
+      "--out-dir=" & dir], noteCompletion) == 2
     check runProducer(["--program=a/b", "--binary=" & binary,
-      "--out-dir=" & dir / "c"], listsCompleteRequest) == 1
+      "--out-dir=" & dir / "c"], noteCompletion) == 1
     check not dirExists(dir / "c")
     # A binary that cannot be read is no note: refused, not `__complete`.
     check runProducer(["--program=tool", "--binary=" & dir / "absent",
-      "--out-dir=" & dir / "d"], listsCompleteRequest) == 1
+      "--out-dir=" & dir / "d"], noteCompletion) == 1
     check not dirExists(dir / "d")
     check not validCompletionProgram("")
     check not validCompletionProgram("..")
@@ -126,5 +160,5 @@ suite "t_completion_files: program names and required arguments":
     let dir = scratchDir()
     defer: removeDir(dir)
     check runProducer(["--program=", "--binary=" & dir / "x",
-      "--out-dir=" & dir / "e"], listsCompleteRequest) == 2
+      "--out-dir=" & dir / "e"], noteCompletion) == 2
     check not dirExists(dir / "e")

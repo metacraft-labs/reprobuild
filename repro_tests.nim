@@ -14545,6 +14545,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_project_dsl_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_project_dsl/tests/t_completion_edge_outputs.nim",
+    binary: "build/test-bin/t_completion_edge_outputs",
+    defines: @["reproProviderMode"],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_project_dsl_tests_o757f6dd4_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_project_dsl/tests/t_completion_files.nim",
     binary: "build/test-bin/t_completion_files",
     defines: @[],

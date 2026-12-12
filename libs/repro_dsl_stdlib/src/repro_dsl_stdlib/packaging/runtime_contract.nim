@@ -1995,6 +1995,12 @@ proc publicEntryPoints*(tree: StagedTree): seq[StagedFile] =
 # edges whose inputs are the edge's outputs. ``Distribution.
 # omitShellCompletion`` is the opt-out.
 #
+# A binary whose Executable Protocol Note does not list
+# ``complete-request/1`` gets no files from its edge. Asking for the files
+# here makes them ordinary outputs of that edge, so such a package fails at
+# the edge, naming the files, rather than shipping scripts that call a word
+# the program does not answer.
+#
 # The scripts complete, and are named after, the name the package installs
 # the executable under (the component's install name), since that is the
 # command a user types.

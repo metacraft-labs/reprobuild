@@ -124,6 +124,16 @@ when defined(reproProviderMode):
   # never runs it, so a binary the build host cannot run gets its files
   # too. The compile itself is left as the recipe wrote it.
   #
+  # A binary whose note does not list ``complete-request/1`` gets no files
+  # (``completion_files``): what the graph cannot know before the compile
+  # runs. So the edge's files are optional outputs, and their absence is
+  # cached like their presence. A packaging producer that installs the
+  # files needs them, though, and an optional output is not for an output
+  # a consumer needs: an edge a producer asked for
+  # (``cliCompletionFilesOf``) declares them as ordinary outputs, so a
+  # package of such a binary fails at its completion edge, naming the
+  # files, instead of failing later on a missing input.
+  #
   # Which compile builds the executable: the ``nim c`` (or ``cpp`` /
   # ``objc``) call whose ``--out:`` names a file called the executable's
   # binary name (with ``.exe`` on Windows), in any directory. That is how a
@@ -256,11 +266,14 @@ when defined(reproProviderMode):
     -1
 
   proc ensureCompletionEdge(exe: ExecutableDef; at: int; binaryName,
-                            program, idProgram, projectRoot: string):
-      CliCompletionFileSet =
+                            program, idProgram, projectRoot: string;
+                            consumed: bool): CliCompletionFileSet =
     ## The completion edge writing ``program``'s files for the compile at
     ## registry index ``at``, created on the first call and returned as it
-    ## is on later ones.
+    ## is on later ones. ``consumed`` (a packaging producer installs the
+    ## files) declares them as ordinary outputs, and turns the optional
+    ## outputs of an edge created earlier into ordinary ones; otherwise they
+    ## are optional outputs.
     if not validCompletionProgram(program):
       raise newException(ValueError, "executable " & exe.exportName &
         ": its program name `" & program & "` cannot name completion " &
@@ -280,15 +293,25 @@ when defined(reproProviderMode):
     let completionId = completionFilesActionId(compileId, idProgram)
     let existing = registeredActionIndex(completionId)
     if existing >= 0:
+      if consumed and buildActionRegistry[existing].optionalOutputs.len > 0:
+        buildActionRegistry[existing].outputs.add(
+          buildActionRegistry[existing].optionalOutputs)
+        buildActionRegistry[existing].optionalOutputs = @[]
       result.edge = buildActionRegistry[existing]
       return
     let call = publicCliCall(BuiltinPackageName, CompletionFilesBuiltin,
       "write", BuiltinPackageName & "." & CompletionFilesBuiltin & ".write",
       [cliArg("program", program), cliArg("binary", binary),
        cliArg("outDir", outDir)])
-    result.edge = buildAction(completionId, call, deps = [compileId],
-      inputs = [binary], outputs = outputs, cacheable = true,
-      dependencyPolicy = automaticMonitorPolicy())
+    result.edge =
+      if consumed:
+        buildAction(completionId, call, deps = [compileId],
+          inputs = [binary], outputs = outputs, cacheable = true,
+          dependencyPolicy = automaticMonitorPolicy())
+      else:
+        buildAction(completionId, call, deps = [compileId],
+          inputs = [binary], optionalOutputs = outputs, cacheable = true,
+          dependencyPolicy = automaticMonitorPolicy())
 
   proc joinCompileTargets(compileId, completionId: string) =
     ## Adds ``completionId`` to every collection and aggregate that lists
@@ -335,7 +358,7 @@ when defined(reproProviderMode):
           else: program
         let idProgram = if installed == program: "" else: installed
         return ensureCompletionEdge(exe, at, binaryName, installed,
-          idProgram, currentProviderProjectRoot)
+          idProgram, currentProviderProjectRoot, consumed = true)
       return
 
   proc addCompletionEdges(pkg: PackageDef; projectRoot: string) =
@@ -355,7 +378,7 @@ when defined(reproProviderMode):
         continue
       let compileId = buildActionRegistry[at].id
       discard ensureCompletionEdge(exe, at, binaryName, program, "",
-        projectRoot)
+        projectRoot, consumed = false)
       let prefix = completionFilesActionId(compileId)
       var completionIds: seq[string]
       for action in buildActionRegistry:

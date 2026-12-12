@@ -10,7 +10,8 @@
 ## It never runs the program: the scripts depend only on the program's name
 ## and on the completion entry word, which it takes from the built binary's
 ## Executable Protocol Note, read with nim-exec-protocols' reader
-## (https://github.com/metacraft-labs/nim-exec-protocols). The rest is
+## (https://github.com/metacraft-labs/nim-exec-protocols). A binary whose
+## note does not list ``complete-request/1`` gets no files. The rest is
 ## ``repro_project_dsl/completion_files``'s ``runProducer``; see that module
 ## for the files and the word.
 
@@ -20,10 +21,14 @@ import exec_protocols/reader
 
 import repro_project_dsl/completion_files
 
-proc listsCompleteRequest(binary: string): bool =
-  ## Whether ``binary``'s note lists ``complete-request/1``. A file without
-  ## a note lists nothing; one that cannot be read raises.
-  readExecProtocols(binary).answers(CompleteRequestProtocol)
+proc noteCompletion(binary: string): NoteCompletion =
+  ## What ``binary``'s note says about ``complete-request/1``: listed, a
+  ## note without it, or no note (no document found). A file that cannot be
+  ## read raises.
+  let note = readExecProtocols(binary)
+  if note.answers(CompleteRequestProtocol): ncListed
+  elif note.documents.len > 0: ncUnlisted
+  else: ncNoNote
 
 when isMainModule:
-  quit runProducer(commandLineParams(), listsCompleteRequest)
+  quit runProducer(commandLineParams(), noteCompletion)
