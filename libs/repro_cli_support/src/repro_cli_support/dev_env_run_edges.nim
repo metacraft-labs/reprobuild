@@ -37,6 +37,21 @@
 ##   value when there is one, otherwise onto the inherited value.
 ## * ``setWorkingDirectory`` is not applied: an edge's working directory is
 ##   the graph's.
+## * An edge with a hermetic ``PATH`` (its resolved tool directories,
+##   ``apdHermetic``) receives no op on a build-tool selection variable
+##   (``BuildToolSelectionEnvNames``: ``CC``, ``CXX``, ``AR``, ``LD``, ...).
+##   Its tools decide which compiler it runs: the rule
+##   Hermetic-Builds-And-Path-Independence.md, "Build-tool selection
+##   variables", states for the inherited environment. (The launch does not
+##   yet remove a ``CC`` the caller's own shell exports; this module only
+##   stops the dev environment from adding one.) A dev shell's
+##   ``CC=clang`` names the SHELL's compiler, which such an edge reaches only through the shell's ``PATH``
+##   entries behind its own tools: a test that built a library with it and
+##   preloaded the library into the edge's own ``true`` mixed two glibcs and
+##   failed at load (``version `GLIBC_ABI_DT_X86_64_PLT' not found``, seen
+##   in io-mon's preload tests on Linux). An edge that declares
+##   the variable itself keeps its value, as above; an edge that inherits
+##   its ``PATH`` gets the op, because its tools are the shell's too.
 ##
 ## ## How it is keyed
 ##
@@ -71,6 +86,22 @@ const
     ## the decision this implements covers execute edges.
 
   DevEnvRunEdgeFoldDomain = "dev-env-run-edge.v1"
+
+  BuildToolSelectionEnvNames* = ["CC", "CXX", "CPP", "CXXCPP", "AS", "LD",
+    "AR", "NM", "RANLIB", "STRIP", "OBJCOPY", "OBJDUMP", "READELF"]
+    ## The variables that choose which build tool a process runs: the closed
+    ## set of Hermetic-Builds-And-Path-Independence.md, "Build-tool
+    ## selection variables". A dev-environment contribution does not set
+    ## them on an edge with a hermetic ``PATH`` (module header).
+
+proc isBuildToolSelectionEnvName*(name: string;
+    caseInsensitive = HostEnvNamesAreCaseInsensitive): bool =
+  ## Whether ``name`` is one of ``BuildToolSelectionEnvNames``, as the host
+  ## (or ``caseInsensitive``) compares environment names.
+  for item in BuildToolSelectionEnvNames:
+    if sameEnvName(item, name, caseInsensitive):
+      return true
+  false
 
 proc isRunEdgeCollectionName*(name: string): bool =
   ## ``test`` / ``bench``, bare or ``<package>:``-qualified, the spelling
@@ -187,12 +218,21 @@ proc applyDevEnvToRunEdge*(action: var BuildAction;
         return true
     false
 
+  # The edge's tools are resolved and its PATH is theirs: the variables that
+  # pick a build tool are not the dev environment's to set (module header).
+  let toolsAreResolved = classifyActionPath(action) == apdHermetic
+
   let env = newEnvTable(caseInsensitive)
   var touched: seq[string] = @[]
   var composedOnInherited = initHashSet[string]()
   var ignoredCwd = ""
   for op in ops:
     if op.kind == deskSetWorkingDirectory:
+      continue
+    # Skipped before the name is tracked at all: tracking it would declare
+    # the inherited value on the edge, which is just as foreign to its tools.
+    if toolsAreResolved and
+        isBuildToolSelectionEnvName(op.name, caseInsensitive):
       continue
     let edgeDeclares = declared.hasKey(op.name)
     # The variable is tracked under one spelling, whatever later ops call
