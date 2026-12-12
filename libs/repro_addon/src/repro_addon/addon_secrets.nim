@@ -627,7 +627,7 @@ proc getU32At(b: LockedBytes; pos: var int; what: string): uint32 =
     result = result or (uint32(b.data[pos + i]) shl uint32(i * 8))
   inc pos, 4
 
-proc parseEntries(b: LockedBytes): seq[EntryView] =
+proc parseEntries*(b: LockedBytes): seq[EntryView] =
   ## The canonical payload (``encodeSecretFiles``' layout), parsed in place:
   ## views into ``b``, no byte of a secret copied.
   var pos = 0

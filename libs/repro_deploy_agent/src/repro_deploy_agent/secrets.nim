@@ -67,6 +67,26 @@ when defined(posix):
   # std/posix does not export these on every target; take them from libc.
   var oNoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
   var oCloExec {.importc: "O_CLOEXEC", header: "<fcntl.h>".}: cint
+when defined(linux):
+  type KernelStatFs {.importc: "struct statfs", header: "<sys/vfs.h>",
+                      final, pure.} = object
+    f_type: clong
+  proc c_fstatfs(fd: cint; buf: var KernelStatFs): cint
+    {.importc: "fstatfs", header: "<sys/vfs.h>".}
+
+const RamfsMagic* = 0x858458f6'u32
+  ## ``RAMFS_MAGIC`` of the kernel's ``include/uapi/linux/magic.h``
+  ## (https://github.com/torvalds/linux/blob/master/include/uapi/linux/magic.h).
+
+proc fdFsType*(fd: cint): uint32 =
+  ## The filesystem type of the open descriptor ``fd`` (statfs(2)
+  ## ``f_type``), 0 when it cannot be read or off Linux.
+  when defined(linux):
+    var sf: KernelStatFs
+    if c_fstatfs(fd, sf) != 0: return 0
+    uint32(cast[culong](sf.f_type) and 0xffffffff'u)
+  else:
+    0'u32
 
 from repro_core/codec import elementCountFits
 
@@ -482,8 +502,107 @@ proc refuseLinkOnPath(root, rel: string) =
         "refusing to write secret " & rel & " through a symbolic link (" &
         cur & ")")
 
-proc materialiseSecrets*(files: seq[SecretFile]; destDir: string): seq[string] =
+when defined(posix):
+  proc sameBytesAt(path: string; data: pointer; len: int): bool =
+    ## Whether the regular file ``path`` (never followed) holds exactly the
+    ## ``len`` bytes at ``data``. Read in a small stack buffer that is
+    ## zeroed before it is left.
+    let fd = posix.open(path.cstring, O_RDONLY or oNoFollow or oCloExec or
+                                      O_NONBLOCK)
+    if fd < 0: return false
+    defer: discard posix.close(fd)
+    var st: Stat
+    if fstat(fd, st) != 0 or not S_ISREG(st.st_mode) or
+        int(st.st_size) != len:
+      return false
+    var chunk: array[4096, byte]
+    var off = 0
+    result = true
+    while off < len:
+      let n = posix.read(fd, addr chunk[0], min(chunk.len, len - off))
+      if n <= 0 or not equalMem(addr chunk[0],
+          cast[pointer](cast[uint](data) + uint(off)), n):
+        result = false
+        break
+      off += n
+    zeroMem(addr chunk[0], chunk.len)
+
+  proc materialiseSecretFromPtr*(destDir, path: string; mode: uint32;
+                                 data: pointer; len: int;
+                                 requireRamfs = false;
+                                 skipIfSame = false):
+      tuple[dest: string; written: bool] =
+    ## Write ONE secret under ``destDir`` from the ``len`` bytes at
+    ## ``data`` (a buffer the caller owns, such as one locked in RAM), with
+    ## every rule of ``materialiseSecrets``: a validated relative path, no
+    ## link on it, staged with its final mode by ``O_CREAT|O_EXCL|O_NOFOLLOW``,
+    ## with ``requireRamfs`` checked on the staged descriptor before a byte
+    ## is written, then renamed into place. No copy of the bytes is made.
+    ## With ``skipIfSame``, a destination that already holds exactly these
+    ## bytes is left as it is (``written`` false).
+    validateSecretPath(path)
+    refuseLinkOnPath(destDir, path)
+    let dest = destDir / path
+    result.dest = dest
+    if skipIfSame and sameBytesAt(dest, data, len):
+      return
+    let parent = parentDir(dest)
+    if parent.len > 0:
+      createDir(parent)
+    refuseLinkOnPath(destDir, path)
+    let staged = dest & ".staged"
+    if symlinkExists(staged):
+      raise newException(SecretsError,
+        "refusing to write secret " & path &
+        ": its staging name is a symbolic link")
+    if fileExists(staged):
+      removeFile(staged)      # a leftover from an interrupted earlier tick
+    let modeBits = Mode(mode and 0o644'u32)
+    let fd = posix.open(staged.cstring,
+      O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec, modeBits)
+    if fd < 0:
+      raise newException(SecretsError,
+        "cannot create " & staged & ": " & osErrorMsg(osLastError()))
+    if requireRamfs and fdFsType(fd) != RamfsMagic:
+      discard posix.close(fd)
+      try: removeFile(staged) except CatchableError: discard
+      raise newException(SecretsError,
+        "refusing to write secret " & path & ": " & staged & " is not " &
+        "on a ramfs, and plaintext goes only where no page is ever " &
+        "written to a disk or to swap")
+    try:
+      # The process umask may have narrowed the open(2) mode further;
+      # fchmod sets exactly the declared bits, on the descriptor.
+      if fchmod(fd, modeBits) != 0:
+        raise newException(SecretsError,
+          "cannot set the mode of " & staged & ": " &
+          osErrorMsg(osLastError()))
+      var off = 0
+      while off < len:
+        let n = posix.write(fd, cast[pointer](cast[uint](data) + uint(off)),
+                            len - off)
+        if n < 0:
+          raise newException(SecretsError,
+            "cannot write " & staged & ": " & osErrorMsg(osLastError()))
+        off += n
+    finally:
+      discard posix.close(fd)
+    moveFile(staged, dest)
+    result.written = true
+
+proc materialiseSecrets*(files: seq[SecretFile]; destDir: string;
+                         requireRamfs = false): seq[string] =
   ## Write the opened secrets under `destDir`, returning the absolute paths.
+  ##
+  ## **With `requireRamfs`, plaintext goes only to a ramfs.** Each staged
+  ## file is checked with `fstatfs` on the descriptor the bytes would be
+  ## written through, after it is created empty and before one byte is
+  ## written; on any other filesystem it is removed and the write refused.
+  ## The caller checks the directory before it opens the sealed section
+  ## (a ReproOS add-on host's `--secrets-dir`, add-on spec §10.3, *Legacy
+  ## delivery*); this check is the one that holds when the directory was
+  ## replaced in between. A ramfs page is never written to a disk or to
+  ## swap.
   ##
   ## **Each file is published atomically** — staged alongside, then renamed
   ## into place. A registration token is read by a separate process
@@ -516,41 +635,19 @@ proc materialiseSecrets*(files: seq[SecretFile]; destDir: string): seq[string] =
       createDir(parent)
     refuseLinkOnPath(destDir, f.path)
     let staged = dest & ".staged"
-    var content = newString(f.content.len)
-    for i, b in f.content:
-      content[i] = char(b)
     when defined(posix):
-      if symlinkExists(staged):
-        raise newException(SecretsError,
-          "refusing to write secret " & f.path &
-          ": its staging name is a symbolic link")
-      if fileExists(staged):
-        removeFile(staged)      # a leftover from an interrupted earlier tick
-      let modeBits = Mode(f.mode and 0o644'u32)
-      let fd = posix.open(staged.cstring,
-        O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec, modeBits)
-      if fd < 0:
-        raise newException(SecretsError,
-          "cannot create " & staged & ": " & osErrorMsg(osLastError()))
-      try:
-        # The process umask may have narrowed the open(2) mode further;
-        # fchmod sets exactly the declared bits, on the descriptor.
-        if fchmod(fd, modeBits) != 0:
-          raise newException(SecretsError,
-            "cannot set the mode of " & staged & ": " &
-            osErrorMsg(osLastError()))
-        var off = 0
-        while off < content.len:
-          let n = posix.write(fd, addr content[off], content.len - off)
-          if n < 0:
-            raise newException(SecretsError,
-              "cannot write " & staged & ": " & osErrorMsg(osLastError()))
-          off += n
-      finally:
-        discard posix.close(fd)
+      discard materialiseSecretFromPtr(destDir, f.path, f.mode,
+        (if f.content.len > 0: unsafeAddr f.content[0] else: nil),
+        f.content.len, requireRamfs)
     else:
+      if requireRamfs:
+        raise newException(SecretsError, "refusing to write secret " &
+          f.path & ": a ramfs is required and this platform has none")
+      var content = newString(f.content.len)
+      for i, b in f.content:
+        content[i] = char(b)
       writeFile(staged, content)
-    moveFile(staged, dest)
+      moveFile(staged, dest)
     result.add(dest)
 
 # ---------------------------------------------------------------------------

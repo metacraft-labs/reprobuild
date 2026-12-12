@@ -105,7 +105,7 @@ Commands fall into four side-effect classes:
 | `repro infra` | `plan`, `apply`, `cache-keys`, `install-root`, `image` | Plan and apply infrastructure. |
 | `repro health` | — | Diagnose the reprobuild environment; exit 1 when any check fails. |
 | `repro anywhere` | — | Bootstrap a booted distribution host into ReproOS add-on mode over SSH (Linux): without --expect-plan print the plan and exit 3, with it apply. |
-| `repro deploy-agent` | `keygen` | Run one deploy-agent tick: poll the manifests, verify them and apply the newest for the target. |
+| `repro deploy-agent` | `keygen`, `secrets-sink` | Run one deploy-agent tick: poll the manifests, verify them and apply the newest for the target. |
 | `repro hardware` | `probe` | Probe the machine's hardware. |
 | `repro disk` | `plan`, `apply`, `mount`, `unmount`, `generate`, `image` | Plan, apply and mount disk layouts. |
 | `repro attest` | `expect`, `challenge`, `verify`, `cross-check`, `launch`, `reap` | Compute and check launch measurements of attested images. |

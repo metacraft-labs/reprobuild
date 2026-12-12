@@ -59,6 +59,14 @@
 ##                                      record, so a reverted deployment is
 ##                                      retried instead of being reported
 ##                                      ``aoRolledBack``
+## ``engine-agent-decodes-as-root``     the full engine's agent on an
+##                                      add-on host fetches, decodes and
+##                                      extracts in its own root process,
+##                                      with the network, as before A20
+## ``engine-agent-secrets-dir-any-fs``  the full engine's agent opens the
+##                                      sealed section into a
+##                                      ``--secrets-dir`` on any
+##                                      filesystem, a disk included
 ## ===================================  ====================================
 
 const AgentMutation {.strdefine: "reproAddonMutation".} = ""
@@ -77,7 +85,9 @@ const KnownAgentMutations* = ["rdmf-ignores-revoked-keys",
                               "engine-agent-ignores-untrusted-pointer",
                               "engine-agent-pointer-refusal-unwired",
                               "agent-ignores-pause",
-                              "agent-ignores-quarantine"]
+                              "agent-ignores-quarantine",
+                              "engine-agent-decodes-as-root",
+                              "engine-agent-secrets-dir-any-fs"]
 
 template agentMutated*(name: static string): bool =
   ## True only in the build compiled with ``-d:reproAddonMutation=<name>``.

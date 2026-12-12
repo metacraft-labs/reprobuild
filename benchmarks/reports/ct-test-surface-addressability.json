@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24154,
-      "suite": 5694
+      "case": 24174,
+      "suite": 5697
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28812,
+      "nim-unittest": 28835,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29848,
+    "itemsTotal": 29871,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -568,21 +568,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 24154,
-    "casesAddressableThroughTheSurface": 22824,
+    "caseItemsInCatalog": 24174,
+    "casesAddressableThroughTheSurface": 22844,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 24119,
+    "distinctCaseIdentities": 24139,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3618,
-      "compared": 3628,
+      "agree": 3621,
+      "compared": 3631,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3628,
+    "sourcesAddressableThroughTheSurface": 3631,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3636,
-    "trackedStaticCaseCount": 23246
+    "trackedNimSuiteSources": 3639,
+    "trackedStaticCaseCount": 23266
   },
   "schemaVersion": 2,
   "surface": {
@@ -641,6 +641,7 @@
     "libs/repro_addon/tests/t_addon_egress_observer.nim",
     "libs/repro_addon/tests/t_addon_egress_round25.nim",
     "libs/repro_addon/tests/t_addon_engine_agent_route.nim",
+    "libs/repro_addon/tests/t_addon_engine_agent_split_and_sink.nim",
     "libs/repro_addon/tests/t_addon_engine_agent_tick_records.nim",
     "libs/repro_addon/tests/t_addon_entry_type_checks_on_every_release_architecture.nim",
     "libs/repro_addon/tests/t_addon_etc_write_never_follows_symlinks.nim",
@@ -2310,7 +2311,9 @@
     "tests/e2e/addon/t_e2e_addon_divert_survives_package_upgrade.nim",
     "tests/e2e/addon/t_e2e_addon_drill_fetch_compromise.nim",
     "tests/e2e/addon/t_e2e_addon_egress_observer.nim",
+    "tests/e2e/addon/t_e2e_addon_engine_agent_decoders_are_unprivileged.nim",
     "tests/e2e/addon/t_e2e_addon_engine_agent_enforces_a8.nim",
+    "tests/e2e/addon/t_e2e_addon_engine_agent_no_plaintext_secret_on_disk.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_credential_is_append_only.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_enrol.nim",
     "tests/e2e/addon/t_e2e_addon_evidence_migration.nim",
@@ -4232,7 +4235,7 @@
   ],
   "unaddressableSources": [
     {
-      "detail": "imports the vendored ct_test_unittest_parallel shim instead of std/unittest. Note what does NOT happen: the provider's `frameworkForImport` matches the literal names `unittest`, `unittest2` and `unittest_parallel`, and `ct_test_unittest_parallel` is none of them \u2014 so no framework is detected, no `detected but not implemented` warning is emitted (the workspace response carries zero of those), and the file falls through the same generic path as any non-test source, reported as `no Nim unittest imports detected in file`. Implementing unittest_parallel support upstream would therefore NOT recover these rows; not importing the shim does, which is what 38 sources did. The companion .md says why the one that is left keeps the import",
+      "detail": "imports the vendored ct_test_unittest_parallel shim instead of std/unittest. Note what does NOT happen: the provider's `frameworkForImport` matches the literal names `unittest`, `unittest2` and `unittest_parallel`, and `ct_test_unittest_parallel` is none of them — so no framework is detected, no `detected but not implemented` warning is emitted (the workspace response carries zero of those), and the file falls through the same generic path as any non-test source, reported as `no Nim unittest imports detected in file`. Implementing unittest_parallel support upstream would therefore NOT recover these rows; not importing the shim does, which is what 38 sources did. The companion .md says why the one that is left keeps the import",
       "inventoryStaticCaseCount": 2,
       "reason": "shim-protocol-producer",
       "source": "libs/ct_test_unittest_parallel/tests/t_smoke_ct_test_unittest_parallel.nim"

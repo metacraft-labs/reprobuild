@@ -57,6 +57,7 @@ type
     manifest*: DeployManifest
     addonPlan*: AddonApplyResult
     digest*: string
+    envelope*: seq[byte]     ## the manifest's verified bytes
 
   OperatorStep* = object
     ## The result of a plan or an apply. ``exitCode`` follows the agent's
@@ -146,7 +147,8 @@ proc planPendingManifest*(cfg: AgentConfig; deps: AgentDeps;
       "sequence " & $m.sequence & " cannot be planned: " & r.message, 1)
   result = OperatorStep(exitCode: 0, pending: true,
     plan: OperatorPlan(manifest: m, addonPlan: planned,
-                       digest: operatorPlanDigest(sel.bytes, planned.planId)),
+                       digest: operatorPlanDigest(sel.bytes, planned.planId),
+                       envelope: sel.bytes),
     outcome: AgentOutcome(kind: aoWaiting, target: cfg.target,
       sequence: m.sequence, deploymentId: m.deploymentId))
 
@@ -184,7 +186,7 @@ proc applyReviewedPlan*(cfg: AgentConfig; deps: AgentDeps;
     return r
   let outcome = applySelected(cfg, AgentDeps(apply: applyFor(
     planned.plan.addonPlan.planId, planned.plan.digest),
-    httpGet: deps.httpGet, nowUnix: deps.nowUnix), m)
+    httpGet: deps.httpGet, nowUnix: deps.nowUnix), m, planned.plan.envelope)
   result = OperatorStep(exitCode: deployAgentExitCode(outcome.kind),
     pending: true, plan: planned.plan, outcome: outcome, attempted: true,
     applied: outcome.kind == aoApplied,
