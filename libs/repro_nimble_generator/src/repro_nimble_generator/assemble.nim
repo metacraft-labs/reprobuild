@@ -39,6 +39,11 @@
 ##   gains an origin entry for it (``revivedAt``), and the versions first
 ##   seen from then on name that entry, so the solve does not offer them as
 ##   the origin's own (NPC-AREQ16).
+##   An origin that answered at the previous observation too is a revival
+##   when the package has a `tag` record from it and the history fetched
+##   now holds none of those records' commits on any branch or tag (the
+##   whole history replaced). A package with no `tag` record is not: its
+##   force-pushed `HEAD` stays a `history-rewritten` event.
 
 import std/[algorithm, options, sets, strutils, tables]
 
@@ -443,6 +448,21 @@ proc assemblePackage*(input: PackageInput; params: GenerationParams):
         for r in prevRecords:
           if int(r.origin) == originIndex and r.commit notin onBranches:
             rewritten(result.events, r)
+    if input.history.isSome and input.history.get.state == anOk:
+      # A tagged package whose origin, answering at both observations, now
+      # holds none of its recorded tag commits on any branch or tag: the
+      # history was replaced, which over this data is a re-registered name
+      # as much as after an outage (threat model T8, R5 option (b)). A
+      # package with no `tag` record is outside the rule: its force-pushed
+      # `HEAD` stays a `history-rewritten` event (operator ruling A5).
+      let held = toHashSet(input.history.get.allCommits)
+      var tagged, anyHeld = false
+      for r in prevRecords:
+        if int(r.origin) == originIndex and r.version.kind == rvkTag:
+          tagged = true
+          if r.commit in held: anyHeld = true
+      if tagged and not anyHeld:
+        revivedFrom = $prevObs.get.state
   elif comparable and obs.state == osAnswering:
     # The origin answers again after an observation that did not answer
     # (gone or refused): that observation lists no tag and no `HEAD`, so
