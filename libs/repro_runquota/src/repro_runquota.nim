@@ -26,9 +26,11 @@ import runquota_client/pressure_text
 import repro_runquota/build_pressure
 import repro_runquota/action_memory_cap
 import repro_runquota/store_status
+import repro_runquota/bridge_width
 import repro_runquota/session_unavailable
 
 export action_memory_cap
+export bridge_width
 # The helper's command line is declared in repro's description; only its
 # spellings are read here, at compile time (no parser is linked).
 from repro_cli_support/cli_description import reproLongFlags
@@ -74,6 +76,13 @@ type
       ## resolved once by the build that opened it
       ## (`currentReproMemoryCapPolicy`). The zero value is inactive: a
       ## session nobody gave a policy applies no cap.
+    parent: Option[ParentLeaseRef]
+      ## The lease this build runs under (`RUNQUOTA_PARENT_LEASE` in the
+      ## engine's own environment), when the daemon grants sub-leases: every
+      ## lease this session asks for is then a SUB-LEASE of it, never a host
+      ## lease (``offerDecisions``). Cleared when the daemon says the parent
+      ## cannot be used (`invalid argument`): the session falls back to host
+      ## leases, since there is no parent to wait behind.
 
   ReproResourceRequest* = object
     label*: string
@@ -196,19 +205,59 @@ type
       ## The leases of the actions this one waited for, declared by the
       ## engine (`declareAfter`) and sent with the finish for sizing replay.
 
+  ReproRunQuotaUpgradeRequired* = object of ReproRunQuotaError
+    ## This process runs under a parent lease (`RUNQUOTA_PARENT_LEASE`) and
+    ## its daemon predates sub-leases. The build stops here rather than take
+    ## host leases, which would wait behind the reservation its own ancestor
+    ## holds. Never a reason to fall back to running without RunQuota: the
+    ## daemon is there, it is only too old.
+
   ReproDirectRunningProcess* = object
     ## A directly launched command that uses RunQuota's argv-preserving,
     ## output-draining process backend without acquiring a daemon lease.
-    ## Reprobuild uses this only for its explicitly unsafe RunQuota bypass.
+    ## Reprobuild uses this for its explicitly unsafe RunQuota bypass, and
+    ## for the actions of a build that joined a jobserver bridge, whose width
+    ## is the bridge's tokens.
     child: LaunchedProcess
     active*: bool
     completed*: bool
     execution*: ReproRunQuotaExecution
+    report: ReproActionReport
+      ## The action's reporting-only sub-lease inside a bridge
+      ## (``attachReport``); inactive otherwise.
+
+  ReproBridgeReporter* = ref object
+    ## Reports the actions of a build that joined a jobserver bridge. The
+    ## engine has no statistics key of its own, so each action is recorded
+    ## as a REPORTING-ONLY sub-lease of the bridge's lease
+    ## (`RUNQUOTA_BRIDGE_LEASE`) under its own command stats id, the way the
+    ## rustc wrapper reports each unit: one thousandth of a slot and no
+    ## memory of its own, taken out of the bridge's lease, so nothing reaches
+    ## the host ledger, and finished with the action's totals so its learned
+    ## estimates keep growing. Reporting never decides whether or how an
+    ## action runs: with no bridge lease, no daemon, a daemon that predates
+    ## sub-leases, or any failure, the actions run unreported. A ref, because
+    ## each report's lease points at the session held here.
+    client: RunQuotaClient
+    session: RunQuotaSession
+    bridge: ParentLeaseRef
+    active: bool
+
+  ReproActionReport* = object
+    ## One action's reporting-only sub-lease (``beginReport``).
+    lease: RunQuotaLease
+    reporter: ReproBridgeReporter
+    active: bool
 
   ReproRunQuotaQueuedProcess* = object
     candidateId*: uint64
     lease: RunQuotaLease
     command: ReproCommandSpec
+    request: ReproResourceRequest
+      ## What was asked for, so the request can be offered again
+      ## (`reofferWithoutParent`).
+    subLease: bool
+      ## Whether the queued lease is a sub-lease of the session's parent.
     active*: bool
     reason*: string
       ## The daemon's stated reason for queueing the candidate (its queue
@@ -222,6 +271,10 @@ type
     queued*: bool
     active*: bool
     diagnostic*: string
+    invalidArgument: bool
+      ## The decision's code is `invalid argument`. For a sub-lease that
+      ## says its PARENT cannot be used (ended, unknown, another owner's),
+      ## not that the request can never fit (`reofferWithoutParent`).
     lease: RunQuotaLease
 
   ReproRunQuotaOfferKind* = enum
@@ -696,6 +749,104 @@ proc waitForQueuedGrant(session: var RunQuotaSession;
       awaited.denialMessage, attempts, firstDeniedMs, backoffMs)
     continue
 
+# ---------------------------------------------------------------------------
+# Sub-leases of an inherited parent
+# ---------------------------------------------------------------------------
+#
+# A build started inside another supervised tree (`runquota run`, `runquota
+# acquire`, an action of an outer build) finds `RUNQUOTA_PARENT_LEASE` in its
+# own environment. Its actions' leases are then SUB-LEASES of that parent,
+# granted from the parent's width by the daemon, never from the host ledger:
+# asking the host would queue behind the parent whenever the parent holds the
+# budget, and would count the same work twice whenever it did not.
+#
+# The terms are the ones every supervising client takes: no memory of its own
+# (the parent's reservation covers the tree), the minimum clamped to the
+# parent's granted CPU when its supervisor exported it
+# (`RUNQUOTA_PARENT_CPU_MILLI`), and a denial -- a request the parent can
+# never hold -- fails at once instead of being retried. A parent the daemon
+# refuses as unusable (`invalid argument`: ended, unknown or another user's)
+# falls back to host leases, since there is nothing to wait behind, whether
+# the daemon says so at once or later, of a sub-lease that was queued when the
+# parent ended. A daemon that predates sub-leases is never asked for host
+# leases instead: the build stops and names the upgrade (`parentForSession`),
+# because such a host lease would wait behind the reservation its own parent
+# holds.
+
+proc subLeaseRange(request: ReproResourceRequest): tuple[min, pref: uint32] =
+  ## The CPU range a sub-lease asks for: the request's range, or its single
+  ## value at both ends; the minimum clamped to the parent's grant
+  ## (`clampMinToParent`) and the preferred width never below it.
+  let range = request.widthRange()
+  var minimum = range.min
+  var preferred = range.pref
+  if preferred == 0'u32:
+    minimum = request.effectiveCpu()
+    preferred = minimum
+  minimum = clampMinToParent(minimum)
+  (minimum, max(minimum, preferred))
+
+proc subLeaseDeniedText(request: ReproResourceRequest; parent: ParentLeaseRef;
+                        reason: string): string =
+  let range = request.subLeaseRange()
+  "runquota denied a sub-lease of parent lease " & $parent & " (" &
+    ParentLeaseEnvVar & ") for " & request.label & " (cpu " & $range.min &
+    ".." & $range.pref & " milli): " & reason & ". A sub-lease its parent " &
+    "can never hold fails the build; the host is not asked instead, " &
+    "because that request would wait behind the parent."
+
+proc unusableParentText(parent: ParentLeaseRef; reason: string): string =
+  "repro: " & ParentLeaseEnvVar & "=" & $parent & " cannot be used (" &
+    reason & "); taking host leases"
+
+var unusableParentNoted = false
+  ## Whether this process has said that its inherited parent cannot be used.
+  ## Every session the process opens finds the same variable, and one build
+  ## opens several (its provider compile's, its own, an inline node's), so
+  ## the notice is given once per process rather than once per session.
+
+proc noteUnusableParent(parent: ParentLeaseRef; reason: string) =
+  ## Prints `unusableParentText` the first time this process drops its
+  ## parent, and nothing after that.
+  if unusableParentNoted:
+    return
+  unusableParentNoted = true
+  stderr.writeLine(unusableParentText(parent, reason))
+
+proc parentForSession(client: RunQuotaClient): Option[ParentLeaseRef] =
+  ## The inherited parent this session's leases are sub-leases of, or none
+  ## when there is no variable. Raises `ReproRunQuotaUpgradeRequired` when
+  ## there is one and the daemon predates sub-leases: a host lease would
+  ## wait behind the reservation that parent already holds, for ever when it
+  ## holds the whole budget, so the build stops and names the upgrade, as
+  ## every supervising client does (`subLeaseUpgradeRefusal`). A parent the
+  ## daemon does not know is another matter: that one falls back to host
+  ## leases when the daemon says so (`leaseWaiting`, `parentRefused`).
+  result = parentLeaseFromEnvironment()
+  if result.isSome and not client.supportsSubLeases():
+    raise newException(ReproRunQuotaUpgradeRequired,
+      "repro: " & client.subLeaseUpgradeRefusal(result.get()))
+
+proc leaseWaiting(session: var RunQuotaSession;
+                  parent: var Option[ParentLeaseRef];
+                  request: ReproResourceRequest): RunQuotaLease =
+  ## One lease for a caller that has nothing else to do while it waits: a
+  ## sub-lease of `parent` when there is one (cleared if the daemon refuses
+  ## it as unusable), else a host lease (`waitForQueuedGrant`).
+  if parent.isSome:
+    let range = request.subLeaseRange()
+    try:
+      return session.requestSubLeaseWaiting(parent.get(), request.label,
+        request.commandStatsId, milliCpu(range.min), milliCpu(range.pref),
+        bytes(0'u64))
+    except RunQuotaClientError as refusal:
+      if session.client[].lastDiagnostic.code != diagInvalidArgument:
+        raise newException(ReproRunQuotaError,
+          subLeaseDeniedText(request, parent.get(), refusal.msg))
+      noteUnusableParent(parent.get(), refusal.msg)
+      parent = none(ParentLeaseRef)
+  session.waitForQueuedGrant(request.toRunQuotaRequest())
+
 proc finishSignal(completion: ProcessCompletion;
                   child: LaunchedProcess): uint32 =
   ## NOT EXPORTED, and that is a decision rather than an omission.
@@ -1029,8 +1180,20 @@ proc applyGrantedWidth*(command: ReproCommandSpec;
     result.argv.add fillWidthPlaceholders(arg, slots)
   result.env.add(GrantedWidthEnvVar & "=" & $slots)
 
+const NoRunQuotaEnvVar* = "REPROBUILD_NO_RUNQUOTA"
+  ## Reprobuild's own switch for running a command's actions with no RunQuota
+  ## lease (`--no-runquota` on the commands that have the flag).
+
+const ParentMemoryBytesVar* = "RUNQUOTA_PARENT_MEMORY_BYTES"
+  ## The memory a parent lease was granted, in bytes, `0` when it holds
+  ## none: what a nested RunQuota client clamps its memory request to.
+  ## Spelled here rather than imported: the RunQuota client this tree builds
+  ## against does not name it yet.
+
 proc withParentLease*(command: ReproCommandSpec;
-                      parent: ParentLeaseRef): ReproCommandSpec =
+                      parent: ParentLeaseRef;
+                      cpuMilli: uint32;
+                      memoryBytes = 0'u64): ReproCommandSpec =
   ## The command as it is launched under lease `parent`: its environment
   ## names that lease as the parent of anything RunQuota-aware it starts
   ## (`RUNQUOTA_PARENT_LEASE`). A nested `runquota jobserver` or other
@@ -1047,16 +1210,64 @@ proc withParentLease*(command: ReproCommandSpec;
   ## its id (`ParentLeaseRef`): lease ids restart with every daemon run, and
   ## a daemon of another run refuses the reference rather than reading it as
   ## one of its own leases.
+  ##
+  ## Beside it goes the CPU that lease was granted
+  ## (`RUNQUOTA_PARENT_CPU_MILLI`, `cpuMilli`): the lease's width is known
+  ## only to this engine and the daemon, and the daemon refuses a sub-lease
+  ## whose minimum exceeds it as one that can never be granted, so a nested
+  ## client clamps its minimum to this value instead.
+  ##
+  ## And the memory that lease was granted (`RUNQUOTA_PARENT_MEMORY_BYTES`,
+  ## `memoryBytes`; `0` for an action's sub-lease, which holds no memory of
+  ## its own), which a nested client clamps its memory request to. It is
+  ## always written, replacing an inherited value like the other two: under
+  ## `runquota run -- repro build` the action would otherwise see the run's
+  ## memory beside its own lease, and a nested `acquire --mem` would be
+  ## clamped to memory its parent does not hold, then denied.
+  ##
+  ## AND THE COMMAND IS NOT TOLD TO BYPASS RUNQUOTA. The engine names its
+  ## bypass (`REPROBUILD_NO_RUNQUOTA=1`) in every action's environment, so
+  ## that a `repro` nested in an action it launched WITHOUT a lease runs
+  ## unmanaged inside that action instead of asking the host for leases the
+  ## action would wait behind. Under a lease that is no longer needed: a
+  ## nested build takes sub-leases of this lease, which wait on nothing but
+  ## the lease itself. So the variable is set to `0` here, beside the
+  ## parent, and a `repro build` in this action's tree is a nested RunQuota
+  ## client like any other (both `repro`'s flag parser and the engine read
+  ## `0` as false; an empty value would read as true to the parser).
   result = command
+  result.env.add(NoRunQuotaEnvVar & "=0")
+  result.env.add(ParentCpuMilliEnvVar & "=" & $cpuMilli)
+  result.env.add(ParentMemoryBytesVar & "=" & $memoryBytes)
   result.env.add(ParentLeaseEnvVar & "=" & $parent)
 
-proc applyGrant*(command: ReproCommandSpec;
-                 lease: RunQuotaLease): ReproCommandSpec =
+proc applyGrant*(command: ReproCommandSpec; lease: RunQuotaLease;
+                 daemonSubLeases: bool): ReproCommandSpec =
   ## `command` as it is launched under `lease`: the granted width in its
-  ## width flag (``applyGrantedWidth``) and the lease as the parent of its
-  ## own RunQuota clients (``withParentLease``).
-  command.applyGrantedWidth(lease.resources.cpu.value)
-    .withParentLease(lease.parentLeaseReference())
+  ## width flag (``applyGrantedWidth``) and, when the daemon that granted
+  ## the lease speaks sub-leases (`daemonSubLeases`: the minor its connection
+  ## negotiated is at or above `SubLeaseMinor`, `supportsSubLeases`), the
+  ## lease as the parent of its own RunQuota clients (``withParentLease``).
+  ##
+  ## AGAINST AN OLDER DAEMON THE PARENT IS NOT NAMED. No client in the
+  ## action's tree could take a sub-lease of it there: a nested
+  ## `repro build` stops with `ReproRunQuotaUpgradeRequired`
+  ## (`parentForSession`), which fails the action, and a `runquota` client
+  ## refuses the same way. So the command keeps the environment every
+  ## leased action had before sub-leases: the engine's
+  ## `REPROBUILD_NO_RUNQUOTA=1` and no parent, under which a nested build
+  ## runs its actions unmanaged inside this lease. Fleet hosts run daemons
+  ## below that minor, and a build that runs `repro build` inside an action
+  ## must keep working there.
+  ##
+  ## The answer is the granting connection's own (the inline session's, or
+  ## the helper's), never a probe of some other endpoint: it is that daemon
+  ## a nested client would ask.
+  let sized = command.applyGrantedWidth(lease.resources.cpu.value)
+  if not daemonSubLeases:
+    return sized
+  sized.withParentLease(lease.parentLeaseReference(),
+    lease.resources.cpu.value, lease.resources.memory.value)
 
 # ---------------------------------------------------------------------------
 # The advertised frontier
@@ -2320,13 +2531,17 @@ proc runWithRunQuota*(request: ReproResourceRequest;
       let declaration = declarePoolsOn(session,
         [(name: request.namedPool, capacity: request.namedPoolCapacity)])
       reportPoolDeclarationUnsupported(declaration, [request.namedPool])
-    var lease = session.waitForQueuedGrant(request.toRunQuotaRequest())
+    # Under an inherited parent (the engine that started this helper runs
+    # inside another supervised tree), a sub-lease of it.
+    var parent = parentForSession(client)
+    var lease = session.leaseWaiting(parent, request)
     result.leaseId = lease.id.value
     try:
       let cap = resolveActionMemoryCap(memoryCap, lease.memoryCap)
       refuseInvalidMemoryCap(cap)
       lease.markStarting()
-      var spec = launchSpec(command.applyGrant(lease))
+      var spec = launchSpec(command.applyGrant(lease,
+        client.supportsSubLeases()))
       spec.applyActionMemoryCap(cap)
       var child = launchProcess(spec)
       let capNote = cap.actionMemoryCapNote(child.info)
@@ -2430,6 +2645,124 @@ proc executionFromCompletion(leaseId: uint64; completion: ProcessCompletion;
     leaseFinishedSent: leaseFinishedSent,
     leaseReleased: leaseReleased)
 
+proc openBridgeReporter*(project = ""; entryPoint = ""): ReproBridgeReporter =
+  ## The reporter for a build that joined a jobserver bridge, or nil when its
+  ## actions run unreported: no `RUNQUOTA_BRIDGE_LEASE`, no daemon, or one
+  ## that predates sub-leases. Never raises.
+  let bridge = bridgeLeaseFromEnvironment()
+  if bridge.isNone:
+    return nil
+  var reporter = ReproBridgeReporter(bridge: bridge.get())
+  try:
+    reporter.client = connectDefault()
+    if not reporter.client.supportsSubLeases():
+      reporter.client.close()
+      return nil
+    reporter.session = reporter.client.registerSession(
+      "reprobuild bridge actions", "0.1.0", project, entryPoint)
+    reporter.active = true
+    reporter
+  except CatchableError:
+    try:
+      reporter.client.close()
+    except CatchableError:
+      discard
+    nil
+
+proc disable(reporter: ReproBridgeReporter) =
+  ## Stops reporting for the rest of the build. Closing the CONNECTION
+  ## withdraws a reporting request left queued (``requestReportingSubLease``)
+  ## and ends what the session still holds.
+  if reporter.isNil or not reporter.active:
+    return
+  reporter.active = false
+  try:
+    reporter.client.close()
+  except CatchableError:
+    discard
+
+proc close*(reporter: ReproBridgeReporter) =
+  ## Ends the reporter's session at the end of the build.
+  if reporter.isNil or not reporter.active:
+    return
+  try:
+    reporter.session.closeSession()
+  except CatchableError:
+    discard
+  reporter.disable()
+
+proc beginReport*(reporter: ReproBridgeReporter;
+                  label, commandStatsId: string): ReproActionReport =
+  ## The reporting-only sub-lease for one action about to launch, or an
+  ## inactive report. A request refused, denied or not granted within its
+  ## bound leaves this action unreported and turns reporting off for the
+  ## rest of the build: the work must never wait on its own record.
+  if reporter.isNil or not reporter.active:
+    return
+  try:
+    result.lease = reporter.session.requestReportingSubLease(reporter.bridge,
+      label, commandStatsId)
+    result.reporter = reporter
+    result.active = true
+  except CatchableError:
+    reporter.disable()
+
+proc abandonReport*(report: var ReproActionReport) =
+  ## Gives back a report whose action never started (its launch failed).
+  if not report.active:
+    return
+  report.active = false
+  if not report.reporter.active:
+    return
+  try:
+    report.lease.finish(outcome = launchFailed())
+  except CatchableError:
+    discard
+  try:
+    report.lease.release()
+  except CatchableError:
+    report.reporter.disable()
+
+proc attachReport*(running: sink ReproDirectRunningProcess;
+                   report: ReproActionReport): ReproDirectRunningProcess =
+  ## `running`, with `report` tied to the action it records: the sub-lease
+  ## is marked starting and running with the child's identity, and is
+  ## finished with its totals when the action is reaped (``finishCompleted``,
+  ## ``cancelAndWait``). Never raises: a failed mark leaves the action
+  ## unreported.
+  result = running
+  result.report = report
+  if not result.report.active:
+    return
+  try:
+    result.report.lease.markStarting()
+    result.report.lease.markRunning(
+      childProcessId = result.child.info.processId)
+  except CatchableError:
+    result.report.active = false
+    result.report.reporter.disable()
+
+proc finishReport(running: var ReproDirectRunningProcess;
+                  completion: ProcessCompletion) =
+  ## Finishes and releases the action's report with what `wait4` returned.
+  ## A failure leaves the action unreported; it never changes its result.
+  if not running.report.active:
+    return
+  running.report.active = false
+  if not running.report.reporter.active:
+    return
+  try:
+    running.report.lease.finish(
+      outcome = finishOutcome(completion, running.child),
+      peakMemoryBytes = completion.peakResidentMemoryBytes,
+      processCount = completion.processCount,
+      totals = completion.totals,
+      cpuProfile = completion.cpuProfile,
+      sizing = completion.finishSizing())
+    running.report.lease.release()
+  except CatchableError:
+    running.report.reporter.disable()
+
 proc startDirect*(command: ReproCommandSpec): ReproDirectRunningProcess =
   ## Launch ``command.argv`` directly, with no shell and no RunQuota lease.
   ## The shared process backend preserves argument boundaries and drains child
@@ -2479,6 +2812,7 @@ proc finishCompleted*(running: var ReproDirectRunningProcess):
       discard running.child.waitForCompletion()
     let completion = running.child.completion
     let backendName = running.child.info.backend.name
+    running.finishReport(completion)
     running.child.close()
     running.execution = executionFromCompletion(
       0'u64,
@@ -2501,6 +2835,7 @@ proc cancelAndWait*(running: var ReproDirectRunningProcess):
   try:
     let completion = running.child.cancelAndWait()
     let backendName = running.child.info.backend.name
+    running.finishReport(completion)
     running.child.close()
     running.execution = executionFromCompletion(
       0'u64,
@@ -2528,7 +2863,14 @@ proc cancelAndWait*(running: var ReproDirectRunningProcess):
 # * every kind but `refAbsent` is warned about, once per engine run, naming
 #   the endpoint, the error and what it usually means;
 # * `RUNQUOTA_STRICT` turns every kind, absence included, into a refusal of
-#   the build before any action launches unleased.
+#   the build before any action launches unleased;
+# * a refusal by the CLASS the build names (`RUNQUOTA_CLASS`,
+#   `refClassRefused`) stops the build whatever `RUNQUOTA_STRICT` says: the
+#   work asked for a reservation, and running it unleased would put it
+#   outside every budget, which is what the class socket's refusal exists to
+#   prevent. Once a class is named every failure to reach it is such a
+#   refusal (`runquota_client.connectForClass` lists them), as RunQuota's
+#   own launchers decide (`tryConnectDefault`, `unleasedFallback`).
 #
 # This mirrors RunQuota's own client library (`unleasedFallback`), so `repro`
 # and `runquota run` say the same thing about the same endpoint. It is
@@ -2549,12 +2891,33 @@ type
     refNotListening  ## a socket file with nothing listening (ECONNREFUSED)
     refUntrusted     ## the endpoint failed RunQuota's trust checks
     refOther         ## anything else, including a refused Hello
+    refClassRefused  ## the class `RUNQUOTA_CLASS` names cannot be reached:
+                     ## its socket refused this process, or any other
+                     ## failure while a class is named. Never run unleased.
 
   RunQuotaEndpointFailure* = object
     kind*: RunQuotaEndpointFailureKind
     endpoint*: string
+      ## The path the failure is about: for `refClassRefused`, the path
+      ## whose connect failed (the class's socket, or the shared endpoint
+      ## when the class has no socket and the client went there); the
+      ## endpoint connected to otherwise.
     errorName*: string
     detail*: string
+    byCredentials*: bool
+      ## `refClassRefused` only: the kernel refused the connect to
+      ## `endpoint` for THIS PROCESS'S credentials (`EACCES` or `EPERM` from
+      ## `connect(2)` or the endpoint's `stat`, for the socket's mode or a
+      ## directory on its path), the one class refusal that depends on
+      ## which process connects (`runQuotaRefusedByCredentials`). Never
+      ## set for a path the client's own trust check refused.
+    classCause*: ClassRefusalCause
+      ## `refClassRefused` only: why the class could not be reached, as the
+      ## client read it from the connect that failed
+      ## (`ClassSocketRefusedError.cause`), or as `runQuotaFailureUnderClass`
+      ## reads it from a failure the client did not classify. The hint
+      ## follows it (`runQuotaFailureHint`), as RunQuota's own launchers'
+      ## does (`runquota_client.failureHint`).
 
   ReproRunQuotaConnectError* = object of ReproRunQuotaError
     ## ``openRunQuotaSession`` could not get a session; ``failure`` says why.
@@ -2566,6 +2929,8 @@ proc runQuotaOsErrorName(code: int32): string =
     of 2: "ERROR_FILE_NOT_FOUND"
     of 3: "ERROR_PATH_NOT_FOUND"
     of 5: "ERROR_ACCESS_DENIED"
+    of 123: "ERROR_INVALID_NAME"
+    of 206: "ERROR_FILENAME_EXCED_RANGE"
     of 231: "ERROR_PIPE_BUSY"
     else: "error " & $code
   else:
@@ -2577,6 +2942,7 @@ proc runQuotaOsErrorName(code: int32): string =
     elif code == ETIMEDOUT: "ETIMEDOUT"
     elif code == ECONNRESET: "ECONNRESET"
     elif code == EPIPE: "EPIPE"
+    elif code == ENAMETOOLONG: "ENAMETOOLONG"
     else: "errno " & $code
 
 proc runQuotaOsErrorKind(code: int32): RunQuotaEndpointFailureKind =
@@ -2594,24 +2960,132 @@ proc runQuotaOsErrorKind(code: int32): RunQuotaEndpointFailureKind =
 proc singleLine(text: string): string =
   text.replace('\n', ' ').replace('\r', ' ').strip()
 
+const RunQuotaClassEnvVar = "RUNQUOTA_CLASS"
+  ## The class this process's work claims (`runquota_client.connectDefault`
+  ## reads the same variable to pick the class's socket).
+
+proc runQuotaClassNamed(): string =
+  getEnv(RunQuotaClassEnvVar).strip()
+
+proc runQuotaFailureUnderClass*(failure: RunQuotaEndpointFailure;
+                                className = runQuotaClassNamed();
+                                daemonRefused = false;
+                                pathTooLong = false):
+    RunQuotaEndpointFailure =
+  ## `failure` as it stands once `className` is named: a class refusal
+  ## (`refClassRefused`), whatever the failure was, because work that asked
+  ## for a class's reservation is never run unleased instead. A refusal of
+  ## this process's credentials (`refRefused`, the kernel's `EACCES` or
+  ## `EPERM`) stays one (`byCredentials`), so the hint still names the group
+  ## this process lacks and the per-user daemon still declines a request it
+  ## cannot serve under its own credentials. Unchanged with no class, or
+  ## when it already is a class refusal.
+  ##
+  ## Its cause (`classCause`) is read from the failure as the client reads
+  ## a connect's (`runquota_client.tryConnectDefault` does the same): the
+  ## kernel's refusal is `crcKernelDenied`, a failed trust check
+  ## `crcUntrusted`, a daemon that answered no (`daemonRefused`: an RQSP
+  ## `Error`, such as a registration refused for a class the host does not
+  ## declare) `crcDaemonRefused`, and everything else `crcNoAnswer`.
+  ##
+  ## A PATH TOO LONG (`pathTooLong`: the client raised
+  ## `EndpointPathTooLongError`, `ENAMETOOLONG` or Windows' 206 / 123
+  ## before any connect) is `crcPathTooLong`, as runquota's own
+  ## `asClassRefusal` reads it. As "no answer" its hint said to start a
+  ## daemon, for a path no daemon can ever listen at.
+  if className.len == 0 or failure.kind in {refNone, refClassRefused}:
+    return failure
+  let cause =
+    if pathTooLong: crcPathTooLong
+    elif daemonRefused: crcDaemonRefused
+    else:
+      case failure.kind
+      of refRefused: crcKernelDenied
+      of refUntrusted: crcUntrusted
+      of refAbsent, refNotListening, refOther, refNone, refClassRefused:
+        crcNoAnswer
+  RunQuotaEndpointFailure(kind: refClassRefused,
+    endpoint: failure.endpoint, errorName: "class " & className & " refused",
+    detail: failure.errorName & (if failure.detail.len > 0:
+      ": " & failure.detail else: ""),
+    byCredentials: failure.kind == refRefused, classCause: cause)
+
+proc runQuotaFailureAfterConnect*(error: ref CatchableError):
+    RunQuotaEndpointFailure =
+  ## A failure after the connect that the session open did not classify
+  ## (the declaration of the build's pools, say): `refOther`, or, with a
+  ## class named, a class refusal (`runQuotaFailureUnderClass`) whose cause
+  ## is `crcDaemonRefused` when a daemon answered no (an RQSP `Error`,
+  ## `RunQuotaRefusedError`) and `crcNoAnswer` otherwise.
+  runQuotaFailureUnderClass(RunQuotaEndpointFailure(kind: refOther,
+    errorName: "error", detail: error.msg),
+    daemonRefused = error of RunQuotaRefusedError)
+
 proc classifyRunQuotaFailure*(endpoint: string;
                               error: ref CatchableError):
     RunQuotaEndpointFailure =
   ## The failure of a connect (or of the Hello and session registration
   ## after it) to ``endpoint``, classified.
+  ##
+  ## WITH A CLASS NAMED, EVERY FAILURE IS A CLASS REFUSAL
+  ## (`refClassRefused`), named by the class's socket when the client
+  ## derived one: `connectDefault` raises `ClassSocketRefusedError` for every
+  ## failure to reach the class, and a failure after it (the session's
+  ## registration refused on the shared socket, where a daemon with class
+  ## sockets refuses a class claim) is still the class that could not be
+  ## had. RunQuota's launchers classify it the same way
+  ## (`tryConnectDefault`).
+  ##
+  ## A CLASS REFUSAL IS JUDGED BY THE CONNECT THAT FAILED, as the client
+  ## reports it (`ClassSocketRefusedError.cause`, `failedEndpoint`): the path
+  ## is the one whose connect failed -- the shared endpoint when the class
+  ## has no socket and the client went there -- and `byCredentials` is the
+  ## kernel's own refusal of that connect (`crcKernelDenied`, `EACCES` or
+  ## `EPERM` from `connect(2)`, which judges the process's effective ids).
+  ## It is not a second look at the class socket: `access(2)` there judged
+  ## the real ids, said "refused" for a socket the client's own trust check
+  ## had refused before any connect, and looked at a class socket that did
+  ## not exist when the shared endpoint was what refused.
+  if error of ClassSocketRefusedError:
+    let refusal = (ref ClassSocketRefusedError)(error)
+    let failedAt =
+      if refusal.failedEndpoint.len > 0: refusal.failedEndpoint
+      elif refusal.socketPath.len > 0: refusal.socketPath
+      else: endpoint
+    return RunQuotaEndpointFailure(kind: refClassRefused, endpoint: failedAt,
+      errorName: "class " & refusal.className & " refused",
+      detail: singleLine(error.msg),
+      byCredentials: refusal.cause == crcKernelDenied,
+      classCause: refusal.cause)
   if error of EndpointTrustError:
-    return RunQuotaEndpointFailure(kind: refUntrusted, endpoint: endpoint,
+    result = RunQuotaEndpointFailure(kind: refUntrusted, endpoint: endpoint,
       errorName: "trust check", detail: singleLine(error.msg))
-  if error of OSError:
+  elif error of OSError and (ref OSError)(error).errorCode != 0:
     let code = (ref OSError)(error).errorCode
-    if code != 0:
-      var text = osErrorMsg(OSErrorCode(code)).singleLine()
-      if text.len == 0: text = singleLine(error.msg)
-      return RunQuotaEndpointFailure(kind: runQuotaOsErrorKind(code),
-        endpoint: endpoint, errorName: runQuotaOsErrorName(code),
-        detail: text)
-  RunQuotaEndpointFailure(kind: refOther, endpoint: endpoint,
-    errorName: "error", detail: singleLine(error.msg))
+    var text = osErrorMsg(OSErrorCode(code)).singleLine()
+    if text.len == 0: text = singleLine(error.msg)
+    result = RunQuotaEndpointFailure(kind: runQuotaOsErrorKind(code),
+      endpoint: endpoint, errorName: runQuotaOsErrorName(code),
+      detail: text)
+  else:
+    result = RunQuotaEndpointFailure(kind: refOther, endpoint: endpoint,
+      errorName: "error", detail: singleLine(error.msg))
+  # A daemon that answered with an RQSP `Error` (the registration of a class
+  # the host does not declare, on the shared socket) is serving: under a
+  # class that is a refusal by the daemon, not a daemon to start.
+  result = runQuotaFailureUnderClass(result,
+    daemonRefused = error of RunQuotaRefusedError,
+    pathTooLong = error of EndpointPathTooLongError)
+
+proc runQuotaRefusedByCredentials*(failure: RunQuotaEndpointFailure): bool =
+  ## Whether ``failure`` is a refusal of THIS PROCESS'S credentials: the
+  ## endpoint refused the connect (`refRefused`), or the class's socket did
+  ## (`refClassRefused` with `byCredentials`). It is the one failure that
+  ## depends on which process connects, so the per-user repro-daemon
+  ## declines a request for it and the client builds under its own
+  ## credentials (`daemonRunQuotaEndpointDecline`).
+  failure.kind == refRefused or
+    (failure.kind == refClassRefused and failure.byCredentials)
 
 proc resolvedRunQuotaEndpoint(): string =
   try: defaultEndpoint().path
@@ -2620,10 +3094,33 @@ proc resolvedRunQuotaEndpoint(): string =
 proc probeRunQuotaEndpoint*(): RunQuotaEndpointFailure =
   ## ``isRunQuotaDaemonReachable`` that says WHY not: ``refNone`` when a
   ## Hello round trip succeeds, the classified failure otherwise.
+  ##
+  ## It connects as the helpers it decides for do (`connectDefault`, which
+  ## goes to the socket of the class `RUNQUOTA_CLASS` names when there is
+  ## one). The build engine's helper path takes this answer as whether its
+  ## actions are leased at all; asking the shared endpoint directly answered
+  ## "unreachable" wherever only the class socket is, and the build then ran
+  ## every action unleased beside a daemon its helpers could have used.
+  ##
+  ## A refusal by that class's socket is `refClassRefused`, and the failure
+  ## names the class socket's path, not the shared endpoint's: it is the
+  ## path that refused, and the one the operator must look at.
+  ##
+  ## WITH A CLASS NAMED, THE PROBE ALSO REGISTERS A SESSION, as each helper
+  ## does before its lease. A daemon with class sockets accepts the `Hello`
+  ## on the shared socket for a class the host does not declare, and
+  ## refuses only the registration. A probe that stopped at the `Hello`
+  ## answered "reachable", and every helper then failed its own action on
+  ## the refusal instead of the build stopping once, before any launch.
   let endpoint = resolvedRunQuotaEndpoint()
   try:
-    var client = connect(defaultEndpoint())
-    client.close()
+    var client = connectDefault()
+    try:
+      if runQuotaClassNamed().len > 0:
+        var session = client.registerSession("repro runquota probe", "0.1.0")
+        discard session
+    finally:
+      client.close()
     RunQuotaEndpointFailure(kind: refNone, endpoint: endpoint)
   except CatchableError as error:
     classifyRunQuotaFailure(endpoint, error)
@@ -2975,7 +3472,8 @@ proc runQuotaDaemonRefusedHint*(failure: RunQuotaEndpointFailure;
   ## daemon's own probe: the group is read from the endpoint's modes only
   ## for a `refused` failure.
   let missing =
-    if failure.kind == refRefused: runQuotaMissingGroup(failure.endpoint)
+    if runQuotaRefusedByCredentials(failure):
+      runQuotaMissingGroup(failure.endpoint)
     else: RunQuotaMissingGroup()
   runQuotaDaemonMissingGroupHint(missing, command)
 
@@ -3004,6 +3502,60 @@ proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
       "socket behind; start it (`runquota daemon start` or the host service)."
   of refAbsent:
     "No daemon is provisioned at that path."
+  of refClassRefused:
+    # THE HINT FOLLOWS THE CAUSE (`classCause`), read from the connect that
+    # failed, at the path that failed (`endpoint`), as RunQuota's launchers
+    # give it (`runquota_client.failureHint`). One hint for every class
+    # refusal told a process that lacked a group to start a daemon that was
+    # running, and one whose daemon was down to ask the operator.
+    #
+    # The `case` has no `else`, so a cause the client adds fails to compile
+    # here until its hint is written, mirroring `failureHint` there.
+    let path =
+      if failure.endpoint.len > 0: failure.endpoint else: "the class socket"
+    let remedy =
+      case failure.classCause
+      of crcKernelDenied:
+        # The one cause that depends on which process connects: the group
+        # it lacks first, when the modes say which.
+        let missing = runQuotaMissingGroup(failure.endpoint)
+        if missing.found:
+          runQuotaMissingGroupHint(missing) & " If its user is not in " &
+            "that group, the host file decides who may claim the class, " &
+            "so ask its operator."
+        else:
+          "This process does not carry the group that may connect to " &
+            path & " (for example, its user was added to the group after " &
+            "the session started); start a new login session. If its " &
+            "user is not in that group, the host file decides who may " &
+            "claim the class, so ask its operator."
+      of crcNoAnswer:
+        "No daemon answered at " & path & ": start it (`runquota daemon " &
+          "start` or the host service), or wait for the one that is " &
+          "starting."
+      of crcDaemonRefused:
+        "The daemon at " & path & " answered and refused this client: the " &
+          "host file decides who may claim the class, so ask its operator."
+      of crcUntrusted:
+        "This client refused " & path & " before connecting: it is not " &
+          "the daemon's socket, or its owner, group or mode is not one the " &
+          "endpoint policy accepts. Ask the host's operator."
+      of crcWrongClass:
+        "The socket at " & path & " answers for another class, so it is " &
+          "not this class's socket; ask the host's operator."
+      of crcPathTooLong:
+        # No daemon can ever listen at such a path: never "start a daemon".
+        "A socket path there does not fit the platform; shorten the " &
+          "endpoint's directory (RUNQUOTA_SOCKET, " &
+          "RUNQUOTA_USER_ENDPOINT_DIR or --socket), or remove the NUL " &
+          "character from a pipe name that holds one."
+      of crcInvalidClass:
+        "Name a valid class in " & RunQuotaClassEnvVar & "."
+      of crcUnsupportedEndpoint:
+        "This platform has no RunQuota endpoint (neither Unix sockets nor " &
+          "named pipes), so no daemon can serve a class here."
+    remedy & " Or unset " & RunQuotaClassEnvVar & " to run the work " &
+      "without the class."
   of refOther, refNone:
     ""
 
@@ -3046,6 +3598,15 @@ proc runQuotaUnleasedFallback*(failure: RunQuotaEndpointFailure;
   ## Whether the engine may launch unleased after ``failure``, and the line
   ## to print (a warning) or raise (a strict refusal) first; an empty line
   ## when there is nothing to say (no daemon at all, not strict).
+  ##
+  ## A CLASS REFUSAL (`refClassRefused`) IS NEVER RUN UNLEASED, strict or
+  ## not: the build asked for a class's reservation it may not have, and
+  ## running it unleased would put it outside every budget instead. That is
+  ## not a daemon that is missing, which is the case the fallback exists for.
+  if failure.kind == refClassRefused:
+    return (false, withRunQuotaHint("repro: " &
+      runQuotaFailureReason(failure) & "; not running the command.",
+      failure))
   if strict:
     return (false, withRunQuotaHint("repro: " & RunQuotaStrictEnvVar &
       " is set and no lease can be had: " & runQuotaFailureReason(failure) &
@@ -3156,18 +3717,35 @@ proc sessionUsesUserEndpoint*(): bool =
 
 proc connectSessionClient(endpoint: string): RunQuotaClient =
   ## `connectDefault`, recovering the per-user endpoint once (see above).
+  ##
+  ## A CLASS REFUSAL IS RECOVERED ONLY WHEN NOBODY ANSWERED
+  ## (`ClassSocketRefusedError.cause` is `crcNoAnswer`): the class socket
+  ## gone with no daemon at the shared endpoint either, nothing listening,
+  ## a connection closed or timed out before `HelloOk`. That is what a
+  ## per-user daemon idling out looks like to a class build, as to any
+  ## other. A daemon that answered no, a kernel that refused this process's
+  ## credentials, a socket the client's trust check refused, an invalid
+  ## class or a socket of another class are the host's answer, and a
+  ## restarted daemon gives the same one: they are raised at once. When the
+  ## retry also fails, its error (a class refusal again) is the session's.
+  var firstError: ref CatchableError = nil
   try:
     return connectDefault()
-  except RunQuotaRefusedError, ClassSocketRefusedError:
+  except RunQuotaRefusedError:
     # The daemon answered, and its answer was no.
     raise
+  except ClassSocketRefusedError as refusal:
+    if refusal.cause != crcNoAnswer:
+      raise
+    firstError = refusal
   except CatchableError as first:
+    firstError = first
+  block recovery:
     var recover: RunQuotaEndpointRecovery
     {.cast(gcsafe).}:
       recover = runQuotaEndpointRecovery
     if recover == nil or not sessionUsesUserEndpoint():
-      raise
-    let firstError = first
+      raise firstError
     # A hold this thread did not have before belongs to this recovery: the
     # session's own connection keeps the daemon from then on, and nothing
     # else on this thread would ever release it.
@@ -3213,6 +3791,12 @@ proc openRunQuotaSession*(name = "reprobuild action";
       entryPoint)
     result.nextCandidateId = 1'u64
     result.active = true
+    result.parent = parentForSession(result.client)
+  except ReproRunQuotaUpgradeRequired:
+    # The daemon answered; it is only too old for this build's parent. Not
+    # a connection failure, which a caller may answer by running unleased.
+    result.client.close()
+    raise
   except CatchableError as err:
     result.client.close()
     var raised = newException(ReproRunQuotaConnectError, err.msg)
@@ -3298,7 +3882,8 @@ proc runQuotaSessionUnreachableMessage*(underlying, endpoint: string;
 
 proc runQuotaSessionRefusedMessage*(failure: RunQuotaEndpointFailure): string =
   ## The build engine's error when it must have a lease and the endpoint
-  ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`). Unlike
+  ## REFUSED this process (`refRefused`: `EACCES`, `EPERM`), or the class it
+  ## names could not be had (`refClassRefused`). Unlike
   ## `runQuotaSessionUnreachableMessage` it offers no daemon to build,
   ## install or start -- one is there -- but the classified reason and the
   ## hint that names the group this process lacks. The first sentence is
@@ -3527,7 +4112,8 @@ proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
     let cap = resolveActionMemoryCap(session.memoryCap, lease.memoryCap)
     refuseInvalidMemoryCap(cap)
     lease.markStarting()
-    var spec = launchSpec(command.applyGrant(lease))
+    var spec = launchSpec(command.applyGrant(lease,
+      session.client.supportsSubLeases()))
     spec.applyActionMemoryCap(cap)
     child = launchProcess(spec)
     launched = true
@@ -3602,7 +4188,7 @@ proc startWithRunQuota*(session: ReproRunQuotaSession;
   if not session.active:
     raise newException(ReproRunQuotaError, "runquota session is not active")
   try:
-    let lease = session.session.waitForQueuedGrant(request.toRunQuotaRequest())
+    let lease = session.session.leaseWaiting(session.parent, request)
     return session.startGrantedWithRunQuota(lease, command)
   except ReproRunQuotaDeadlockError:
     raise
@@ -3611,6 +4197,91 @@ proc startWithRunQuota*(session: ReproRunQuotaSession;
     raise
   except CatchableError as err:
     raise newException(ReproRunQuotaError, err.msg)
+
+proc inheritedParentLeaseSet*(): bool =
+  ## Whether this process runs under an inherited parent lease
+  ## (`RUNQUOTA_PARENT_LEASE` names one). It is nearer than any jobserver
+  ## bridge the process also finds: a bridge removes the variable from its
+  ## command's environment, so one seen here was exported below the bridge.
+  parentLeaseFromEnvironment().isSome
+
+proc helperLeasesAreSubLeases*(): bool =
+  ## For a build whose leases are taken by out-of-process helpers, which
+  ## opens no session of its own: whether those leases will be sub-leases of
+  ## an inherited parent, asked of the daemon once (a `Hello`).
+  ##
+  ## Raises `ReproRunQuotaUpgradeRequired` when there is a parent and the
+  ## daemon predates sub-leases (`parentForSession`), so the build stops
+  ## once, before its first leased launch, as an inline session does when
+  ## it opens; each helper would otherwise fail its own action. False when
+  ## there is no parent, or the daemon cannot be reached (each helper then
+  ## meets that itself). A parent the daemon turns out not to know still
+  ## answers true: each helper falls back to a host lease then, and the
+  ## caller's local pool gate only stays on longer than it had to.
+  ##
+  ## IT CONNECTS AS THE HELPERS DO (`connectDefault`, as `runWithRunQuota`
+  ## does): to the socket of the class `RUNQUOTA_CLASS` names when there is
+  ## one, else to the shared endpoint. Asking the shared endpoint directly
+  ## answered "no daemon" wherever only the class socket is reachable (a CI
+  ## container given that socket alone), so the build kept no local pool
+  ## gate and skipped the refusal, while every helper reached the daemon.
+  if parentLeaseFromEnvironment().isNone:
+    return false
+  var client: RunQuotaClient
+  try:
+    client = connectDefault()
+  except CatchableError:
+    return false
+  try:
+    discard parentForSession(client)
+  finally:
+    client.close()
+  true
+
+proc subLeasing*(session: ReproRunQuotaSession): bool =
+  ## Whether this session's leases are sub-leases of an inherited parent.
+  ## RunQuota then gates no named pool for them (a sub-lease carries none),
+  ## so the engine keeps its local pool gate.
+  not session.isNil and session.active and session.parent.isSome
+
+proc offerDecisions(session: ReproRunQuotaSession; candidateId: uint64;
+                    request: ReproResourceRequest):
+    tuple[decisions: seq[OfferedLease]; subLease: bool] =
+  ## The daemon's decisions for one candidate, without waiting: a sub-lease
+  ## of the session's parent when it has one, else a host lease. A parent
+  ## the daemon refuses as unusable is said once and dropped, and the
+  ## candidate is offered to the host instead. `subLease` says which was
+  ## asked for: a denied sub-lease is final, a denied host lease is retried.
+  if session.parent.isSome:
+    let parent = session.parent.get()
+    let range = request.subLeaseRange()
+    try:
+      return (session.session.offerSubLease(parent, candidateId,
+        request.label, request.commandStatsId, milliCpu(range.min),
+        milliCpu(range.pref), bytes(0'u64)), true)
+    except RunQuotaClientError as refusal:
+      if session.client.lastDiagnostic.code != diagInvalidArgument:
+        raise newException(ReproRunQuotaError,
+          subLeaseDeniedText(request, parent, refusal.msg))
+      noteUnusableParent(parent, refusal.msg)
+      session.parent = none(ParentLeaseRef)
+  (session.session.offerCandidates(
+    [toCandidate(candidateId, request.toRunQuotaRequest())]), false)
+
+proc parentRefused(session: ReproRunQuotaSession;
+                   decision: OfferedLease): bool =
+  ## Whether a sub-lease's decision refused the PARENT as unusable (`invalid
+  ## argument`: unknown, ended, or another owner's) rather than the request.
+  ## The daemon may say so in the decision instead of refusing the message
+  ## (``offerDecisions``); either way the parent is said once and dropped,
+  ## and the caller offers the request to the host instead, since no
+  ## reservation stands to wait behind.
+  if session.parent.isNone or decision.diagnostic.code != diagInvalidArgument:
+    return false
+  noteUnusableParent(session.parent.get(),
+    decision.diagnostic.diagnosticText())
+  session.parent = none(ParentLeaseRef)
+  true
 
 proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
                             request: ReproResourceRequest;
@@ -3631,13 +4302,14 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
     let candidateId = session.nextCandidateId
     inc session.nextCandidateId
     var decisions: seq[OfferedLease]
+    var viaSubLease = false
     try:
-      decisions = session.session.offerCandidates(
-        [toCandidate(candidateId, rqRequest)])
+      (decisions, viaSubLease) = session.offerDecisions(candidateId, request)
     except CatchableError as err:
       raise newException(ReproRunQuotaError, err.msg)
     var sawDecision = false
     var denied = false
+    var parentDropped = false
     var denialMessage = ""
     for decision in decisions:
       if decision.clientCandidateId != candidateId:
@@ -3663,10 +4335,21 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
             candidateId: candidateId,
             lease: decision.lease,
             command: command,
+            request: request,
+            subLease: viaSubLease,
             active: true,
             reason: decision.diagnostic.diagnosticText()))
       denied = true
       denialMessage = decision.diagnostic.diagnosticText()
+      if viaSubLease:
+        if session.parentRefused(decision):
+          parentDropped = true
+          break
+        raise newException(ReproRunQuotaError,
+          subLeaseDeniedText(request, session.parent.get(), denialMessage))
+    if parentDropped:
+      # Offered again at once, to the host.
+      continue
     if denied:
       waitAfterDenial(rqRequest.label, rqRequest.commandStatsId,
         denialMessage, attempts, firstDeniedMs, backoffMs)
@@ -3684,6 +4367,39 @@ proc offerWithRunQuota*(session: ReproRunQuotaSession;
   var firstDeniedMs = -1
   session.offerWithRunQuotaRetry(request, command, attempts, backoffMs,
     firstDeniedMs)
+
+proc reofferWithoutParent*(session: ReproRunQuotaSession;
+                           queued: var ReproRunQuotaQueuedProcess;
+                           grant: ReproRunQuotaGrant):
+    Option[ReproRunQuotaOffer] =
+  ## A QUEUED SUB-LEASE WHOSE PARENT ENDED GOES TO THE HOST. The daemon
+  ## refuses a queued sub-lease with `invalid argument` when its parent
+  ## stops holding its reservation while it waits. That says the parent is
+  ## unusable, exactly as the same code does when the refusal comes at once
+  ## (`offerDecisions`, `parentRefused`), and there is no reservation left
+  ## to wait behind: the session drops its parent (said once per process)
+  ## and the request is offered to the host, started or queued there
+  ## (`offerWithRunQuota`). `queued` is spent either way.
+  ##
+  ## None for any other decision, which the caller treats as before: a
+  ## sub-lease DENIED is final, and a host lease's denial is the daemon's.
+  ## Raises what `offerWithRunQuota` raises.
+  if not queued.subLease or grant.candidateId != queued.candidateId or
+      grant.active or not grant.invalidArgument:
+    return none(ReproRunQuotaOffer)
+  queued.active = false
+  if session.parent.isSome:
+    noteUnusableParent(session.parent.get(), grant.diagnostic)
+    session.parent = none(ParentLeaseRef)
+  # A HOST DENIAL HERE IS RETRIED IN PLACE, blocking the caller's grant poll
+  # for the backoff (`waitAfterDenial` sleeps). There is no path that hands
+  # a denied candidate back to the scheduler instead: the batch offer
+  # retries its denials the same way (`offerWithRunQuotaBatch`), and the
+  # deferred offer kind that would let both requeue it does not exist yet.
+  # A current daemon denies only a request that can never fit its static
+  # capacity, so the wait ends in the static-capacity deadlock error rather
+  # than in a grant; it does not hold a build that can progress.
+  some(session.offerWithRunQuota(queued.request, queued.command))
 
 proc maxOfferBatchSize*(session: ReproRunQuotaSession): int =
   ## Maximum number of candidates the daemon will accept in a single
@@ -3846,7 +4562,12 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
   var startingIndex = -1
   try:
     while processed < requests.len:
-      let chunk = min(batchLimit, requests.len - processed)
+      # Sub-leases are asked for one at a time: `RequestSubLease` carries
+      # one candidate.
+      let subLeasing = session.parent.isSome
+      let chunk =
+        if subLeasing: 1
+        else: min(batchLimit, requests.len - processed)
       var candidates = newSeq[LeaseCandidate](chunk)
       var candidateIds = newSeq[uint64](chunk)
       for i in 0 ..< chunk:
@@ -3854,7 +4575,13 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
         inc session.nextCandidateId
         candidateIds[i] = cid
         candidates[i] = toCandidate(cid, requests[processed + i].toRunQuotaRequest())
-      let decisions = session.session.offerCandidates(candidates)
+      var decisions: seq[OfferedLease]
+      var viaSubLease = false
+      if subLeasing:
+        (decisions, viaSubLease) = session.offerDecisions(candidateIds[0],
+          requests[processed])
+      else:
+        decisions = session.session.offerCandidates(candidates)
       for decision in decisions:
         unstarted[decision.clientCandidateId] = decision
       for i in 0 ..< chunk:
@@ -3879,8 +4606,24 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
               candidateId: cid,
               lease: decision.lease,
               command: commands[inputIndex],
+              request: requests[inputIndex],
+              subLease: viaSubLease,
               active: true,
               reason: decision.diagnostic.diagnosticText()))
+        elif viaSubLease and session.parentRefused(decision):
+          # The parent is unusable: this request goes to the host instead.
+          var attempts = 1
+          var backoff = 0
+          var firstDeniedMs = -1
+          result[inputIndex] = session.offerWithRunQuotaRetry(
+            requests[inputIndex], commands[inputIndex], attempts, backoff,
+            firstDeniedMs)
+        elif viaSubLease:
+          # A sub-lease its parent can never hold: final, at once. Retrying
+          # cannot make it fit, and the host must not be asked instead.
+          raise newException(ReproRunQuotaError,
+            subLeaseDeniedText(requests[inputIndex], session.parent.get(),
+              decision.diagnostic.diagnosticText()))
         else:
           # Per docs/runquota-policy.md: a denied candidate MUST delay
           # and retry, not fail the build.  The other batch members have
@@ -3992,6 +4735,7 @@ proc pollRunQuotaGrantsBounded*(session: ReproRunQuotaSession;
           queued: decision.queued,
           active: decision.lease.active,
           diagnostic: decision.diagnostic.diagnosticText(),
+          invalidArgument: decision.diagnostic.code == diagInvalidArgument,
           lease: decision.lease))
   except CatchableError as err:
     raise newException(ReproRunQuotaError, err.msg)

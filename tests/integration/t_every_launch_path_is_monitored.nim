@@ -83,6 +83,17 @@
 ##       command spec, but it is a genuinely separate spawn site reached
 ##       only under pool pressure.
 ##
+##   L3c INLINE RUNQUOTA, A QUEUED SUB-LEASE WHOSE PARENT ENDED — monitored
+##       a candidate queued as a SUB-LEASE of an inherited parent lease
+##       (``RUNQUOTA_PARENT_LEASE``) that the daemon then refuses with
+##       ``invalid argument``, because the parent stopped holding its
+##       reservation while it waited. The grant poll hands it to
+##       ``reofferWithoutParent``, which offers the SAME queued request and
+##       command spec to the host (``offerWithRunQuota``): started there at
+##       once, or queued again and started later as L3b. Traced as
+##       ``launched``/``runquota-host-after-parent-ended``. Same command
+##       spec as L3, so the same monitor wrapper.
+##
 ##   L4  PRIVILEGED-OPERATION BROKER (elevation) — NOT monitored, by design
 ##       when ``action.requiresElevation`` (:6004), evaluated BEFORE the
 ##       monitor plan is computed, so the argv handed to
@@ -600,7 +611,7 @@ type EngineSourceFile = object
 ## and no rewrite-warning template there either, so the compile-time linter
 ## does not see them at all — which is the other half of why they needed a
 ## row here.
-const SpawnPrimitives: array[47, tuple[name: string; expected: int;
+const SpawnPrimitives: array[48, tuple[name: string; expected: int;
                                        why: string]] = [
   ("startProcess", 4,
     "post-build converter, L2 RunQuota helper, nix daemon, config-free Nim metadata"),
@@ -623,6 +634,8 @@ const SpawnPrimitives: array[47, tuple[name: string; expected: int;
   ("startDirect", 2, "L1 bypass-runquota: its unsized and its sized arm"),
   ("offerWithRunQuotaBatch", 1, "L3 inline-runquota"),
   ("startGrantedWithRunQuota", 1, "L3b inline-runquota-after-queue"),
+  ("reofferWithoutParent", 1,
+    "L3c: a queued sub-lease whose parent ended, offered to the host"),
   ("startWithRunQuota", 0, "superseded by the batch offer"),
   ("offerWithRunQuota", 0, "superseded by the batch offer"),
   ("runWithRunQuota", 0, "blocking; the engine polls instead"),
@@ -924,6 +937,9 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
       sourceRels: @["libs/repro_runquota/src/repro_runquota.nim"],
       spawning: @["startDirect", "startWithRunQuota", "offerWithRunQuota",
                   "offerWithRunQuotaBatch", "startGrantedWithRunQuota",
+                  # L3c: offers a queued request's command to the host
+                  # (`offerWithRunQuota`), which may start it at once.
+                  "reofferWithoutParent",
                   "runWithRunQuota", "runRunQuotaHelper",
                   "acquireCliArgs", "helperCliArgs"],
       inert: @["toRunQuotaRequest", "grantHeartbeatMs", "grantUnresponsiveMs",
@@ -986,6 +1002,27 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
                # `inspectionJson`); the rest are pure — an env-var read, a
                # JSON-to-lines renderer, a two-field state machine and
                # three message builders. None starts a process.
+               # Nested builds: whether this process runs under an
+               # inherited parent lease (an env-var read), and whether a
+               # session's leases are sub-leases of it (a field read).
+               # Neither starts anything.
+               "inheritedParentLeaseSet", "subLeasing",
+               # Whether the helpers' leases will be sub-leases: one Hello
+               # round trip to the daemon when a parent is inherited, and
+               # its protocol minor compared. It starts nothing.
+               "helperLeasesAreSubLeases",
+               # Endpoint failure classification under a class, after the
+               # connect, and by credentials: pure functions of a failure
+               # value and an env-var read. None starts a process.
+               "runQuotaFailureUnderClass", "runQuotaFailureAfterConnect",
+               "runQuotaRefusedByCredentials",
+               # Reporting inside a jobserver bridge: a session on the
+               # daemon, one reporting-only sub-lease per action and the
+               # lease traffic that marks it running and gives it back. All
+               # four act on an action someone else launched (`startDirect`);
+               # none starts a process.
+               "openBridgeReporter", "beginReport", "abandonReport",
+               "attachReport",
                "pollRunQuotaGrantsBounded", "probeRunQuotaLiveness",
                "runQuotaLeaseHolders", "summarizeRunQuotaLeaseHolders",
                "runQuotaEndpointText", "runQuotaQueueTimeoutMs",

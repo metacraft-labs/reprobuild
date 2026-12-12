@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24249,
-      "suite": 5711
+      "case": 24293,
+      "suite": 5719
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28924,
+      "nim-unittest": 28976,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29960,
+    "itemsTotal": 30012,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -508,11 +508,11 @@
       "sites": [
         {
           "file": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
-          "startLine": 160
+          "startLine": 170
         },
         {
           "file": "tests/integration/t_runquota_session_survives_an_exiting_per_user_daemon.nim",
-          "startLine": 301
+          "startLine": 392
         }
       ]
     },
@@ -567,22 +567,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.19,
-    "caseItemsInCatalog": 24249,
-    "casesAddressableThroughTheSurface": 22919,
+    "caseCoveragePercent": 98.2,
+    "caseItemsInCatalog": 24293,
+    "casesAddressableThroughTheSurface": 22963,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 24214,
+    "distinctCaseIdentities": 24258,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3627,
-      "compared": 3637,
+      "agree": 3632,
+      "compared": 3642,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3637,
+    "sourcesAddressableThroughTheSurface": 3642,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3645,
-    "trackedStaticCaseCount": 23341
+    "trackedNimSuiteSources": 3650,
+    "trackedStaticCaseCount": 23385
   },
   "schemaVersion": 2,
   "surface": {
@@ -2698,6 +2698,7 @@
     "tests/integration/t_a_behind_pin_skip_names_the_sibling_distance_and_remedy.nim",
     "tests/integration/t_a_bundle_says_when_a_project_pins_an_upstream_nim.nim",
     "tests/integration/t_a_changed_library_source_or_flag_is_never_a_hit.nim",
+    "tests/integration/t_a_class_refusal_is_judged_by_the_connect_that_failed.nim",
     "tests/integration/t_a_clean_workspace_pushes_without_a_diagnostic.nim",
     "tests/integration/t_a_commit_that_moves_no_sibling_does_not_touch_the_lock.nim",
     "tests/integration/t_a_committed_lock_never_records_a_local_path_as_a_url.nim",
@@ -2727,6 +2728,7 @@
     "tests/integration/t_a_read_outside_the_logical_roots_stays_local.nim",
     "tests/integration/t_a_recipe_sdk_older_than_the_gate_engine_says_so.nim",
     "tests/integration/t_a_refreshed_flake_pin_carries_what_nix_would_write.nim",
+    "tests/integration/t_a_refused_class_socket_stops_the_build.nim",
     "tests/integration/t_a_refused_runquota_endpoint_does_not_blame_the_recipe.nim",
     "tests/integration/t_a_refused_volatile_root_is_never_certified.nim",
     "tests/integration/t_a_repin_moves_the_sibling_repos_pin_with_flake_lock.nim",
@@ -3337,6 +3339,7 @@
     "tests/integration/t_named_pool_capacity_enforced_once_via_runquota_not_double_counted.nim",
     "tests/integration/t_negative_chain_fixtures.nim",
     "tests/integration/t_nested_bootstrap_runtime_closure.nim",
+    "tests/integration/t_nested_client_inside_a_bridge_joins_it.nim",
     "tests/integration/t_nested_lock_push_capability_security.nim",
     "tests/integration/t_nested_topology_full_pipeline_without_org_root_repo.nim",
     "tests/integration/t_nf4_foreign_env_contract.nim",
@@ -3528,6 +3531,7 @@
     "tests/integration/t_repos_add_records_project_membership_by_key.nim",
     "tests/integration/t_repos_add_reuses_remotes_and_inherits_revision.nim",
     "tests/integration/t_repro_add_package_vs_ws_add_repo.nim",
+    "tests/integration/t_repro_build_inside_a_lease_sub_leases.nim",
     "tests/integration/t_repro_build_test_aggregate_builds_every_test.nim",
     "tests/integration/t_repro_certify_runs_the_required_set_in_workspace_mode.nim",
     "tests/integration/t_repro_clean_keeps_what_a_container_output_holds.nim",
@@ -3546,6 +3550,7 @@
     "tests/integration/t_repro_push_real_hooks_publish_outgoing_head_and_closure.nim",
     "tests/integration/t_repro_push_sync_integrates_upstream_then_publishes.nim",
     "tests/integration/t_repro_reap_verb_is_dispatched.nim",
+    "tests/integration/t_repro_runquota_refuses_a_daemon_without_sub_leases.nim",
     "tests/integration/t_repro_runtime_dlopen_without_library_path.nim",
     "tests/integration/t_repro_state_never_dirties_a_committed_lock_repo.nim",
     "tests/integration/t_repro_test_ends_with_test_counts.nim",

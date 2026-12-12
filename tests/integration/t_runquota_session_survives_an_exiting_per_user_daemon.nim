@@ -21,6 +21,16 @@
 ##     adopt-or-start, which waits for that daemon's exit and starts the real
 ##     ``runquotad``; the session is then open against it, and the recovery
 ##     leaves no hold behind on this thread;
+##   * the same for a session that names a class (``RUNQUOTA_CLASS``): the
+##     class socket is gone with the exiting daemon, the shared socket closes
+##     the connection before ``HelloOk``, and the client library reports a
+##     class refusal whose cause is that nobody answered. The session goes
+##     through the same adopt-or-start, and its second connect reaches the
+##     class socket of the ``runquotad`` started there (given a host file
+##     declaring the class through a ``RUNQUOTAD_BIN`` script that execs the
+##     real daemon). At reprobuild ``1a4d3cfd53`` every class refusal
+##     skipped the recovery, and the session failed on a daemon that was
+##     only idling out;
 ##   * a ``repro build`` that needs a lease and cannot get one, with a
 ##     ``runquotad`` present (``RUNQUOTAD_BIN``) and the auto-start turned off,
 ##     names that binary and does not say to build or install one.
@@ -225,6 +235,87 @@ when defined(linux):
       # The recovery's hold went with it: the session's own connection keeps
       # the daemon from here on, and nothing on this thread would release a
       # hold left behind.
+      check not holdsAdoptedDaemon()
+
+    test "a class session closed before HelloOk by an exiting daemon reaches the next one":
+      # The same window, for a build that names a class (`RUNQUOTA_CLASS`).
+      # An idling-out daemon has unlinked its class socket, so the client
+      # goes on to the shared socket, which closes the connection before
+      # `HelloOk`: nobody answered (`crcNoAnswer`). The session goes through
+      # the same adopt-or-start, which starts a `runquotad` serving the
+      # class, and its second connect is on the class socket. Before, any
+      # class refusal skipped the recovery and the build stopped with exit 1
+      # on a daemon that was only idling out.
+      let isolated = isolateUserRunQuota()
+      var startedPid = 0
+      defer: release(isolated, startedPid)
+      let saved = saveEnv(["RUNQUOTAD_BIN", "REPROBUILD_AUTO_RUNQUOTA",
+        "REPROBUILD_NO_RUNQUOTA", "REPROBUILD_RUNQUOTA_IDLE_EXIT_SECONDS",
+        "RUNQUOTA_CLASS"])
+      defer: restoreEnv(saved)
+      let runquotad = requireRunQuotaDaemonBin(repoRoot())
+      # The daemon the recovery starts serves class `ci`: the per-user start
+      # passes no host file of its own (it reads the host's), so the binary
+      # it is given is a script that names one and execs the real daemon.
+      let scratch = isolated.dir.parentDir
+      let hostFile = scratch / "class-host.toml"
+      writeFile(hostFile, "schema = \"runquota.host-config.v1\"\n" &
+        "[reservation.ci]\ncpu-milli = 1000\nlend = false\n")
+      let withClass = scratch / "runquotad-with-class"
+      writeFile(withClass, "#!/bin/sh\nexec " & quoteShell(runquotad) &
+        " --host-config " & quoteShell(hostFile) & " \"$@\"\n")
+      setFilePermissions(withClass, {fpUserRead, fpUserWrite, fpUserExec})
+      putEnv("RUNQUOTAD_BIN", withClass)
+      putEnv("REPROBUILD_AUTO_RUNQUOTA", "1")
+      delEnv("REPROBUILD_NO_RUNQUOTA")
+      putEnv("REPROBUILD_RUNQUOTA_IDLE_EXIT_SECONDS", "600")
+      ensureUserEndpointDir(isolated.dir)
+      let closedLog = scratch / "stand-in-closed-class"
+      var standInEnv = newStringTable(modeCaseSensitive)
+      for key, value in envPairs():
+        standInEnv[key] = value
+      standInEnv["RUNQUOTA_ENDPOINT_SCOPE"] = "private"
+      standInEnv.del("RUNQUOTA_CLASS")
+      let standIn = startProcess(getAppFilename(),
+        args = [ExitingDaemonFlag, isolated.socket, $StandInLifeMillis,
+          closedLog], env = standInEnv, options = {poParentStreams})
+      defer: stopStandIn(standIn)
+      var waited = 0
+      while not (lifetimeLockHeld(isolated.socket) and
+          socketPresent(isolated.socket)) and waited < 30_000:
+        require standIn.running
+        sleep(20)
+        waited += 20
+      require lifetimeLockHeld(isolated.socket)
+      let classSocket = isolated.dir / "class-ci.sock"
+      require not socketPresent(classSocket)
+      putEnv("RUNQUOTA_SOCKET", isolated.socket)
+      putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
+      putEnv("RUNQUOTA_CLASS", "ci")
+      require not holdsAdoptedDaemon()
+
+      var session: ReproRunQuotaSession = nil
+      var error = ""
+      try:
+        session = openRunQuotaSession("exiting-daemon class recovery", "0.1.0")
+      except CatchableError as raised:
+        error = raised.msg
+      defer:
+        if session != nil:
+          session.close()
+      checkpoint("openRunQuotaSession error: " & error)
+      let closedByStandIn =
+        if fileExists(closedLog): parseInt(readFile(closedLog).strip())
+        else: 0
+      checkpoint("connections the stand-in closed: " & $closedByStandIn)
+      check closedByStandIn >= 1
+      check error.len == 0
+      check session != nil and session.active
+      # The daemon the recovery started serves the class, on its socket.
+      startedPid = lifetimeLockHolderPid(isolated.socket)
+      check startedPid > 0
+      check startedPid != standIn.processID
+      check socketPresent(classSocket)
       check not holdsAdoptedDaemon()
 
     test "a build that cannot get a lease names the runquotad it found":

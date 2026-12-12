@@ -16,7 +16,7 @@ else:
     userEndpointLogName, lifetimeLockPath, lifetimeLockHeld, startLockPath,
     openEndpointLockFile, releaseEndpointLock, endpointForPath
   from repro_core/file_lock import flockHolderPids
-  from runquota_client import connectDefault, close
+  from runquota_client import connectDefault, close, ClassSocketRefusedError
   # Only these names: the pipe-feeding guard in ``runFeedingStdin``, and the
   # interrupt of an isolated certification (``interruptIsolatedPins``). `from …
   # import` keeps the rest of `std/posix` out of this module's namespace.
@@ -8363,7 +8363,8 @@ proc portableCacheReportJson*(buildResult: BuildRunResult): JsonNode =
   %*{"lookupFailed": buildResult.portableLookupFailure}
 
 proc runQuotaReportJson*(bypassed: bool;
-    memoryCap = newJNull()): JsonNode =
+    memoryCap = newJNull(); bridgeBound = false;
+    subLeased = false): JsonNode =
   ## RA-13: machine-readable resource-authority status for the run report.
   ## ``bypassed`` is true when this build launched at least one action with no
   ## RunQuota lease (explicit ``--no-runquota`` / ``REPROBUILD_NO_RUNQUOTA`` or
@@ -8373,11 +8374,32 @@ proc runQuotaReportJson*(bypassed: bool;
   ## RunQuota gated every launch, ``bypassed`` is false and ``authority`` is
   ## "runquota". Shared by ``writeBuildReport`` and the RA-13 regression test so
   ## the asserted shape is the production shape.
+  ##
+  ## ``bridgeBound``: the build joined a ``runquota jobserver`` bridge and
+  ## launched under no lease of its own because its width was the bridge's
+  ## tokens, which the bridge's lease holds. That is not a bypass:
+  ## ``authority`` is "runquota-jobserver-bridge".
+  ##
+  ## ``subLeased``: the build took, or would have taken, its leases as
+  ## sub-leases of an inherited parent (``runQuotaSubLeased``: set at a
+  ## launch, and by policy for a build that launched nothing).
+  ## RunQuota granted them, so ``authority`` stays "runquota", but a
+  ## sub-lease carries no named pool.
+  ##
+  ## ``concurrentInvocationsSafe`` is true only when RunQuota gated every
+  ## named pool of every launch. It is false whenever the engine's local gate
+  ## was the only one on them: on the bypass path, in a bridge, and under
+  ## sub-leases (RA-13). It describes the mode the build ran in, so it is
+  ## false there whether or not this graph declares a named pool.
   %*{
     "bypassed": bypassed,
+    "bridgeBound": bridgeBound and not bypassed,
+    "subLeased": subLeased and not bypassed and not bridgeBound,
     "authority":
-      if bypassed: "local-engine-pool-gate-only" else: "runquota",
-    "concurrentInvocationsSafe": not bypassed,
+      if bypassed: "local-engine-pool-gate-only"
+      elif bridgeBound: "runquota-jobserver-bridge"
+      else: "runquota",
+    "concurrentInvocationsSafe": not (bypassed or bridgeBound or subLeased),
     # What is enforced below admission (RunQuota's capability record), and
     # that Reprobuild's own actions are not placed for CPU (a memory-capped
     # action gets a cgroup leaf of its own for the cap alone; see
@@ -8387,11 +8409,23 @@ proc runQuotaReportJson*(bypassed: bool;
     "enforcement": parseJson(runQuotaEnforcementRecord().toJson())
   }
 
-proc runQuotaAuthorityHeaderLine*(bypassed: bool): string =
+proc runQuotaAuthorityHeaderLine*(bypassed: bool;
+                                  bridgeBound = false;
+                                  subLeased = false): string =
   ## RA-13: the human build-header line stating the resource-authority status.
   ## On bypass it states plainly that limits are locally-enforced-only and that
   ## concurrent cross-invocation runs are NOT made safe. Shared by
-  ## ``logRunQuotaAuthority`` and the RA-13 regression test.
+  ## ``logRunQuotaAuthority`` and the RA-13 regression test. A build inside a
+  ## jobserver bridge (``bridgeBound``) is said to be bound to it. A build
+  ## whose leases were sub-leases (``subLeased``) is active, and the line
+  ## says that its named pools were gated by the build alone.
+  if bridgeBound and not bypassed:
+    return "runQuota: bridge-bound (width from the enclosing jobserver " &
+      "bridge's tokens; no lease of its own)"
+  if subLeased and not bypassed:
+    return "runQuota: active (sub-leases of the inherited parent lease; " &
+      "named pools are gated by this build alone, so concurrent " &
+      "cross-invocation runs are NOT made safe)"
   if bypassed:
     "runQuota: bypassed (no lease) — resource limits are " &
       "locally-enforced-only; concurrent cross-invocation runs are NOT " &
@@ -8921,7 +8955,9 @@ proc emitBuildReport(sink: var BuildReportSink;
   sink.member("runQuota", runQuotaReportJson(buildResult.runQuotaBypassed,
     memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
       buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
-      buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+      buildResult.memoryCapApplied, buildResult.runQuotaBypassed or
+        buildResult.runQuotaBridgeBound),
+    buildResult.runQuotaBridgeBound, buildResult.runQuotaSubLeased))
   sink.member("portableCache", portableCacheReportJson(buildResult))
   sink.member("stats", statsJson(buildResult.stats))
 
@@ -9123,7 +9159,9 @@ proc writeBuildFailureReport*(path: string; buildResult: BuildRunResult;
     sink.member("runQuota", runQuotaReportJson(buildResult.runQuotaBypassed,
       memoryCapReportJson(buildMemoryCapPolicyOf(buildResult),
         buildResult.memoryCapNotEnforced, memoryCapWarningsJson(buildResult),
-        buildResult.memoryCapApplied, buildResult.runQuotaBypassed)))
+        buildResult.memoryCapApplied, buildResult.runQuotaBypassed or
+          buildResult.runQuotaBridgeBound),
+      buildResult.runQuotaBridgeBound, buildResult.runQuotaSubLeased))
     sink.member("portableCache", portableCacheReportJson(buildResult))
     commitStreamedReport(sink)
   finally:
@@ -15647,10 +15685,14 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     if loggedRunQuotaAuthority:
       return
     loggedRunQuotaAuthority = true
-    logSummary(runQuotaAuthorityHeaderLine(runResult.runQuotaBypassed))
+    logSummary(runQuotaAuthorityHeaderLine(runResult.runQuotaBypassed,
+      runResult.runQuotaBridgeBound, runResult.runQuotaSubLeased))
+    # The memory cap is stated as before for a bridge-bound build: its
+    # actions have no grant of their own to take a cap from.
     logSummary(runQuotaEnforcementHeaderLine(runQuotaEnforcementRecord(),
       buildMemoryCapPolicyOf(runResult), runResult.memoryCapNotEnforced,
-      runResult.memoryCapApplied, runResult.runQuotaBypassed))
+      runResult.memoryCapApplied, runResult.runQuotaBypassed or
+        runResult.runQuotaBridgeBound))
     # The memory cap's warnings: an action whose cap was reached or passed
     # without failing it, and once per build a cap that applies but is not
     # enforced.
@@ -32473,6 +32515,20 @@ proc startAutoRunQuotaIfNeeded*(bypassRunQuota: bool): owned(Process) =
     if endpointExists:
       var client =
         try: runquota_client.connectDefault()
+        except ClassSocketRefusedError as error:
+          # NOT THIS ENDPOINT'S FAILURE: the endpoint is there, and the class
+          # `RUNQUOTA_CLASS` names refused this process. No auto-start could
+          # change that, and the build must not run unleased for it, so the
+          # command stops with the engine's own words for it: the class
+          # socket's path, the class, and both remedies. The endpoint and the
+          # private-scope remedy said nothing about the class.
+          let refusal = runQuotaUnleasedFallback(
+            classifyRunQuotaFailure(configuredEndpoint.path, error)).message
+          # The command's own prefix (`repro build: error: `) leads it.
+          error.msg =
+            if refusal.startsWith("repro: "): refusal["repro: ".len .. ^1]
+            else: refusal
+          raise
         except CatchableError as error:
           # An existing endpoint that does not answer (or fails its trust
           # checks) is refused, never replaced, and the refusal NAMES it: a
@@ -48755,8 +48811,12 @@ proc daemonRunQuotaEndpointDecline(command: string;
   ## endpoint probed is the request's.
   if argsBypass or runQuotaBypassedByEnv():
     return ""
+  # A class socket that refuses the daemon's credentials is the same
+  # defect for a build that names a class (`RUNQUOTA_CLASS`): declined, so
+  # the client connects with its own. Every other class refusal is the same
+  # from either process, and the build stops on it wherever it runs.
   let probe = probeRunQuotaEndpoint()
-  if probe.kind != refRefused:
+  if not runQuotaRefusedByCredentials(probe):
     return ""
   # The hint is the daemon's (`runQuotaDaemonRefusedHint`), not the one a
   # process refused on its own behalf gets: a new login session and `sg`

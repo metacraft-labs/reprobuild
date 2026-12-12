@@ -18,7 +18,9 @@
 ##  2. REPORT FIELD — the real ``runQuotaReportJson`` (the exact derivation
 ##     the run report embeds) states ``bypassed=true`` + the
 ##     locally-enforced-only authority + ``concurrentInvocationsSafe=false``
-##     on bypass, and the inverse when RunQuota is the authority.
+##     on bypass, and the inverse when RunQuota is the authority. A
+##     bridge-bound or sub-leased build is not called safe either: its named
+##     pools are gated by the engine alone (RA-13).
 ##  3. HEADER LINE — the real ``runQuotaAuthorityHeaderLine`` (the exact
 ##     string the build header logs) states the bypass/locally-enforced-only
 ##     status on bypass, and does NOT claim bypass when active.
@@ -107,6 +109,33 @@ suite "RA-13 runquota bypass surfaced in build header + report":
     check report["bypassed"].getBool == false
     check report["authority"].getStr == "runquota"
     check report["concurrentInvocationsSafe"].getBool == true
+
+  test "a bridge-bound build is not reported safe for concurrent invocations":
+    # Its actions take no lease (their width is the bridge's tokens), so its
+    # named pools are gated by this build alone: RunQuota cannot make two
+    # such invocations share a pool safely. Mutation: the field computed
+    # from `bypassed` alone (true here).
+    let report = runQuotaReportJson(bypassed = false, bridgeBound = true)
+    check report["bypassed"].getBool == false
+    check report["bridgeBound"].getBool == true
+    check report["authority"].getStr == "runquota-jobserver-bridge"
+    check report["concurrentInvocationsSafe"].getBool == false
+
+  test "a sub-leased build is not reported safe for concurrent invocations":
+    # Its leases are sub-leases of an inherited parent, which carry no named
+    # pool, so its named pools are gated by this build alone. RunQuota still
+    # granted the leases: the authority stays "runquota". Mutation: the
+    # field computed from `bypassed` alone (true here).
+    let report = runQuotaReportJson(bypassed = false, subLeased = true)
+    check report["bypassed"].getBool == false
+    check report["subLeased"].getBool == true
+    check report["authority"].getStr == "runquota"
+    check report["concurrentInvocationsSafe"].getBool == false
+    let line = runQuotaAuthorityHeaderLine(bypassed = false,
+      subLeased = true)
+    check "sub-leases" in line
+    check "NOT made safe" in line
+    check not runQuotaReportJson(bypassed = false)["subLeased"].getBool
 
   test "build header line states bypass / locally-enforced-only on bypass":
     let line = runQuotaAuthorityHeaderLine(bypassed = true)
