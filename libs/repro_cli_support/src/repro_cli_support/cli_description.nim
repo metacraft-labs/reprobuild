@@ -4038,6 +4038,15 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
             "dir>/secrets`)"
         flag fetchTimeoutMs is int, default = 30_000,
           help = "The manifest fetch timeout, in milliseconds"
+        # An operator's review and apply of the pending manifest on an
+        # add-on host (ReproOS Add-On Mode §10.1, operator decision Q16).
+        boolFlag operatorPlan is bool,
+          help = "Plan the pending manifest as an operator's apply and " &
+            "print its confinement changes and plan digest; write nothing " &
+            "(add-on host, root)"
+        flag operatorApply is Option[string],
+          help = "Apply the pending manifest once as an operator, only if " &
+            "its plan digest is this one (add-on host, root)"
       subcmd "keygen", help = "Create the recipient key on this host (or " &
           "keep the existing one) and print its public key":
         flag secretsKey is string, help = "The key file (required)"

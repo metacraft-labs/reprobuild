@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23796,
-      "suite": 5609
+      "case": 23808,
+      "suite": 5611
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28369,
+      "nim-unittest": 28383,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29405,
+    "itemsTotal": 29419,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,21 +563,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23796,
-    "casesAddressableThroughTheSurface": 22466,
+    "caseItemsInCatalog": 23808,
+    "casesAddressableThroughTheSurface": 22478,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23761,
+    "distinctCaseIdentities": 23773,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3575,
-      "compared": 3584,
+      "agree": 3578,
+      "compared": 3587,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3584,
+    "sourcesAddressableThroughTheSurface": 3587,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3592,
-    "trackedStaticCaseCount": 22883
+    "trackedNimSuiteSources": 3595,
+    "trackedStaticCaseCount": 22895
   },
   "schemaVersion": 2,
   "surface": {
@@ -681,6 +681,7 @@
     "libs/repro_addon/tests/t_addon_ledger_and_plan.nim",
     "libs/repro_addon/tests/t_addon_legacy_apt_closure_adoption.nim",
     "libs/repro_addon/tests/t_addon_legacy_move_round27.nim",
+    "libs/repro_addon/tests/t_addon_operator_reviews_and_applies_an_agent_manifest.nim",
     "libs/repro_addon/tests/t_addon_plan_json_has_no_rendered_sections.nim",
     "libs/repro_addon/tests/t_addon_preflight_needs_a_c_compiler.nim",
     "libs/repro_addon/tests/t_addon_preflight_pre_bootstrap_inputs.nim",
@@ -950,6 +951,7 @@
     "libs/repro_cli_support/tests/t_data_file_row_selection_fixtures.nim",
     "libs/repro_cli_support/tests/t_dep_prefix_names_the_library_prefix.nim",
     "libs/repro_cli_support/tests/t_deploy_agent_keygen_cli.nim",
+    "libs/repro_cli_support/tests/t_deploy_agent_operator_flags_cli.nim",
     "libs/repro_cli_support/tests/t_deploy_agent_probe_refuses_without_a_c_compiler.nim",
     "libs/repro_cli_support/tests/t_develop_override_records_the_identity_it_replaced.nim",
     "libs/repro_cli_support/tests/t_direnv_stand_down.nim",
@@ -2307,6 +2309,7 @@
     "tests/e2e/addon/t_e2e_addon_induced_health_failure_cannot_revert_below_floor.nim",
     "tests/e2e/addon/t_e2e_addon_net_sysctl_applies_in_host_namespace.nim",
     "tests/e2e/addon/t_e2e_addon_no_plaintext_secret_on_disk.nim",
+    "tests/e2e/addon/t_e2e_addon_operator_applies_a_refused_agent_manifest.nim",
     "tests/e2e/addon/t_e2e_addon_preflight_is_zero_write.nim",
     "tests/e2e/addon/t_e2e_addon_profile_compiles_unprivileged.nim",
     "tests/e2e/addon/t_e2e_addon_reassert_unit_has_no_network.nim",

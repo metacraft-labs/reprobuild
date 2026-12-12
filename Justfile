@@ -269,6 +269,9 @@ e2e_addon_compromised_compiler_is_refused:
 e2e_addon_engine_agent_enforces_a8:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_engine_agent_enforces_a8
 
+e2e_addon_operator_applies_a_refused_agent_manifest:
+    bash ./scripts/run_addon_gate.sh t_e2e_addon_operator_applies_a_refused_agent_manifest
+
 e2e_addon_sequence_floor_survives_and_is_root_only:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_sequence_floor_survives_and_is_root_only
 

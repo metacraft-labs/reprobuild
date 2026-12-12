@@ -59,10 +59,14 @@ import ./cli_program
 # module is linked into `apps/repro/repro.nim`, which builds for macOS and
 # Windows too. `scripts/check_portable_engine_closure.sh` is the gate.
 when defined(linux):
+  import std/posix
   import repro_addon/addon_apply
   import repro_addon/agent_switch
   import repro_addon/evidence as addonEvidence
+  import repro_addon/operator_apply
+  from repro_infra/apply import BuildActionDispatcher
   import repro_addon/tick_evidence
+  from repro_addon/contain_marker import isContained, containedMarkerPath
   import repro_addon/verified_compile
   from repro_core/source_root import publicCliImagePath
 # Portable (constants and a template): the engine agent's pin check uses it on
@@ -87,6 +91,41 @@ type
       ## resolver, not read as "no flag".
     secretsKey: string
     secretsDir: string
+    operatorPlan: bool
+      ## `--operator-plan`: review the pending manifest (spec §10.1).
+    operatorApply: Option[string]
+      ## `--operator-apply <plan-digest>`: apply the reviewed plan once.
+
+proc operatorMode(f: DeployAgentFlags): bool =
+  f.operatorPlan or f.operatorApply.isSome
+
+proc agentFlagsText(f: DeployAgentFlags; host: string): string =
+  ## The flags this invocation was given, spelled for the operator to
+  ## re-run with `--operator-apply`.
+  result = "--target " & quoteShell(f.target)
+  for m in f.sources: result.add(" --manifest " & quoteShell(m))
+  result.add(" --allowed-signers " & quoteShell(f.allowedSigners))
+  result.add(" --state-dir " & quoteShell(f.stateDir))
+  if f.hostGiven: result.add(" --host " & quoteShell(host))
+  if f.secretsKey.len > 0:
+    result.add(" --secrets-key " & quoteShell(f.secretsKey) &
+      " --secrets-dir " & quoteShell(f.secretsDir))
+
+proc operatorFlagRefusal(f: DeployAgentFlags): string =
+  ## Why `--operator-plan` / `--operator-apply` cannot be taken as given
+  ## ("" when they can, or neither was given).
+  if f.operatorPlan and f.operatorApply.isSome:
+    return "--operator-plan and --operator-apply are mutually exclusive: " &
+      "review with the first, then apply with the second"
+  if f.operatorApply.isSome:
+    let d = f.operatorApply.get()
+    if d.strip().len == 0:
+      return "--operator-apply needs the plan digest `--operator-plan` " &
+        "printed"
+    if d.len != 32 or not d.allCharsInSet({'0'..'9', 'a'..'f'}):
+      return "--operator-apply '" & d & "' is not a plan digest (32 " &
+        "lower-case hex digits, as `--operator-plan` prints it)"
+  ""
 
 proc runDeployAgentKeygen(keyPath: string): int =
   ## ``repro deploy-agent keygen --secrets-key <FILE>`` — generate the
@@ -286,6 +325,95 @@ proc runDeployAgentCompileProfile*(c: ReproCommandLineDeployAgentCompileProfile)
     writeFile(revisionOut, ReprobuildSourceRevision & "\n")
   0
 
+when defined(linux):
+  proc printOperatorPlan(flags: DeployAgentFlags; host: string;
+                         step: OperatorStep) =
+    ## The reviewed plan: what the operator's apply changes about service
+    ## confinement, and the digest that applies exactly it.
+    let p = step.plan.addonPlan
+    let m = step.plan.manifest
+    echo "repro deploy-agent --operator-plan"
+    echo "  target       : " & flags.target
+    echo "  host         : " & host
+    echo "  sequence     : " & $m.sequence
+    echo "  deployment   : " & m.deploymentId
+    echo "  add-on plan  : " & p.planId
+    echo "  ledger diff  : " & $p.ledgerDiff.len & " line(s)"
+    echo "  transitions  : " & $p.transitions.len
+    proc list(title: string; items: seq[string]) =
+      echo "  " & title & " (" & $items.len & "):"
+      for i in items: echo "    " & i
+    list("hardening floor introduced or upgraded", p.floorIntroduced)
+    list("confinement weakened (waivers, exceptions, privilege)",
+         p.floorWeakened)
+    list("floor exceptions the profile declares", p.floorExceptions)
+    let refusal = agentApplyRefusal(p)
+    echo "  unattended   : " & (if refusal.len > 0:
+      "refused (an unattended tick reports aoOperatorAction)" else:
+      "would apply")
+    echo "  plan digest  : " & step.plan.digest
+    echo ""
+    echo "Nothing was written. To apply exactly this plan once, as root:"
+    echo "  repro deploy-agent " & agentFlagsText(flags, host) &
+      " --operator-apply " & step.plan.digest
+
+  proc runOperatorMode(flags: DeployAgentFlags; cfg: AgentConfig;
+                       host, addonState: string;
+                       compiler: ManifestCompiler;
+                       dispatcher: BuildActionDispatcher): int =
+    ## `--operator-plan` or `--operator-apply <digest>` on an add-on host
+    ## (ReproOS Add-On Mode §10.1): the pending manifest planned through the
+    ## add-on switch with nothing written, or applied once as the
+    ## operator's apply of exactly the reviewed plan.
+    let plan: AddonPlanHook = proc(m: DeployManifest;
+        sink: proc(r: AddonApplyResult) {.closure, gcsafe.}):
+        tuple[ok: bool; message: string] {.closure, gcsafe.} =
+      {.cast(gcsafe).}:
+        addonAgentApplyHook(addonState, host, flags.stateDir, compiler,
+          dispatcher, legacySecretsDir = flags.secretsDir,
+          planOnly = true, planSink = sink)(m)
+    let deps = AgentDeps()
+    if flags.operatorPlan:
+      let step = planPendingManifest(cfg, deps, plan)
+      if not step.pending:
+        (if step.exitCode == 0: stdout else: stderr).writeLine(
+          "repro deploy-agent: " & step.message & ". Nothing was written.")
+        return step.exitCode
+      printOperatorPlan(flags, host, step)
+      return 0
+    let applyFor: OperatorApplyHookFor = proc(addonPlanId, digest: string):
+        ApplyHook {.closure, gcsafe.} =
+      {.cast(gcsafe).}:
+        addonAgentApplyHook(addonState, host, flags.stateDir, compiler,
+          dispatcher, legacySecretsDir = flags.secretsDir,
+          operatorPlanId = addonPlanId, operatorPlanDigest = digest)
+    let step = applyReviewedPlan(cfg, deps, plan, applyFor,
+                                 flags.operatorApply.get())
+    if not step.attempted:
+      # Refused before anything was written: no tick, nothing recorded.
+      stderr.writeLine("repro deploy-agent: --operator-apply refused: " &
+        step.message)
+      return 2
+    # The apply ran (or failed in it): recorded as a tick, on the agent's
+    # status and history and in the add-on's evidence (spec §10.4), so the
+    # sequence an operator applied is accounted for like any other.
+    var rec = tickStatusFor(step.outcome)
+    recordTick(cfg.stateDir, cfg.target, rec)
+    let tick = RecordedTick(outcome: step.outcome, exitCode: step.exitCode)
+    recordTickEvidence(tick, TickRefusal(),
+      addonEvidence.defaultSite(addonState), cfg.anchors)
+    echo "repro deploy-agent --operator-apply"
+    echo "  target       : " & step.outcome.target
+    echo "  host         : " & host
+    echo "  outcome      : " & $step.outcome.kind
+    echo "  sequence     : " & $step.outcome.sequence
+    echo "  deployment   : " & step.outcome.deploymentId
+    echo "  plan digest  : " & step.plan.digest
+    echo "  message      : " & step.outcome.message
+    echo "  status file  : " & tickStatusPath(cfg)
+    echo "  history file : " & tickHistoryPath(cfg)
+    step.exitCode
+
 proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
   ## ``repro deploy-agent`` entrypoint (one tick), or ``repro deploy-agent
   ## keygen`` (see `runDeployAgentKeygen`), or ``compile-profile``
@@ -303,7 +431,15 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
     allowedSigners: c.allowedSigners, stateDir: c.stateDir,
     cacheRoot: c.cacheRoot, fetchTimeoutMs: c.fetchTimeoutMs,
     hostIdentity: c.host.get(""), hostGiven: c.host.isSome,
-    secretsKey: c.secretsKey, secretsDir: c.secretsDir)
+    secretsKey: c.secretsKey, secretsDir: c.secretsDir,
+    operatorPlan: c.operatorPlan, operatorApply: c.operatorApply)
+
+  # An operator's review or apply (spec §10.1) is refused before anything
+  # else is read when its flags are not usable.
+  let flagRefusal = operatorFlagRefusal(flags)
+  if flagRefusal.len > 0:
+    stderr.writeLine("repro deploy-agent: " & flagRefusal)
+    return 2
 
   if flags.target.len == 0:
     stderr.writeLine("repro deploy-agent: --target is required")
@@ -329,6 +465,21 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
     stderr.writeLine("repro deploy-agent: --secrets-dir given without " &
       "--secrets-key; the directory alone cannot open a sealed section")
     return 2
+  if flags.operatorMode:
+    # The add-on's state and the agent's are root's: an operator's plan
+    # reads them and an operator's apply writes them. Refused here, with
+    # nothing read, rather than half-way through.
+    when defined(linux):
+      if posix.geteuid() != 0:
+        stderr.writeLine("repro deploy-agent: --operator-plan and " &
+          "--operator-apply read and apply the add-on's root-owned state; " &
+          "run them as root. Nothing was read or written.")
+        return 2
+    else:
+      stderr.writeLine("repro deploy-agent: --operator-plan and " &
+        "--operator-apply act on a ReproOS add-on host, which is Linux " &
+        "only. Nothing was read or written.")
+      return 2
 
   # The host identity every generation this tick commits records (and an
   # input to its generation id). It comes from the ONE resolver `repro
@@ -501,8 +652,28 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
       # directory, the one place this refusal keeps the agent out of.
       stderr.writeLine("repro deploy-agent: " & msg)
       return 2
+    if flags.operatorMode and route != earAddonSwitch:
+      stderr.writeLine("repro deploy-agent: --operator-plan and " &
+        "--operator-apply review and apply through the add-on switch, and " &
+        "this host is not an add-on host (" & addonState & " holds no " &
+        "add-on state); its agent's tick applies without an operator. " &
+        "Nothing was read or written.")
+      return 2
     if route == earAddonSwitch:
-      if needsLegacyMigration(addonState, flags.stateDir):
+      if flags.operatorMode:
+        if isContained(addonState):
+          stderr.writeLine("repro deploy-agent: the host is contained (" &
+            containedMarkerPath(addonState) & "); release it before an " &
+            "operator's apply of the agent's manifest. Nothing was written.")
+          return 2
+        if needsLegacyMigration(addonState, flags.stateDir):
+          stderr.writeLine("repro deploy-agent: the agent's legacy state " &
+            "in " & flags.stateDir & " has not been taken over by the " &
+            "add-on switch yet; one unattended tick does that first. " &
+            "Nothing was written.")
+          return 2
+      if not flags.operatorMode and
+          needsLegacyMigration(addonState, flags.stateDir):
         let legacyGen = legacyAgentGeneration(flags.stateDir)
         try:
           let r = migrateLegacyAgentState(addonState, flags.stateDir,
@@ -537,10 +708,13 @@ proc runDeployAgentCommand*(conf: ReproCommandLineDeployAgent): int =
             unprivilegedCompile(engineExe, m)
           except CatchableError as e:
             (false, "", "", "", e.msg)
+      let dispatcher = mkBuildActionDispatcher(flags.cacheRoot, ctx)
       deps = AgentDeps(
         apply: addonAgentApplyHook(addonState, host, flags.stateDir,
-          compiler, mkBuildActionDispatcher(flags.cacheRoot, ctx),
-          legacySecretsDir = flags.secretsDir))
+          compiler, dispatcher, legacySecretsDir = flags.secretsDir))
+      if flags.operatorMode:
+        return runOperatorMode(flags, cfg, host, addonState, compiler,
+                               dispatcher)
       throughAddonSwitch = true
       addonStateForEvidence = addonState
   if not throughAddonSwitch:

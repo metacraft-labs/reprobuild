@@ -38,6 +38,10 @@ type
     closuresDigest*: string
       ## ``attestation.closureDigestsDigest`` of the manifest's pinned
       ## closures; "" when it pinned none.
+    operatorPlan*: string
+      ## The digest of the plan an operator reviewed and applied this
+      ## manifest by (`repro deploy-agent --operator-apply`, spec §10.1);
+      ## "" for an unattended apply.
 
   AgentRecordError* = object of CatchableError
 
@@ -63,6 +67,9 @@ proc render*(r: AgentRecord): string =
   if r.closuresDigest.len > 0:
     result.add("closures-digest\t" &
       oneLine(r.closuresDigest, "closuresDigest") & "\n")
+  if r.operatorPlan.len > 0:
+    result.add("operator-plan\t" & oneLine(r.operatorPlan, "operatorPlan") &
+      "\n")
 
 proc parseAgentRecord*(text: string): AgentRecord =
   let lines = text.splitLines()
@@ -83,6 +90,7 @@ proc parseAgentRecord*(text: string): AgentRecord =
     of "migrated-from": result.migratedFrom = f[1]
     of "profile-digest": result.profileDigest = f[1]
     of "closures-digest": result.closuresDigest = f[1]
+    of "operator-plan": result.operatorPlan = f[1]
     else: discard              # a later field; this build does not need it
 
 proc agentRecordPath*(stateDir, generationId: string): string =

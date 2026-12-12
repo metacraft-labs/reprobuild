@@ -690,24 +690,26 @@ proc selectManifest*(cfg: AgentConfig; deps: AgentDeps): Selection =
   result = Selection(found: true, manifest: selected,
     bytes: trusted[^1].bytes, source: trusted[^1].source)
 
-proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
-  ## One poll+verify+apply pass. Pure with respect to injected deps —
-  ## the only side effects are the durable last-applied-sequence file
-  ## (on a successful apply) and whatever ``deps.apply`` does.
-  doAssert deps.apply != nil, "agent apply hook must be set"
-  let sel = selectManifest(cfg, deps)
-  if not sel.found:
-    return sel.outcome
-  let selected = sel.manifest
+proc gateSelected*(cfg: AgentConfig; deps: AgentDeps;
+                   selected: DeployManifest; readOnly = false):
+    tuple[pending: bool; outcome: AgentOutcome] =
+  ## The checks a selected manifest passes before anything is applied:
+  ## the attestation format, freshness, the signing-time floor, the pause,
+  ## monotonicity and the quarantine. ``pending`` is true when ``selected``
+  ## is a strictly newer sequence the agent would apply; otherwise
+  ## ``outcome`` says why not (converged included).
+  ##
+  ## ``readOnly``: write nothing, not even the signing time a converged
+  ## re-signature advances (an operator's plan, Add-On spec §10.1).
 
   # -- FORMAT (an agent that requires the v3 attestation block) ----------
   if cfg.requireAttestations:
     let refusal = attestationRefusal(selected)
     if refusal.len > 0:
-      return AgentOutcome(kind: aoRejected, target: cfg.target,
+      return (false, AgentOutcome(kind: aoRejected, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
         message: "manifest REJECTED: " & refusal,
-        errorCode: "attestations_required")
+        errorCode: "attestations_required"))
 
   # -- FRESHNESS (RDMF v3) -----------------------------------------------
   # Before monotonicity on purpose: a frozen mirror serves exactly the
@@ -715,7 +717,7 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   let nowSec = if deps.nowUnix != nil: deps.nowUnix() else: getTime().toUnix()
   let age = staleness(selected, nowSec)
   if age.stale:
-    return AgentOutcome(kind: aoStale, target: cfg.target,
+    return (false, AgentOutcome(kind: aoStale, target: cfg.target,
       sequence: selected.sequence, deploymentId: selected.deploymentId,
       message: (if age.future:
           "manifest at sequence " & $selected.sequence & " claims to be " &
@@ -726,7 +728,7 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
           "manifest at sequence " & $selected.sequence & " was issued " &
           $age.ageSeconds & " s ago, past its maximum age of " &
           $selected.maxAgeSeconds & " s: the source may be frozen"),
-      errorCode: (if age.future: "issued_in_future" else: "stale_manifest"))
+      errorCode: (if age.future: "issued_in_future" else: "stale_manifest")))
   # A signing time older than the one last accepted is a replay of an
   # older signature, whatever this host's clock says (it may have none
   # worth trusting: no RTC, unauthenticated NTP).
@@ -734,13 +736,13 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
     if selected.hasAttestations:
       let lastIssued = readLastIssuedAt(cfg)
       if selected.issuedAt < lastIssued:
-        return AgentOutcome(kind: aoStale, target: cfg.target,
+        return (false, AgentOutcome(kind: aoStale, target: cfg.target,
           sequence: selected.sequence, deploymentId: selected.deploymentId,
           message: "manifest at sequence " & $selected.sequence & " was " &
             "issued at " & $selected.issuedAt & ", before the manifest this " &
             "host last accepted (" & $lastIssued & "): an older signature " &
             "is being replayed",
-          errorCode: "issued_at_regressed")
+          errorCode: "issued_at_regressed"))
 
   # -- PAUSE (a local operator rollback, spec §9.3 of the add-on) --------
   # The falsifying build ``agent-ignores-pause`` leaves this check out, so
@@ -748,23 +750,23 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   when not agentMutated("agent-ignores-pause"):
     let pause = readPauseMarker(cfg.stateDir)
     if pause.paused:
-      return AgentOutcome(kind: aoPaused, target: cfg.target,
+      return (false, AgentOutcome(kind: aoPaused, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
         message: "paused by a local rollback to generation " &
           pause.generation & " (operator " & pause.operator & ", " & pause.at &
           "); `repro system addon resume` lets the agent converge again",
-        errorCode: "paused")
+        errorCode: "paused"))
 
   # -- MONOTONICITY ------------------------------------------------------
   let lastApplied = readLastAppliedSequence(cfg)
   if selected.sequence <= lastApplied:
-    if selected.hasAttestations and selected.sequence == lastApplied and
+    if not readOnly and selected.hasAttestations and selected.sequence == lastApplied and
         selected.issuedAt > readLastIssuedAt(cfg):
       writeLastIssuedAt(cfg, selected.issuedAt)
-    return AgentOutcome(kind: aoConverged, target: cfg.target,
+    return (false, AgentOutcome(kind: aoConverged, target: cfg.target,
       sequence: selected.sequence, deploymentId: selected.deploymentId,
       message: "already converged at sequence " & $lastApplied &
-        " (selected " & $selected.sequence & " is not newer)")
+        " (selected " & $selected.sequence & " is not newer)"))
 
   # -- QUARANTINE --------------------------------------------------------
   # A reverted deployment is not retried: each retry would take the
@@ -775,12 +777,23 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   when not agentMutated("agent-ignores-quarantine"):
     let q = readQuarantine(cfg)
     if q.found and selected.sequence <= q.sequence:
-      return AgentOutcome(kind: aoRolledBack, target: cfg.target,
+      return (false, AgentOutcome(kind: aoRolledBack, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
         message: "deployment " & q.deploymentId & " at sequence " &
           $q.sequence & " was reverted and is quarantined; publish a " &
           "higher sequence to move on",
-        errorCode: "quarantined")
+        errorCode: "quarantined"))
+  (true, AgentOutcome(kind: aoWaiting, target: cfg.target,
+    sequence: selected.sequence, deploymentId: selected.deploymentId))
+
+proc acceptSecrets*(cfg: AgentConfig; selected: DeployManifest;
+                    checkOnly = false): tuple[ok: bool; outcome: AgentOutcome] =
+  ## The selected manifest's sealed section, accepted before the apply
+  ## (``ok`` false: ``outcome`` is the ``aoSecretsFailed`` refusal).
+  ##
+  ## ``checkOnly``: open the section with the recipient key, to show it
+  ## opens, and write nothing (an operator's plan). A ``secretsSink``
+  ## stages what it accepts, so it is not called then.
 
   # -- SECRETS (before the apply, because the apply consumes them) -------
   #
@@ -790,31 +803,42 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
   # apply: converging desired state that depends on a secret which never
   # arrived produces a box that looks applied and cannot run a job -- the exact
   # shape of failure this campaign keeps rediscovering.
+  result.ok = true
+  if checkOnly and cfg.secretsSink != nil:
+    return     # the sink stages what it accepts: nothing to open here
   if selected.hasSecrets and cfg.secretsSink != nil:
     let refused = cfg.secretsSink(selected)
     if refused.len > 0:
-      return AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
+      return (false, AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
         message: "sealed secrets were not accepted: " & refused,
-        errorCode: "secrets_failed")
+        errorCode: "secrets_failed"))
   elif selected.hasSecrets:
     if cfg.secretsKeyPath.len == 0 or cfg.secretsDir.len == 0:
-      return AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
+      return (false, AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
         message: "manifest carries a sealed secrets section but this agent " &
           "has no --secrets-key/--secrets-dir configured; refusing to apply " &
           "desired state whose secrets would be missing",
-        errorCode: "secrets_not_configured")
+        errorCode: "secrets_not_configured"))
     try:
       let recipientKey = peerAuth.loadPrivateKeyFile(cfg.secretsKeyPath)
       let opened = openSecrets(recipientKey, selected.target, selected.secrets)
-      discard materialiseSecrets(opened, cfg.secretsDir)
+      if not checkOnly:
+        discard materialiseSecrets(opened, cfg.secretsDir)
     except CatchableError as e:
-      return AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
+      return (false, AgentOutcome(kind: aoSecretsFailed, target: cfg.target,
         sequence: selected.sequence, deploymentId: selected.deploymentId,
         message: "sealed secrets could not be opened: " & e.msg,
-        errorCode: "secrets_failed")
+        errorCode: "secrets_failed"))
 
+proc applySelected*(cfg: AgentConfig; deps: AgentDeps;
+                    selected: DeployManifest): AgentOutcome =
+  ## Apply ``selected`` (gated and its secrets accepted) through
+  ## ``deps.apply`` and, when it took, record its sequence and signing
+  ## time: the tail of a tick, and of an operator's apply of a reviewed
+  ## plan (Add-On spec §10.1).
+  doAssert deps.apply != nil, "agent apply hook must be set"
   # -- APPLY (strictly-higher valid sequence) ----------------------------
   # An add-on host whose base left the supported matrix refuses every apply
   # with the typed ``EAddOnUnsupportedBase`` (add-on spec §7.9), which an
@@ -869,6 +893,22 @@ proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
     sequence: selected.sequence, deploymentId: selected.deploymentId,
     message: "applied sequence " & $selected.sequence & ": " &
       applied.message)
+
+proc runAgentTick*(cfg: AgentConfig; deps: AgentDeps): AgentOutcome =
+  ## One poll+verify+apply pass. Pure with respect to injected deps —
+  ## the only side effects are the durable last-applied-sequence file
+  ## (on a successful apply) and whatever ``deps.apply`` does.
+  doAssert deps.apply != nil, "agent apply hook must be set"
+  let sel = selectManifest(cfg, deps)
+  if not sel.found:
+    return sel.outcome
+  let gate = gateSelected(cfg, deps, sel.manifest)
+  if not gate.pending:
+    return gate.outcome
+  let secrets = acceptSecrets(cfg, sel.manifest)
+  if not secrets.ok:
+    return secrets.outcome
+  applySelected(cfg, deps, sel.manifest)
 
 # ---------------------------------------------------------------------------
 # Allowed-signers helpers.

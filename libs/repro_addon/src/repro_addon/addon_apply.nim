@@ -262,6 +262,14 @@ type
       ## store roots.
     buildActionDispatcher*: BuildActionDispatcher
     agentRecord*: AgentRecord
+    operatorPlan*: string
+      ## An operator's apply of a deploy-agent manifest it reviewed
+      ## (`repro deploy-agent --operator-apply <plan-digest>`, spec
+      ## §10.1): the digest of that reviewed plan. With ``planId`` pinned
+      ## to the add-on plan it reviewed, the apply is the operator's, not
+      ## an unattended one, so ``agentApplyRefusal`` does not stop it
+      ## (``agentRefusalApplies``); without the pin it is judged as an
+      ## agent apply. The generation's agent record keeps it.
     legacySecretsDirs*: seq[string]
       ## A full-engine agent's `--secrets-dir`, for this apply, beside the
       ## ones registered with the add-on (``registeredLegacySecretsDirs``):
@@ -1070,9 +1078,28 @@ proc agentApplyRefusal*(r: AddonApplyResult; migration = false): string =
       "service onto a privileged account, or changes a drop-in over a " &
       "unit the profile does not define")
   if parts.len == 0: return ""
-  "operator action required: " & parts.join("; and ") & ". Review " &
-    "`repro system addon plan` and apply this profile once as an " &
-    "operator. Nothing was changed"
+  "operator action required: " & parts.join("; and ") & ". Review the " &
+    "pending manifest with `repro deploy-agent --operator-plan` and apply " &
+    "that exact plan once with `repro deploy-agent --operator-apply " &
+    "<plan-digest>` (each with this agent's own flags). Nothing was changed"
+
+proc agentRefusalApplies*(opts: AddonApplyOptions; purpose: string;
+                          replaying: bool): bool =
+  ## Whether ``agentApplyRefusal`` judges this switch (spec §10.1): an
+  ## apply of a signed manifest's sequence (``agentSequence``), not a
+  ## replay, a revert or a rollback, and not an operator's apply of the
+  ## plan it reviewed. That one carries the reviewed plan's digest
+  ## (``operatorPlan``) and is pinned to the add-on plan it reviewed
+  ## (``planId``), so the switch refuses with ``EPlanStale`` when what it
+  ## observes is not what the operator saw; an operator digest without
+  ## that pin is still an unattended apply.
+  if opts.agentSequence == 0'u64 or purpose != "apply" or replaying:
+    return false
+  when mutated("operator-apply-unpinned"):
+    # Falsifying build: the digest alone exempts the apply, pinned to no
+    # reviewed plan.
+    return opts.operatorPlan.len == 0
+  opts.operatorPlan.len == 0 or opts.planId.len == 0
 
 proc isLegacyAgentTakeOver*(migratedFrom, storedUserText: string;
                             stateDir = ""): bool =
@@ -7668,7 +7695,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # privileged account -- is applied without an operator's reviewed plan
   # (spec §10.1). A replay or a revert of a switch already under way is
   # not refused.
-  if opts.agentSequence > 0'u64 and purpose == "apply" and not replaying:
+  if agentRefusalApplies(opts, purpose, replaying):
     let why = agentApplyRefusal(result,
       migration = isLegacyAgentTakeOver(opts.agentRecord.migratedFrom,
                                         previousUserText, stateDir))

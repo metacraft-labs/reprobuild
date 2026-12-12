@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3592,
+    "nimTestBinaries": 3595,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 930,
+    "pureUnitTests": 931,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3657
+    "testEntries": 3660
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -97,7 +97,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 2,
+      "count": 3,
       "defines": [],
       "dependencyShape": [
         "repro_addon",
@@ -107,7 +107,8 @@
       "owner": "libs/repro_addon",
       "sources": [
         "libs/repro_addon/tests/t_addon_engine_agent_tick_records.nim",
-        "libs/repro_addon/tests/t_addon_late_recipient_key_pair.nim"
+        "libs/repro_addon/tests/t_addon_late_recipient_key_pair.nim",
+        "libs/repro_addon/tests/t_addon_operator_reviews_and_applies_an_agent_manifest.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2119,9 +2120,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2040,
+      "integration": 2042,
       "platform/destructive": 218,
-      "pure unit": 930,
+      "pure unit": 931,
       "unclassified": 436
     },
     "graphOwnedTestArtifacts": [
@@ -2354,9 +2355,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3592,
+    "nimTestBinaryCount": 3595,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3657
+    "testEntryCount": 3660
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -11879,6 +11880,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_addon_operator_reviews_and_applies_an_agent_manifest",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_deploy_agent",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_operator_reviews_and_applies_an_agent_manifest.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_addon_plan_json_has_no_rendered_sections",
       "class": "unclassified",
       "classificationReason": "imports `base_identity`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
@@ -17061,6 +17081,24 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/t_deploy_agent_keygen_cli.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_deploy_agent_operator_flags_cli",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/t_deploy_agent_operator_flags_cli.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -42143,6 +42181,25 @@
       "owner": "tests/e2e",
       "requiresReproBinary": false,
       "source": "tests/e2e/addon/t_e2e_addon_no_plaintext_secret_on_disk.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_addon_operator_applies_a_refused_agent_manifest",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_deploy_agent",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/addon/t_e2e_addon_operator_applies_a_refused_agent_manifest.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,

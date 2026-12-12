@@ -31,6 +31,7 @@ import ./addon_apply
 import ./agent_checks
 import ./agent_record
 import ./attestation
+import ./mutations
 import ./static_tree
 from ./generation0 import StoreRoot
 
@@ -135,7 +136,12 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
                           driftSink: proc(d: string) {.closure, gcsafe.} = nil;
                           unitNames: UnitNamesResolver = systemdUnitNames;
                           legacySecretsDir = "";
-                          storeRoot = StoreRoot):
+                          storeRoot = StoreRoot;
+                          planOnly = false;
+                          planSink: proc(r: AddonApplyResult) {.closure,
+                            gcsafe.} = nil;
+                          operatorPlanId = "";
+                          operatorPlanDigest = ""):
     ApplyHook =
   ## The agent's apply on an add-on host: the manifest's profile through
   ## the add-on switch into ``stateDir``, recording the manifest's
@@ -160,6 +166,16 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
   ## ``legacySecretsDir`` is the full engine's `--secrets-dir`: registered
   ## with the add-on, a hand-written `LoadCredential=` from under it is the
   ## legacy delivery §10.3 accepts.
+  ##
+  ## ``planOnly``: an operator's review of the manifest (`repro
+  ## deploy-agent --operator-plan`, spec §10.1). Every check above is
+  ## made, and the switch only plans (``AddonApplyOptions.planOnly``):
+  ## nothing is registered, memoised or written, and ``planSink`` receives
+  ## the plan. ``operatorPlanId`` and ``operatorPlanDigest``: the
+  ## operator's apply of the plan it reviewed (`--operator-apply`): the
+  ## switch is pinned to that add-on plan (``planId``) and carries the
+  ## reviewed plan's digest (``operatorPlan``), which the generation's
+  ## agent record keeps.
   let run = if apply != nil: apply else: defaultAddonApply()
   result = proc(m: DeployManifest): tuple[ok: bool; message: string] {.gcsafe.} =
     {.cast(gcsafe).}:
@@ -175,7 +191,7 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
           # compiled (``compiledProfilePrecheck``).
           let early = compiledProfilePrecheck(m)
           if early.len > 0:
-            recordCompiledProfileRefusal(m, early)
+            if not planOnly: recordCompiledProfileRefusal(m, early)
             return (false, early)
           # A compile this engine already refused for this very pin is not
           # run again on the next tick.
@@ -189,8 +205,9 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
           let pin = compiledProfileCheck(m, c.canonical, c.actionsJson,
                                          c.revision)
           if pin.len > 0:
-            recordCompiledProfileRefusal(m, pin)
-            memoiseCompileRefusal(stateDir, m, pin)
+            if not planOnly:
+              recordCompiledProfileRefusal(m, pin)
+              memoiseCompileRefusal(stateDir, m, pin)
             return (false, pin)
           text = c.canonical
           if c.actionsJson.len > 0:
@@ -223,17 +240,28 @@ proc addonAgentApplyHook*(stateDir, hostIdentity: string;
             return (false, "build action " & a.id & " may not materialise " &
               "there: " & bad & "; nothing was written")
       try:
-        if agentStateDir.len > 0:
+        var writes = not planOnly
+        when mutated("operator-plan-writes"):
+          # Falsifying build: the operator's plan registers the agent with
+          # the add-on as an apply does.
+          writes = true
+        if writes and agentStateDir.len > 0:
           registerAgentState(stateDir, agentStateDir)
-        if legacySecretsDir.len > 0:
+        if writes and legacySecretsDir.len > 0:
           registerLegacySecretsDir(stateDir, legacySecretsDir)
+        var record = agentRecordOf(m)
+        record.operatorPlan = operatorPlanDigest
         let r = run(AddonApplyOptions(stateDir: stateDir,
           hostIdentity: hostIdentity, userProfileText: text,
           buildActions: actions, buildActionDispatcher: dispatcher,
-          agentRecord: agentRecordOf(m), agentSequence: m.sequence,
-          rollbackFloor: m.rollbackFloor,
+          agentRecord: record, agentSequence: m.sequence,
+          rollbackFloor: m.rollbackFloor, planOnly: planOnly,
+          planId: operatorPlanId, operatorPlan: operatorPlanDigest,
           legacySecretsDirs: (if legacySecretsDir.len > 0: @[legacySecretsDir]
                               else: @[])))
+        if planOnly:
+          if planSink != nil: planSink(r)
+          return (true, "planned add-on plan " & r.planId)
         if driftSink != nil:
           for d in r.drift: driftSink("apply drift " & d)
         # Below the signed rollback floor a failure keeps the generation

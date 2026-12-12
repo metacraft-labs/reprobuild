@@ -1645,6 +1645,17 @@
 ## ``check-ignores-controls``                 the off-host check never
 ##                                            judges a positive control
 ##                                            (DET-4)
+## ``operator-apply-unpinned``                an operator digest on an agent
+##                                            apply exempts it from
+##                                            ``agentApplyRefusal`` without
+##                                            the reviewed plan's pin
+##                                            (spec §10.1)
+## ``operator-plan-writes``                   ``--operator-plan`` registers
+##                                            the agent's state directory
+##                                            with the add-on
+## ``operator-apply-skips-digest-check``      ``--operator-apply`` never
+##                                            compares the plan digest it
+##                                            was given with the plan
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -2867,7 +2878,20 @@ const
                           # `repro system rollback --accept-booting` on a host
                           # that is not an add-on host is not refused (§13
                           # decision 201; t_system_rollback_accept_booting).
-                          "system-rollback-accept-booting-not-refused"]
+                          "system-rollback-accept-booting-not-refused",
+                          # An operator digest alone exempts an agent apply
+                          # from the agent refusal, pinned to no reviewed
+                          # plan (spec §10.1;
+                          # t_addon_operator_reviews_and_applies_an_agent_manifest).
+                          "operator-apply-unpinned",
+                          # `repro deploy-agent --operator-plan` registers
+                          # the agent's state as an apply does
+                          # (t_addon_operator_reviews_and_applies_an_agent_manifest).
+                          "operator-plan-writes",
+                          # `--operator-apply` applies whatever plan the
+                          # manifest gives now, never comparing the digest
+                          # the operator reviewed (same test).
+                          "operator-apply-skips-digest-check"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

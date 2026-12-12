@@ -55,10 +55,11 @@ The add-on handles this in four ways:
   the unit loses something it ran with.
 - **The deploy agent refuses such a generation** and reports it as an
   operator action. A running service's floor changes only in an apply an
-  operator has reviewed, never in an unattended tick. Run
-  `repro system addon plan` with the new engine, read the list, and apply
-  from the operator's shell. Later generations that change no floor go
-  back to the agent.
+  operator has reviewed, never in an unattended tick. As root, run
+  `repro deploy-agent --operator-plan` with the agent's own flags, read
+  the list, and apply that exact plan once with
+  `repro deploy-agent --operator-apply <plan-digest>`. Later generations
+  that change no floor go back to the agent.
 - **A stored generation keeps the floor it was installed with.** A revert
   or a rollback to an older generation renders that generation's units
   under their own floor version. If the add-on cannot tell which version
@@ -346,8 +347,9 @@ generation:
   drop-in that only orders units is not listed.
 
 So a service that runs as root needs one operator apply for its first
-deployment. Run `repro system addon plan`, read the list, and apply from
-the operator's shell. After that, the agent applies later generations of
+deployment. Run `repro deploy-agent --operator-plan`, read the list, and
+apply that plan once with `repro deploy-agent --operator-apply
+<plan-digest>`. After that, the agent applies later generations of
 that unit, including changes to its command lines, as long as they keep
 its waiver and its account. A waived unit has no floor, so whoever signs
 the profile still decides what such a unit runs. The operator's review is
