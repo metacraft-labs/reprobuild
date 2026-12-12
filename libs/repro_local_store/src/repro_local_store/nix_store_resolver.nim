@@ -75,28 +75,47 @@ proc nixStoreBindingOf*(query: NixStoreQuery): NixStoreBinding =
     result.kind = nsbRefused
     result.detail = query.detail
 
+proc refusingResolver(detail: string): NixStoreResolver =
+  ## A resolver that refuses every name, saying why.
+  result = proc(basename: string): NixStoreBinding {.gcsafe, raises: [].} =
+    NixStoreBinding(kind: nsbRefused, basename: basename, detail: detail)
+
+proc boundResolver(identities: NixStoreIdentities): NixStoreResolver =
+  ## The resolver over `identities`.
+  result = proc(basename: string): NixStoreBinding {.gcsafe, raises: [].} =
+    {.cast(gcsafe).}:
+      result = nixStoreBindingOf(identities.identityOf(basename))
+
+proc boundPrefetch(identities: NixStoreIdentities): NixStorePrefetch =
+  ## The prefetch over `identities`.
+  result = proc(basenames: seq[string]) {.gcsafe, raises: [].} =
+    {.cast(gcsafe).}:
+      identities.prefetch(basenames)
+
 proc hostNixStoreResolution*(storeDir = nixStoreDir(); nix = ""):
     HostNixStoreResolution =
   ## A fresh resolver and prefetch over this host's store, for one build.
   ## `nix` is the Nix to ask ("" is the host's, `hostNixExecutable`); only
   ## tests name another.
+  ##
+  ## Each closure is made by a proc of its own, so each has an environment
+  ## of its own holding the shared `identities`. Written as two closures in
+  ## this proc they shared one environment, and the Nim this was found with
+  ## (the 2.3.1 codetracer fork) moved that environment into the resolver,
+  ## the first closure built, and built the prefetch from the moved-from,
+  ## nil variable: the prefetch's first call (the engine makes it whenever a
+  ## portable record reads a store path) dereferenced the nil environment
+  ## and crashed the build with SIGSEGV.
   let identities = newNixStoreIdentities(storeDir, nix)
   result.identities = identities
   if storeDir != DefaultNixStoreDir:
-    let detail = "this host's Nix store directory is " & storeDir &
-      ", and only " & DefaultNixStoreDir & " is bound: store paths embed " &
-      "their store directory, so a path elsewhere is not the same path"
-    result.resolver = proc(basename: string): NixStoreBinding {.gcsafe,
-        raises: [].} =
-      NixStoreBinding(kind: nsbRefused, basename: basename, detail: detail)
+    result.resolver = refusingResolver("this host's Nix store directory " &
+      "is " & storeDir & ", and only " & DefaultNixStoreDir & " is bound: " &
+      "store paths embed their store directory, so a path elsewhere is " &
+      "not the same path")
     result.prefetch = proc(basenames: seq[string]) {.gcsafe, raises: [].} =
       discard
     return
   result.binds = true
-  result.resolver = proc(basename: string): NixStoreBinding {.gcsafe,
-      raises: [].} =
-    {.cast(gcsafe).}:
-      result = nixStoreBindingOf(identities.identityOf(basename))
-  result.prefetch = proc(basenames: seq[string]) {.gcsafe, raises: [].} =
-    {.cast(gcsafe).}:
-      identities.prefetch(basenames)
+  result.resolver = boundResolver(identities)
+  result.prefetch = boundPrefetch(identities)
