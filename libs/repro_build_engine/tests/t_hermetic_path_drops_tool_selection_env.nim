@@ -128,9 +128,13 @@ suite "the build-tool selection variables of a hermetic PATH":
       check (OtherSelectionVar & "=" & HostValue) in seen
 
   test "the key reads a removed selection variable as absent, as the child does":
-    let hermeticAction = report("sh", "unused", "hermetic-path/key", [], [],
+    # A real `sh` path, so the hermetic action's `PATH` is its directory (a
+    # bare name would declare the empty `PATH=`, which is not hermetic).
+    let sh = findExe("sh")
+    require sh.len > 0
+    let hermeticAction = report(sh, "unused", "hermetic-path/key", [], [],
       hermetic = true)
-    let inheritedAction = report("sh", "unused", "hermetic-path/key-inherited",
+    let inheritedAction = report(sh, "unused", "hermetic-path/key-inherited",
       [], [], hermetic = false)
     let evidence = PathSetEvidence(monitorEnvReads: @[SelectionVar])
     var config = defaultBuildEngineConfig(getTempDir() / "unused")

@@ -15917,6 +15917,55 @@ proc withImplicitScratchEnv*(action: BuildAction;
     if envNameKey(name) notin declared:
       result.scratchEnv.add(name)
 
+type
+  ActionPathDeclaration* = enum
+    ## How one lowered action declared its ``PATH``, read back off the
+    ## ``BuildAction`` rather than off the lowering that produced it.
+    ##
+    ## Reading it back is the point. The lowering's own opinion is not
+    ## evidence — three sites held the opinion "an empty prefix falls
+    ## through to inheritance" while emitting an entry that did the
+    ## opposite. This classifies the ARTIFACT, so a census over it says
+    ## what the actions carry.
+    apdAbsent
+      ## No ``PATH`` entry and no ``PATH`` passthrough name. The launcher
+      ## falls back to ``getEnv("PATH")`` (see ``prependPathDirsToArgvEnv``
+      ## below), so the action inherits — silently, with nothing in the
+      ## key recording that it did.
+    apdInherited
+      ## ``PATH`` is named in ``envPassthrough``: the value is the
+      ## caller's, the name is keyed, the value is not.
+    apdHermetic
+      ## A non-empty ``PATH`` value that is NOT passthrough — composed
+      ## from solved-graph tool directories and keyed by value.
+    apdEmpty
+      ## ``PATH=`` with an empty value. The action runs with no ``PATH``.
+      ## Must never occur; see ``EnvironmentInheritanceCensus.emptyPathActions``.
+
+proc classifyActionPath*(action: BuildAction): ActionPathDeclaration =
+  ## Classify ``action``'s ``PATH`` declaration. Shared by the engine's
+  ## own census and by ``repro graph --view=env`` so the build header and
+  ## the graph instrument can never disagree about the same graph.
+  var pathValue = ""
+  var pathSeen = false
+  for entry in action.env:
+    let eq = entry.find('=')
+    if eq <= 0:
+      continue
+    if cmpIgnoreCase(entry[0 ..< eq], "PATH") == 0:
+      # Last-write-wins, matching ``prependPathDirsToArgvEnv``.
+      pathValue = entry[eq + 1 .. ^1]
+      pathSeen = true
+  var passthrough = false
+  for name in action.envPassthrough:
+    if cmpIgnoreCase(name, "PATH") == 0:
+      passthrough = true
+  if pathSeen and pathValue.len == 0:
+    return apdEmpty
+  if not pathSeen:
+    return if passthrough: apdInherited else: apdAbsent
+  if passthrough: apdInherited else: apdHermetic
+
 # The build-tool selection variables: the ones that choose WHICH compiler,
 # assembler, linker or binutil a process runs. An edge whose `PATH` is hermetic
 # (see `hermeticPathUnsetEnv`) runs the tools its declarations resolved, so
@@ -15937,8 +15986,8 @@ proc hermeticPathUnsetEnv*(action: BuildAction): seq[string] =
   ## The inherited names an edge with a hermetic `PATH` must not pass on: the
   ## build-tool selection variables it neither declares nor names passthrough.
   ##
-  ## The edge's `PATH` is hermetic when it declares tool references, or a
-  ## `PATH` of its own, and does not name `PATH` as passthrough. That is the
+  ## The edge's `PATH` is hermetic when it carries a non-empty `PATH` that is
+  ## not passthrough (`classifyActionPath` answers `apdHermetic`): the
   ## opt-in `actionPathDecision` makes
   ## (Hermetic-Builds-And-Path-Independence.md, "The action's `PATH`"). Such an
   ## edge has stated what it runs, so the compiler choice it inherits from the
@@ -15951,14 +16000,13 @@ proc hermeticPathUnsetEnv*(action: BuildAction): seq[string] =
   ## reads them as absent, which is what the child sees.
   if action.kind != bakProcess or action.isolateHostEnvironment:
     return @[]
-  # The `PATH` decision `actionPathDecision` makes, read back off the action.
-  # A hermetic `PATH` is composed and carries no passthrough; an inherited one
-  # names `PATH` as passthrough, even when it also carries a resolved prefix.
-  # So a passthrough `PATH` is inherited whatever else the edge declares.
-  if envNameIn("PATH", action.envPassthrough):
-    return @[]
-  if action.toolIdentityRefs.len == 0 and
-      not lookupEnv(action.env, "PATH").present:
+  # The `PATH` the edge carries, read back off the action by the same
+  # classifier the build header's census and the dev-environment run-edge
+  # rule (`repro_cli_support/dev_env_run_edges`) use: only a non-empty
+  # `PATH` that is not passthrough is hermetic. An absent `PATH` falls back
+  # to the caller's at launch and a passthrough one is the caller's, so
+  # either edge reaches the caller's tools and keeps the caller's choice.
+  if classifyActionPath(action) != apdHermetic:
     return @[]
   for name in BuildToolSelectionEnvNames:
     if lookupEnv(action.env, name).present:
@@ -17607,55 +17655,6 @@ when defined(windows):
     if signaled < 0 or signaled >= count:
       return -1
     indices[signaled]
-
-type
-  ActionPathDeclaration* = enum
-    ## How one lowered action declared its ``PATH``, read back off the
-    ## ``BuildAction`` rather than off the lowering that produced it.
-    ##
-    ## Reading it back is the point. The lowering's own opinion is not
-    ## evidence — three sites held the opinion "an empty prefix falls
-    ## through to inheritance" while emitting an entry that did the
-    ## opposite. This classifies the ARTIFACT, so a census over it says
-    ## what the actions carry.
-    apdAbsent
-      ## No ``PATH`` entry and no ``PATH`` passthrough name. The launcher
-      ## falls back to ``getEnv("PATH")`` (see ``prependPathDirsToArgvEnv``
-      ## below), so the action inherits — silently, with nothing in the
-      ## key recording that it did.
-    apdInherited
-      ## ``PATH`` is named in ``envPassthrough``: the value is the
-      ## caller's, the name is keyed, the value is not.
-    apdHermetic
-      ## A non-empty ``PATH`` value that is NOT passthrough — composed
-      ## from solved-graph tool directories and keyed by value.
-    apdEmpty
-      ## ``PATH=`` with an empty value. The action runs with no ``PATH``.
-      ## Must never occur; see ``EnvironmentInheritanceCensus.emptyPathActions``.
-
-proc classifyActionPath*(action: BuildAction): ActionPathDeclaration =
-  ## Classify ``action``'s ``PATH`` declaration. Shared by the engine's
-  ## own census and by ``repro graph --view=env`` so the build header and
-  ## the graph instrument can never disagree about the same graph.
-  var pathValue = ""
-  var pathSeen = false
-  for entry in action.env:
-    let eq = entry.find('=')
-    if eq <= 0:
-      continue
-    if cmpIgnoreCase(entry[0 ..< eq], "PATH") == 0:
-      # Last-write-wins, matching ``prependPathDirsToArgvEnv``.
-      pathValue = entry[eq + 1 .. ^1]
-      pathSeen = true
-  var passthrough = false
-  for name in action.envPassthrough:
-    if cmpIgnoreCase(name, "PATH") == 0:
-      passthrough = true
-  if pathSeen and pathValue.len == 0:
-    return apdEmpty
-  if not pathSeen:
-    return if passthrough: apdInherited else: apdAbsent
-  if passthrough: apdInherited else: apdHermetic
 
 proc actionUsesMsvcToolchain*(action: BuildAction;
                               monitorCli = ""): bool =

@@ -42,9 +42,10 @@
 ##   (``BuildToolSelectionEnvNames``: ``CC``, ``CXX``, ``AR``, ``LD``, ...).
 ##   Its tools decide which compiler it runs: the rule
 ##   Hermetic-Builds-And-Path-Independence.md, "Build-tool selection
-##   variables", states for the inherited environment. (The launch does not
-##   yet remove a ``CC`` the caller's own shell exports; this module only
-##   stops the dev environment from adding one.) A dev shell's
+##   variables", states for the inherited environment. The engine's launch
+##   removes a ``CC`` the caller's own shell exports
+##   (``repro_build_engine.hermeticPathUnsetEnv``, the same name list);
+##   this module stops the dev environment from adding one. A dev shell's
 ##   ``CC=clang`` names the SHELL's compiler, which such an edge reaches only through the shell's ``PATH``
 ##   entries behind its own tools: a test that built a library with it and
 ##   preloaded the library into the edge's own ``true`` mixed two glibcs and
@@ -87,12 +88,6 @@ const
 
   DevEnvRunEdgeFoldDomain = "dev-env-run-edge.v1"
 
-  BuildToolSelectionEnvNames* = ["CC", "CXX", "CPP", "CXXCPP", "AS", "LD",
-    "AR", "NM", "RANLIB", "STRIP", "OBJCOPY", "OBJDUMP", "READELF"]
-    ## The variables that choose which build tool a process runs: the closed
-    ## set of Hermetic-Builds-And-Path-Independence.md, "Build-tool
-    ## selection variables". A dev-environment contribution does not set
-    ## them on an edge with a hermetic ``PATH`` (module header).
 
 proc isBuildToolSelectionEnvName*(name: string;
     caseInsensitive = HostEnvNamesAreCaseInsensitive): bool =
