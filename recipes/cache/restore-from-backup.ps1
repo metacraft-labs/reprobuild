@@ -129,6 +129,9 @@ chown reprocache:reprocache "\$dst/server-pubkey.hex"
 chmod 0700 "\$dst/trust"
 chmod 0600 "\$dst/trust/server-ecdsa-p256.key"
 chmod 0644 "\$dst/trust/server-ecdsa-p256.cert" "\$dst/server-pubkey.hex"
+# Snapshots no longer carry the sentinel token; one from an older snapshot
+# must be owner-only, or the server refuses to start.
+if [ -f "\$dst/trust/sentinel-token" ]; then chmod 0600 "\$dst/trust/sentinel-token"; fi
 "@
 if ($LASTEXITCODE -ne 0) {
   throw "snapshot copy exited with $LASTEXITCODE"

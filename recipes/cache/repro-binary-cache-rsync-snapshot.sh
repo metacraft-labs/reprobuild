@@ -66,7 +66,10 @@ mkdir -p "$STAGE_DIR" "$STAGE_DIR/store" "$STAGE_DIR/manifests" \
 rsync "${RSYNC_FLAGS[@]}" "$SRC/store/"     "$STAGE_DIR/store/"
 rsync "${RSYNC_FLAGS[@]}" "$SRC/manifests/" "$STAGE_DIR/manifests/"
 rsync "${RSYNC_FLAGS[@]}" "$SRC/index/"     "$STAGE_DIR/index/"
-rsync "${RSYNC_FLAGS[@]}" "$SRC/trust/"     "$STAGE_DIR/trust/"
+# The sentinel token is left out: the snapshot is world-readable on the
+# Windows mount, and a token is re-provisioned rather than restored.
+rsync "${RSYNC_FLAGS[@]}" --exclude=sentinel-token \
+  "$SRC/trust/"     "$STAGE_DIR/trust/"
 rsync "${RSYNC_FLAGS[@]}" "$SRC/server-pubkey.hex" \
   "$STAGE_DIR/server-pubkey.hex"
 

@@ -374,8 +374,8 @@ proc handleCacheInfo(s: BinaryCacheServerState;
 proc handleGetManifest(s: BinaryCacheServerState;
                        hex: string;
                        req: Request): Future[void] {.async.} =
-  if hex.len != 64:
-    await req.respond(Http400, "binary-cache entry-key hex must be 64 chars")
+  if not isEntryKeyHex(hex):
+    await req.respond(Http400, "binary-cache entry key must be 64 lowercase hex characters")
     return
   if not manifestExists(s, hex):
     await req.respond(Http404, "manifest not found")
@@ -402,8 +402,8 @@ proc handleGetPayload(s: BinaryCacheServerState;
   ## size is determined at handler entry, so we can advertise it
   ## verbatim and stream the bytes through ``client.send`` in 256 KiB
   ## frames.
-  if hex.len != 64:
-    await req.respond(Http400, "binary-cache payload hex must be 64 chars")
+  if not isEntryKeyHex(hex):
+    await req.respond(Http400, "binary-cache payload digest must be 64 lowercase hex characters")
     return
   let prefixId =
     try:
@@ -480,7 +480,12 @@ proc handlePublishHttp(s: BinaryCacheServerState;
       except CatchableError: "anonymous"
     let producer = producerIdFor(req, peer)
     if producer.len > 0:
-      discard releaseSentinelIfHeldBy(s, hex, producer)
+      # The manifest is stored: a sentinel that cannot be released (its
+      # shard refused, say) must not turn the publish into an error.
+      try:
+        discard releaseSentinelIfHeldBy(s, hex, producer)
+      except CatchableError as e:
+        stderr.writeLine("binary-cache: publish auto-release skipped: " & e.msg)
     var headers = newHttpHeaders()
     headers["Content-Type"] = "text/plain; charset=utf-8"
     await req.respond(Http200, hex & "\n", headers)
@@ -541,11 +546,36 @@ proc parseTtlFromHeader(req: Request): uint32 =
         discard
   return DefaultSentinelTtlSeconds
 
+proc refuseUnauthorizedSentinelWrite(s: BinaryCacheServerState;
+                                     req: Request): Future[bool] {.async.} =
+  ## ``POST`` and ``DELETE /sentinel/<key>`` change what other producers
+  ## see, so they need the sentinel bearer token (``s.sentinelToken``).
+  ## With no token configured, sentinel writes are disabled (403); a
+  ## missing or different token gets 401. Responds and returns true when
+  ## the request is refused.
+  if s.sentinelToken.len == 0:
+    await req.respond(Http403,
+      "sentinel writes are disabled: no sentinel token is configured")
+    return true
+  let presented =
+    if req.headers.hasKey("authorization"): $req.headers["authorization"]
+    else: ""
+  const Scheme = "Bearer "
+  let ok = presented.len > Scheme.len and
+    presented[0 ..< Scheme.len].cmpIgnoreCase(Scheme) == 0 and
+    constantTimeEquals(presented[Scheme.len .. ^1].strip(), s.sentinelToken)
+  if not ok:
+    var headers = newHttpHeaders()
+    headers["WWW-Authenticate"] = "Bearer"
+    await req.respond(Http401, "sentinel writes require the sentinel token", headers)
+    return true
+  return false
+
 proc handleSentinelGet(s: BinaryCacheServerState;
                        hex: string;
                        req: Request): Future[void] {.async.} =
-  if hex.len != 64:
-    await req.respond(Http400, "sentinel entry-key hex must be 64 chars")
+  if not isEntryKeyHex(hex):
+    await req.respond(Http400, "sentinel entry key must be 64 lowercase hex characters")
     return
   let now = nowUnix()
   let prior = loadSentinelIfExists(s, hex)
@@ -568,8 +598,10 @@ proc handleSentinelGet(s: BinaryCacheServerState;
 proc handleSentinelPost(s: BinaryCacheServerState;
                         hex: string;
                         req: Request): Future[void] {.async.} =
-  if hex.len != 64:
-    await req.respond(Http400, "sentinel entry-key hex must be 64 chars")
+  if await refuseUnauthorizedSentinelWrite(s, req):
+    return
+  if not isEntryKeyHex(hex):
+    await req.respond(Http400, "sentinel entry key must be 64 lowercase hex characters")
     return
   let peer =
     try: $getPeerAddr(req.client)[0]
@@ -595,16 +627,32 @@ proc handleSentinelPost(s: BinaryCacheServerState;
 proc handleSentinelDelete(s: BinaryCacheServerState;
                           hex: string;
                           req: Request): Future[void] {.async.} =
-  if hex.len != 64:
-    await req.respond(Http400, "sentinel entry-key hex must be 64 chars")
+  if await refuseUnauthorizedSentinelWrite(s, req):
+    return
+  if not isEntryKeyHex(hex):
+    await req.respond(Http400, "sentinel entry key must be 64 lowercase hex characters")
     return
   releaseSentinel(s, hex)
   await req.respond(Http200, "released\n")
 
-proc handleRequest*(srv: BinaryCacheHttpServer;
-                    req: Request): Future[void] {.async.} =
-  if not srv.running:
-    return
+proc isCanonicalRoutePath*(path: string): bool =
+  ## The router serves only plain paths: an absolute path with no percent
+  ## escapes, no backslashes or control characters, and no ``.`` or ``..``
+  ## segment. A route key is then a literal, which the handlers validate
+  ## before any of it reaches the filesystem. (An empty segment is allowed:
+  ## the sentinel routes have always accepted a trailing slash.)
+  if path.len == 0 or path[0] != '/':
+    return false
+  for ch in path:
+    if ch == '%' or ch == '\\' or ch < ' ' or ch == '\x7f':
+      return false
+  for segment in path.split('/'):
+    if segment == "." or segment == "..":
+      return false
+  true
+
+proc dispatchRequest(srv: BinaryCacheHttpServer;
+                     req: Request): Future[void] {.async.} =
   let path = req.url.path
   case req.reqMethod
   of HttpGet:
@@ -643,6 +691,26 @@ proc handleRequest*(srv: BinaryCacheHttpServer;
       await req.respond(Http404, "no such route")
   else:
     await req.respond(Http405, "method not allowed")
+
+proc handleRequest*(srv: BinaryCacheHttpServer;
+                    req: Request): Future[void] {.async.} =
+  if not srv.running:
+    return
+  if not isCanonicalRoutePath(req.url.path):
+    await req.respond(Http400, "malformed request path")
+    return
+  var refusal = (code: Http200, msg: "")
+  try:
+    await dispatchRequest(srv, req)
+  except BinaryCacheKeyError as e:
+    refusal = (Http400, e.msg)
+  except BinaryCachePathError as e:
+    # A shard directory under the root is a symlink or resolves outside
+    # it. The server never creates one, so it is refused, not followed.
+    stderr.writeLine("binary-cache refused a path: " & e.msg)
+    refusal = (Http403, "refused: the entry's shard is not a plain directory under the cache root")
+  if refusal.msg.len > 0:
+    await req.respond(refusal.code, refusal.msg)
 
 # ---------------------------------------------------------------------------
 # Lifecycle.

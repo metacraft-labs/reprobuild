@@ -49,6 +49,8 @@ a2_start_server() {
   # Sets globals: A2_PORT, A2_ROOT, A2_PID, A2_BASE_URL.
   if [[ -n "${REPRO_BINARY_CACHE_HOST:-}" ]]; then
     A2_BASE_URL="$REPRO_BINARY_CACHE_HOST"
+    A2_SENTINEL_TOKEN="${REPRO_BINARY_CACHE_SENTINEL_TOKEN:-}"
+    export A2_SENTINEL_TOKEN
     A2_REMOTE=1
     return
   fi
@@ -62,6 +64,13 @@ a2_start_server() {
     echo "  nim c -o:build/test-bin/repro_binary_cache.exe apps/repro-binary-cache/repro_binary_cache.nim" >&2
     exit 1
   fi
+  # Sentinel writes need the server's bearer token, read from
+  # <root>/trust/sentinel-token (owner-only). Tests send it as
+  # "Authorization: Bearer $A2_SENTINEL_TOKEN".
+  A2_SENTINEL_TOKEN="a2-itest-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  export A2_SENTINEL_TOKEN
+  mkdir -p "$A2_ROOT/trust"
+  (umask 077 && printf '%s\n' "$A2_SENTINEL_TOKEN" > "$A2_ROOT/trust/sentinel-token")
   "$daemon" --root="$(cygpath -w "$A2_ROOT" 2>/dev/null || echo "$A2_ROOT")" \
             --listen="127.0.0.1:$A2_PORT" \
             >"$A2_ROOT/stderr.log" 2>&1 &

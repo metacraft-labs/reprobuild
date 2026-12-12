@@ -63,8 +63,14 @@ type
     timeoutMs*: int             ## Default 2 * TTL inferred from probe.
     claimTtlSeconds*: uint32    ## Default 300s.
     producerId*: string         ## Identity sent in X-Repro-Producer.
+    token*: string              ## The server's sentinel bearer token;
+                                ## claims and releases need it.
 
   SentinelError* = object of CatchableError
+  SentinelUnavailableError* = object of SentinelError
+    ## The server refused a sentinel write for want of authorization: 401
+    ## (no or a different token) or 403 (no token configured, so sentinels
+    ## are off). ``decideAndClaim`` then fetches without coordinating.
 
 const
   SentinelHeaderProducer = "X-Repro-Producer"
@@ -83,9 +89,10 @@ proc defaultProducerId*(): string =
       "client"
   result = host & ":" & $getCurrentProcessId()
 
-proc defaultSentinelPolicy*(producerId = ""): SentinelPolicyConfig =
+proc defaultSentinelPolicy*(producerId = ""; token = ""): SentinelPolicyConfig =
   SentinelPolicyConfig(
     policy: spWait,
+    token: token,
     pollIntervalMs: DefaultPollIntervalMs,
     timeoutMs: 0,
     claimTtlSeconds: DefaultClaimTtl,
@@ -248,9 +255,14 @@ proc querySentinel*(baseUrl, entryKeyHex: string;
       try: st.remainingSeconds = parseBiggestInt(body) except CatchableError: discard
   return st
 
+proc authorizationHeaders(token: string): seq[(string, string)] =
+  ## The server refuses sentinel writes without its bearer token (401), or
+  ## outright when it has none configured (403).
+  if token.len > 0: @[("Authorization", "Bearer " & token)] else: @[]
+
 proc claimSentinel*(baseUrl, entryKeyHex, producerId: string;
                     ttlSeconds: uint32 = DefaultClaimTtl;
-                    timeoutMs = 10_000):
+                    timeoutMs = 10_000; token = ""):
                       tuple[claimed: bool; statusCode: int] =
   ## POST /sentinel/<key>. Returns ``claimed=true`` on 201 (or 200 for
   ## a same-producer refresh — the client treats both as success), and
@@ -259,24 +271,28 @@ proc claimSentinel*(baseUrl, entryKeyHex, producerId: string;
   let resp = rawHttpRequest(target, "POST",
     extraHeaders = @[
       (SentinelHeaderProducer, producerId),
-      (SentinelHeaderTtl, $ttlSeconds)],
+      (SentinelHeaderTtl, $ttlSeconds)] & authorizationHeaders(token),
     timeoutMs = timeoutMs)
   case resp.statusCode
   of 200, 201:
     return (true, resp.statusCode)
   of 409:
     return (false, resp.statusCode)
+  of 401, 403:
+    raise newException(SentinelUnavailableError,
+      "sentinel claim not authorized (status " & $resp.statusCode & ")")
   else:
     raise newException(SentinelError,
       "unexpected POST /sentinel status " & $resp.statusCode)
 
 proc releaseSentinel*(baseUrl, entryKeyHex: string;
-                      timeoutMs = 10_000) =
+                      timeoutMs = 10_000; token = "") =
   ## DELETE /sentinel/<key>. Idempotent. Errors are best-effort — a
   ## failed release falls back on the server's sweeper to evict.
   let target = parseTarget(baseUrl & "/sentinel/" & entryKeyHex)
   try:
-    discard rawHttpRequest(target, "DELETE", timeoutMs = timeoutMs)
+    discard rawHttpRequest(target, "DELETE",
+      extraHeaders = authorizationHeaders(token), timeoutMs = timeoutMs)
   except SentinelError:
     discard
 
@@ -320,14 +336,22 @@ proc decideAndClaim*(cfg: SentinelPolicyConfig;
   ##   * ``sdRaceProducer``   — caller should fetch in parallel; does
   ##                            NOT hold a claim.
   ##   * ``sdErrorClaimed``   — caller should treat as an error.
+  ##
+  ## A server that refuses the claim for want of authorization (sentinels
+  ## off, or no or a wrong token) gets ``sdRaceProducer``: the caller
+  ## fetches uncoordinated, as it would with no sentinel support at all.
   let probe =
     try: querySentinel(baseUrl, entryKeyHex)
     except SentinelError as e:
       raise newException(SentinelError,
         "sentinel probe failed: " & e.msg)
   if not probe.held:
-    let claim = claimSentinel(baseUrl, entryKeyHex, cfg.producerId,
-                              cfg.claimTtlSeconds)
+    let claim =
+      try:
+        claimSentinel(baseUrl, entryKeyHex, cfg.producerId,
+                      cfg.claimTtlSeconds, token = cfg.token)
+      except SentinelUnavailableError:
+        return (sdRaceProducer, false, probe)
     if claim.claimed:
       return (sdGoFetch, true, probe)
     else:
@@ -351,8 +375,11 @@ proc decideAndClaim*(cfg: SentinelPolicyConfig;
         return (sdErrorClaimed, false, restate)
   if probe.producer == cfg.producerId:
     # We already hold it (e.g. a retry). Refresh the TTL.
-    discard claimSentinel(baseUrl, entryKeyHex, cfg.producerId,
-                          cfg.claimTtlSeconds)
+    try:
+      discard claimSentinel(baseUrl, entryKeyHex, cfg.producerId,
+                            cfg.claimTtlSeconds, token = cfg.token)
+    except SentinelUnavailableError:
+      return (sdRaceProducer, false, probe)
     return (sdGoFetch, true, probe)
   case cfg.policy
   of spWait:

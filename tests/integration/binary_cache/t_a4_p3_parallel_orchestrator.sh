@@ -81,7 +81,7 @@ SENT_KEY="$CACHE_KEY_HEX"
 
 claim_sentinel() {
   curl -fsS -o /dev/null -w '%{http_code}' \
-    -X POST --data "" \
+    -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" --data "" \
     -H "X-Repro-Producer: worker-$worker_id" \
     -H "X-Repro-Sentinel-TTL: 300" \
     "$SENT_BASE/sentinel/$SENT_KEY" || true
@@ -91,7 +91,7 @@ get_sentinel_status() {
     "$SENT_BASE/sentinel/$SENT_KEY"
 }
 release_sentinel() {
-  curl -fsS -o /dev/null -X DELETE "$SENT_BASE/sentinel/$SENT_KEY" || true
+  curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $A2_SENTINEL_TOKEN" "$SENT_BASE/sentinel/$SENT_KEY" || true
 }
 
 if [[ "$CACHE_HIT" == "1" ]]; then

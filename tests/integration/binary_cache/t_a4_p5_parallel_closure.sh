@@ -100,7 +100,7 @@ for offset in $(seq 0 $((entry_count - 1))); do
   sentinel_key="$(echo -n "$pkg_name:$pkg_version" | sha256sum | awk '{print $1}')"
 
   claim_status="$(curl -sS -o /dev/null -w '%{http_code}' \
-    -X POST --data "" \
+    -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" --data "" \
     -H "X-Repro-Producer: worker-$worker_id" \
     -H "X-Repro-Sentinel-TTL: 30" \
     "$SENT_BASE/sentinel/$sentinel_key" || echo "ERR")"
@@ -114,7 +114,7 @@ for offset in $(seq 0 $((entry_count - 1))); do
     # derived from the same identity tuple.
     flag="$REPRO_FLAG_DIR/published.$i"
     if [[ -f "$flag" ]]; then
-      curl -sS -o /dev/null -X DELETE \
+      curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
         "$SENT_BASE/sentinel/$sentinel_key" || true
       echo "[from-cache $i] worker=$worker_id (post-claim-recheck)"
       continue
@@ -124,7 +124,7 @@ for offset in $(seq 0 $((entry_count - 1))); do
               --package="$pkg_name" --version="$pkg_version" \
               --payload="$payload" --producer="worker-$worker_id" > /dev/null
     : > "$flag"
-    curl -sS -o /dev/null -X DELETE "$SENT_BASE/sentinel/$sentinel_key" || true
+    curl -sS -o /dev/null -X DELETE -H "Authorization: Bearer $A2_SENTINEL_TOKEN" "$SENT_BASE/sentinel/$sentinel_key" || true
     echo "[built $i] worker=$worker_id"
   elif [[ "$claim_status" == "409" ]]; then
     # Another worker is producing. Wait for release.

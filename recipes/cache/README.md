@@ -101,7 +101,26 @@ used per builder while all builders share this persistent Layer 3 cache.
 | Adversary substitutes a different producer pubkey   | The pubkey is part of the signed envelope. A swap invalidates the signature. The client's trust-anchor allowlist gates the pubkey at the consumer boundary. |
 | LAN attacker MITM-injects bytes between server/client | v1 ships as HTTP (single-tenant workstation; loopback / WSL-internal traffic). HTTPS is a documented follow-up; the signature on each manifest is the cryptographic boundary regardless of transport. |
 | Cache server compromise leaks the producer key      | Key lives under `/var/lib/repro-binary-cache/trust/server-ecdsa-p256.key`, owned by `reprocache` and mode-0600. The disposable distro reduces the blast radius; key rotation is the operator's responsibility (and triggers re-signing of every entry — out of scope for v1). |
+| A request key names a file outside the cache root  | The router serves only plain paths (no percent escapes, backslashes or `.`/`..` segments), and every key on `/manifests`, `/payloads` and `/sentinel` must be 64 lowercase hex characters before it is joined into a path (`400` otherwise). For manifests and sentinels, a shard directory that is a symlink is refused (`403`) and a symlinked leaf is never served; payloads are read through the content store. |
+| A client on the network claims or releases sentinels | `POST`/`DELETE /sentinel/<key>` need `Authorization: Bearer <sentinel token>`; without a configured token they are refused (`403`). See "Sentinel token" below. |
 | Loss of the disposable distro                       | rsync mirror to `/mnt/d/metacraft/repro-binary-cache-backup/` includes the producer key. Restoration via `restore-from-backup.ps1` preserves the signing identity verbatim. |
+
+### Sentinel token
+
+In-flight sentinels (`/sentinel/<key>`) are **off until a token is
+provisioned**: the server refuses every `POST` and `DELETE` there with `403`.
+To turn them on, write one line of at least 32 characters from
+`A-Z a-z 0-9 - . _ ~ + /` (optional trailing `=`), for example the output of
+`openssl rand -hex 32`, to `/var/lib/repro-binary-cache/trust/sentinel-token`,
+owned by `reprocache` with mode 0600, or point `--sentinel-token-file` /
+`REPRO_BINARY_CACHE_SENTINEL_TOKEN_FILE` at such a file, and restart the
+server; give the same token to the producers, which send it as
+`Authorization: Bearer <token>`. A token file that is a symlink or a
+directory, too short, or holds other characters stops the server at start,
+and on Linux so does one readable by group or others or owned by another
+user (the Windows build checks no owner or mode). `GET /sentinel/<key>` needs
+no token. The rsync snapshot leaves the token out, so re-provision it after a
+restore. The hosted cache does not provision one yet (an infra change).
 
 ### Single-tenant scope
 

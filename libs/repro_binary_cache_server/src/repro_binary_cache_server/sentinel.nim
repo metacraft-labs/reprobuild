@@ -47,7 +47,10 @@
 ## a second line of defence for tests that move time forward without
 ## waiting for the sweep tick.
 
-import std/[os, strutils, times]
+import std/[os, strutils, tempfiles, times]
+
+when defined(posix):
+  import std/posix
 
 import ./index
 
@@ -89,12 +92,78 @@ proc sentinelsRoot*(s: BinaryCacheServerState): string =
   s.root / SentinelSubdir
 
 proc sentinelPathFor*(s: BinaryCacheServerState; entryKeyHex: string): string =
-  if entryKeyHex.len != 64:
+  ## Raises ``BinaryCacheKeyError`` for a key that is not 64 lowercase hex
+  ## characters and ``BinaryCachePathError`` for a shard directory that is
+  ## a symlink or resolves outside ``sentinelsRoot`` (``containedKeyPath``).
+  containedKeyPath(s.sentinelsRoot, entryKeyHex, SentinelExt)
+
+# ---------------------------------------------------------------------------
+# Write authorization: the sentinel bearer token.
+# ---------------------------------------------------------------------------
+
+const
+  SentinelTokenFileName* = "sentinel-token"
+    ## Read from ``<root>/trust/`` unless the daemon is given another path.
+  SentinelTokenMinLen* = 32
+
+proc loadSentinelTokenFile*(path: string): string =
+  ## Reads the sentinel bearer token from ``path``: one line of at least
+  ## ``SentinelTokenMinLen`` characters from RFC 6750's token68 set
+  ## (``A-Z a-z 0-9 - . _ ~ + /``, then optional trailing ``=``; a trailing
+  ## newline is allowed), e.g. ``openssl rand -hex 32``. Other characters are
+  ## refused: the plain-HTTP server splits header values on commas, so a
+  ## token with one could never match. The file must not be a symlink or a
+  ## directory; on POSIX it must also be a regular file owned by the
+  ## server's effective user with no group or other permission bits (0600
+  ## or stricter). Windows has no such owner/mode check here. Raises
+  ## ``SentinelError`` naming the first requirement the file fails, so a
+  ## misprovisioned token stops the daemon instead of leaving sentinel
+  ## writes open or silently disabled.
+  if dirExists(path):
+    raise newException(SentinelError, "sentinel token path is a directory: " & path)
+  if not fileExists(path):
+    raise newException(SentinelError, "sentinel token file not found: " & path)
+  when defined(posix):
+    var st: Stat
+    if lstat(path.cstring, st) != 0:
+      raise newException(SentinelError, "cannot stat sentinel token file: " & path)
+    # lstat: a symlink is not a regular file, so this refuses it too.
+    if not S_ISREG(st.st_mode):
+      raise newException(SentinelError,
+        "sentinel token file is not a regular file (a symlink, say): " & path)
+    if st.st_uid != geteuid():
+      raise newException(SentinelError,
+        "sentinel token file is not owned by the server's user: " & path)
+    if (st.st_mode.int and 0o077) != 0:
+      raise newException(SentinelError,
+        "sentinel token file must not be readable or writable by group or others (chmod 600): " & path)
+  else:
+    if symlinkExists(path):
+      raise newException(SentinelError, "sentinel token file is a symlink: " & path)
+  let token = readFile(path).strip(leading = false, chars = {'\n', '\r'})
+  if token.len < SentinelTokenMinLen:
     raise newException(SentinelError,
-      "binary-cache entry-key hex must be 64 chars, got " &
-      $entryKeyHex.len)
-  let lower = entryKeyHex.toLowerAscii()
-  result = s.sentinelsRoot / lower[0 .. 1] / (lower & SentinelExt)
+      "sentinel token must be at least " & $SentinelTokenMinLen & " characters: " & path)
+  var body = token.len
+  while body > 0 and token[body - 1] == '=':
+    dec body
+  for i in 0 ..< body:
+    if token[i] notin {'A'..'Z', 'a'..'z', '0'..'9', '-', '.', '_', '~', '+', '/'}:
+      raise newException(SentinelError,
+        "sentinel token must use only A-Z a-z 0-9 - . _ ~ + / (then optional '='): " & path)
+  if body == 0:
+    raise newException(SentinelError, "sentinel token has no characters before '=': " & path)
+  token
+
+proc constantTimeEquals*(a, b: string): bool =
+  ## Compares in time that depends only on the longer length, not on where
+  ## the first difference is.
+  var diff = a.len xor b.len
+  for i in 0 ..< max(a.len, b.len):
+    let x = if i < a.len: ord(a[i]) else: 0
+    let y = if i < b.len: ord(b[i]) else: 0
+    diff = diff or (x xor y)
+  diff == 0
 
 # ---------------------------------------------------------------------------
 # Tiny JSON codec — fixed shape only.
@@ -273,10 +342,22 @@ proc writeSentinelAtomic(path, body: string) =
   ## Writes the json body to ``<path>.tmp`` then renames over the final
   ## name. Same shape as the manifest-store atomic write — ensures the
   ## sweeper or a concurrent GET never observes a torn write.
+  ## The temporary file is created exclusively (never through an existing
+  ## name), and the rename replaces whatever sits at ``path``, a symlink
+  ## included, instead of writing through it.
   createDir(parentDir(path))
-  let tmp = path & ".tmp"
-  writeFile(tmp, body)
-  moveFile(tmp, path)
+  let (tmpFile, tmpPath) = createTempFile(".sentinel-", ".tmp", parentDir(path))
+  try:
+    tmpFile.write(body)
+    tmpFile.close()
+    moveFile(tmpPath, path)
+  except CatchableError:
+    try: tmpFile.close()
+    except CatchableError: discard
+    if fileExists(tmpPath):
+      try: removeFile(tmpPath)
+      except CatchableError: discard
+    raise
 
 proc loadSentinelIfExists*(s: BinaryCacheServerState;
                            entryKeyHex: string):
@@ -285,7 +366,7 @@ proc loadSentinelIfExists*(s: BinaryCacheServerState;
   ## records; the caller decides whether the lazy-sweep or the
   ## background-tick semantics apply.
   let path = sentinelPathFor(s, entryKeyHex)
-  if not fileExists(path):
+  if not isPlainFile(path):
     return (false, SentinelRecord())
   let body =
     try: readFile(path)
@@ -302,7 +383,8 @@ proc removeSentinel*(s: BinaryCacheServerState; entryKeyHex: string) =
   ## Idempotently deletes the on-disk sentinel file. Used by the
   ## release endpoint, the publish auto-release, and the sweeper.
   let path = sentinelPathFor(s, entryKeyHex)
-  if fileExists(path):
+  # A symlink is removed itself; its target is never touched.
+  if fileExists(path) or symlinkExists(path):
     try: removeFile(path) except OSError: discard
 
 # ---------------------------------------------------------------------------
@@ -379,6 +461,15 @@ proc sweepExpiredSentinels*(s: BinaryCacheServerState;
       continue
     for entry in walkDir(shard.path):
       if entry.kind != pcFile:
+        continue
+      let name = extractFilename(entry.path)
+      if name.startsWith(".sentinel-") and name.endsWith(".tmp"):
+        # A write interrupted between its temporary file and the rename.
+        # A minute's grace keeps a write in flight from losing its file.
+        try:
+          if nowSec - getLastModificationTime(entry.path).toUnix() > 60:
+            removeFile(entry.path)
+        except OSError: discard
         continue
       if not entry.path.endsWith(SentinelExt):
         continue

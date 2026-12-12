@@ -2,8 +2,12 @@
 # t_a4_p1_sentinel_endpoint.sh — A4 P1 integration gate.
 #
 # Exercises the four sentinel REST operations end-to-end against a
-# freshly-provisioned in-process daemon:
+# freshly-provisioned in-process daemon. POST and DELETE carry the
+# sentinel bearer token that a2_start_server provisions:
 #
+#   -  the daemon's start-up: no token -> writes off; a missing, group-
+#      readable or directory token file -> exit 2; a valid one -> writes on
+#   0. POST /sentinel/<key> without the token  -> 401
 #   1. POST /sentinel/<key> with producer A    -> 201
 #   2. GET  /sentinel/<key>                     -> 200, TTL > 0,
 #                                                 X-Repro-Sentinel-Producer = producer-a
@@ -28,11 +32,58 @@ source "$SCRIPT_DIR/lib/common.sh"
 trap a2_stop_server EXIT
 a2_start_server
 
+if [[ "${A2_REMOTE:-0}" == "1" && -z "${A2_SENTINEL_TOKEN:-}" ]]; then
+  # A remote cache refuses every sentinel write until it has a token, and
+  # this test needs one to claim anything.
+  echo "SKIP (NOT RUN): t_a4_p1_sentinel_endpoint needs REPRO_BINARY_CACHE_SENTINEL_TOKEN for a remote cache" >&2
+  exit 0
+fi
+
+if [[ "${A2_REMOTE:-0}" != "1" ]]; then
+  # Start-up checks: the daemon reads the token before it serves, refuses to
+  # start on a token file that fails a check, and with no token at all starts
+  # with sentinel writes off. `--once` binds and exits.
+  daemon="$(a2_daemon_binary)"
+  once() { # once <root> [args...]: run the daemon once; prints rc, keeps stderr in <root>/once.log
+    local root=$1; shift
+    local rc=0
+    "$daemon" --root="$root" --listen=127.0.0.1:0 --once "$@" >/dev/null 2>"$root.once.log" || rc=$?
+    echo "$rc"
+  }
+  r0="$(mktemp -d -t rbc-a4p1-start-XXXXXX)"
+  [[ "$(once "$r0/none")" == 0 ]] || a2_fail "a daemon with no token file should start"
+  grep -q "sentinel writes DISABLED" "$r0/none.once.log" || a2_fail "a daemon with no token should report sentinel writes off"
+  [[ "$(once "$r0/missing" --sentinel-token-file="$r0/no-such-token")" == 2 ]] \
+    || a2_fail "a daemon given a missing token file should exit 2"
+  mkdir -p "$r0/loose/trust"
+  printf '%s\n' "$A2_SENTINEL_TOKEN" > "$r0/loose/trust/sentinel-token"
+  chmod 0640 "$r0/loose/trust/sentinel-token"
+  [[ "$(once "$r0/loose")" == 2 ]] || a2_fail "a daemon whose token file is group-readable should exit 2"
+  mkdir -p "$r0/dir/trust/sentinel-token"
+  [[ "$(once "$r0/dir")" == 2 ]] || a2_fail "a daemon whose token path is a directory should exit 2"
+  mkdir -p "$r0/good/trust"
+  (umask 077 && printf '%s\n' "$A2_SENTINEL_TOKEN" > "$r0/good/trust/sentinel-token")
+  [[ "$(once "$r0/good")" == 0 ]] || a2_fail "a daemon with a valid token file should start"
+  grep -q "sentinel writes ENABLED" "$r0/good.once.log" || a2_fail "a daemon with a token should report sentinel writes on"
+  rm -rf "${r0:?}"
+fi
+
 KEY="$(printf '%064s' '' | tr ' ' 'a')"  # 64 hex 'a' chars
+
+# 0) Without the token the daemon (which read it from <root>/trust/
+#    sentinel-token) refuses the claim and records nothing.
+status="$(curl -sS -o /dev/null -w '%{http_code}' \
+  -X POST \
+  --data "" \
+  -H "X-Repro-Producer: producer-a" \
+  "$A2_BASE_URL/sentinel/$KEY" || echo "ERR")"
+if [[ "$status" != "401" ]]; then
+  a2_fail "a claim without the sentinel token should return 401, got $status"
+fi
 
 # 1) Fresh claim
 status="$(curl -fsS -o /dev/null -w '%{http_code}' \
-  -X POST \
+  -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
   --data "" \
   -H "X-Repro-Producer: producer-a" \
   -H "X-Repro-Sentinel-TTL: 60" \
@@ -60,7 +111,7 @@ fi
 
 # 3) Conflict from a different producer
 status="$(curl -sS -o /dev/null -w '%{http_code}' \
-  -X POST \
+  -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
   --data "" \
   -H "X-Repro-Producer: producer-b" \
   "$A2_BASE_URL/sentinel/$KEY" || echo "ERR")"
@@ -70,7 +121,7 @@ fi
 
 # 4) Release
 status="$(curl -fsS -o /dev/null -w '%{http_code}' \
-  -X DELETE \
+  -X DELETE -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
   "$A2_BASE_URL/sentinel/$KEY" || echo "ERR")"
 if [[ "$status" != "200" ]]; then
   a2_fail "DELETE on live sentinel should return 200, got $status"
@@ -85,7 +136,7 @@ fi
 
 # 6) Short-TTL claim
 status="$(curl -fsS -o /dev/null -w '%{http_code}' \
-  -X POST \
+  -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
   --data "" \
   -H "X-Repro-Producer: producer-a" \
   -H "X-Repro-Sentinel-TTL: 1" \
@@ -106,7 +157,7 @@ fi
 
 # 9) Reclaim after expiry
 status="$(curl -fsS -o /dev/null -w '%{http_code}' \
-  -X POST \
+  -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
   --data "" \
   -H "X-Repro-Producer: producer-c" \
   -H "X-Repro-Sentinel-TTL: 30" \
@@ -116,7 +167,7 @@ if [[ "$status" != "201" ]]; then
 fi
 
 # Clean up the synthetic key.
-curl -fsS -X DELETE "$A2_BASE_URL/sentinel/$KEY" > /dev/null
+curl -fsS -X DELETE -H "Authorization: Bearer $A2_SENTINEL_TOKEN" "$A2_BASE_URL/sentinel/$KEY" > /dev/null
 
 # 10) Publish auto-release leg.
 # Publish goes through the helper which derives the entry-key from
@@ -135,7 +186,7 @@ fi
 # helper that DOES carry the producer header (helper supports
 # --producer flag for the A4 auto-release check).
 KEY2="$PUBLISH_HEX"
-curl -fsS -o /dev/null -X POST \
+curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $A2_SENTINEL_TOKEN" \
   --data "" \
   -H "X-Repro-Producer: producer-publish" \
   "$A2_BASE_URL/sentinel/$KEY2"

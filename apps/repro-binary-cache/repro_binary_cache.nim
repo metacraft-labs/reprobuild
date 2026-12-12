@@ -82,6 +82,18 @@ Options:
                       pubkey is not listed is rejected 403 with NOTHING
                       stored. Unset ⇒ permissive (v1 default). The server's
                       own producer key is always allowed.
+  --sentinel-token-file=PATH
+                      Bearer token that POST and DELETE /sentinel/<key>
+                      must present (Authorization: Bearer <token>). One
+                      line of at least 32 characters from A-Z a-z 0-9
+                      - . _ ~ + / (optional trailing '='), for example
+                      `openssl rand -hex 32`, in a regular file that is
+                      not a symlink; on POSIX owned by the server's user
+                      with mode 0600. Default: <root>/trust/sentinel-token when it
+                      exists (or REPRO_BINARY_CACHE_SENTINEL_TOKEN_FILE).
+                      With no token, sentinel writes are refused (403);
+                      a token file that fails these checks stops the
+                      server. GET /sentinel/<key> needs no token.
   --print-pubkey      Print the producer ECDSA-P256 public key hex on
                       stdout AND keep running. Useful for trust-anchor
                       provisioning + integration tests.
@@ -100,6 +112,7 @@ type
     tlsCert: string
     tlsKey: string
     allowedSigners: string
+    sentinelTokenFile: string
     printPubkey: bool
     once: bool
     showHelp: bool
@@ -110,6 +123,7 @@ proc parseCli(): CliOpts =
   result.tlsCert = getEnv("REPRO_BINARY_CACHE_TLS_CERT", "")
   result.tlsKey = getEnv("REPRO_BINARY_CACHE_TLS_KEY", "")
   result.allowedSigners = getEnv("REPRO_BINARY_CACHE_ALLOWED_SIGNERS", "")
+  result.sentinelTokenFile = getEnv("REPRO_BINARY_CACHE_SENTINEL_TOKEN_FILE", "")
   var p = initOptParser(commandLineParams())
   while true:
     p.next()
@@ -132,6 +146,8 @@ proc parseCli(): CliOpts =
         result.tlsKey = p.val
       of "allowed-signers", "allowedsigners":
         result.allowedSigners = p.val
+      of "sentinel-token-file", "sentineltokenfile":
+        result.sentinelTokenFile = p.val
       of "print-pubkey", "printpubkey":
         result.printPubkey = true
       of "once":
@@ -205,6 +221,24 @@ proc main(asService = false) {.async.} =
     loadAllowedSignersFile(state, opts.allowedSigners)
     stderr.writeLine("repro-binary-cache publish authz ENFORCED (" &
       $state.allowedSigners.publicKeys.len & " allowed signer(s))")
+  # Sentinel write authorization: fail closed. An explicit token file must
+  # exist; the default one is optional. Either one, when present, must pass
+  # every check in ``loadSentinelTokenFile`` or the server does not start.
+  let tokenPath =
+    if opts.sentinelTokenFile.len > 0: opts.sentinelTokenFile
+    else: opts.root / "trust" / SentinelTokenFileName
+  if opts.sentinelTokenFile.len > 0 or fileExists(tokenPath) or
+     symlinkExists(tokenPath) or dirExists(tokenPath):
+    try:
+      state.sentinelToken = loadSentinelTokenFile(tokenPath)
+    except SentinelError as e:
+      stderr.writeLine("repro-binary-cache: " & e.msg)
+      quit(2)
+    stderr.writeLine("repro-binary-cache sentinel writes ENABLED (token from " &
+      tokenPath & ")")
+  else:
+    stderr.writeLine("repro-binary-cache sentinel writes DISABLED (no token at " &
+      tokenPath & ")")
   if opts.printPubkey or opts.once:
     stdout.writeLine(hex65(state.producerKeypair.publicKey))
     stdout.flushFile()

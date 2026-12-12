@@ -36,6 +36,16 @@ import ../../blake3/src/blake3
 
 const ServerBinary = "build/test-bin" / addFileExt("repro_binary_cache", ExeExt)
 const PrebuiltKey = "build/test-bin/a4_p2_producer.key"
+const SentinelToken = "a4-p2-sentinel-token-0123456789abcdef"
+  ## Sentinel claims and releases need the server's token.
+
+proc provisionSentinelToken(serverRoot: string) =
+  ## Where the daemon reads it by default: ``<root>/trust/sentinel-token``,
+  ## owner-only.
+  createDir(serverRoot / "trust")
+  let path = serverRoot / "trust" / "sentinel-token"
+  writeFile(path, SentinelToken & "\n")
+  setFilePermissions(path, {fpUserRead, fpUserWrite})
 
 proc pickPort(): int =
   randomize(); 23_000 + rand(8_999)
@@ -150,12 +160,12 @@ proc threadAProducer() {.thread.} =
   let st = waitState
   # Claim under producer-A, sleep 1s, publish via HTTP, then release.
   discard claimSentinel(st.baseUrl, st.entryKeyHex, "producer-A",
-                        ttlSeconds = 60)
+                        ttlSeconds = 60, token = SentinelToken)
   sleep(1000)
   let (m, payloadBytes) = buildManifestAndPayload(st.producerKp, st.seed)
   publishViaHttp(st.baseUrl, m, payloadBytes)
   atomicInc st.publishedCount
-  releaseSentinel(st.baseUrl, st.entryKeyHex)
+  releaseSentinel(st.baseUrl, st.entryKeyHex, token = SentinelToken)
 
 proc threadBConsumer() {.thread.} =
   let st = waitState
@@ -167,7 +177,8 @@ proc threadBConsumer() {.thread.} =
     pollIntervalMs: 200,
     timeoutMs: 30_000,
     claimTtlSeconds: 60,
-    producerId: "producer-B")
+    producerId: "producer-B",
+    token: SentinelToken)
   let dec = decideAndClaim(cfg, st.baseUrl, st.entryKeyHex)
   st.threadBDecision = dec.decision
   if dec.decision in {sdGoFetch, sdWaitedAndReady, sdRaceProducer}:
@@ -179,7 +190,7 @@ proc threadBConsumer() {.thread.} =
     if outcome.outcomes.len > 0:
       st.threadBSkipped = outcome.outcomes[0].skipped
       st.threadBBytes = outcome.outcomes[0].bytesFetched
-    releaseSentinel(st.baseUrl, st.entryKeyHex)
+    releaseSentinel(st.baseUrl, st.entryKeyHex, token = SentinelToken)
   st.threadBElapsedMs = int64(epochTime() * 1000.0 - startMs)
 
 suite "A4 P2 — client-side sentinel policy":
@@ -190,6 +201,7 @@ suite "A4 P2 — client-side sentinel policy":
     let clientRoot = getTempDir() / ("a4_p2_cli_" & $rand(999_999))
     removeDir(serverRoot); removeDir(clientRoot)
     createDir(serverRoot); createDir(clientRoot)
+    provisionSentinelToken(serverRoot)
 
     let srvProc = startServer(serverRoot, port)
     defer:
@@ -236,6 +248,7 @@ suite "A4 P2 — client-side sentinel policy":
     let port = pickPort()
     let serverRoot = getTempDir() / ("a4_p2err_srv_" & $rand(999_999))
     removeDir(serverRoot); createDir(serverRoot)
+    provisionSentinelToken(serverRoot)
 
     let srvProc = startServer(serverRoot, port)
     defer:
@@ -247,7 +260,7 @@ suite "A4 P2 — client-side sentinel policy":
     let entryKeyHex = repeat('c', 64)
 
     let claim = claimSentinel(baseUrl, entryKeyHex, "producer-stuck",
-                              ttlSeconds = 60)
+                              ttlSeconds = 60, token = SentinelToken)
     check claim.claimed
 
     let cfg = SentinelPolicyConfig(
@@ -255,12 +268,45 @@ suite "A4 P2 — client-side sentinel policy":
       pollIntervalMs: 200,
       timeoutMs: 30_000,
       claimTtlSeconds: 60,
-      producerId: "producer-B")
+      producerId: "producer-B",
+      token: SentinelToken)
     let startMs = epochTime() * 1000.0
     let dec = decideAndClaim(cfg, baseUrl, entryKeyHex)
     let elapsed = int64(epochTime() * 1000.0 - startMs)
 
     check dec.decision == sdErrorClaimed
     check elapsed < 500
-    releaseSentinel(baseUrl, entryKeyHex)
+    releaseSentinel(baseUrl, entryKeyHex, token = SentinelToken)
+    try: removeDir(serverRoot) except CatchableError: discard
+
+  test "a server with sentinels off makes the policy fetch uncoordinated":
+    # No token provisioned: the daemon refuses every sentinel write (403).
+    # The policy must not fail the fetch; it proceeds without a claim.
+    randomize()
+    let port = pickPort()
+    let serverRoot = getTempDir() / ("a4_p2off_srv_" & $rand(999_999))
+    removeDir(serverRoot); createDir(serverRoot)
+
+    let srvProc = startServer(serverRoot, port)
+    defer:
+      try: srvProc.terminate() except CatchableError: discard
+      try: srvProc.close() except CatchableError: discard
+    check waitForListener(port)
+
+    let baseUrl = "http://127.0.0.1:" & $port
+    let entryKeyHex = repeat('d', 64)
+    for token in ["", SentinelToken]:
+      let cfg = SentinelPolicyConfig(
+        policy: spWait,
+        pollIntervalMs: 200,
+        timeoutMs: 30_000,
+        claimTtlSeconds: 60,
+        producerId: "producer-off",
+        token: token)
+      let dec = decideAndClaim(cfg, baseUrl, entryKeyHex)
+      check dec.decision == sdRaceProducer
+      check not dec.claimed
+    expect SentinelUnavailableError:
+      discard claimSentinel(baseUrl, entryKeyHex, "producer-off", ttlSeconds = 60)
+    check not querySentinel(baseUrl, entryKeyHex).held
     try: removeDir(serverRoot) except CatchableError: discard

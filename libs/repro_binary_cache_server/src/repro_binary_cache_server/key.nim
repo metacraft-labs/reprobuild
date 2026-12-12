@@ -152,3 +152,32 @@ proc hexToDigest*(hex: string): Blake3Hash =
 
 proc cacheEntryKeyHex*(k: CacheEntryKey): string =
   digestToHex(cacheEntryKeyDigest(k))
+
+# ---------------------------------------------------------------------------
+# Key validation. Every key that names a file under the cache root -- an
+# entry key on ``/manifests`` and ``/sentinel``, a payload digest on
+# ``/payloads`` -- is exactly what ``digestToHex`` produces: 64 lowercase hex
+# characters. Anything else is refused before it reaches a path.
+# ---------------------------------------------------------------------------
+
+type BinaryCacheKeyError* = object of ValueError
+  ## A key that is not 64 lowercase hex characters.
+
+const EntryKeyHexLen* = 64
+
+proc isEntryKeyHex*(hex: string): bool =
+  ## True for exactly 64 characters from ``0-9a-f``. Uppercase is refused:
+  ## the cache writes and serves the lowercase form only, so one key has
+  ## one spelling.
+  if hex.len != EntryKeyHexLen:
+    return false
+  for ch in hex:
+    if ch notin {'0'..'9', 'a'..'f'}:
+      return false
+  true
+
+proc requireEntryKeyHex*(hex: string) =
+  ## Raises ``BinaryCacheKeyError`` unless ``isEntryKeyHex(hex)``.
+  if not isEntryKeyHex(hex):
+    raise newException(BinaryCacheKeyError,
+      "binary-cache key must be 64 lowercase hex characters")

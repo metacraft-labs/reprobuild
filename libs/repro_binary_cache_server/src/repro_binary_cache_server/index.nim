@@ -110,6 +110,12 @@ type
       ## ``<root>/trust/allowed-signers`` (or ``REPRO_BINARY_CACHE_ALLOWED_SIGNERS``)
       ## at boot and always self-adds the server's own producer key so a
       ## server can publish to itself.
+    sentinelToken*: string
+      ## The bearer token that ``POST`` and ``DELETE /sentinel/<key>``
+      ## must present (``sentinel.loadSentinelTokenFile``). Empty means
+      ## no token is configured, and the server refuses every sentinel
+      ## write with 403. ``GET /sentinel/<key>`` needs no token, and the
+      ## publish path's auto-release is authorized by its signed manifest.
 
 # ---------------------------------------------------------------------------
 # Filesystem helpers.
@@ -121,13 +127,33 @@ proc manifestsRoot*(s: BinaryCacheServerState): string =
 proc payloadStoreRoot*(s: BinaryCacheServerState): string =
   s.root / PayloadCasSubdir
 
+type BinaryCachePathError* = object of CatchableError
+  ## A path under the cache root that is a symlink or resolves outside it.
+
+proc containedKeyPath*(subroot, entryKeyHex, ext: string): string =
+  ## ``<subroot>/<ab>/<key><ext>`` for a key that ``isEntryKeyHex`` accepts
+  ## (``BinaryCacheKeyError`` otherwise), so the key can only name a file
+  ## in its shard. The server creates every shard directory itself and never
+  ## as a symlink: a shard that is one raises ``BinaryCachePathError``
+  ## instead of being followed. (A plain directory directly under
+  ## ``subroot`` cannot resolve anywhere else, so that is the whole check;
+  ## ``subroot`` itself may be a symlink an operator placed.) The leaf is left
+  ## to the caller: a write renames over it (replacing a symlink there), and a
+  ## read uses ``isPlainFile`` so it never follows one.
+  requireEntryKeyHex(entryKeyHex)
+  let shard = subroot / entryKeyHex[0 .. 1]
+  result = shard / (entryKeyHex & ext)
+  if symlinkExists(shard):
+    raise newException(BinaryCachePathError,
+      "binary-cache shard directory is a symlink: " & shard)
+
+proc isPlainFile*(path: string): bool =
+  ## A regular file that is not a symlink: what a read under the cache root
+  ## may open.
+  fileExists(path) and not symlinkExists(path)
+
 proc manifestPathFor*(s: BinaryCacheServerState; entryKeyHex: string): string =
-  if entryKeyHex.len != 64:
-    raise newException(IndexError,
-      "binary-cache entry-key hex must be 64 chars, got " &
-      $entryKeyHex.len)
-  let lower = entryKeyHex.toLowerAscii()
-  result = s.manifestsRoot / lower[0 .. 1] / (lower & ManifestExt)
+  containedKeyPath(s.manifestsRoot, entryKeyHex, ManifestExt)
 
 proc payloadCasPathFor*(s: BinaryCacheServerState; payload: PayloadObject): string =
   ## Path the local-store CAS uses for a payload blob.
@@ -386,7 +412,7 @@ proc storeManifest*(s: BinaryCacheServerState;
 proc loadManifest*(s: BinaryCacheServerState;
                    entryKeyHex: string): BinaryCacheManifest =
   let path = manifestPathFor(s, entryKeyHex)
-  if not fileExists(path):
+  if not isPlainFile(path):
     raise newException(IndexError,
       "manifest not found for entry-key " & entryKeyHex)
   let content = readFile(path)
@@ -398,7 +424,7 @@ proc manifestRawBytes*(s: BinaryCacheServerState;
   ## so the client gets the exact bytes the producer signed (no
   ## re-encode round-trip).
   let path = manifestPathFor(s, entryKeyHex)
-  if not fileExists(path):
+  if not isPlainFile(path):
     raise newException(IndexError,
       "manifest not found for entry-key " & entryKeyHex)
   let content = readFile(path)
@@ -406,7 +432,7 @@ proc manifestRawBytes*(s: BinaryCacheServerState;
 
 proc manifestExists*(s: BinaryCacheServerState;
                      entryKeyHex: string): bool =
-  fileExists(manifestPathFor(s, entryKeyHex))
+  isPlainFile(manifestPathFor(s, entryKeyHex))
 
 proc listManifestKeys*(s: BinaryCacheServerState): seq[string] =
   ## Walks the manifests subdir and returns every ``<key-hex>``
