@@ -52,6 +52,10 @@ libs/*/src/**/*
 !libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/nix/**/*.nix
 !libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/nix/**/*.json
 !libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/nix/**/*.lock
+# Patches an expression applies (nix/nim-2.2.10). Left ignored, they
+# evaluate in the checkout that wrote them and nowhere else;
+# t_smoke_catalog_audit_m29 asks git that no expression file is ignored.
+!libs/repro_dsl_stdlib/src/repro_dsl_stdlib/packages/nix/**/*.patch
 # Closure manifests (`closureManifest = "closures/<name>.manifest"`): the
 # pinned archives a tarball realization unpacks beside its primary archive,
 # resolved against the declaring package module's own directory.

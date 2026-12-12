@@ -149,6 +149,66 @@ suite "applyDevEnvToRunEdge":
     check a.cwd == cwdBefore
     check a.env.len == 0
 
+suite "applyDevEnvToRunEdge: an edge's resolved tools pick its compiler":
+  # Found in io-mon's preload tests on Linux, which failed under `repro test`
+  # with two glibcs in one process. io-mon's flake shell exports
+  # `CC=clang`; its test edges declare `nim` and `gcc`, so their PATH is the
+  # catalog's tools (glibc 2.40) followed by the shell's entries (glibc
+  # 2.42). The shell's `CC` reached the edge and Nim's wrapper ran the
+  # shell's clang off that tail, so the library it built could not be
+  # preloaded into the edge's own `true`. The edge with a hermetic PATH now
+  # gets no build-tool selection variable from the dev environment.
+
+  test "a hermetic-PATH edge gets no CC / CXX / AR from the dev env":
+    var a = edge(["PATH=/catalog/gcc/bin:/catalog/coreutils/bin"])
+    let ops = @[op(deskSetEnv, "CC", "clang"),
+      op(deskSetEnv, "CXX", "clang++"),
+      op(deskSetEnv, "AR", "ar"),
+      op(deskSetEnv, "MARK", "kept"),
+      op(deskPrependPath, "PATH", "/shell/bin")]
+    let unremoved = applyDevEnvToRunEdge(a, ops, devEnvRunEdgeIdentity(ops),
+      host({"CC": "host-cc"}))
+    check unremoved.len == 0
+    for name in ["CC", "CXX", "AR"]:
+      checkpoint name
+      check a.declaresCount(name) == 0
+      # Not declared from the inherited value either.
+      check name notin a.envPassthrough
+    # Everything else of the contribution still arrives.
+    check a.envValue("MARK") == "kept"
+    check a.envValue("PATH") ==
+      "/shell/bin:/catalog/gcc/bin:/catalog/coreutils/bin"
+    # The contribution is still the edge's key, whole.
+    check a.weakFingerprint != edge(
+      ["PATH=/catalog/gcc/bin:/catalog/coreutils/bin"]).weakFingerprint
+
+  test "a CC the hermetic edge declares itself is kept":
+    var a = edge(["PATH=/catalog/gcc/bin", "CC=gcc"])
+    let ops = @[op(deskSetEnv, "CC", "clang")]
+    discard applyDevEnvToRunEdge(a, ops, devEnvRunEdgeIdentity(ops), host([]))
+    check a.envValue("CC") == "gcc"
+    check a.declaresCount("CC") == 1
+
+  test "an edge that inherits its PATH still gets the dev env's CC":
+    # Its tools are the shell's own, so the shell's selection matches them.
+    for passthrough in [@["PATH"], newSeq[string]()]:
+      var a = edge(passthrough = passthrough)
+      let ops = @[op(deskSetEnv, "CC", "clang")]
+      discard applyDevEnvToRunEdge(a, ops, devEnvRunEdgeIdentity(ops),
+        host([]))
+      check a.envValue("CC") == "clang"
+
+  test "the selection names are compared by the platform's rule":
+    check isBuildToolSelectionEnvName("CC", caseInsensitive = false)
+    check not isBuildToolSelectionEnvName("cc", caseInsensitive = false)
+    check isBuildToolSelectionEnvName("cc", caseInsensitive = true)
+    check not isBuildToolSelectionEnvName("CFLAGS", caseInsensitive = true)
+    var a = edge(["Path=C:\\catalog\\bin"])
+    let ops = @[op(deskSetEnv, "cc", "clang")]
+    discard applyDevEnvToRunEdge(a, ops, devEnvRunEdgeIdentity(ops),
+      hostIgnoringCase([]), caseInsensitive = true)
+    check a.namesDeclared("CC").len == 0
+
 suite "applyDevEnvToRunEdge under the Windows rule for environment names":
   test "an op composes onto the edge's own declaration spelled differently":
     var a = edge(["Path=/tool/bin"])

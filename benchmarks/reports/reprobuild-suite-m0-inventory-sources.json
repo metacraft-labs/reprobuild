@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3591,
+    "nimTestBinaries": 3592,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 931,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3656
+    "testEntries": 3657
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2120,7 +2120,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2039,
+      "integration": 2040,
       "platform/destructive": 218,
       "pure unit": 931,
       "unclassified": 435
@@ -2355,9 +2355,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3591,
+    "nimTestBinaryCount": 3592,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3656
+    "testEntryCount": 3657
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18263,8 +18263,8 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_run_edge_dev_env_merge_and_key.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 21,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 25,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -41079,7 +41079,7 @@
       "requiresReproBinary": false,
       "source": "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim",
       "sourceSuiteCount": 16,
-      "staticCaseCount": 114,
+      "staticCaseCount": 115,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -51027,6 +51027,27 @@
       "source": "tests/integration/t_cas_restore_outputs_cleans_temp_on_failure.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_catalog_nim_backend_shares_the_catalog_glibc",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_dsl_stdlib",
+        "repro_home_apply",
+        "repro_interface_artifacts",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_catalog_nim_backend_shares_the_catalog_glibc.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
