@@ -19,8 +19,10 @@
 ## * nushell — single-quoting (no escapes legal in single quotes; we
 ##   pick double-quoted form if the value contains a literal `'`).
 ## * pwsh — single-quoting with every quote PowerShell reads as one
-##   doubled: `'` and the typographic U+2018-U+201B
-##   (``repro_core/powershell_quote``).
+##   doubled: `'` and the typographic U+2018-U+201B; a value with anything
+##   outside printable ASCII is a concatenation of such literals and
+##   ``[char]0xHHHH``, so the script is ASCII and reads the same in every
+##   console code page (``repro_core/powershell_quote``).
 
 import std/[os, strutils]
 
@@ -166,8 +168,10 @@ proc fishQuote(value: string): string =
 
 proc pwshQuote(value: string): string =
   ## Every quote PowerShell reads as one doubled, the typographic ones
-  ## included (``repro_core/powershell_quote``).
-  powerShellSingleQuoted(value)
+  ## included, and everything outside printable ASCII written as
+  ## ``[char]0xHHHH``, so the hook reads the value back whatever the console
+  ## code page is (``repro_core/powershell_quote``).
+  powerShellAsciiString(value)
 
 proc nuQuote(value: string): string =
   ## Nushell single quotes are literal — no escapes. If the value

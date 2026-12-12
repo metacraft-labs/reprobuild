@@ -2,7 +2,10 @@
 ## character PowerShell reads as a single quote doubled -- the ASCII ``'``
 ## and the typographic U+2018, U+2019, U+201A and U+201B -- and the warning
 ## for an untrusted directory shows the control characters of the
-## directory's name as ``\xNN``.
+## directory's name as ``\xNN``. A value with anything outside printable
+## ASCII is a concatenation of such literals and ``[char]0xHHHH``
+## (``powerShellAsciiString``); ``readPowerShellString`` reads both forms,
+## and ``t_dev_env_pwsh_code_page_independence`` pins that form itself.
 ##
 ## PowerShell ends a single-quoted string at any of its five single quotes
 ## (about_Quoting_Rules,
@@ -25,10 +28,10 @@
 ##   - ``formatDirectoryNotAllowed(skPwsh, path)`` (the warning and the
 ##     ``__REPRO_WARNED`` marker).
 ##
-## The native-shell unload (``renderPowerShellDevEnvUnload`` in
-## ``repro_cli_support``) is reached only through the ``repro`` binary; it
-## calls ``powerShellSingleQuoted`` itself, with no helper of its own, so
-## the first case pins it too.
+## The native-shell unload (``renderPowerShellUnload`` in
+## ``repro_dev_env_activation``) quotes with ``powerShellQuote`` as
+## ``renderPowerShell`` does; ``t_dev_env_pwsh_code_page_independence``
+## renders and runs it.
 ##
 ## Two kinds of case. ``readPowerShellLiteral`` reads a literal the way
 ## PowerShell's tokenizer does, so the ``literal_*`` and ``warning_*`` cases
@@ -43,6 +46,7 @@
 ## is the real one.
 
 import std/[os, strtabs, strutils, tempfiles, unittest]
+from std/unicode import Rune, toUTF8
 
 # The shells come from PATH: the scripts are what the user's own shell
 # evaluates, so running them there is the point.
@@ -120,6 +124,59 @@ proc readPowerShellLiteral(s: string; start: int):
       i += mark.len + second.len
   ("", -1)
 
+proc utf16ToUtf8(units: openArray[int]): tuple[ok: bool; value: string] =
+  ## UTF-16 code units as UTF-8; ``ok`` is false at a lone surrogate.
+  var i = 0
+  var value = ""
+  while i < units.len:
+    var code = units[i]
+    if code in 0xD800..0xDBFF and i + 1 < units.len and
+        units[i + 1] in 0xDC00..0xDFFF:
+      code = 0x10000 + ((code - 0xD800) shl 10) + (units[i + 1] - 0xDC00)
+      inc i
+    elif code in 0xD800..0xDFFF:
+      return (false, "")
+    value.add(Rune(code).toUTF8)
+    inc i
+  (true, value)
+
+proc readPowerShellString(s: string; start: int):
+    tuple[value: string; next: int] =
+  ## The string expression that opens at byte ``start`` of ``s``: a
+  ## single-quoted literal (``readPowerShellLiteral``), or ``(`` and terms
+  ## joined by `` + `` and ``)``, each term a single-quoted literal of
+  ## printable ASCII or ``[char]0xHHHH``, as PowerShell joins them. ``next``
+  ## is -1 when neither form opens at ``start``.
+  if start >= s.len or s[start] != '(':
+    return readPowerShellLiteral(s, start)
+  var units: seq[int] = @[]
+  var i = start + 1
+  while true:
+    if s.continuesWith("[char]0x", i):
+      let hex = s.substr(i + 8, i + 11)
+      if hex.len != 4 or not hex.allCharsInSet(HexDigits):
+        return ("", -1)
+      units.add(parseHexInt(hex))
+      i += 12
+    else:
+      let lit = readPowerShellLiteral(s, i)
+      if lit.next < 0:
+        return ("", -1)
+      for c in lit.value:
+        if c notin {' '..'~'}:
+          return ("", -1)
+        units.add(ord(c))
+      i = lit.next
+    if s.continuesWith(" + ", i):
+      i += 3
+    elif s.continuesWith(")", i):
+      let text = utf16ToUtf8(units)
+      if not text.ok:
+        return ("", -1)
+      return (text.value, i + 1)
+    else:
+      return ("", -1)
+
 proc literalAfter(script, prefix: string):
     tuple[found: bool; value, rest: string] =
   ## The literal right after the first ``prefix`` in ``script``, and the
@@ -128,7 +185,7 @@ proc literalAfter(script, prefix: string):
   if at < 0:
     checkpoint("no " & repr(prefix) & " in:\n" & script)
     return
-  let lit = readPowerShellLiteral(script, at + prefix.len)
+  let lit = readPowerShellString(script, at + prefix.len)
   if lit.next < 0:
     checkpoint("no closed literal after " & repr(prefix) & " in:\n" & script)
     return
@@ -246,19 +303,18 @@ suite "dev-env PowerShell literals and the untrusted-directory warning":
     for i, v in values:
       check literalAfter(script, "$env:V" & $i & " = ") == (true, v, "")
     check literalAfter(script, "  $env:PRE = ") ==
-      (true, values[0], " + " & powerShellSingleQuoted(values[1]) &
+      (true, values[0], " + " & powerShellAsciiString(values[1]) &
         " + $env:PRE")
     check literalAfter(script, "$env:APP + ") ==
-      (true, values[3], " + " & powerShellSingleQuoted(values[2]))
+      (true, values[3], " + " & powerShellAsciiString(values[2]))
     check literalAfter(script, "$env:__REPRO_APPLIED = ") ==
       (true, values[4], "")
 
   test "literal_hook_pwsh_repro_path_reads_back":
     for v in sampleValues():
       let hook = renderPwshHook("/opt/" & v & "/repro")
-      check literalAfter(hook, "= & ") ==
-        (true, "/opt/" & v & "/repro", " dev-env deactivate " &
-          "$env:__REPRO_ACTIVE_MANIFEST --shell=pwsh 2>$null | Out-String")
+      check literalAfter(hook, "    & ") ==
+        (true, "/opt/" & v & "/repro", " @ReproArgs 2>$null | Out-String")
 
   test "literal_deactivate_pwsh_previous_values_read_back":
     let values = sampleValues()
@@ -366,7 +422,7 @@ suite "dev-env PowerShell literals and the untrusted-directory warning":
       check shown("PRE", values[0] & values[1] & "p") in run.stdout.splitLines
       check shown("APP", "a" & values[3] & values[2]) in run.stdout.splitLines
 
-  test "run_pwsh_hook_repro_path_is_one_literal":
+  test "run_pwsh_hook_repro_path_is_one_string_expression":
     withShell("pwsh"):
       let scratch = createTempDir("repro-pwsh-hook", "")
       defer: removeDir(scratch)
@@ -375,7 +431,24 @@ suite "dev-env PowerShell literals and the untrusted-directory warning":
         for v in sampleValues():
           r.add("/opt/" & v & "/repro")
         r
-      var script = ""
+      # The target of each ``&`` is read from the parsed hook without running
+      # anything: single-quoted literals, ``[char]`` of a number, ``+`` and
+      # parentheses, and nothing else.
+      var script = "function Read-StringExpression($e) {\n" &
+        "  if ($e -is [System.Management.Automation.Language.StringConstantExpressionAst] -and " &
+        "$e.StringConstantType -eq 'SingleQuoted') { return $e.Value }\n" &
+        "  if ($e -is [System.Management.Automation.Language.ParenExpressionAst] -and " &
+        "$e.Pipeline.PipelineElements.Count -eq 1) { " &
+        "return Read-StringExpression $e.Pipeline.PipelineElements[0].Expression }\n" &
+        "  if ($e -is [System.Management.Automation.Language.BinaryExpressionAst] -and " &
+        "$e.Operator -eq 'Plus') { return [string](Read-StringExpression $e.Left) + " &
+        "[string](Read-StringExpression $e.Right) }\n" &
+        "  if ($e -is [System.Management.Automation.Language.ConvertExpressionAst] -and " &
+        "$e.Type.TypeName.FullName -eq 'char' -and " &
+        "$e.Child -is [System.Management.Automation.Language.ConstantExpressionAst]) { " &
+        "return [string][char][int]$e.Child.Value }\n" &
+        "  throw ('not a string expression: ' + $e.Extent.Text)\n" &
+        "}\n"
       for i, bin in bins:
         writeFile(scratch / ("hook" & $i & ".ps1"), renderPwshHook(bin))
         script.add("$tokens = $null; $errors = $null\n" &
@@ -383,11 +456,12 @@ suite "dev-env PowerShell literals and the untrusted-directory warning":
           powerShellSingleQuoted(scratch / ("hook" & $i & ".ps1")) &
           ", [ref]$tokens, [ref]$errors)\n" &
           "[Console]::Out.WriteLine('hook" & $i & " errors ' + $errors.Count)\n" &
-          "foreach ($s in $ast.FindAll({ param($n) " &
-          "$n -is [System.Management.Automation.Language.StringConstantExpressionAst] " &
-          "-and $n.StringConstantType -eq 'SingleQuoted' }, $true)) {\n" &
-          "  [Console]::Out.WriteLine('hook" & $i & " literal ' + " &
-          "(([Text.Encoding]::UTF8.GetBytes($s.Value) | " &
+          "foreach ($c in $ast.FindAll({ param($n) " &
+          "$n -is [System.Management.Automation.Language.CommandAst] " &
+          "-and $n.InvocationOperator -eq 'Ampersand' }, $true)) {\n" &
+          "  $v = Read-StringExpression $c.CommandElements[0]\n" &
+          "  [Console]::Out.WriteLine('hook" & $i & " target ' + " &
+          "(([Text.Encoding]::UTF8.GetBytes($v) | " &
           "ForEach-Object { $_.ToString('x2') }) -join ''))\n" &
           "}\n")
       let run = runScript("pwsh", script, scratch)
@@ -395,7 +469,11 @@ suite "dev-env PowerShell literals and the untrusted-directory warning":
       let lines = run.stdout.splitLines
       for i, bin in bins:
         check ("hook" & $i & " errors 0") in lines
-        check ("hook" & $i & " literal " & hexOf(bin)) in lines
+        var targets: seq[string] = @[]
+        for line in lines:
+          if line.startsWith("hook" & $i & " target "):
+            targets.add(line)
+        check targets == @["hook" & $i & " target " & hexOf(bin)]
 
   test "run_pwsh_deactivate_restores_values_and_nothing_runs":
     withShell("pwsh"):

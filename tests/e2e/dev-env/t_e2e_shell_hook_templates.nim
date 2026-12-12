@@ -126,8 +126,10 @@ suite "e2e_shell_hook_templates":
     check s.contains("__Repro-ShellHook")
     check s.contains("__ReproOriginalPrompt")
     check s.contains("function prompt")
-    check s.contains("dev-env export pwsh")
-    check s.contains("dev-env deactivate")
+    # Both subcommands run through ``__Repro-Output``, which reads repro's
+    # output as UTF-8 whatever the console code page is.
+    check s.contains("__Repro-Output @('dev-env', 'export', 'pwsh'")
+    check s.contains("__Repro-Output @('dev-env', 'deactivate'")
     # Short-circuit equality check (PowerShell flavour).
     check s.contains("$candidate -ne $env:__REPRO_PROJECT_ROOT")
 
@@ -142,7 +144,7 @@ suite "e2e_shell_hook_templates":
   test "pwsh_hook_with_repro_bin_uses_call_operator":
     let s = renderPwshHook("C:/Program Files/repro/repro.exe")
     # Call operator + single-quoted absolute path.
-    check s.contains("& 'C:/Program Files/repro/repro.exe' dev-env export pwsh")
+    check s.contains("& 'C:/Program Files/repro/repro.exe' @ReproArgs")
 
   test "nushell_hook_installs_into_env_change_and_pre_prompt":
     let s = renderNushellHook("")

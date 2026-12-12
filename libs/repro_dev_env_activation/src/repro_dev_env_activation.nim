@@ -68,8 +68,10 @@ proc fishQuote(value: string): string =
 
 proc powerShellQuote(value: string): string =
   ## Every quote PowerShell reads as one doubled, the typographic ones
-  ## included (``repro_core/powershell_quote``).
-  powerShellSingleQuoted(value)
+  ## included, and everything outside printable ASCII written as
+  ## ``[char]0xHHHH``, so the hook reads the value back whatever the console
+  ## code page is (``repro_core/powershell_quote``).
+  powerShellAsciiString(value)
 
 proc metadataOps(artifact: DevEnvArtifact; artifactPath = ""): seq[DevEnvShellOp] =
   if artifactPath.len > 0:
@@ -213,6 +215,47 @@ proc renderPowerShell*(ops: openArray[DevEnvShellOp]): string =
       result.add("}\n")
     of deskSetWorkingDirectory:
       result.add("Set-Location -LiteralPath " & powerShellQuote(op.value) & "\n")
+
+proc renderPowerShellUnload*(unsetNames: openArray[string];
+    removals: openArray[tuple[name, value, separator: string]]): string =
+  ## The PowerShell native-shell unload: each removal takes ``value`` out of
+  ## the ``separator``-separated list in ``name``, then each of
+  ## ``unsetNames`` is removed. The names come from the previous activation's
+  ## artifact, the file ``$env:REPRO_DEV_ENV_ARTIFACT`` names, and are
+  ## written into ``Remove-Item Env:<name>`` as they are, so one that
+  ## ``isPowerShellEnvName`` refuses (``^[A-Za-z_][A-Za-z0-9_]*$``) raises
+  ## ``ValueError`` before anything is rendered, as ``renderPowerShell``
+  ## refuses it on the way in. Values are ASCII-only literals
+  ## (``powerShellAsciiString``).
+  for name in @unsetNames & removals.mapIt(it.name):
+    if not isPowerShellEnvName(name):
+      var shown = ""
+      for c in name:
+        if c in {' '..'~'}: shown.add(c)
+        else: shown.add("\\x" & toHex(ord(c), 2).toLowerAscii)
+      raise newException(ValueError,
+        "dev-env artifact contains invalid environment variable name: " &
+        shown)
+  result = "# Reprobuild native shell unload\n"
+  if removals.len > 0:
+    result.add("function __ReproNativeRemovePath($Name, $Value, $Sep) {\n")
+    result.add("  $current = [Environment]::GetEnvironmentVariable($Name, 'Process')\n")
+    result.add("  if ($null -eq $current) { return }\n")
+    result.add("  $kept = @()\n")
+    result.add("  foreach ($part in $current -split [regex]::Escape($Sep)) {\n")
+    result.add("    if ($part -ne $Value) { $kept += $part }\n")
+    result.add("  }\n")
+    result.add("  if ($kept.Count -gt 0) { Set-Item -Path \"Env:$Name\" -Value ($kept -join $Sep) }\n")
+    result.add("  else { Remove-Item -Path \"Env:$Name\" -ErrorAction SilentlyContinue }\n")
+    result.add("}\n")
+    for removal in removals:
+      result.add("__ReproNativeRemovePath " &
+        powerShellQuote(removal.name) & " " &
+        powerShellQuote(removal.value) & " " &
+        powerShellQuote(removal.separator) & "\n")
+    result.add("Remove-Item Function:__ReproNativeRemovePath -ErrorAction SilentlyContinue\n")
+  for name in unsetNames:
+    result.add("Remove-Item Env:" & name & " -ErrorAction SilentlyContinue\n")
 
 proc renderDevEnvShellOps*(ops: openArray[DevEnvShellOp];
                            format: DevEnvPrintFormat): string =

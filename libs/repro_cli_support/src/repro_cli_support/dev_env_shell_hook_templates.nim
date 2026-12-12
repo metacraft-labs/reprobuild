@@ -77,8 +77,34 @@ proc fishSingleQuote(value: string): string =
 
 proc pwshSingleQuote(value: string): string =
   ## Every quote PowerShell reads as one doubled, the typographic ones
-  ## included (``repro_core/powershell_quote``).
-  powerShellSingleQuoted(value)
+  ## included, and everything outside printable ASCII written as
+  ## ``[char]0xHHHH`` (``repro_core/powershell_quote``): the hook itself is
+  ## read through ``Out-String | Invoke-Expression``, in the console's code
+  ## page.
+  powerShellAsciiString(value)
+
+proc pwshReadingUtf8(indent, statement: string): string =
+  ## ``statement``, which runs repro and captures what it prints, with
+  ## ``[Console]::OutputEncoding`` and ``$OutputEncoding`` set to UTF-8 and
+  ## both put back afterwards. repro prints UTF-8, and PowerShell decodes a
+  ## native command's output with ``[Console]::OutputEncoding``: the console
+  ## code page (cp932, cp1252, ...) unless it is set. Setting it can fail
+  ## where there is no console; the call then runs as before, and the
+  ## scripts repro prints for PowerShell are ASCII
+  ## (``powerShellAsciiString``), which every code page reads alike.
+  let i = indent
+  result = ""
+  result.add(i & "$reproConsoleEncoding = [Console]::OutputEncoding\n")
+  result.add(i & "$reproOutputEncoding = $OutputEncoding\n")
+  result.add(i & "$reproUtf8 = New-Object System.Text.UTF8Encoding $false\n")
+  result.add(i & "try {\n")
+  result.add(i & "  try { [Console]::OutputEncoding = $reproUtf8 } catch {}\n")
+  result.add(i & "  $OutputEncoding = $reproUtf8\n")
+  result.add(i & "  " & statement & "\n")
+  result.add(i & "} finally {\n")
+  result.add(i & "  try { [Console]::OutputEncoding = $reproConsoleEncoding } catch {}\n")
+  result.add(i & "  $OutputEncoding = $reproOutputEncoding\n")
+  result.add(i & "}\n")
 
 proc nuSingleQuote(value: string): string =
   if not value.contains('\''):
@@ -265,8 +291,13 @@ proc renderPwshHook*(reproBin: string): string =
   ## pwsh hook: wrap the existing ``prompt`` function so we run BEFORE
   ## the user's prompt rendering. The original prompt body is preserved
   ## via ``$script:__ReproOriginalPrompt`` and invoked at the end.
+  ##
+  ## Every repro call goes through ``__Repro-Output``, which reads its
+  ## output as UTF-8 whatever the console code page is
+  ## (``pwshReadingUtf8``). The script is ASCII, as the ones repro prints
+  ## for it are: it is read through ``Out-String | Invoke-Expression`` too.
   let reproInvoke = reproExprPwsh(reproBin)
-  result = "# repro shell hook (pwsh) — installed via `repro shell hook pwsh | Out-String | Invoke-Expression`\n"
+  result = "# repro shell hook (pwsh) - installed via `repro shell hook pwsh | Out-String | Invoke-Expression`\n"
   result.add("if (-not (Get-Variable -Name '__ReproOriginalPrompt' -Scope Script -ErrorAction SilentlyContinue)) {\n")
   result.add("  $existing = Get-Command prompt -ErrorAction SilentlyContinue\n")
   result.add("  if ($existing -and $existing.CommandType -eq 'Function') {\n")
@@ -274,6 +305,10 @@ proc renderPwshHook*(reproBin: string): string =
   result.add("  } else {\n")
   result.add("    $script:__ReproOriginalPrompt = $null\n")
   result.add("  }\n")
+  result.add("}\n")
+  result.add("function __Repro-Output([string[]]$ReproArgs) {\n")
+  result.add(pwshReadingUtf8("  ",
+    reproInvoke & " @ReproArgs 2>$null | Out-String"))
   result.add("}\n")
   result.add("function __Repro-ShellHook {\n")
   result.add("  $candidate = ''\n")
@@ -296,8 +331,8 @@ proc renderPwshHook*(reproBin: string): string =
   result.add("  if ($current -and ($current -ne $candidate)) {\n")
   result.add("    if ($env:__REPRO_ACTIVE_MANIFEST) {\n")
   result.add("      try {\n")
-  result.add("        $deactScript = " & reproInvoke &
-    " dev-env deactivate $env:__REPRO_ACTIVE_MANIFEST --shell=pwsh 2>$null | Out-String\n")
+  result.add("        $deactScript = __Repro-Output @('dev-env', 'deactivate', " &
+    "$env:__REPRO_ACTIVE_MANIFEST, '--shell=pwsh')\n")
   result.add("        if ($deactScript) { Invoke-Expression $deactScript }\n")
   result.add("      } catch {}\n")
   result.add("    }\n")
@@ -313,8 +348,8 @@ proc renderPwshHook*(reproBin: string): string =
   result.add("    }\n")
   result.add("    [System.IO.File]::WriteAllText($preEnvPath, $buf.ToString(), [System.Text.Encoding]::UTF8)\n")
   result.add("    try {\n")
-  result.add("      $script = " & reproInvoke &
-    " dev-env export pwsh --project-root $candidate --pre-activation-env $preEnvPath 2>$null | Out-String\n")
+  result.add("      $script = __Repro-Output @('dev-env', 'export', 'pwsh', " &
+    "'--project-root', $candidate, '--pre-activation-env', $preEnvPath)\n")
   result.add("      if ($LASTEXITCODE -eq 0 -and $script) {\n")
   result.add("        Invoke-Expression $script\n")
   result.add("        if ($env:__REPRO_APPLIED) {\n")
@@ -333,6 +368,35 @@ proc renderPwshHook*(reproBin: string): string =
   result.add("    \"PS $($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) \"\n")
   result.add("  }\n")
   result.add("}\n")
+
+proc renderNativePowerShellHook*(activationGuard: string): string =
+  ## The block ``repro hooks ensure --shell powershell`` writes into the
+  ## PowerShell profile: on every location change it runs
+  ## ``repro __repro-native-shell-activate`` and evaluates what it prints
+  ## (the previous environment's unload, then the next one's activation).
+  ## ``activationGuard`` names the variable that keeps the hook from running
+  ## inside itself. The call reads repro's output as UTF-8 whatever the
+  ## console code page is (``pwshReadingUtf8``).
+  result = "# Generated by repro hooks ensure --shell powershell. Do not edit this block.\n"
+  result.add("function Invoke-ReproNativeShellHook {\n")
+  result.add("  if ($env:" & activationGuard & ") { return }\n")
+  result.add("  $env:" & activationGuard & " = '1'\n")
+  result.add("  $reproCmd = if ($env:REPROBUILD_REPRO) { $env:REPROBUILD_REPRO } else { 'repro' }\n")
+  result.add("  $args = @('__repro-native-shell-activate', (Get-Location).Path, '--shell', 'powershell', '--previous-artifact', $env:REPRO_DEV_ENV_ARTIFACT, '--previous-project-root', $env:REPRO_DEV_ENV_PROJECT_ROOT)\n")
+  result.add("  if ($env:REPRO_NATIVE_SHELL_STATS) { $args += @('--dev-env-stats', $env:REPRO_NATIVE_SHELL_STATS) }\n")
+  result.add(pwshReadingUtf8("  ", "$script = & $reproCmd @args"))
+  result.add("  if ($LASTEXITCODE -eq 0) { Invoke-Expression ($script -join \"`n\") }\n")
+  result.add("  else { [Console]::Error.WriteLine(($script -join \"`n\")) }\n")
+  result.add("  Remove-Item Env:" & activationGuard & " -ErrorAction SilentlyContinue\n")
+  result.add("}\n")
+  result.add("function Set-Location {\n")
+  result.add("  Microsoft.PowerShell.Management\\Set-Location @args\n")
+  result.add("  if ($?) { Invoke-ReproNativeShellHook }\n")
+  result.add("}\n")
+  result.add("Set-Alias cd Set-Location -Option AllScope\n")
+  result.add("Set-Alias chdir Set-Location -Option AllScope\n")
+  result.add("Set-Alias sl Set-Location -Option AllScope\n")
+  result.add("Invoke-ReproNativeShellHook\n")
 
 proc reproExprNu(reproBin: string): string =
   if reproBin.len == 0:

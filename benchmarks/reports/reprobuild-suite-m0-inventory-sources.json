@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3589,
+    "nimTestBinaries": 3590,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 931,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3654
+    "testEntries": 3655
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2110,7 +2110,7 @@
       "integration": 2037,
       "platform/destructive": 218,
       "pure unit": 931,
-      "unclassified": 435
+      "unclassified": 436
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2342,9 +2342,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3589,
+    "nimTestBinaryCount": 3590,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3654
+    "testEntryCount": 3655
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -71720,6 +71720,27 @@
       "source": "tests/unit/t_dev_env_prompt_watch_key.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_dev_env_pwsh_code_page_independence",
+      "class": "unclassified",
+      "classificationReason": "re-enters its own executable",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_dev_env_activation",
+        "repro_provider_runtime",
+        "repro_test_support"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_dev_env_pwsh_code_page_independence.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -3360,6 +3360,7 @@ tests/unit/t_dev_env_msvc_activation.nim	nim	6
 tests/unit/t_dev_env_path_ops.nim	nim	9
 tests/unit/t_dev_env_prompt_watch_entries.nim	nim	3
 tests/unit/t_dev_env_prompt_watch_key.nim	nim	14
+tests/unit/t_dev_env_pwsh_code_page_independence.nim	nim	11
 tests/unit/t_dev_env_pwsh_literals_and_untrusted_warning.nim	nim	16
 tests/unit/t_dev_session_control_api_writes_every_byte_once.nim	nim	5
 tests/unit/t_dev_session_ready_file_is_never_seen_partial.nim	nim	3

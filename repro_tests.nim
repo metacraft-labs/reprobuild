@@ -40201,6 +40201,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_unit_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/unit/t_dev_env_pwsh_code_page_independence.nim",
+    binary: "build/test-bin/t_dev_env_pwsh_code_page_independence",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "tests/unit/t_dev_env_pwsh_literals_and_untrusted_warning.nim",
     binary: "build/test-bin/t_dev_env_pwsh_literals_and_untrusted_warning",
     defines: @[],

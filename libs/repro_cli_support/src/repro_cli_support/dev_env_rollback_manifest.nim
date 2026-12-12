@@ -438,8 +438,18 @@ proc fishQuoteValue(value: string): string =
 
 proc pwshQuoteValue(value: string): string =
   ## Every quote PowerShell reads as one doubled, the typographic ones
-  ## included (``repro_core/powershell_quote``).
-  powerShellSingleQuoted(value)
+  ## included, and everything outside printable ASCII written as
+  ## ``[char]0xHHHH``, so the hook reads the value back whatever the console
+  ## code page is (``repro_core/powershell_quote``).
+  powerShellAsciiString(value)
+
+proc requirePwshEnvName(name: string) =
+  ## The manifest is a file the deactivation reads back, and nothing seals
+  ## its ``vars``: a name is written into ``$env:<name>`` only when it is
+  ## one ``isPowerShellEnvName`` accepts, the names export itself accepts.
+  if not isPowerShellEnvName(name):
+    raiseManifest("rollback manifest holds an invalid environment " &
+      "variable name: " & showControlCharacters(name))
 
 proc formatDeactivateBash*(manifest: RollbackManifest): string =
   ## Walk ``vars`` in REVERSE order — last activation op rolls back
@@ -482,7 +492,11 @@ proc formatDeactivateFish*(manifest: RollbackManifest): string =
       result.add("set -e " & v.name & "\n")
 
 proc formatDeactivatePwsh*(manifest: RollbackManifest): string =
+  ## Raises ``RollbackManifestError`` for a variable name outside
+  ## ``isPowerShellEnvName``, before anything is rendered.
   result = ""
+  for v in manifest.vars:
+    requirePwshEnvName(v.name)
   for i in countdown(manifest.vars.high, 0):
     let v = manifest.vars[i]
     case v.op

@@ -353,6 +353,25 @@ jobs:
             throw "Windows release DLL staging boundary failed with exit code $LASTEXITCODE"
           }
 
+      # The pwsh hooks, and the PowerShell repro prints for them, in a console
+      # switched to cp932 (Shift-JIS): pwsh decodes a native command's output
+      # in the console code page, and what the hooks evaluate must read back
+      # the same in it. REPRO_PWSH_CODE_PAGE_LEG makes the test fail when pwsh
+      # is missing or does not start on that code page, instead of skipping.
+      - name: Verify the pwsh hooks under a cp932 console
+        shell: pwsh
+        run: |
+          chcp.com 932
+          if ($LASTEXITCODE -ne 0) {
+            throw "chcp 932 failed with exit code $LASTEXITCODE"
+          }
+          $env:REPRO_PWSH_CODE_PAGE_LEG = '932'
+          New-Item -ItemType Directory -Force build/test-bin | Out-Null
+          nim c -r --threads:on --hints:off --warnings:off --nimcache:build/nimcache/pwsh-code-page --out:build/test-bin/t_dev_env_pwsh_code_page_independence.exe tests/unit/t_dev_env_pwsh_code_page_independence.nim
+          if ($LASTEXITCODE -ne 0) {
+            throw "pwsh hooks under a cp932 console failed with exit code $LASTEXITCODE"
+          }
+
       # A real >32,767-unit compiler argv: launched directly it must fail with
       # CreateProcessW 206, and through the production provider-compile runner
       # (the --compilerArgsFile transport) the canonical bootstrap Nim must
