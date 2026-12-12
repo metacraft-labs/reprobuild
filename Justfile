@@ -1041,6 +1041,15 @@ lint:
     # hour ceiling). Reads one file, under a second; beside actionlint because
     # both grade the workflow.
     python3 ./scripts/check_ci_test_budget.py 2>&1 | tee -a test-logs/lint.log
+    # The tracked suite reports hold no captured test output, no environment
+    # value and no credential-shaped text. The inventory, its build-free half
+    # and the baseline report are committed, and they are generated from a
+    # test run in somebody's shell, where a failing test can print anything
+    # it was given. The generator keeps that text out and redacts with the
+    # same rules; this reads the three files as committed (about two
+    # seconds). It judges content, not bookkeeping, so it runs ahead of the
+    # suite-description gates below.
+    python3 ./scripts/check_report_credentials.py 2>&1 | tee -a test-logs/lint.log
     # The five suite-description gates, LAST, and that position is the point.
     # They hold tracked bookkeeping -- the case-count baseline, the inventory
     # entry set, the edge table -- to the tree, and bookkeeping goes stale

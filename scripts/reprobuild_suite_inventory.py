@@ -22,6 +22,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -32,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import typing
 import warnings
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
@@ -5356,6 +5358,777 @@ def summarize_runner(summary_path: Path) -> dict[str, Any] | None:
     }
 
 
+# ---------------------------------------------------------------------------
+# Captured test output stays out of the tracked documents.
+#
+# A runner record (one case of `test-logs/parallel-run.json`) carries, for a
+# case that did not pass, the text the case produced: its merged `stdout`, the
+# runner's account of it (`runner_diagnosis`), and the result document's
+# checkpoints, exception, harness error and status disagreement. That text is
+# whatever the test printed, and a test prints what it is given: a command
+# line, a configuration, a tool's warning. Nix, warned about a malformed
+# `NIX_CONFIG` line, quotes the line, `access-tokens` value included. The
+# tracked inventory and baseline report are committed and published, so none
+# of that text may reach them.
+#
+# What a tracked document keeps of a runner record is fixed here, as an
+# allowlist: the case's identity and catalog row, its status and timing, and
+# the fields this script adds to a slow-test candidate. Every other field,
+# including any the runner adds later, is reduced to the SHA-256 and length of
+# its bytes (`capturedOutput`), and a case that did not pass gets a
+# `failureCategory` from a fixed set. The text itself is written only to the
+# build-local, untracked case catalog (`capturedOutput` there), next to the
+# runner summary copies under `bench-results/`, which are also untracked; the
+# digest is what ties a tracked record to that text.
+# ---------------------------------------------------------------------------
+
+TRACKED_RUNNER_RECORD_FIELDS = frozenset(
+    {
+        # The case's identity, as the runner writes it from the catalog.
+        "source",
+        "binary",
+        "binary_stem",
+        "protocol_aware",
+        "name",
+        "suite",
+        "qualified_name",
+        "run_name",
+        # The rest of its `--list-json` row: declared in the test source.
+        "file",
+        "line",
+        "column",
+        "kind",
+        "group",
+        "threads_required",
+        "xfail",
+        "tags",
+        "body_hash",
+        "deterministic",
+        # The verdict and its measurements.
+        "status",
+        "duration_ms",
+        "result_file",
+        "checkpoint_count",
+        "cancelled",
+        # Added by `build_inventory` to a warm-run review candidate.
+        "testClass",
+        "testClassificationReason",
+        "staticallyDetectedRuntimeCompilerFlow",
+        "warmReview",
+    }
+)
+
+# The lists of runner records in a `summarize_runner` rollup.
+RUNNER_RECORD_LISTS = (
+    "slowestTests",
+    "failedTests",
+    "harnessErrorTests",
+    "unrecognizedStatusTests",
+    "unnamedCases",
+    "skippedWithoutReasonCases",
+    "warmReviewCandidates",
+)
+
+# What a tracked record may say about why a case did not pass. Read from the
+# record's structured fields and from the fixed first line of the runner's own
+# diagnoses (`repro_test_runner.nim`: `timeoutCaseDiagnostic`,
+# `cancelledCaseDiagnostic`, `missingDocumentDiagnostic`); never copied from
+# the case's text.
+FAILURE_CATEGORIES = (
+    "assertion",
+    "exception",
+    "timeout",
+    "memory-limit",
+    "cancelled",
+    "no-result-document",
+    "status-disagreement",
+    "harness-error",
+    "unrecognized-status",
+    "failed",
+)
+RUNNER_DEADLINE_DIAGNOSIS = "repro_test_runner: this case was killed on its own deadline"
+RUNNER_MEMORY_KILL_REASON = "kill reason: MEMORY LIMIT EXCEEDED"
+RUNNER_CANCELLED_DIAGNOSIS = "repro_test_runner: this case was CANCELLED"
+RUNNER_NO_DOCUMENT_DIAGNOSIS = "repro_test_runner: no readable result document"
+SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def captured_output_bytes(value: Any) -> bytes:
+    """The bytes a captured field's digest is taken over: a string's UTF-8
+    encoding, anything else (checkpoint lists) as canonical JSON."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogatepass")
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8", "surrogatepass")
+
+
+def captured_output_digest(value: Any) -> dict[str, Any]:
+    data = captured_output_bytes(value)
+    return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+
+def captured_output_fields(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The fields of ``record`` a tracked document leaves out, when non-empty."""
+    return {
+        key: value
+        for key, value in record.items()
+        if key not in TRACKED_RUNNER_RECORD_FIELDS
+        and key not in ("capturedOutput", "failureCategory")
+        and value not in (None, "", [], {})
+    }
+
+
+def failure_category(record: Mapping[str, Any]) -> str:
+    """One of `FAILURE_CATEGORIES` for a case that did not pass."""
+    status = record.get("status")
+    if record.get("cancelled") is True:
+        return "cancelled"
+    if status == "ERROR":
+        return "harness-error"
+    if status != "FAIL":
+        return "unrecognized-status"
+    diagnosis = record.get("runner_diagnosis")
+    diagnosis = diagnosis if isinstance(diagnosis, str) else ""
+    if diagnosis.startswith(RUNNER_DEADLINE_DIAGNOSIS):
+        return "memory-limit" if RUNNER_MEMORY_KILL_REASON in diagnosis else "timeout"
+    if diagnosis.startswith(RUNNER_CANCELLED_DIAGNOSIS):
+        return "cancelled"
+    if diagnosis.startswith(RUNNER_NO_DOCUMENT_DIAGNOSIS):
+        return "no-result-document"
+    if record.get("status_disagreement"):
+        return "status-disagreement"
+    if record.get("checkpoints"):
+        return "assertion"
+    if record.get("exception"):
+        return "exception"
+    earlier = record.get("failureCategory")
+    if earlier in FAILURE_CATEGORIES and not captured_output_fields(record):
+        # A record this function already reduced (a run carried forward from
+        # the tracked inventory): its text is gone, its category is not.
+        return earlier
+    return "failed"
+
+
+def tracked_runner_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    """``record`` as a tracked document may carry it.
+
+    Idempotent: a reduced record reduces to itself, so a run carried forward
+    from the tracked inventory is written back unchanged.
+    """
+    kept = {
+        key: value
+        for key, value in record.items()
+        if key in TRACKED_RUNNER_RECORD_FIELDS
+    }
+    digests: dict[str, Any] = {}
+    earlier = record.get("capturedOutput")
+    if isinstance(earlier, Mapping):
+        for field, digest in earlier.items():
+            if (
+                isinstance(field, str)
+                and isinstance(digest, Mapping)
+                and isinstance(digest.get("sha256"), str)
+                and SHA256_HEX_RE.fullmatch(digest["sha256"])
+                and isinstance(digest.get("bytes"), int)
+                and not isinstance(digest.get("bytes"), bool)
+            ):
+                digests[field] = {"sha256": digest["sha256"], "bytes": digest["bytes"]}
+    for field, value in captured_output_fields(record).items():
+        digests[field] = captured_output_digest(value)
+    if digests:
+        kept["capturedOutput"] = dict(sorted(digests.items()))
+    if record.get("status") not in ("PASS", "SKIP"):
+        kept["failureCategory"] = failure_category(record)
+    return kept
+
+
+def tracked_runner_summary(summary: Any) -> Any:
+    """A `summarize_runner` rollup with every record reduced."""
+    if not isinstance(summary, Mapping):
+        return summary
+    reduced = dict(summary)
+    for key in RUNNER_RECORD_LISTS:
+        items = reduced.get(key)
+        if isinstance(items, list):
+            reduced[key] = [
+                tracked_runner_record(item) if isinstance(item, Mapping) else item
+                for item in items
+            ]
+    return reduced
+
+
+def tracked_timing(timing: Any) -> Any:
+    """``timing`` with every run's runner summary reduced."""
+    if not isinstance(timing, Mapping) or not isinstance(timing.get("runs"), list):
+        return timing
+    runs = []
+    for run in timing["runs"]:
+        if isinstance(run, Mapping) and isinstance(run.get("runnerSummary"), Mapping):
+            run = {**run, "runnerSummary": tracked_runner_summary(run["runnerSummary"])}
+        runs.append(run)
+    return {**timing, "runs": runs}
+
+
+def captured_output_detail(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The captured text a tracked document leaves out, for the build-local
+    case catalog: one entry per case per run, with the digests the tracked
+    record carries."""
+    entries: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    runs = (data.get("timing") or {}).get("runs") or []
+    for index, run in enumerate(runs):
+        summary = run.get("runnerSummary") if isinstance(run, Mapping) else None
+        if not isinstance(summary, Mapping):
+            continue
+        for key in RUNNER_RECORD_LISTS:
+            for record in summary.get(key) or []:
+                if not isinstance(record, Mapping):
+                    continue
+                captured = captured_output_fields(record)
+                if not captured:
+                    continue
+                identity = (
+                    index,
+                    record.get("binary_stem"),
+                    record.get("qualified_name"),
+                    record.get("run_name"),
+                )
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                entry = {
+                    "run": run.get("label", ""),
+                    "attemptIndex": run.get("attemptIndex"),
+                    "qualified_name": record.get("qualified_name", ""),
+                    "binary_stem": record.get("binary_stem", ""),
+                    "status": record.get("status", ""),
+                    "output": captured,
+                    "digest": {
+                        field: captured_output_digest(value)
+                        for field, value in sorted(captured.items())
+                    },
+                }
+                if record.get("status") not in ("PASS", "SKIP"):
+                    entry["failureCategory"] = failure_category(record)
+                entries.append(entry)
+    return entries
+
+
+# ---------------------------------------------------------------------------
+# What a tracked suite report may not contain, and the redaction that keeps it
+# out.
+#
+# `scripts/check_report_credentials.py` reads the committed inventory, its
+# build-free half and the baseline report with these rules and refuses a
+# document that breaks one; this script redacts with the same rules before it
+# writes, and checks what it is about to write with them. They live here,
+# rather than in the checker, so this file stays complete on its own: tests
+# and tools copy it into scratch trees by itself.
+#
+# A finding names the document, the place and the rule, and never repeats the
+# matched text: the checker's output ends up in CI and hook logs.
+# ---------------------------------------------------------------------------
+
+# The tracked suite documents the checker reads when it is given no path.
+TRACKED_SUITE_REPORTS = (
+    DEFAULT_JSON,
+    Path("benchmarks/reports/reprobuild-suite-m0-inventory-sources.json"),
+    DEFAULT_REPORT,
+)
+
+# What a redacted span is replaced with. Every rule ignores a span that is
+# exactly this marker, so redacting is idempotent and a redacted document
+# passes the check.
+REDACTED = "<redacted>"
+
+# Runner-record fields that carry text a test run produced: the merged
+# output, the runner's account of it, and the result document's checkpoint,
+# exception, harness-error, disagreement and skip-reason text. Under any
+# parent key, a tracked document may hold one of these names only with a
+# digest record (`is_digest_record`) as its value, never the content.
+CAPTURED_OUTPUT_FIELDS = frozenset(
+    {
+        "stdout",
+        "stderr",
+        "runner_diagnosis",
+        "checkpoints",
+        "exception",
+        "harness_error",
+        "status_disagreement",
+        "skip_reason",
+    }
+)
+
+
+def is_digest_record(value: Any) -> bool:
+    """Whether ``value`` is the digest that stands in for captured text."""
+    return (
+        isinstance(value, Mapping)
+        and set(value) == {"sha256", "bytes"}
+        and isinstance(value["sha256"], str)
+        and bool(SHA256_HEX_RE.fullmatch(value["sha256"]))
+        and isinstance(value["bytes"], int)
+        and not isinstance(value["bytes"], bool)
+    )
+
+
+class ReportFinding(typing.NamedTuple):
+    document: str
+    location: str
+    rule: str
+    detail: str
+
+    def render(self) -> str:
+        return f"{self.document}: {self.location}: {self.rule}: {self.detail}"
+
+
+def shannon_entropy(text: str) -> float:
+    """Bits per character of ``text``'s own character distribution."""
+    if not text:
+        return 0.0
+    counts: dict[str, int] = {}
+    for char in text:
+        counts[char] = counts.get(char, 0) + 1
+    total = len(text)
+    return -sum(n / total * math.log2(n / total) for n in counts.values())
+
+
+def looks_random(value: str, min_length: int = 12, min_bits: float = 3.0) -> bool:
+    """Whether ``value`` is long and varied enough to be a generated secret."""
+    return len(value) >= min_length and shannon_entropy(value) >= min_bits
+
+
+class CredentialRule(typing.NamedTuple):
+    """One credential shape, found in free text.
+
+    ``group`` names the sensitive part of a match, which is what redaction
+    replaces (0 is the whole match). ``accept`` refines a match the pattern
+    alone cannot decide, such as an entropy floor.
+    """
+
+    name: str
+    description: str
+    pattern: re.Pattern[str]
+    group: int = 0
+    accept: Callable[[re.Match[str]], bool] | None = None
+
+
+# A word inside an identifier that says the identifier names a credential.
+CREDENTIAL_NAME = (
+    r"(?:token|secret|passw(?:or)?d|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|credentials?|auth[_-]?key)"
+)
+
+CREDENTIAL_RULES: tuple[CredentialRule, ...] = (
+    CredentialRule(
+        "pem-block",
+        "a PEM block (private key or certificate armor)",
+        # To the matching END line when there is one, otherwise to the end
+        # of the text: a truncated block is still key material.
+        re.compile(
+            r"-----BEGIN[ A-Z0-9]*-----(?:.*?-----END[ A-Z0-9]*-----|.*\Z)",
+            re.DOTALL,
+        ),
+    ),
+    CredentialRule(
+        "authorization-header",
+        "an Authorization header",
+        re.compile(
+            r"(?<![A-Za-z0-9_-])(?:proxy-)?authorization[ \t]*:[^\n]*",
+            re.IGNORECASE,
+        ),
+    ),
+    CredentialRule(
+        "bearer-credential",
+        "a bearer credential",
+        re.compile(
+            r"(?<![A-Za-z0-9_-])bearer[ \t]+([A-Za-z0-9._~+/-]{12,}=*)", re.IGNORECASE
+        ),
+        group=1,
+    ),
+    CredentialRule(
+        "url-credentials",
+        "a URL carrying user:password@",
+        re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s/?#@:'\"<>]*:[^\s/?#@'\"<>]*)@"),
+        group=1,
+    ),
+    CredentialRule(
+        "forge-token",
+        "a GitHub or GitLab token",
+        re.compile(
+            r"(?<![A-Za-z0-9_])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+            r"glpat-[A-Za-z0-9_-]{20,})"
+        ),
+    ),
+    CredentialRule(
+        "cloud-key",
+        "an AWS access key id or a Google API key",
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Z0-9])|AIza[0-9A-Za-z_-]{35})"
+        ),
+    ),
+    CredentialRule(
+        "service-token",
+        "a Slack, npm, PyPI or API secret key",
+        re.compile(
+            r"(?<![A-Za-z0-9_-])(?:xox[abposr]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{36}|"
+            r"pypi-[A-Za-z0-9_-]{50,}|sk-[A-Za-z0-9_-]{20,})"
+        ),
+    ),
+    CredentialRule(
+        "json-web-token",
+        "a JSON Web Token",
+        re.compile(
+            r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+        ),
+    ),
+    CredentialRule(
+        "nix-access-tokens",
+        "a value of the Nix access-tokens setting",
+        # `access-tokens = host=token ...`, and the same line with the `=`
+        # lost, as Nix quotes a malformed NIX_CONFIG line back in its
+        # "unknown setting" warning: `access-tokens host=token`.
+        re.compile(
+            r"(?<![A-Za-z0-9_-])(?:extra-)?access-tokens"
+            r"(?:[ \t]*=[ \t]*|[ \t]+(?=[^\s=\"']+=))([^\s\"'][^\n\"']*)"
+        ),
+        group=1,
+    ),
+    CredentialRule(
+        "nix-config-value",
+        "a NIX_CONFIG value",
+        re.compile(
+            r"(?<![A-Za-z0-9_])NIX_CONFIG[\"']?[ \t]*[=:][ \t]*[\"']?([^\s\"'{}\[\],][^\n\"']*)"
+        ),
+        group=1,
+    ),
+    CredentialRule(
+        "credential-variable",
+        "a credential-named environment variable assigned a value",
+        re.compile(
+            r"(?<![A-Za-z0-9_])([A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|"
+            r"ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?)[A-Z0-9_]*)=([^\s\"',;]+)"
+        ),
+        group=2,
+    ),
+    CredentialRule(
+        "credential-assignment",
+        "a high-entropy value assigned to a credential-named key",
+        re.compile(
+            r"(?<![A-Za-z0-9])[A-Za-z0-9_.-]*" + CREDENTIAL_NAME + r"[A-Za-z0-9_.-]*[\"']?"
+            r"[ \t]*[:=][ \t]*[\"']?([^\s\"',;&]{12,})",
+            re.IGNORECASE,
+        ),
+        group=1,
+        accept=lambda match: looks_random(match.group(1)),
+    ),
+)
+
+CREDENTIAL_RULE_NAMES = tuple(rule.name for rule in CREDENTIAL_RULES)
+
+
+def _credential_rule_spans(rule: CredentialRule, text: str) -> list[tuple[int, int]]:
+    spans = []
+    for match in rule.pattern.finditer(text):
+        start, end = match.span(rule.group)
+        if start < 0 or text[start:end].strip() in ("", REDACTED):
+            continue
+        if rule.accept is not None and not rule.accept(match):
+            continue
+        spans.append((start, end))
+    return spans
+
+
+def scan_credentials(text: str) -> list[tuple[str, int, int]]:
+    """Every credential-shaped span in ``text``, as ``(rule, start, end)``."""
+    return [
+        (rule.name, start, end)
+        for rule in CREDENTIAL_RULES
+        for start, end in _credential_rule_spans(rule, text)
+    ]
+
+
+def redact_credentials(text: str) -> str:
+    """``text`` with every span `scan_credentials` reports replaced by REDACTED.
+
+    Rules run in `CREDENTIAL_RULES` order, each over the output of the one
+    before, so a PEM block is gone before the token rules look inside it.
+    """
+    for rule in CREDENTIAL_RULES:
+        for start, end in reversed(_credential_rule_spans(rule, text)):
+            text = text[:start] + REDACTED + text[end:]
+    return text
+
+
+def _identifier_words(key: str) -> list[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", key)
+    return [word for word in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if word]
+
+
+CREDENTIAL_KEY_WORDS = frozenset(
+    {
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "password",
+        "passwords",
+        "passwd",
+        "credential",
+        "credentials",
+        "apikey",
+        "authorization",
+        "cookie",
+        "cookies",
+    }
+)
+CREDENTIAL_KEY_PAIRS = frozenset(
+    {
+        ("api", "key"),
+        ("access", "key"),
+        ("private", "key"),
+        ("secret", "key"),
+        ("client", "secret"),
+        ("session", "id"),
+        ("auth", "key"),
+    }
+)
+
+
+def is_credential_key(key: str) -> bool:
+    """Whether a JSON key's name says its value is a credential."""
+    words = _identifier_words(key)
+    if CREDENTIAL_KEY_WORDS.intersection(words):
+        return True
+    return any(pair in CREDENTIAL_KEY_PAIRS for pair in zip(words, words[1:]))
+
+
+def is_credential_value(value: Any) -> bool:
+    return isinstance(value, str) and value != REDACTED and looks_random(value, 8, 2.5)
+
+
+def redact_credentials_deep(value: Any) -> Any:
+    """Apply `redact_credentials` to every key and string of a JSON tree, and
+    replace a high-entropy string under a credential-named key with REDACTED."""
+    if isinstance(value, str):
+        return redact_credentials(value)
+    if isinstance(value, Mapping):
+        result = {}
+        for key, item in value.items():
+            new_key = redact_credentials(key) if isinstance(key, str) else key
+            if isinstance(key, str) and is_credential_key(key) and is_credential_value(item):
+                result[new_key] = REDACTED
+            else:
+                result[new_key] = redact_credentials_deep(item)
+        return result
+    if isinstance(value, list):
+        return [redact_credentials_deep(item) for item in value]
+    return value
+
+
+# The shapes `TRACKED_ENVIRONMENT` lets this script record, after the tracked
+# documents' path redaction (`/a/b/tmp` becomes `<abs>/tmp`).
+RECORDABLE_ENVIRONMENT_VALUE_RE = re.compile(
+    r"|[0-9]{1,6}|0|1|true|false|yes|no|on|off"
+    r"|(?:<abs>|[A-Za-z]:|~)?[/\\][^\x00-\x1f\x7f-\x9f =@:]*",
+    re.IGNORECASE,
+)
+WITHHELD_VALUE_RE = re.compile(r"not a [a-z][a-z-]*")
+
+
+def environment_value_problem(name: str, value: Any) -> str | None:
+    """Why ``value`` may not stand in a tracked environment record, or None."""
+    if isinstance(value, Mapping):
+        if value.get("set") is not True:
+            return "a record that does not say the variable is set"
+        rest = set(value) - {"set"}
+        if rest == {"settingNames"}:
+            names = value["settingNames"]
+            if isinstance(names, list) and all(
+                isinstance(item, str) and is_recordable_nix_setting_name(item)
+                for item in names
+            ):
+                return None
+            return "setting names that are not names"
+        if rest == {"valueWithheld"}:
+            withheld = value["valueWithheld"]
+            if isinstance(withheld, str) and WITHHELD_VALUE_RE.fullmatch(withheld):
+                return None
+            return "a withheld-value record carrying text"
+        return "a record with fields other than set/settingNames/valueWithheld"
+    if not isinstance(value, str):
+        return "a value that is neither text nor a set-record"
+    if re.search(CREDENTIAL_NAME, name, re.IGNORECASE) or name == "NIX_CONFIG":
+        return "a value recorded for a variable that may hold a credential"
+    if not RECORDABLE_ENVIRONMENT_VALUE_RE.fullmatch(value):
+        return "a value that is not a count, a flag or an absolute path"
+    return None
+
+
+def describe_credential_rule(rule_name: str) -> str:
+    for rule in CREDENTIAL_RULES:
+        if rule.name == rule_name:
+            return rule.description
+    return rule_name
+
+
+def _json_pointer(parts: list[str | int]) -> str:
+    return "/" + "/".join(
+        str(part).replace("~", "~0").replace("/", "~1") for part in parts
+    )
+
+
+def _credential_findings(document: str, location: str, text: str) -> list[ReportFinding]:
+    return [
+        ReportFinding(
+            document,
+            location,
+            rule,
+            f"{end - start} characters of {describe_credential_rule(rule)}",
+        )
+        for rule, start, end in scan_credentials(text)
+    ]
+
+
+def scan_report_json(document: str, value: Any) -> list[ReportFinding]:
+    """Every finding in a parsed JSON document."""
+    findings: list[ReportFinding] = []
+
+    def walk(node: Any, path: list[str | int]) -> None:
+        if isinstance(node, str):
+            findings.extend(_credential_findings(document, _json_pointer(path), node))
+            return
+        if isinstance(node, list):
+            for index, item in enumerate(node):
+                walk(item, path + [index])
+            return
+        if not isinstance(node, Mapping):
+            return
+        for key, item in node.items():
+            here = path + [key]
+            if not isinstance(key, str):
+                continue
+            findings.extend(
+                _credential_findings(document, _json_pointer(here) + " (key)", key)
+            )
+            if (
+                key in CAPTURED_OUTPUT_FIELDS
+                and item not in (None, "", [], {})
+                and not is_digest_record(item)
+            ):
+                findings.append(
+                    ReportFinding(
+                        document,
+                        _json_pointer(here),
+                        "captured-output",
+                        "captured test output is kept out of tracked reports",
+                    )
+                )
+                continue
+            if is_credential_key(key) and is_credential_value(item):
+                findings.append(
+                    ReportFinding(
+                        document,
+                        _json_pointer(here),
+                        "credential-key",
+                        f"{len(item)} high-entropy characters under a credential-named key",
+                    )
+                )
+                continue
+            if key == "environment" and isinstance(item, Mapping):
+                for name, recorded in item.items():
+                    problem = environment_value_problem(str(name), recorded)
+                    if problem:
+                        findings.append(
+                            ReportFinding(
+                                document,
+                                _json_pointer(here + [name]),
+                                "environment-value",
+                                problem,
+                            )
+                        )
+            walk(item, here)
+
+    walk(value, [])
+    return findings
+
+
+def scan_report_text(document: str, text: str) -> list[ReportFinding]:
+    """Every finding in a text document, located by line."""
+    findings = []
+    for rule, start, end in scan_credentials(text):
+        line = text.count("\n", 0, start) + 1
+        findings.append(
+            ReportFinding(
+                document,
+                f"line {line}",
+                rule,
+                f"{end - start} characters of {describe_credential_rule(rule)}",
+            )
+        )
+    return findings
+
+
+def scan_report_path(path: Path, label: str | None = None) -> list[ReportFinding]:
+    """Read and scan one document. Raises OSError / ValueError when unreadable."""
+    label = label or path.as_posix()
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".json":
+        return scan_report_json(label, json.loads(text))
+    return scan_report_text(label, text)
+
+
+def check_report_credentials_main(argv: list[str]) -> int:
+    """`scripts/check_report_credentials.py`: see that script's docstring."""
+    parser = argparse.ArgumentParser(
+        prog="check_report_credentials.py",
+        description=(
+            "Refuse a tracked suite report that carries captured test output, "
+            "an environment value or a credential-shaped string."
+        ),
+    )
+    parser.add_argument(
+        "--root", default=None, help="repository root (default: this script's)"
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        help="documents to check (default: the tracked suite reports)",
+    )
+    args = parser.parse_args(argv)
+    root = Path(args.root) if args.root else Path(__file__).resolve().parents[1]
+    paths = [Path(p) for p in args.paths] or list(TRACKED_SUITE_REPORTS)
+
+    findings: list[ReportFinding] = []
+    unreadable = False
+    for path in paths:
+        full = path if path.is_absolute() else root / path
+        try:
+            findings.extend(scan_report_path(full, path.as_posix()))
+        except (OSError, UnicodeDecodeError, ValueError) as error:
+            print(
+                f"check_report_credentials: {path.as_posix()}: cannot read: {error}",
+                file=sys.stderr,
+            )
+            unreadable = True
+    for finding in findings:
+        print(f"check_report_credentials: {finding.render()}", file=sys.stderr)
+    if findings:
+        print(
+            "check_report_credentials: these documents are committed and "
+            "published. Regenerate them with scripts/reprobuild_suite_inventory.py, "
+            "which keeps captured output and environment values out and redacts "
+            "credential-shaped text; never hand-edit them.",
+            file=sys.stderr,
+        )
+        return 1
+    if unreadable:
+        return 2
+    print(f"check_report_credentials: {len(paths)} document(s) clean")
+    return 0
+
+
 def du_kib(path: Path) -> int | None:
     if not path.exists():
         return None
@@ -6592,7 +7365,12 @@ def inventory_source_projection(data: Mapping[str, Any]) -> dict[str, Any]:
     # Idempotent, which is what makes it safe to apply to an already-redacted
     # document: `redact_absolute_paths` rewrites an absolute path to
     # `<abs>/<basename>`, which is no longer absolute.
-    flows = redact_absolute_paths_deep(flows)
+    #
+    # Credential-shaped text in a snippet is redacted here for the same
+    # reason and with the same idempotence (`redact_credentials_deep` leaves
+    # `<redacted>` alone), so this artifact passes
+    # `scripts/check_report_credentials.py` like the full inventory does.
+    flows = redact_credentials_deep(redact_absolute_paths_deep(flows))
 
     static = _require(data, "static", "inventory")
     # IDEMPOTENT: projecting a projection yields the same document. The full
@@ -7264,8 +8042,21 @@ FAILURE_SECTION_GROUPS = (
 )
 
 
+def captured_output_cell(record: Mapping[str, Any]) -> str:
+    """The digests of a reduced record's captured output, for a table cell."""
+    digests = record.get("capturedOutput")
+    if not isinstance(digests, Mapping) or not digests:
+        return "none"
+    return "; ".join(
+        f"{field}: {digest.get('bytes')} bytes, sha256 {str(digest.get('sha256', ''))[:16]}"
+        for field, digest in sorted(digests.items())
+        if isinstance(digest, Mapping)
+    )
+
+
 def render_failed_tests_section(
     latest_runner: dict[str, Any] | None,
+    detail_path: str = DEFAULT_CASE_CATALOG.as_posix(),
 ) -> list[str]:
     """Render "## Failed Tests" covering EVERY non-passing outcome.
 
@@ -7285,6 +8076,14 @@ def render_failed_tests_section(
 
     Split out of `render_report` so this rule can be asserted directly
     rather than through a full inventory build.
+
+    No case's text is rendered here. This section used to carry an excerpt
+    of each case's checkpoints, exception, harness error and output, which
+    put whatever a failing test printed into the tracked report. A row now
+    names the case, its status, a fixed `failureCategory` and the digests
+    of its captured output; the text is in the build-local case catalog
+    (``detail_path``), and `render_environment_report` renders the
+    excerpts there.
     """
     lines: list[str] = ["## Failed Tests", ""]
     if not latest_runner:
@@ -7303,17 +8102,33 @@ def render_failed_tests_section(
         lines.append("")
         rows = []
         for item in items:
+            # Reduced here as well as in `split_case_catalog`, so this
+            # tracked section never renders a case's text, whatever it is
+            # handed.
+            record = tracked_runner_record(item)
             rows.append(
                 [
-                    item.get("qualified_name", ""),
-                    item.get("binary_stem", ""),
-                    fmt_ms(item.get("duration_ms")),
-                    item.get("status", ""),
-                    failure_excerpt(item),
+                    record.get("qualified_name", ""),
+                    record.get("binary_stem", ""),
+                    fmt_ms(record.get("duration_ms")),
+                    record.get("status", ""),
+                    record.get("failureCategory", ""),
+                    captured_output_cell(record),
                 ]
             )
         lines.extend(
-            md_table(["Test", "Binary", "Duration", "Status", "Excerpt"], rows)
+            md_table(
+                ["Test", "Binary", "Duration", "Status", "Category", "Captured output"],
+                rows,
+            )
+        )
+        lines.append("")
+    if rendered_any:
+        lines.append(
+            "A case's captured output is not copied into this tracked report: "
+            "it is named by the SHA-256 and length of its bytes, and the text "
+            f"is in the build-local, untracked `{detail_path}` "
+            "(`capturedOutput`)."
         )
         lines.append("")
     if not rendered_any:
@@ -7364,6 +8179,12 @@ def split_case_catalog(
     What survives into the tracked half from that block is the part that is
     a fact about the *inputs* rather than the *host*: each external
     checkout's revision, keyed by name, with no path.
+
+    And the detail half carries the text each runner record's case produced
+    (``stdout``, ``runner_diagnosis``, checkpoints, exception, ...), under
+    ``capturedOutput``. The tracked half keeps only its digest and a failure
+    category (``tracked_runner_record``), and every string it keeps goes
+    through ``redact_credentials_deep``.
     """
     tracked = dict(data)
     tracked_tests: list[dict[str, Any]] = []
@@ -7447,10 +8268,23 @@ def split_case_catalog(
         "sources": sources,
         "runtime": runtime,
         "footprint": build_footprint,
+        # The text the tracked half leaves out of each runner record, with
+        # the digests the tracked record carries in its place.
+        "capturedOutput": captured_output_detail(data),
     }
+    # The tracked half keeps a digest and a failure category of each case's
+    # captured output, never the text (see TRACKED_RUNNER_RECORD_FIELDS).
+    if "timing" in tracked:
+        tracked["timing"] = tracked_timing(tracked["timing"])
+    if isinstance(tracked.get("runnerSummaries"), list):
+        tracked["runnerSummaries"] = [
+            tracked_runner_summary(summary) for summary in tracked["runnerSummaries"]
+        ]
     # Enforced by construction, not by remembering: whatever any future
-    # field carries, the tracked half leaves with no absolute path in it.
+    # field carries, the tracked half leaves with no absolute path and no
+    # credential-shaped text in it.
     tracked = redact_absolute_paths_deep(tracked)
+    tracked = redact_credentials_deep(tracked)
     return tracked, detail
 
 
@@ -7716,6 +8550,30 @@ def render_environment_report(
         md_table(["Path", "Size", "Executable files"], foot_rows)
         if foot_rows
         else ["(not measured)"]
+    )
+    lines.append("")
+    # The excerpts the tracked baseline report no longer carries: what the
+    # failing cases of the latest runner summary printed. This file is
+    # build-local and untracked, so the text may stand here.
+    runner_summaries = data.get("runnerSummaries") or []
+    latest_runner = runner_summaries[-1] if runner_summaries else None
+    failure_rows = []
+    for key, _caption in FAILURE_SECTION_GROUPS:
+        for item in (latest_runner or {}).get(key) or []:
+            failure_rows.append(
+                [
+                    item.get("qualified_name", ""),
+                    item.get("status", ""),
+                    failure_category(item),
+                    failure_excerpt(item),
+                ]
+            )
+    lines.append("## Failed test output")
+    lines.append("")
+    lines.extend(
+        md_table(["Test", "Status", "Category", "Excerpt"], failure_rows)
+        if failure_rows
+        else ["(no failing case in the latest runner summary)"]
     )
     lines.append("")
     return "\n".join(lines)
@@ -7998,7 +8856,15 @@ def render_report(
         else:
             lines.append("No tests exceeded the 20-second warm-run review threshold in the latest summary.")
     lines.append("")
-    lines.extend(render_failed_tests_section(latest_runner))
+    lines.extend(
+        render_failed_tests_section(
+            latest_runner,
+            str(
+                data.get("metadata", {}).get("runtimeDetailPath")
+                or DEFAULT_CASE_CATALOG.as_posix()
+            ),
+        )
+    )
     lines.append("")
     lines.append("## Build Artifact Footprint")
     lines.append("")
@@ -8576,21 +9442,16 @@ def main(argv: list[str]) -> int:
     report_path.parent.mkdir(parents=True, exist_ok=True)
     case_catalog_path.parent.mkdir(parents=True, exist_ok=True)
     environment_report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_text = redact_credentials(
+        render_report(tracked, rel(json_path, root), case_detail)
+    )
     # `newline="\n"` throughout, for the same reason as
     # `write_static_case_counts`: `json_path` and `report_path` are TRACKED,
     # and without it a regeneration on Windows rewrites every line as CRLF.
-    json_path.write_text(
-        json.dumps(tracked, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
+    # The build-local halves first: they are where the captured output
+    # belongs, whatever happens to the tracked ones below.
     case_catalog_path.write_text(
         json.dumps(case_detail, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    report_path.write_text(
-        render_report(tracked, rel(json_path, root), case_detail),
         encoding="utf-8",
         newline="\n",
     )
@@ -8599,6 +9460,28 @@ def main(argv: list[str]) -> int:
         encoding="utf-8",
         newline="\n",
     )
+    # The tracked halves are checked with the rules
+    # `scripts/check_report_credentials.py` applies to them as committed,
+    # and are not written when anything is found: a document that would be
+    # refused at the push is not produced in the first place.
+    findings = scan_report_json(
+        rel(json_path, root), tracked
+    ) + scan_report_text(rel(report_path, root), report_text)
+    if findings:
+        for finding in findings:
+            print(f"reprobuild_suite_inventory: {finding.render()}", file=sys.stderr)
+        print(
+            "reprobuild_suite_inventory: not writing the tracked inventory and "
+            "report: they would carry the text above",
+            file=sys.stderr,
+        )
+        return 1
+    json_path.write_text(
+        json.dumps(tracked, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    report_path.write_text(report_text, encoding="utf-8", newline="\n")
 
     print(f"wrote {rel(json_path, root)}")
     print(f"wrote {rel(case_catalog_path, root)} (build-local, untracked)")

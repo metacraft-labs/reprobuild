@@ -1,6 +1,7 @@
 import ast
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -6922,8 +6923,18 @@ test "incomplete name" and:
         # Every non-passing outcome is named.
         self.assertIn("alpha::fails", rendered)
         self.assertIn("alpha::never started", rendered)
-        # ...and the ERROR carries its reason, not just its name.
-        self.assertIn("spawn failed: Bad file descriptor", rendered)
+        # ...and the ERROR carries its reason, not just its name: a fixed
+        # category in this tracked report, and the digest of the harness's
+        # text. The text itself is the run's, not the tree's, and stays in
+        # the build-local case catalog.
+        harness_text = b"spawn failed: Bad file descriptor"
+        self.assertIn("| ERROR | harness-error |", rendered)
+        self.assertIn(
+            f"harness_error: {len(harness_text)} bytes, sha256 "
+            + hashlib.sha256(harness_text).hexdigest()[:16],
+            rendered,
+        )
+        self.assertNotIn("spawn failed", rendered)
         # The green sentence must not appear while anything is red.
         self.assertNotIn("No failed tests", rendered)
 
@@ -10671,6 +10682,458 @@ class RecordedEnvironmentTests(unittest.TestCase):
         )
         for record in (metadata["environment"], mixed):
             self.assertEqual(inventory.recorded_environment(record), record)
+
+
+
+def json_items(value):
+    """Every (key, value) pair of a JSON tree."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key, item
+            yield from json_items(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from json_items(item)
+
+
+class CapturedOutputTests(unittest.TestCase):
+    """A case's captured output never reaches a tracked document.
+
+    For a case that did not pass, the runner records the text the case
+    produced: its merged stdout, the runner's diagnosis, and the result
+    document's checkpoints, exception, harness error and status
+    disagreement. A test prints what it is given, and Nix, warned about a
+    malformed NIX_CONFIG line, prints the line back with its access token.
+    The inventory and the baseline report are committed, so they name that
+    text by digest and a fixed category; the text goes to the build-local
+    case catalog only.
+    """
+
+    SENTINEL = "mcl-fake-credential-5c41e0b7d9a2"
+
+    def case(self, name, status, **fields):
+        return {
+            "source": "tests/unit/t_alpha.nim",
+            "binary": "build/test-bin/t_alpha",
+            "binary_stem": "t_alpha",
+            "protocol_aware": True,
+            "name": name,
+            "suite": "alpha",
+            "qualified_name": "alpha::" + name,
+            "run_name": "alpha::" + name,
+            "status": status,
+            "duration_ms": 10,
+            "result_file": "test-logs/results/alpha-" + name.replace(" ", "-") + ".json",
+            **fields,
+        }
+
+    def runner_document(self):
+        token = self.SENTINEL
+        malformed = "access-tokens github.com=" + token
+        return {
+            "summary": {
+                "total": 6,
+                "passed": 1,
+                "failed": 3,
+                "skipped": 1,
+                "harness_errors": 1,
+                "status_disagreements": 1,
+            },
+            "tests": [
+                self.case("passes", "PASS"),
+                self.case(
+                    "asserts",
+                    "FAIL",
+                    duration_ms=25_000,
+                    checkpoint_count=2,
+                    checkpoints=[
+                        "t_alpha.nim(9, 12): Check failed: config == expected",
+                        "config was " + malformed + "-checkpoint",
+                    ],
+                    exception="ValueError: unexpected setting " + token + "-exception",
+                    stdout="warning: unknown setting '" + malformed + "-stdout'\n",
+                ),
+                self.case(
+                    "hangs",
+                    "FAIL",
+                    runner_diagnosis=(
+                        "repro_test_runner: this case was killed on its own deadline.\n"
+                        "  kill reason: IDLE TIMEOUT after 300s without output; SIGKILLed\n"
+                        "  last line: " + token + "-diagnosis\n"
+                    ),
+                    stdout="progress " + token + "-timeout-stdout\n",
+                ),
+                self.case(
+                    "never started",
+                    "ERROR",
+                    harness_error="spawn failed: NIX_CONFIG holds " + token + "-harness",
+                ),
+                self.case(
+                    "disagrees",
+                    "FAIL",
+                    status_disagreement="exit 0 but the document says FAIL: " + token,
+                    stdout="repro_test_runner: protocol disagreement: " + token + "\n",
+                ),
+                self.case("skips", "SKIP", skip_reason="needs " + token + "-skip"),
+            ],
+        }
+
+    def assert_sentinel_absent(self, where, text):
+        if isinstance(text, bytes):
+            text = text.decode("utf-8", "replace")
+        self.assertNotIn(self.SENTINEL, text, f"{where} carries captured output")
+
+    def test_failing_case_output_reaches_only_build_local_documents(self):
+        token = self.SENTINEL
+        document = self.runner_document()
+        raw = {case["name"]: case for case in document["tests"]}
+
+        def fake_run_logged_command(root, command, log_path, timeout_seconds, env=None):
+            logs = Path(root) / "test-logs"
+            logs.mkdir(parents=True, exist_ok=True)
+            (logs / "parallel-run.json").write_text(json.dumps(document), encoding="utf-8")
+            log_path.write_text(
+                "[FAIL] alpha::asserts (protocol) (25000ms)\n" + raw["asserts"]["stdout"],
+                encoding="utf-8",
+            )
+            return 1, False
+
+        with tempfile.TemporaryDirectory(prefix="repro-m0-captured-") as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            (root / "repro_tests.nim").write_text("", encoding="utf-8")
+            # A run an earlier version of the script recorded with a failing
+            # case's output copied in. Regeneration carries earlier runs
+            # forward, so it is written out again too.
+            json_path = root / inventory.DEFAULT_JSON
+            json_path.parent.mkdir(parents=True)
+            json_path.write_text(
+                json.dumps(
+                    {
+                        "timing": {
+                            "sourceFingerprint": inventory.source_fingerprint(root),
+                            "runs": [
+                                {
+                                    "label": "continuation",
+                                    "command": "bash scripts/run_tests.sh",
+                                    "attemptIndex": 1,
+                                    "attemptKind": "continuation",
+                                    "exitCode": 1,
+                                    "timedOut": False,
+                                    "elapsedMs": 1000,
+                                    "log": "bench-results/continuation.log",
+                                    "summaryJson": None,
+                                    "runnerSummary": {
+                                        "summary": {"total": 1, "failed": 1},
+                                        "failedTests": [dict(raw["asserts"])],
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with (
+                mock.patch.object(
+                    inventory, "run_logged_command", side_effect=fake_run_logged_command
+                ),
+                contextlib.redirect_stdout(stdout),
+            ):
+                status = inventory.main(
+                    ["--repo-root", str(root), "--run-suite", "--no-catalog", "--warm-runs", "0"]
+                )
+            # The run failed, and every document was still written.
+            self.assertEqual(status, 1)
+            self.assert_sentinel_absent("standard output", stdout.getvalue())
+
+            report_path = root / inventory.DEFAULT_REPORT
+            detail_path = root / inventory.DEFAULT_CASE_CATALOG
+            for tracked_path in (json_path, report_path):
+                with self.subTest(tracked=tracked_path.relative_to(root).as_posix()):
+                    self.assert_sentinel_absent(
+                        tracked_path.relative_to(root).as_posix(), tracked_path.read_bytes()
+                    )
+                    self.assertEqual(
+                        inventory.scan_report_path(tracked_path), []
+                    )
+            tracked = json.loads(json_path.read_text(encoding="utf-8"))
+            # A captured field's name survives only as the key of its digest.
+            captured_values = [
+                value
+                for key, value in json_items(tracked)
+                if key in inventory.CAPTURED_OUTPUT_FIELDS
+            ]
+            self.assertTrue(captured_values)
+            for value in captured_values:
+                self.assertTrue(inventory.is_digest_record(value), value)
+
+            # Not vacuous: each case is still there, by name, with a fixed
+            # category and the digest of every field it produced.
+            latest = tracked["runnerSummaries"][-1]
+            by_name = {
+                record["name"]: record
+                for key in inventory.RUNNER_RECORD_LISTS
+                for record in latest.get(key, [])
+            }
+            expected = {
+                "asserts": ("assertion", {"checkpoints", "exception", "stdout"}),
+                "hangs": ("timeout", {"runner_diagnosis", "stdout"}),
+                "never started": ("harness-error", {"harness_error"}),
+                "disagrees": ("status-disagreement", {"status_disagreement", "stdout"}),
+                "skips": (None, {"skip_reason"}),
+                "passes": (None, set()),
+            }
+            self.assertEqual(set(by_name), set(expected))
+            for name, (category, fields) in expected.items():
+                with self.subTest(case=name):
+                    record = by_name[name]
+                    self.assertEqual(record.get("failureCategory"), category)
+                    self.assertEqual(set(record.get("capturedOutput", {})), fields)
+                    for field in fields:
+                        self.assertEqual(
+                            record["capturedOutput"][field],
+                            inventory.captured_output_digest(raw[name][field]),
+                        )
+            stdout_digest = hashlib.sha256(raw["asserts"]["stdout"].encode("utf-8")).hexdigest()
+            self.assertEqual(
+                by_name["asserts"]["capturedOutput"]["stdout"]["sha256"], stdout_digest
+            )
+            carried = tracked["timing"]["runs"][0]["runnerSummary"]["failedTests"][0]
+            self.assertEqual(carried["failureCategory"], "assertion")
+            self.assertEqual(carried["capturedOutput"]["stdout"]["sha256"], stdout_digest)
+
+            report = report_path.read_text(encoding="utf-8")
+            self.assertIn("| alpha::asserts | t_alpha |", report)
+            self.assertIn("| FAIL | assertion |", report)
+            self.assertIn("| FAIL | timeout |", report)
+            self.assertIn("| ERROR | harness-error |", report)
+            self.assertIn("stdout: ", report)
+            self.assertIn(stdout_digest[:16], report)
+            self.assertIn(inventory.DEFAULT_CASE_CATALOG.as_posix(), report)
+
+            # The text is kept, in the build-local case catalog and in the
+            # runner summary copy, both untracked.
+            detail = json.loads(detail_path.read_text(encoding="utf-8"))
+            entries = {
+                (entry["run"], entry["qualified_name"]): entry
+                for entry in detail["capturedOutput"]
+            }
+            entry = entries[("continuation", "alpha::asserts")]
+            self.assertEqual(entry["output"]["stdout"], raw["asserts"]["stdout"])
+            self.assertEqual(entry["digest"]["stdout"]["sha256"], stdout_digest)
+            self.assertIn(token, detail_path.read_text(encoding="utf-8"))
+            copies = list((root / inventory.GENERATED_RESULTS_DIR).glob("*-parallel-run.json"))
+            self.assertTrue(copies)
+            self.assertIn(token, copies[0].read_text(encoding="utf-8"))
+            # ...and both places are git-ignored in this repository.
+            for local in (
+                inventory.DEFAULT_CASE_CATALOG,
+                inventory.GENERATED_RESULTS_DIR / "continuation-parallel-run.json",
+            ):
+                with self.subTest(ignored=local.as_posix()):
+                    ignored = subprocess.run(
+                        ["git", "-C", str(REPO_ROOT), "check-ignore", "-q", local.as_posix()],
+                        check=False,
+                    )
+                    self.assertEqual(ignored.returncode, 0)
+
+    def test_reduction_is_idempotent_and_never_copies_an_unlisted_field(self):
+        token = self.SENTINEL
+        for case in self.runner_document()["tests"] + [
+            # A field the runner might add later is reduced, not copied.
+            self.case("future", "FAIL", stdout_tail="tail " + token, exit_detail={"text": token}),
+        ]:
+            with self.subTest(case=case["name"]):
+                once = inventory.tracked_runner_record(case)
+                self.assertEqual(inventory.tracked_runner_record(once), once)
+                self.assert_sentinel_absent(case["name"], json.dumps(once))
+                self.assertLessEqual(
+                    set(once),
+                    inventory.TRACKED_RUNNER_RECORD_FIELDS | {"capturedOutput", "failureCategory"},
+                )
+                if case["status"] not in ("PASS", "SKIP"):
+                    self.assertIn(once["failureCategory"], inventory.FAILURE_CATEGORIES)
+
+    def test_failure_category_is_read_from_the_runners_fixed_text(self):
+        token = self.SENTINEL
+        cases = {
+            "memory-limit": self.case(
+                "m", "FAIL",
+                runner_diagnosis=inventory.RUNNER_DEADLINE_DIAGNOSIS + ".\n  "
+                + inventory.RUNNER_MEMORY_KILL_REASON + ": 9 > 8 bytes; SIGKILLed\n" + token,
+            ),
+            "cancelled": self.case("c", "ERROR", cancelled=True, runner_diagnosis=token),
+            "no-result-document": self.case(
+                "n", "FAIL", runner_diagnosis=inventory.RUNNER_NO_DOCUMENT_DIAGNOSIS + ".\n" + token
+            ),
+            "exception": self.case("e", "FAIL", exception=token),
+            "unrecognized-status": self.case("u", "BANANA", stdout=token),
+            "failed": self.case("f", "FAIL", stdout=token),
+        }
+        for category, case in cases.items():
+            with self.subTest(category=category):
+                self.assertEqual(inventory.failure_category(case), category)
+                self.assertEqual(
+                    inventory.tracked_runner_record(case)["failureCategory"], category
+                )
+
+
+class ReportCredentialCheckTests(unittest.TestCase):
+    """`scripts/check_report_credentials.py` refuses what must not be committed.
+
+    The generator writes the tracked suite reports with captured output and
+    environment values left out and credential-shaped text redacted; this
+    check reads them as committed. Each rule is planted, found, located
+    without being echoed, and removed by the generator's redaction.
+    """
+
+    TOKEN = "mcl-fake-credential-0f9e8d7c6b5a"
+
+    def samples(self):
+        """One planted string per text rule, with the part no output may repeat."""
+        t = self.TOKEN
+        forge = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        cloud = "AKIA" + "Q2W3E4R5T6Y7U8I9"
+        return {
+            "pem-block": (
+                "-----BEGIN OPENSSH PRIVATE KEY-----\n" + t + "\n-----END OPENSSH PRIVATE KEY-----",
+                t,
+            ),
+            "authorization-header": ("curl -H 'Authorization: token " + t + "'", t),
+            "bearer-credential": ("sent Bearer " + t + " upstream", t),
+            "url-credentials": ("https://x-access-token:" + t + "@github.com/o/r.git", t),
+            "forge-token": ("pushed with " + forge, forge),
+            "cloud-key": ("aws id " + cloud, cloud),
+            "service-token": ("slack xoxb-" + t, t),
+            "json-web-token": (
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0." + t.replace("-", ""),
+                t.replace("-", ""),
+            ),
+            "nix-access-tokens": (
+                "warning: unknown setting 'access-tokens github.com=" + t + "'",
+                t,
+            ),
+            "nix-config-value": ("NIX_CONFIG=extra-substituters = " + t, t),
+            "credential-variable": ("GH_TOKEN=" + t, t),
+            "credential-assignment": ('{"apiKey": "' + t + '"}', t),
+        }
+
+    def test_every_rule_refuses_its_planted_string_and_redaction_removes_it(self):
+        samples = self.samples()
+        # A rule cannot be dropped, or added without a planted string here.
+        self.assertEqual(set(samples), set(inventory.CREDENTIAL_RULE_NAMES))
+        for rule, (text, secret) in samples.items():
+            with self.subTest(rule=rule):
+                as_markdown = inventory.scan_report_text("report.md", "# Report\n\n" + text + "\n")
+                as_json = inventory.scan_report_json(
+                    "inventory.json", {"timing": {"runs": [{"log": text}]}}
+                )
+                for findings in (as_markdown, as_json):
+                    self.assertIn(rule, {finding.rule for finding in findings})
+                    for finding in findings:
+                        self.assertNotIn(secret, finding.render())
+                self.assertIn("line 3", {f.location for f in as_markdown if f.rule == rule})
+                self.assertIn("/timing/runs/0/log", {f.location for f in as_json if f.rule == rule})
+                redacted = inventory.redact_credentials(text)
+                self.assertNotIn(secret, redacted)
+                self.assertEqual(inventory.scan_credentials(redacted), [])
+                self.assertEqual(inventory.redact_credentials(redacted), redacted)
+                self.assertEqual(
+                    inventory.scan_report_json("x.json", inventory.redact_credentials_deep({"log": text})), []
+                )
+
+    def test_structural_rules_refuse_captured_output_and_environment_values(self):
+        t = self.TOKEN
+        refused = {
+            "captured-output": {"runnerSummaries": [{"failedTests": [{"stdout": "x"}]}]},
+            "environment-value": {"timing": {"runs": [{"environment": {"NIX_CONFIG": "x"}}]}},
+            "credential-key": {"metadata": {"uploadToken": t}},
+        }
+        for rule, document in refused.items():
+            with self.subTest(rule=rule):
+                findings = inventory.scan_report_json("inventory.json", document)
+                self.assertIn(rule, {finding.rule for finding in findings})
+        for field in sorted(inventory.CAPTURED_OUTPUT_FIELDS):
+            with self.subTest(field=field):
+                self.assertTrue(inventory.scan_report_json("i.json", {"tests": [{field: "x"}]}))
+        for name, value in {
+            "GH_TOKEN": "x",
+            "REPROBUILD_TEST_THREADS": "four " + t,
+            "RUNQUOTA_SRC": "https://github.com/o/r",
+            "TMPDIR": {"set": True, "valueWithheld": "not a path " + t},
+            "NIX_CONFIG": {"set": True, "settingNames": ["access-tokens = " + t]},
+        }.items():
+            with self.subTest(variable=name):
+                findings = inventory.scan_report_json("i.json", {"environment": {name: value}})
+                self.assertIn("environment-value", {finding.rule for finding in findings})
+        # What `recorded_environment` writes, after path redaction, passes.
+        recorded = {
+            "REPROBUILD_TEST_THREADS": "4",
+            "REPROBUILD_BENCH_LIVE": "1",
+            "TMPDIR": "<abs>/tmp",
+            "TEMP": "",
+            "RUNQUOTA_SRC": {"set": True, "valueWithheld": "not a path"},
+            "NIX_CONFIG": {"set": True, "settingNames": ["!include", "access-tokens"]},
+        }
+        self.assertEqual(inventory.scan_report_json("i.json", {"environment": recorded}), [])
+
+    def test_ordinary_report_text_is_not_refused(self):
+        for text in (
+            "| alpha::fails | t_alpha | 0.01 s (6 ms) | FAIL | assertion | stdout: 12 bytes, sha256 0123456789abcdef |",
+            "Check failed: 1 == 2",
+            "the token count was 12",
+            "settings: !include, access-tokens, experimental-features",
+            "error while loading shared libraries: <abs>/libclingo.so.4",
+            "https://example.invalid/a/b/c",
+            "authorized_keys",
+            "access-tokens = <redacted>",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(inventory.scan_credentials(text), [])
+
+    def test_the_committed_suite_reports_pass(self):
+        """The check over the documents as committed finds nothing."""
+        self.assertIn(inventory.SOURCE_INVENTORY_PATH, inventory.TRACKED_SUITE_REPORTS)
+        for path in inventory.TRACKED_SUITE_REPORTS:
+            self.assertTrue((REPO_ROOT / path).is_file(), path)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(
+                inventory.check_report_credentials_main(["--root", str(REPO_ROOT)]), 0
+            )
+        self.assertIn("3 document(s) clean", stdout.getvalue())
+
+    def test_the_cli_refuses_a_planted_document_without_printing_it(self):
+        t = self.TOKEN
+        with tempfile.TemporaryDirectory(prefix="repro-report-check-") as tmp:
+            root = Path(tmp)
+            (root / "report.md").write_text("ok\nnix: access-tokens = github.com=" + t + "\n", encoding="utf-8")
+            (root / "inventory.json").write_text(
+                json.dumps({"failedTests": [{"stdout": "x " + t}]}), encoding="utf-8"
+            )
+            (root / "clean.md").write_text("nothing to see\n", encoding="utf-8")
+            script = REPO_ROOT / "scripts" / "check_report_credentials.py"
+            refused = subprocess.run(
+                [sys.executable, str(script), "--root", str(root), "report.md", "inventory.json"],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+            self.assertEqual(refused.returncode, 1, refused.stderr)
+            self.assertIn("report.md: line 2: nix-access-tokens", refused.stderr)
+            self.assertIn("inventory.json: /failedTests/0/stdout: captured-output", refused.stderr)
+            self.assertNotIn(t, refused.stdout + refused.stderr)
+            clean = subprocess.run(
+                [sys.executable, str(script), "--root", str(root), "clean.md"],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+            missing = subprocess.run(
+                [sys.executable, str(script), "--root", str(root), "absent.md"],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+            self.assertEqual(missing.returncode, 2, missing.stderr)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,10 @@
 #     edge-generator shape parity and the `ct test` addressability ledger;
 #   * scripts/check_vacuous_test_cases.py -- no case that asserts only
 #     `check true`;
+#   * scripts/check_report_credentials.py -- the tracked suite inventory, its
+#     build-free half and the baseline report carry no captured test output,
+#     no environment value and no credential-shaped text. They are generated
+#     from a test run, and the push is where they are published;
 #   * scripts/render_user_docs_generated.py --check -- the generated regions
 #     of the user docs (the command tables rendered from the CLI description,
 #     the `repro health` table, the installer help) and llms.txt match the
@@ -117,6 +121,7 @@ cd "$repo_root/scripts"
 	status=0
 	bash scripts/check_suite_case_counts.sh "$1" || status=1
 	python3 scripts/check_vacuous_test_cases.py --root "$1" || status=1
+	python3 scripts/check_report_credentials.py --root "$1" || status=1
 	# The generator resolves every path from its own location, so the copy in
 	# the checked tree judges that tree.
 	if ! python3 scripts/render_user_docs_generated.py --check; then
