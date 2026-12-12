@@ -2277,6 +2277,7 @@ tests/integration/t_content_id_malformed_and_uncomputable_are_distinct.nim	nim	1
 tests/integration/t_content_id_refuses_states_with_no_honest_identifier.nim	nim	1
 tests/integration/t_content_id_uses_a_temporary_index_and_leaves_staging_untouched.nim	nim	5
 tests/integration/t_content_id_vectors_match_the_conformance_suite.nim	nim	2
+tests/integration/t_convention_package_builds_in_every_mode_and_graph.nim	nim	9
 tests/integration/t_cose_rfc9052_vectors.nim	nim	21
 tests/integration/t_created_actions_portable_lookup.nim	nim	2
 tests/integration/t_cross_repo_nim_library_required_gitlink_source.nim	nim	1

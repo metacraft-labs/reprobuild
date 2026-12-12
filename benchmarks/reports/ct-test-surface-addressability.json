@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23772,
-      "suite": 5602
+      "case": 23783,
+      "suite": 5603
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28338,
+      "nim-unittest": 28350,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29374,
+    "itemsTotal": 29386,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,28 +563,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23772,
-    "casesAddressableThroughTheSurface": 22443,
+    "caseItemsInCatalog": 23783,
+    "casesAddressableThroughTheSurface": 22454,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23737,
+    "distinctCaseIdentities": 23748,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3572,
-      "compared": 3581,
+      "agree": 3573,
+      "compared": 3582,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3581,
+    "sourcesAddressableThroughTheSurface": 3582,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3589,
-    "trackedStaticCaseCount": 22859
+    "trackedNimSuiteSources": 3590,
+    "trackedStaticCaseCount": 22870
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "598baf5c9b77077e9a16a3a62ca05c344d18b3b222ccff7018d20e05ad7902ba"
+    "sha256": "73ab4d42a28647e19943c74a84107f254e62da902f5658f6d3cd62d29fc575ee"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2850,6 +2850,7 @@
     "tests/integration/t_content_id_refuses_states_with_no_honest_identifier.nim",
     "tests/integration/t_content_id_uses_a_temporary_index_and_leaves_staging_untouched.nim",
     "tests/integration/t_content_id_vectors_match_the_conformance_suite.nim",
+    "tests/integration/t_convention_package_builds_in_every_mode_and_graph.nim",
     "tests/integration/t_cose_rfc9052_vectors.nim",
     "tests/integration/t_created_actions_portable_lookup.nim",
     "tests/integration/t_cross_repo_nim_library_required_gitlink_source.nim",

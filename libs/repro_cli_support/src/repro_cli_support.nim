@@ -2532,6 +2532,18 @@ proc moduleHasDevEnvBlock(modulePath: string): bool =
     if line.strip() == "devEnv:":
       return true
 
+proc devEnvOnlyProject(artifact: ProjectInterfaceArtifact;
+                       modulePath: string): bool =
+  ## A recipe with no ``executable`` or ``library`` member and a ``devEnv:``
+  ## block: a development environment for its ``uses:``, with nothing for a
+  ## language convention to build. The eligibility heuristic counts a
+  ## member-less package in, so the dispatch after tool resolution and graph
+  ## inspection leave this shape out, and it keeps the "no ``build:``
+  ## block" return it had before either asked the standard provider.
+  artifact.projectInterface.publicExecutables.len == 0 and
+    artifact.projectInterface.publicLibraries.len == 0 and
+    moduleHasDevEnvBlock(modulePath)
+
 proc materialProjectPath(projectRoot, path: string): string =
   if path.len == 0 or path.isAbsolute:
     path
@@ -11898,6 +11910,33 @@ proc standardProviderArtifactIdForBinary*(binaryPath: string): string =
       "standard provider binary does not exist: " & binaryPath)
   StandardProviderArtifactId & "." & fileContentDigest(binaryPath)
 
+proc standardProviderRefreshConfig(storeRoot: string;
+                                   artifact: ProjectInterfaceArtifact;
+                                   providerBinaryPath,
+                                     providerArtifactId: string;
+                                   identity: PathOnlyBuildIdentity;
+                                   projectRoot: string): RefreshConfig =
+  ## The refresh of a convention project's graph by the shipped standard
+  ## provider, as the build dispatches it (``executeBuildTarget``) and as
+  ## graph inspection shows it (``prepareBuildGraphInspection``). One
+  ## constructor for both, as ``projectProviderRefreshConfig`` is for a
+  ## project's own provider, so the graph an inspection shows is the one the
+  ## build refreshes, under the same snapshot keys. The project refreshed is
+  ## the recipe's package, not the shared provider that produces its graph;
+  ## the lock slice is the fingerprint of the identity the graph is lowered
+  ## with.
+  RefreshConfig(
+    storeRoot: storeRoot,
+    projectId: artifact.projectInterface.packageName,
+    providerBinaryPath: providerBinaryPath,
+    providerArtifactId: providerArtifactId,
+    rootEntryPointId: StandardProviderRootEntryPointId,
+    rootArguments: projectRoot,
+    namespace: StandardProviderNamespace,
+    lockSliceId: digestHex(identity.interfaceFingerprint),
+    activity: "build",
+    providerWorkingDir: projectRoot)
+
 type
   BuildProgressMode* = enum
     bpmQuiet
@@ -17209,13 +17248,13 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   # Per Provider-Compile-Tiering.md §"2b — repro-standard-provider" and
   # reprobuild-specs/Standard-Provider-Implementation.milestones.org §M2.
   template dispatchStandardProvider(standardIdentity: PathOnlyBuildIdentity) =
-    ## The Tier 2b dispatch below, shared by the two modes that take it:
-    ## ``path`` (before tool identities are resolved, with an identity that
-    ## carries no tools: the actions use the caller's PATH) and ``tarball``
-    ## (after they are resolved, so the tool-identity resolver threads the
-    ## realized tools' directories onto every action's PATH). Returns from
-    ## ``executeBuildTarget`` when the standard provider ran; falls through
-    ## when its binary is missing.
+    ## The Tier 2b dispatch below, taken at one of two points: under an
+    ## explicit ``--tool-provisioning=path``, before tool identities are
+    ## resolved, with an identity that carries no tools (the actions use the
+    ## caller's PATH); under every other mode, after they are resolved, so
+    ## the tool-identity resolver threads the realized tools' directories
+    ## onto every action's PATH. Returns from ``executeBuildTarget`` when the
+    ## standard provider ran; falls through when its binary is missing.
     let standardProviderBinary = siblingStandardProviderPath(publicCliPath)
     if standardProviderBinary.len > 0:
       let standardProviderArtifactId =
@@ -17230,19 +17269,10 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
       let synthIdentity = standardIdentity
       let providerGraphStart = statStart(statsEnabled)
       progressRenderer.renderPhase("refreshing standard provider graph")
-      let refresh = refreshReadableProviderGraph(RefreshConfig(
-        storeRoot: providerGraphStoreRoot(outDir / "provider-graph"),
-        # The project being refreshed is the recipe's package, not the
-        # shared standard provider that produces its graph.
-        projectId: artifact.projectInterface.packageName,
-        providerBinaryPath: standardProviderBinary,
-        providerArtifactId: standardProviderArtifactId,
-        rootEntryPointId: StandardProviderRootEntryPointId,
-        rootArguments: result.projectRoot,
-        namespace: StandardProviderNamespace,
-        lockSliceId: digestHex(synthIdentity.interfaceFingerprint),
-        activity: "build",
-        providerWorkingDir: result.projectRoot))
+      let refresh = refreshReadableProviderGraph(standardProviderRefreshConfig(
+        providerGraphStoreRoot(outDir / "provider-graph"), artifact,
+        standardProviderBinary, standardProviderArtifactId, synthIdentity,
+        result.projectRoot))
       finishStat(buildStats, statsEnabled, "repro provider graph refresh",
         providerGraphStart)
       logSummary("providerGraphSnapshot: " & refresh.persistedSnapshotPath)
@@ -17427,16 +17457,25 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
         "local-only"
     logSummary("cachePortability: " & portability)
     logSummary("runQuotaSocket: " & runQuotaSocketDiagnostic())
-    # A convention project (no ``build:`` block) under ``tarball``: the same
-    # standard-provider dispatch path mode takes above, now that the tools
-    # are realized and ``pendingToolIdentityResolver`` names them. Without
-    # it the project fell to the check below and built nothing, so a C
-    # project could not be built with the toolchain the engine provisions
-    # into the store root. The other provisioning modes are not dispatched
-    # here yet (reprobuild-pm issue 2026-10-04, standard examples exit
-    # without deriving their build actions).
-    if effectiveMode == tpmTarball and not prepareOnly and
-        artifact.projectInterface.standardBuildEligible:
+    # A convention project (no ``build:`` block) under every mode the
+    # dispatch above does not take -- ``nix``, ``tarball``, ``scoop``,
+    # ``from-source``, and ``path`` taken from the recipe's
+    # ``defaultToolProvisioning`` (``--tool-provisioning=path`` and its
+    # environment variable, ``REPRO_TOOL_PROVISIONING``, both set ``mode``
+    # and take the dispatch above): the same standard-provider dispatch, now
+    # that the tools are realized and ``pendingToolIdentityResolver`` names
+    # them. An action that names a resolved tool runs it; one whose tool
+    # this mode resolves no profile for (under ``nix``, the C convention's
+    # ``ar``) runs the caller's PATH, as under the flag. Without this
+    # dispatch such a project fell to the check below and exited 0 having
+    # built nothing, and a package no convention claims was never refused.
+    # A package the eligibility heuristic leaves out (an executable with no
+    # convention toolchain among its uses, such as a tool wrapper) and a
+    # member-less development environment (``devEnvOnlyProject``) still take
+    # that check and build nothing.
+    if mode != tpmPathOnly and not prepareOnly and
+        artifact.projectInterface.standardBuildEligible and
+        not devEnvOnlyProject(artifact, modulePath):
       dispatchStandardProvider(identity)
     if not moduleHasBuildBlock(modulePath):
       result.exitCode = 0
@@ -38395,6 +38434,30 @@ proc recordMaterializedProducersForInspection(
         " is not materialized; run `repro build` for the consuming target " &
         "before inspecting its resolved graph")
 
+proc recordInspectedProviderGraph(inspection: var BuildGraphInspection;
+                                  refresh: ProviderRefreshReport) =
+  ## The refreshed provider graph an inspection reports, whichever provider
+  ## produced it: the snapshot, its default action, and the target metadata
+  ## its fragments export (all a metadata consumer reads, so none of it needs
+  ## a tool resolved or a graph lowered).
+  inspection.snapshot = refresh.snapshot
+  inspection.providerGraphSnapshotPath = refresh.persistedSnapshotPath
+  inspection.providerInvocations = refresh.invoked.len
+  inspection.defaultActionId = defaultBuildActionId(refresh.snapshot)
+  inspection.targetExportTable = aggregateTargetExportTable(refresh.snapshot)
+  # A recipe-relative provider names its recipe's files relative to the
+  # project root it ran in (the provider protocol's rule for paths in its
+  # responses); the listing names them where they are.
+  for entry in inspection.targetExportTable.entries.mitems:
+    entry.sourceFile = rebasedName(entry.sourceFile, inspection.projectRoot)
+  for fragment in refresh.snapshot.fragments:
+    for node in fragment.nodes:
+      if node.kind == gnkMetadata and
+          node.stableName == "reprobuild.build-target.v1":
+        let target = decodeBuildTargetPayload(toBytes(node.payload))
+        if inspection.explicitTargetNames.find(target.name) < 0:
+          inspection.explicitTargetNames.add(target.name)
+
 proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
                                  publicCliPath: string;
                                  selectDefaultAction = false;
@@ -38545,10 +38608,90 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
       inspection.toolInspectionPath = resolved.inspectionPath
 
   let hasBuildBlock = moduleHasBuildBlock(modulePath)
+  # A convention project, which the build hands to the shipped standard
+  # provider (``executeBuildTarget``'s Tier 2b dispatch): taken where the
+  # build takes it, in a mode that enters the build pipeline, and only for
+  # a caller that lowers this project's own graph. An extension recipe
+  # evaluated for its host and a dev-env task listing keep the routes
+  # below, and so does a member-less development environment
+  # (``devEnvOnlyProject``), which the build does not dispatch either.
+  let conventionProject = not hasBuildBlock and resolvesIdentity and
+    mergeExtensions and artifact.projectInterface.standardBuildEligible and
+    not devEnvOnlyProject(artifact, modulePath)
+  # Without the provider's binary the build falls through to its other
+  # routes, and so does this.
+  let standardProviderBinary =
+    if conventionProject: siblingStandardProviderPath(publicCliPath)
+    else: ""
   if not hasBuildBlock and resolvesIdentity:
-    # No build block, so no action graph to scope by: like the build, which
-    # scopes only a recipe with a build block, resolve the declared uses.
-    resolveInspectionIdentity(result, artifact)
+    if standardProviderBinary.len > 0 and mode == tpmPathOnly:
+      # An explicit ``--tool-provisioning=path`` build dispatches a
+      # convention project before it resolves any tool, so the graph it
+      # lowers names no tool identity, and the inspection resolves none
+      # either (an identity it reported would describe actions lowered
+      # without it). It still binds the producers a prior build
+      # materialized, as resolving would, and refuses where one is not.
+      recordMaterializedProducersForInspection(artifact, projectRoot,
+        outDir, publicCliPath, effectiveMode)
+    else:
+      # No build block, so no action graph to scope by: like the build,
+      # which scopes only a recipe with a build block, resolve the declared
+      # uses.
+      resolveInspectionIdentity(result, artifact)
+  if conventionProject:
+    # The standard provider derives the project's actions from its layout,
+    # so its graph is the one to show: the same refresh, the same
+    # selection, lowered with the identity the build lowers it with. An
+    # explicit ``--tool-provisioning=path`` build dispatches before it
+    # resolves any tool, so its actions name no tool identity and run the
+    # caller's PATH; every other mode dispatches with the identity resolved
+    # above. Before this an inspection returned below with no actions, so
+    # `repro graph` showed every convention project as empty.
+    if standardProviderBinary.len > 0:
+      let standardIdentity =
+        if mode == tpmPathOnly:
+          PathOnlyBuildIdentity(
+            projectName: artifact.projectInterface.projectName,
+            interfaceFingerprint: artifact.interfaceFingerprint)
+        else:
+          identity
+      # What a consumer keys the inspected actions with (`repro cache key`)
+      # is the identity they were lowered with, as the build keys them.
+      result.toolIdentity = standardIdentity
+      result.providerBinaryPath = standardProviderBinary
+      result.providerArtifactId =
+        standardProviderArtifactIdForBinary(standardProviderBinary)
+      let standardGraphStore = providerGraphStoreRoot(outDir / "provider-graph")
+      let standardRefreshConfig = standardProviderRefreshConfig(
+        standardGraphStore, artifact, standardProviderBinary,
+        result.providerArtifactId, standardIdentity, projectRoot)
+      var standardRefresh: ProviderRefreshReport
+      let freshStandardSnapshot =
+        if forceRefresh:
+          none(ProviderGraphSnapshot)
+        else:
+          warmReadFreshProviderGraphSnapshot(standardRefreshConfig)
+      if freshStandardSnapshot.isSome:
+        standardRefresh.snapshot = freshStandardSnapshot.get()
+        standardRefresh.persistedSnapshotPath =
+          providerSnapshotPath(standardGraphStore)
+        result.providerGraphCacheHit = true
+      else:
+        standardRefresh = refreshReadableProviderGraph(standardRefreshConfig)
+      recordInspectedProviderGraph(result, standardRefresh)
+      var standardSelection =
+        if selectedActionOverride.len > 0:
+          selectedActionOverride
+        else:
+          parsedTarget.selectedActionId
+      if selectDefaultAction and standardSelection.len == 0:
+        standardSelection = result.defaultActionId
+      result.selectedActionId = standardSelection
+      let lowered = lowerProviderSnapshot(standardRefresh.snapshot,
+        standardIdentity, projectRoot, standardSelection)
+      result.actions = lowered.actions
+      result.pools = lowered.pools
+      return
   if not hasBuildBlock and
       (not includeDevEnvOnlyProvider or not moduleHasDevEnvBlock(modulePath)):
     return
@@ -38670,25 +38813,8 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
     extensionSignature = mergeProjectExtensions(refresh.snapshot, projectRoot,
       artifact.projectInterface.packageName, effectiveMode, publicCliPath,
       workRoot, lowerGraph = lowerGraph)
-  result.snapshot = refresh.snapshot
-  result.providerGraphSnapshotPath = refresh.persistedSnapshotPath
-  result.providerInvocations = refresh.invoked.len
-  result.defaultActionId = defaultBuildActionId(refresh.snapshot)
-
   # Metadata consumers do not need tool resolution or a lowered action graph.
-  result.targetExportTable = aggregateTargetExportTable(refresh.snapshot)
-  # A recipe-relative provider names its recipe's files relative to the
-  # project root it ran in (Provider-Runtime-Protocol-v1.md, "Paths in
-  # responses"); the listing names them where they are.
-  for entry in result.targetExportTable.entries.mitems:
-    entry.sourceFile = rebasedName(entry.sourceFile, projectRoot)
-  for fragment in refresh.snapshot.fragments:
-    for node in fragment.nodes:
-      if node.kind == gnkMetadata and
-          node.stableName == "reprobuild.build-target.v1":
-        let target = decodeBuildTargetPayload(toBytes(node.payload))
-        if result.explicitTargetNames.find(target.name) < 0:
-          result.explicitTargetNames.add(target.name)
+  recordInspectedProviderGraph(result, refresh)
 
   if not lowerGraph:
     return
