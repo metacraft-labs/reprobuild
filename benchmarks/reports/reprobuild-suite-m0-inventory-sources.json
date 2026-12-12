@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3592,
+    "nimTestBinaries": 3593,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 931,
+    "pureUnitTests": 932,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3657
+    "testEntries": 3658
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -300,13 +300,14 @@
       "targetOs": "soAny"
     },
     {
-      "count": 9,
+      "count": 10,
       "defines": [],
       "dependencyShape": [
         "repro_core"
       ],
       "owner": "libs/repro_core",
       "sources": [
+        "libs/repro_core/tests/t_credential_redaction.nim",
         "libs/repro_core/tests/t_engine_build_info.nim",
         "libs/repro_core/tests/t_installed_prefix_anchors.nim",
         "libs/repro_core/tests/t_nix_store_references_scan.nim",
@@ -2122,7 +2123,7 @@
       "graph-fixture": 33,
       "integration": 2039,
       "platform/destructive": 219,
-      "pure unit": 931,
+      "pure unit": 932,
       "unclassified": 435
     },
     "graphOwnedTestArtifacts": [
@@ -2355,9 +2356,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3592,
+    "nimTestBinaryCount": 3593,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3657
+    "testEntryCount": 3658
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -19695,6 +19696,23 @@
       "source": "libs/repro_core/tests/t_canonical_work_dir.nim",
       "sourceSuiteCount": 5,
       "staticCaseCount": 26,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_credential_redaction",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_credential_redaction.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -37459,7 +37477,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_tool_profiles/tests/t_tool_provisioning_keeps_url_credentials_out_of_errors.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

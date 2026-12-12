@@ -28,11 +28,12 @@ import repro_core/nix_evaluation_policy
 import repro_core/nix_store_identity
 # An archive, mirror, closure-entry or gem URL, a Nix selector, and the
 # binary cache a prefix is published to may carry credentials in their
-# userinfo. What tool provisioning reports names such a URL by host and path
-# only: every provisioning failure is recorded through
-# ``recordProvisionFailure``, and every warning that quotes one of them goes
-# through ``redactUrlUserinfo`` too.
-import repro_core/url_userinfo
+# userinfo or query, and Nix quotes a configuration line it rejects,
+# ``access-tokens`` included. What tool provisioning reports and records
+# names such a URL by host and path only: every provisioning failure is
+# recorded through ``recordProvisionFailure``, and every warning, relay and
+# receipt that quotes one goes through ``redactCredentials`` too.
+import repro_core/credential_redaction
 # The tarball provisioner runs as a built-in executor on the build engine's
 # scheduler thread, possibly while the engine's worker pool is live, so its
 # extraction commands are released without ``osproc.close``'s double close of
@@ -2454,7 +2455,7 @@ proc rootNixRealization(storeRoot: string; useDef: InterfaceToolUse;
     discard rootStorePaths(nixRealizationRootDir(storeRoot, useDef, plan),
       paths, label = "nix://" & plan.nixSelector, storeDir = storeDir)
   except CatchableError as err:
-    stderr.writeLine(redactUrlUserinfo("repro tools: warning: the Nix " &
+    stderr.writeLine(redactCredentials("repro tools: warning: the Nix " &
       "store paths of " & plan.nixSelector & " are not protected from " &
       "garbage collection: " & err.msg))
 
@@ -3904,7 +3905,10 @@ proc verifiedDownload(plan: TarballAcquisitionPlan; storeRoot: string):
             removeFile(extendedPath(tmpPath))
         else:
           raise
-      return (path: finalPath, selectedUrl: url)
+      # Which URL served the archive is recorded -- in the receipt sealed
+      # into the prefix and published with it, and in the profile -- so it
+      # is recorded without its credentials (``redactCredentials``).
+      return (path: finalPath, selectedUrl: redactCredentials(url))
     except CatchableError as e:
       diagnostics.add(url & ": " & e.msg)
       if fileExists(extendedPath(tmpPath)):
@@ -4866,9 +4870,12 @@ proc writeTarballReceipt(prefix: string; plan: TarballAcquisitionPlan;
     "digestValue": plan.digestValue,
     "packageSelector": plan.packageSelector,
     "packageId": plan.packageId,
-    "url": plan.url,
-    "mirrors": plan.mirrors,
-    "selectedUrl": selectedUrl,
+    # This receipt is sealed into the prefix and published to the shared
+    # cache with it: its URLs name host and path, never a credential. (The
+    # cache key does not include the URL, so this changes no identity.)
+    "url": redactCredentials(plan.url),
+    "mirrors": plan.mirrors.mapIt(redactCredentials(it)),
+    "selectedUrl": redactCredentials(selectedUrl),
     "sha256": plan.sha256,
     "archiveType": plan.archiveType,
     "stripComponents": plan.stripComponents,
@@ -5498,11 +5505,11 @@ proc publishPrefixToCache*(identity: CacheEntryIdentity;
     if not outcome.ok and outcome.error.len > 0:
       # Reported, not raised. Knowing a publish did not happen is useful;
       # failing the realization over it would be absurd.
-      stderr.writeLine(redactUrlUserinfo("repro cache: warning: publishing " &
+      stderr.writeLine(redactCredentials("repro cache: warning: publishing " &
         label & " to " & request.endpoint & " failed: " & outcome.error))
       flushStoreDiagnostics()
   except CatchableError as err:
-    stderr.writeLine(redactUrlUserinfo("repro cache: warning: publishing " &
+    stderr.writeLine(redactCredentials("repro cache: warning: publishing " &
       label & " skipped: " & err.msg))
     flushStoreDiagnostics()
 
@@ -5852,7 +5859,7 @@ proc materializeTarballPrefix(plan: TarballAcquisitionPlan; storeRoot: string;
     return (prefix: prefix, archivePath: "",
         selectedUrl: selectedUrlFromReceipt(prefix), cacheHit: true)
   let downloaded =
-    if cloned: (path: "", selectedUrl: plan.url)
+    if cloned: (path: "", selectedUrl: redactCredentials(plan.url))
     else: verifiedDownload(plan, storeRoot)
   try:
     if not cloned:
@@ -6256,8 +6263,8 @@ proc tarballProfileFor(useDef: InterfaceToolUse; plan: TarballAcquisitionPlan;
     installMethod: "tarball",
     packageSelector: useDef.packageSelector,
     packageId: plan.packageId,
-    tarballUrl: plan.url,
-    tarballMirrors: plan.mirrors,
+    tarballUrl: redactCredentials(plan.url),
+    tarballMirrors: plan.mirrors.mapIt(redactCredentials(it)),
     tarballSelectedUrl: selectedUrl,
     tarballSha256: plan.sha256,
     archiveType: plan.archiveType,
@@ -6812,11 +6819,11 @@ proc recordProvisionFailure(result: var ActionResult;
   ## How every provisioning executor (tarball, Nix, Nim source build, scoop)
   ## fails its action: the action's stderr is the error's message, and the
   ## error itself is kept for the resolver to re-raise. The message is
-  ## redacted IN PLACE first (``redactUrlUserinfo``), so the action's
+  ## redacted IN PLACE first (``redactCredentials``), so the action's
   ## stderr, the build report and the re-raised error -- its type intact --
   ## all quote any URL without its credentials, whichever program (curl,
   ## Nix, Scoop) put the URL into the text.
-  err.msg = redactUrlUserinfo(err.msg)
+  err.msg = redactCredentials(err.msg)
   {.cast(gcsafe).}:
     lastProvisionError = err
   result.status = asFailed
@@ -7097,7 +7104,7 @@ proc raiseProvisioningFailure(run: BuildRunResult) =
         raise err
       raise newException(OSError,
         "tool-resolution failed: provisioning edge " & item.id &
-        " failed: " & redactUrlUserinfo(item.stderr))
+        " failed: " & redactCredentials(item.stderr))
   for item in run.results:
     if item.status == asBlocked:
       raise newException(OSError,
@@ -8492,11 +8499,11 @@ proc raiseNixProvisioningFailure(run: BuildRunResult) =
   ## raised ("Failed to connect or spawn reprobuild-nix-daemon at …",
   ## "Daemon resolution error: …"); it is re-raised as the ``OSError`` this
   ## resolver has always raised, with the message unchanged but for the
-  ## userinfo of any URL in it (``redactUrlUserinfo``): the daemon relays
+  ## credentials it quotes (``redactCredentials``): the daemon relays
   ## what Nix said, and Nix quotes the URLs it was given.
   for item in run.results:
     if item.status == asFailed:
-      raise newException(OSError, redactUrlUserinfo(item.stderr))
+      raise newException(OSError, redactCredentials(item.stderr))
   for item in run.results:
     if item.status == asBlocked:
       raise newException(OSError,

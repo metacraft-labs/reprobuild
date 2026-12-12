@@ -38,6 +38,13 @@ const
   FakeSecret = "fixture-secret-9b7f04d2c61a"
     ## Values no diagnostic contains by accident: either one in an error was
     ## copied there out of a URL.
+  SubDelimSecret = "sub;delim,(pw)'c0ffee51"
+    ## A password holding bytes RFC 3986 permits in userinfo unencoded
+    ## (``; , ( ) '``) that also end a URL in running text.
+  QueryToken = "query-token-5a1d7e"
+  QuerySignature = "query-signature-e2b9c4"
+    ## A private archive's token and a presigned URL's signature: credentials
+    ## a URL carries in its query rather than in its userinfo.
   CacheEnvVars = [
     "REPRO_CACHES_CONFIG", "REPRO_BINARY_CACHE_URL",
     "REPRO_BINARY_CACHE_KEY_PATH", "REPRO_BINARY_CACHE_CERT_PATH",
@@ -228,6 +235,67 @@ suite "tool provisioning keeps a URL's credentials out of what it reports":
       raised = err.msg
     check "all tarball archive URLs failed" in raised
     checkNamedWithoutCredentials(raised, missing)
+
+  test "a password holding sub-delims is redacted whole":
+    ## `;`, `,`, `(`, `)` and `'` are legal in a password and also end a URL
+    ## quoted in prose: the password still goes whole, the host and path stay.
+    let fixture = startFixture("cred-subdelim-")
+    defer: stop(fixture)
+    let missing = "http://" & FakeUser & ":" & SubDelimSecret & "@" &
+      fixture.hostPort & "/no-such-archive"
+    var raised = ""
+    try:
+      discard resolveTarballTool(rawUse(missing, fixture.sha256),
+        fixture.root / "store")
+    except CatchableError as err:
+      raised = err.msg
+    check "all tarball archive URLs failed" in raised
+    check "c0ffee51" notin raised
+    check "delim" notin raised
+    checkNamedWithoutCredentials(raised, fixture.hostPort & "/no-such-archive")
+
+  test "a token in the query is redacted and its name kept":
+    ## A private archive's `private_token` and a presigned URL's signature
+    ## travel in the query: their values go, their names and the path stay.
+    let fixture = startFixture("cred-query-")
+    defer: stop(fixture)
+    let missing = fixture.plainBase & "/no-such-archive?private_token=" &
+      QueryToken & "&X-Amz-Signature=" & QuerySignature
+    var raised = ""
+    try:
+      discard resolveTarballTool(rawUse(missing, fixture.sha256),
+        fixture.root / "store")
+    except CatchableError as err:
+      raised = err.msg
+    check "all tarball archive URLs failed" in raised
+    check (fixture.hostPort & "/no-such-archive?private_token=") in raised
+    check "X-Amz-Signature=" in raised
+    check QueryToken notin raised
+    check QuerySignature notin raised
+
+  test "the receipt sealed into the prefix records URLs without credentials":
+    ## The receipt is sealed into the prefix and published to the shared
+    ## cache with it, and the profile reports the same URLs: both name the
+    ## archive and its mirror by host and path only.
+    let fixture = startFixture("cred-receipt-")
+    defer: stop(fixture)
+    let primary = fixture.credentialedBase & PayloadRoute
+    let mirror = fixture.credentialedBase & "/mirror-archive?private_token=" &
+      QueryToken
+    let profile = resolveTarballTool(rawUse(primary, fixture.sha256, @[mirror]),
+      fixture.root / "store")
+    let receiptPath = profile.selectedStorePath /
+      ".reprobuild-tarball-receipt.json"
+    check fileExists(receiptPath)
+    let receipt = readFile(receiptPath)
+    checkpoint("receipt:\n" & receipt)
+    checkNamedWithoutCredentials(receipt, fixture.hostPort & PayloadRoute)
+    check (fixture.hostPort & "/mirror-archive?private_token=") in receipt
+    check QueryToken notin receipt
+    let reported = profile.tarballUrl & "\n" & profile.tarballSelectedUrl &
+      "\n" & profile.tarballMirrors.join("\n")
+    checkNamedWithoutCredentials(reported, fixture.hostPort & PayloadRoute)
+    check QueryToken notin reported
 
   test "a failed publish names the binary cache without its credentials":
     ## A host holding the publish key realizes a tool and publishes it to the

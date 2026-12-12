@@ -94,8 +94,9 @@ import repro_core/tool_input_check_policies
 # replaced (`redactUrlUserinfo`). The helper lives in `repro_core` because
 # tool provisioning, below this module, quotes URLs the same way; it is
 # re-exported so this module's callers keep it.
-import repro_core/url_userinfo
-export url_userinfo
+from repro_core/credential_redaction import redactUrlUserinfo,
+  urlUserinfoRedaction
+export redactUrlUserinfo, urlUserinfoRedaction
 from repro_core/workspace_root import firstMembershipManifestPath,
   SettingsFileName, ignoringConfiguredSettingsFile, settingsFileIn,
   configuredSettingsFile
