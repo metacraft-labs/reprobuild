@@ -76832,7 +76832,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_reprobuild_suite_inventory.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 132,
+      "staticCaseCount": 139,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

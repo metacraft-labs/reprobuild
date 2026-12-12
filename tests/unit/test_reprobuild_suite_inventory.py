@@ -10981,6 +10981,232 @@ class CapturedOutputTests(unittest.TestCase):
                 )
 
 
+class CatalogProbeOutputTests(unittest.TestCase):
+    """What a test binary prints to a failed `--list-json` probe never
+    reaches a tracked document.
+
+    A binary that cannot enumerate its cases is quarantined, and its
+    quarantine record is carried into the tracked inventory and the baseline
+    report. The probe used to put the first line the binary printed into
+    that record's `detail`, and the binary runs with the whole user
+    environment, NIX_CONFIG included, so the line can hold anything it was
+    given. The record now carries the probe's status, a fixed description
+    and the digest of the line; the line goes to the build-local case
+    catalog.
+    """
+
+    SENTINEL = "mcl-fake-credential-7a3e19c04b5d"
+    SOURCE = "tests/unit/t_probe_output.nim"
+
+    def write_probed_binary(self, path, script):
+        """A stand-in test binary: a shell script carrying the protocol marker
+        the probe looks for before it runs a binary."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        marker = inventory.CATALOG_PROTOCOL_MARKERS[0].decode("ascii")
+        path.write_text(f"#!/bin/sh\n# {marker}\n{script}", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def make_tree(self, root, script):
+        write_synthetic_test_tree(root, [self.SOURCE], [self.SOURCE])
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        binary = self.write_probed_binary(
+            root / "build" / "test-bin" / Path(self.SOURCE).stem, script
+        )
+        # Newer than its source, or the probe would rightly refuse it.
+        newer = (root / self.SOURCE).stat().st_mtime + 60
+        os.utime(binary, (newer, newer))
+        return binary
+
+    def run_main(self, root):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.dict(inventory._CATALOG_INDEX_MEMO, {}, clear=True),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            status = inventory.main(["--repo-root", str(root), "--no-cache"])
+        return status, stdout.getvalue(), stderr.getvalue()
+
+    def test_a_quarantined_binarys_output_reaches_only_build_local_documents(self):
+        # A shape no redaction rule knows -- no prefix, no credential-named
+        # key, no `user:pass@` -- so only keeping the line out can pass.
+        printed = "probe noise " + self.SENTINEL
+        self.assertEqual(inventory.scan_credentials(printed), [])
+        with tempfile.TemporaryDirectory(prefix="repro-m0-probe-output-") as tmp:
+            root = Path(tmp)
+            # Exit 0 with no catalog document on stdout: `unparseable-json`,
+            # an intrinsic reason, so the source is quarantined rather than
+            # the run aborted, and the record reaches the tracked documents.
+            self.make_tree(
+                root,
+                'if [ "$1" = "--list-json" ]; then\n'
+                f'  echo "{printed}"\n'
+                "  exit 0\n"
+                "fi\n"
+                "exit 1\n",
+            )
+            status, stdout, _stderr = self.run_main(root)
+            self.assertEqual(status, 0, _stderr)
+            self.assertNotIn(self.SENTINEL, stdout)
+
+            json_path = root / inventory.DEFAULT_JSON
+            report_path = root / inventory.DEFAULT_REPORT
+            detail_path = root / inventory.DEFAULT_CASE_CATALOG
+            for tracked_path in (json_path, report_path):
+                with self.subTest(tracked=tracked_path.relative_to(root).as_posix()):
+                    self.assertNotIn(
+                        self.SENTINEL.encode(), tracked_path.read_bytes(),
+                        "a tracked document carries what the probed binary printed",
+                    )
+                    self.assertEqual(inventory.scan_report_path(tracked_path), [])
+
+            digest = {
+                "sha256": hashlib.sha256(printed.encode()).hexdigest(),
+                "bytes": len(printed.encode()),
+            }
+            tracked = json.loads(json_path.read_text(encoding="utf-8"))
+            [record] = tracked["catalogEnumeration"]["quarantine"]
+            self.assertEqual(
+                record,
+                {
+                    "source": self.SOURCE,
+                    "binary": "build/test-bin/t_probe_output",
+                    "reason": "unparseable-json",
+                    "reasonDescription": inventory.QUARANTINE_REASON_DESCRIPTIONS[
+                        "unparseable-json"
+                    ],
+                    "detail": inventory.PROBE_DETAIL_UNPARSEABLE,
+                    "staticCaseCount": 1,
+                    "capturedOutput": {"stdout": digest},
+                },
+            )
+            report = report_path.read_text(encoding="utf-8")
+            self.assertIn(
+                f"| `{self.SOURCE}` | `unparseable-json` | 1 | "
+                f"{inventory.PROBE_DETAIL_UNPARSEABLE}; stdout: {digest['bytes']} "
+                f"bytes, sha256 {digest['sha256'][:16]} |",
+                report,
+            )
+            self.assertIn("(`catalogProbeOutput`)", report)
+
+            # The line itself is kept, where it belongs: in the build-local,
+            # git-ignored case catalog, under the same digest.
+            detail = json.loads(detail_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                detail["catalogProbeOutput"],
+                [
+                    {
+                        "source": self.SOURCE,
+                        "binary": "build/test-bin/t_probe_output",
+                        "reason": "unparseable-json",
+                        "output": {"stdout": printed},
+                        "digest": {"stdout": digest},
+                    }
+                ],
+            )
+            ignored = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "check-ignore", "-q",
+                 inventory.DEFAULT_CASE_CATALOG.as_posix()],
+            )
+            self.assertEqual(ignored.returncode, 0, "the case catalog must be git-ignored")
+
+    def test_an_environmental_probe_failure_writes_no_tracked_document(self):
+        """A non-zero exit is environmental: re-probed, then the run aborts
+        before anything is written, so its stderr cannot reach a tracked
+        document either."""
+        with tempfile.TemporaryDirectory(prefix="repro-m0-probe-abort-") as tmp:
+            root = Path(tmp)
+            self.make_tree(
+                root,
+                f'echo "nix: access-tokens github.com={self.SENTINEL}" >&2\nexit 1\n',
+            )
+            status, stdout, stderr = self.run_main(root)
+            self.assertEqual(status, 2)
+            self.assertIn("ENVIRONMENT ERROR", stderr)
+            self.assertIn("nonzero-exit (exit 1;", stderr)
+            self.assertNotIn(self.SENTINEL, stdout)
+            for tracked in (inventory.DEFAULT_JSON, inventory.DEFAULT_REPORT):
+                self.assertFalse((root / tracked).exists(), tracked)
+
+    def test_every_probe_failure_keeps_the_binarys_words_out_of_detail(self):
+        token = self.SENTINEL
+        scripts = {
+            "dynamic-link-failure": (
+                "echo 'error while loading shared libraries: lib"
+                + token + ".so: cannot open shared object file' >&2\nexit 127\n",
+                "stderr",
+            ),
+            "nonzero-exit": (f"echo 'boom {token}' >&2\nexit 3\n", "stderr"),
+            "empty-output": (f"echo 'quiet {token}' >&2\nexit 0\n", "stderr"),
+            "unparseable-json": (f"echo 'noise {token}'\nexit 0\n", "stdout"),
+        }
+        with tempfile.TemporaryDirectory(prefix="repro-m0-probe-statuses-") as tmp:
+            scratch = Path(tmp)
+            env = dict(os.environ)
+            for status, (script, field) in scripts.items():
+                with self.subTest(status=status):
+                    binary = self.write_probed_binary(scratch / status / "t_bin", script)
+                    outcome = inventory.probe_binary_catalog(binary, scratch, env, 30)
+                    self.assertEqual(outcome["status"], status)
+                    self.assertTrue(
+                        inventory.CATALOG_QUARANTINE_DETAIL_RE.fullmatch(outcome["detail"]),
+                        outcome["detail"],
+                    )
+                    self.assertNotIn(token, outcome["detail"])
+                    self.assertIn(token, outcome[field])
+            self.assertEqual(
+                inventory.probe_binary_catalog(
+                    scratch / "nonzero-exit" / "t_bin", scratch, env, 30
+                )["detail"],
+                "exit 3",
+            )
+            # A binary that cannot be started: the OS's message is kept
+            # beside the fixed description, not in it.
+            unrunnable = self.write_probed_binary(scratch / "unrunnable" / "t_bin", "exit 0\n")
+            unrunnable.chmod(0o644)
+            outcome = inventory.probe_binary_catalog(unrunnable, scratch, env, 30)
+            self.assertEqual(
+                (outcome["status"], outcome["detail"]),
+                ("nonzero-exit", inventory.PROBE_DETAIL_NOT_EXECUTED),
+            )
+            self.assertTrue(outcome["exception"])
+
+    def test_the_quarantine_record_keeps_only_fixed_fields(self):
+        token = self.SENTINEL
+        record = {
+            "source": self.SOURCE,
+            "binary": "build/test-bin/t_probe_output",
+            "reason": "dynamic-link-failure",
+            "reasonDescription": "the dynamic loader could not resolve a shared library",
+            "detail": inventory.PROBE_DETAIL_LOADER,
+            "staticCaseCount": 2,
+            "stderr": "libfoo.so: " + token,
+            "stdout": "out " + token,
+            "exception": "OSError " + token,
+            "hint": "a field added later " + token,
+        }
+        reduced = inventory.tracked_quarantine_record(record)
+        self.assertNotIn(token, json.dumps(reduced))
+        self.assertEqual(
+            set(reduced), inventory.TRACKED_QUARANTINE_FIELDS | {"capturedOutput"}
+        )
+        self.assertEqual(
+            reduced["capturedOutput"],
+            {
+                field: inventory.captured_output_digest(record[field])
+                for field in ("exception", "hint", "stderr", "stdout")
+            },
+        )
+        self.assertEqual(inventory.tracked_quarantine_record(reduced), reduced)
+        self.assertEqual(
+            inventory.scan_report_json(
+                "inventory.json", {"catalogEnumeration": {"quarantine": [reduced]}}
+            ),
+            [],
+        )
+
+
 class ReportCredentialCheckTests(unittest.TestCase):
     """`scripts/check_report_credentials.py` refuses what must not be committed.
 
@@ -11091,6 +11317,85 @@ class ReportCredentialCheckTests(unittest.TestCase):
             "authorized_keys",
             "access-tokens = <redacted>",
         ):
+            with self.subTest(text=text):
+                self.assertEqual(inventory.scan_credentials(text), [])
+
+    def test_a_quarantine_detail_is_one_of_the_probes_fixed_descriptions(self):
+        def findings(detail):
+            document = {"catalogEnumeration": {"quarantine": [{"detail": detail}]}}
+            return {f.rule for f in inventory.scan_report_json("i.json", document)}
+
+        for detail in (
+            inventory.PROBE_DETAIL_NO_PROTOCOL,
+            inventory.PROBE_DETAIL_NOT_EXECUTED,
+            inventory.PROBE_DETAIL_LOADER,
+            inventory.PROBE_DETAIL_EMPTY,
+            inventory.PROBE_DETAIL_UNPARSEABLE,
+            inventory.PROBE_DETAIL_MALFORMED,
+            inventory.PROBE_DETAIL_MISSING_BINARY,
+            "",
+            "exit 3",
+            "exit -11",
+            "--list-json exceeded 300s (process group killed)",
+            "build/test-bin/t_group_shell enumerates, and none of its cases is "
+            "declared by t_probe.nim on this host",
+        ):
+            with self.subTest(fixed=detail):
+                self.assertEqual(findings(detail), set())
+        for detail in (
+            "exit 1: warning: unknown setting 'access-tokens github.com=x'",
+            "warning: something the binary printed",
+            "libfoo.so: cannot open shared object file",
+            7,
+        ):
+            with self.subTest(printed=detail):
+                self.assertEqual(findings(detail), {"probe-detail"})
+        # Only a quarantine record's `detail` is held to the fixed set.
+        self.assertEqual(
+            inventory.scan_report_json("i.json", {"staleBinaries": [{"detail": "free text"}]}),
+            [],
+        )
+
+    def test_an_environment_value_is_read_with_the_generators_own_shapes(self):
+        """A recorded value is held to `ENVIRONMENT_VALUE_SHAPES` for its
+        variable's kind, read through the path redaction: `~/src/runquota`
+        is recorded, and redacted to `~<abs>/runquota`."""
+        for name, value in {
+            "RUNQUOTA_SRC": "~<abs>/runquota",
+            "TMPDIR": "<abs>/tmp",
+            "TMP": "/tmp",
+            "TEMP": "C:\\Temp",
+            "NIX_BUILD_CORES": "16",
+            "REPROBUILD_BENCH_LIVE": "on",
+            "CODETRACER_ROOT": "",
+        }.items():
+            with self.subTest(recorded=name):
+                self.assertIsNone(inventory.environment_value_problem(name, value))
+                recorded = inventory.recorded_environment({name: value.replace("<abs>", "/a/b")})
+                self.assertEqual(
+                    inventory.redact_absolute_paths_deep(recorded)[name], value
+                )
+        for name, value in {
+            "NIX_BUILD_CORES": "<abs>/cores",
+            "REPROBUILD_BENCH_LIVE": "/tmp",
+            "TMPDIR": "tmp",
+            "RUNQUOTA_SRC": "~<abs>/x=y",
+        }.items():
+            with self.subTest(refused=name):
+                self.assertIsNotNone(inventory.environment_value_problem(name, value))
+
+    def test_a_token_as_a_url_user_is_refused_and_a_user_name_is_not(self):
+        t = self.TOKEN
+        for text in (
+            "https://" + t + "@github.com/o/r.git",
+            "https://ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2" + "@github.com/o/r",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(
+                    "url-credentials", {rule for rule, _, _ in inventory.scan_credentials(text)}
+                )
+                self.assertNotIn(t, inventory.redact_credentials(text))
+        for text in ("ssh://git@github.com/o/r.git", "https://user@example.invalid/x"):
             with self.subTest(text=text):
                 self.assertEqual(inventory.scan_credentials(text), [])
 

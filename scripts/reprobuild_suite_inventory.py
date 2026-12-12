@@ -3645,6 +3645,45 @@ def binary_has_protocol_marker(path: Path) -> bool:
         return False
 
 
+# What a probe outcome says in `detail`. A quarantined probe outcome lands in
+# the TRACKED inventory and baseline report (`catalogEnumeration.quarantine`),
+# so `detail` is one of these fixed descriptions, never the probed binary's
+# words. What the binary printed -- the first line of its stdout or stderr,
+# or the OS's message for one that could not start -- is carried beside it as
+# `stdout`, `stderr` or `exception`, which the tracked half reduces to a
+# digest (`tracked_quarantine_record`) and the build-local case catalog keeps
+# (`catalogProbeOutput`). `CATALOG_QUARANTINE_DETAIL_RE` below holds a tracked
+# `detail` to these shapes.
+PROBE_DETAIL_NO_PROTOCOL = "no protocol marker string present in the binary"
+PROBE_DETAIL_NOT_EXECUTED = "could not execute the binary"
+PROBE_DETAIL_LOADER = "a dynamic-loader failure on stderr"
+PROBE_DETAIL_EMPTY = "exit 0 and nothing on stdout"
+PROBE_DETAIL_UNPARSEABLE = "no catalog document on stdout"
+PROBE_DETAIL_MALFORMED = "non-object test entry"
+PROBE_DETAIL_MISSING_BINARY = "no built binary under build/test-bin"
+CATALOG_PROBE_OUTPUT_FIELDS = ("stdout", "stderr", "exception")
+
+
+def probe_outcome(status: str, detail: str, **output: str) -> dict[str, Any]:
+    """A probe outcome: its status, a fixed ``detail`` and, when non-empty,
+    what the probed binary printed (see ``CATALOG_PROBE_OUTPUT_FIELDS``)."""
+    outcome: dict[str, Any] = {"status": status, "detail": detail}
+    outcome.update({field: text for field, text in output.items() if text})
+    return outcome
+
+
+def probe_outcome_summary(outcome: Mapping[str, Any]) -> str:
+    """``detail`` and the probed binary's words, for this process's own
+    console: an environment error has to say what the loader said."""
+    parts = [str(outcome.get("detail", ""))]
+    parts += [
+        f"{field}: {outcome[field]}"
+        for field in CATALOG_PROBE_OUTPUT_FIELDS
+        if outcome.get(field)
+    ]
+    return "; ".join(part for part in parts if part)
+
+
 def first_line(text: str, limit: int = 200) -> str:
     for line in (text or "").splitlines():
         stripped = line.strip()
@@ -3719,7 +3758,7 @@ def probe_binary_catalog(
     if not binary_has_protocol_marker(binary_path):
         return {
             "status": "no-protocol-support",
-            "detail": "no protocol marker string present in the binary",
+            "detail": PROBE_DETAIL_NO_PROTOCOL,
         }
     # The probe runs an arbitrary test binary. It must therefore assume the
     # binary may spawn children, and that a binary which has hung may be
@@ -3752,7 +3791,7 @@ def probe_binary_catalog(
             start_new_session=True,
         )
     except OSError as exc:
-        return {"status": "nonzero-exit", "detail": f"could not execute: {exc}"}
+        return probe_outcome("nonzero-exit", PROBE_DETAIL_NOT_EXECUTED, exception=str(exc))
 
     def reap_group() -> None:
         """SIGKILL the probe's whole process group, tolerating a dead group."""
@@ -3797,7 +3836,9 @@ def probe_binary_catalog(
     # code, and misreading it as "no protocol" is precisely the error this
     # quarantine taxonomy exists to prevent.
     if any(marker in stderr for marker in DYNAMIC_LINK_MARKERS):
-        return {"status": "dynamic-link-failure", "detail": first_line(stderr)}
+        return probe_outcome(
+            "dynamic-link-failure", PROBE_DETAIL_LOADER, stderr=first_line(stderr)
+        )
     # TWO-CHANNEL RULE (shared with tools/test-runner/repro_test_runner.nim;
     # keep the two in step).
     #
@@ -3817,21 +3858,26 @@ def probe_binary_catalog(
     # ENVIRONMENTAL and therefore aborts the run rather than degrading the
     # source to a static count.
     if completed.returncode != 0:
-        return {
-            "status": "nonzero-exit",
-            "detail": f"exit {completed.returncode}: {first_line(stderr)}".strip(),
-        }
+        return probe_outcome(
+            "nonzero-exit", f"exit {completed.returncode}", stderr=first_line(stderr)
+        )
 
     document = extract_catalog_document(completed.stdout or "")
     if document is None:
         if not (completed.stdout or "").strip():
-            return {"status": "empty-output", "detail": first_line(stderr)}
-        return {"status": "unparseable-json", "detail": first_line(completed.stdout)}
+            return probe_outcome(
+                "empty-output", PROBE_DETAIL_EMPTY, stderr=first_line(stderr)
+            )
+        return probe_outcome(
+            "unparseable-json",
+            PROBE_DETAIL_UNPARSEABLE,
+            stdout=first_line(completed.stdout),
+        )
 
     cases: list[dict[str, Any]] = []
     for entry in document["tests"]:
         if not isinstance(entry, Mapping):
-            return {"status": "malformed-catalog", "detail": "non-object test entry"}
+            return {"status": "malformed-catalog", "detail": PROBE_DETAIL_MALFORMED}
         cases.append({field: entry.get(field) for field in CATALOG_CASE_FIELDS})
     return {"status": "ok", "cases": cases}
 
@@ -4280,7 +4326,7 @@ def catalog_index(
         if key is None:
             results[spec.source] = {
                 "status": "missing-binary",
-                "detail": "no built binary under build/test-bin",
+                "detail": PROBE_DETAIL_MISSING_BINARY,
             }
             continue
         # A binary older than its source is not evidence about the source.
@@ -4380,7 +4426,7 @@ def catalog_index(
     if surviving:
         details = "; ".join(
             f"{source}: {outcome.get('status')} "
-            f"({outcome.get('detail', '')})"
+            f"({probe_outcome_summary(outcome)})"
             for source, outcome in sorted(surviving.items())
         )
         raise CatalogEnvironmentError(
@@ -5468,15 +5514,49 @@ def captured_output_digest(value: Any) -> dict[str, Any]:
     return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
 
 
-def captured_output_fields(record: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields of ``record`` a tracked document leaves out, when non-empty."""
+def captured_output_fields(
+    record: Mapping[str, Any],
+    kept_fields: frozenset[str] = TRACKED_RUNNER_RECORD_FIELDS,
+) -> dict[str, Any]:
+    """The fields of ``record`` a tracked document leaves out, when non-empty:
+    every field not in ``kept_fields``."""
     return {
         key: value
         for key, value in record.items()
-        if key not in TRACKED_RUNNER_RECORD_FIELDS
+        if key not in kept_fields
         and key not in ("capturedOutput", "failureCategory")
         and value not in (None, "", [], {})
     }
+
+
+def reduced_record(
+    record: Mapping[str, Any], kept_fields: frozenset[str]
+) -> dict[str, Any]:
+    """``record`` with only ``kept_fields``, and every other non-empty field
+    reduced to its digest under ``capturedOutput``.
+
+    Idempotent: a well-formed digest an earlier reduction wrote is kept, so a
+    reduced record reduces to itself.
+    """
+    kept = {key: value for key, value in record.items() if key in kept_fields}
+    digests: dict[str, Any] = {}
+    earlier = record.get("capturedOutput")
+    if isinstance(earlier, Mapping):
+        for field, digest in earlier.items():
+            if (
+                isinstance(field, str)
+                and isinstance(digest, Mapping)
+                and isinstance(digest.get("sha256"), str)
+                and SHA256_HEX_RE.fullmatch(digest["sha256"])
+                and isinstance(digest.get("bytes"), int)
+                and not isinstance(digest.get("bytes"), bool)
+            ):
+                digests[field] = {"sha256": digest["sha256"], "bytes": digest["bytes"]}
+    for field, value in captured_output_fields(record, kept_fields).items():
+        digests[field] = captured_output_digest(value)
+    if digests:
+        kept["capturedOutput"] = dict(sorted(digests.items()))
+    return kept
 
 
 def failure_category(record: Mapping[str, Any]) -> str:
@@ -5516,31 +5596,67 @@ def tracked_runner_record(record: Mapping[str, Any]) -> dict[str, Any]:
     Idempotent: a reduced record reduces to itself, so a run carried forward
     from the tracked inventory is written back unchanged.
     """
-    kept = {
-        key: value
-        for key, value in record.items()
-        if key in TRACKED_RUNNER_RECORD_FIELDS
-    }
-    digests: dict[str, Any] = {}
-    earlier = record.get("capturedOutput")
-    if isinstance(earlier, Mapping):
-        for field, digest in earlier.items():
-            if (
-                isinstance(field, str)
-                and isinstance(digest, Mapping)
-                and isinstance(digest.get("sha256"), str)
-                and SHA256_HEX_RE.fullmatch(digest["sha256"])
-                and isinstance(digest.get("bytes"), int)
-                and not isinstance(digest.get("bytes"), bool)
-            ):
-                digests[field] = {"sha256": digest["sha256"], "bytes": digest["bytes"]}
-    for field, value in captured_output_fields(record).items():
-        digests[field] = captured_output_digest(value)
-    if digests:
-        kept["capturedOutput"] = dict(sorted(digests.items()))
+    kept = reduced_record(record, TRACKED_RUNNER_RECORD_FIELDS)
     if record.get("status") not in ("PASS", "SKIP"):
         kept["failureCategory"] = failure_category(record)
     return kept
+
+
+# What a tracked catalog quarantine record keeps: which source and binary,
+# the probe's status (`reason`, from the fixed taxonomy), its fixed
+# description, a fixed `detail` (`PROBE_DETAIL_*`) and the static count.
+# What the probed binary printed (`CATALOG_PROBE_OUTPUT_FIELDS`), and any
+# field added later, is reduced to a digest.
+TRACKED_QUARANTINE_FIELDS = frozenset(
+    {"source", "binary", "reason", "reasonDescription", "detail", "staticCaseCount"}
+)
+
+
+def tracked_quarantine_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A `catalogEnumeration.quarantine` record as a tracked document may
+    carry it. Idempotent, like `tracked_runner_record`."""
+    return reduced_record(record, TRACKED_QUARANTINE_FIELDS)
+
+
+def tracked_catalog_enumeration(catalog: Any) -> Any:
+    """``catalogEnumeration`` with every quarantine record reduced."""
+    if not isinstance(catalog, Mapping) or not isinstance(
+        catalog.get("quarantine"), list
+    ):
+        return catalog
+    return {
+        **catalog,
+        "quarantine": [
+            tracked_quarantine_record(item) if isinstance(item, Mapping) else item
+            for item in catalog["quarantine"]
+        ],
+    }
+
+
+def catalog_probe_output_detail(data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What each quarantined binary printed, for the build-local case
+    catalog, with the digests its tracked quarantine record carries."""
+    entries: list[dict[str, Any]] = []
+    catalog = data.get("catalogEnumeration") or {}
+    for record in catalog.get("quarantine") or []:
+        if not isinstance(record, Mapping):
+            continue
+        captured = captured_output_fields(record, TRACKED_QUARANTINE_FIELDS)
+        if not captured:
+            continue
+        entries.append(
+            {
+                "source": record.get("source", ""),
+                "binary": record.get("binary", ""),
+                "reason": record.get("reason", ""),
+                "output": captured,
+                "digest": {
+                    field: captured_output_digest(value)
+                    for field, value in sorted(captured.items())
+                },
+            }
+        )
+    return entries
 
 
 def tracked_runner_summary(summary: Any) -> Any:
@@ -5749,9 +5865,13 @@ CREDENTIAL_RULES: tuple[CredentialRule, ...] = (
     ),
     CredentialRule(
         "url-credentials",
-        "a URL carrying user:password@",
-        re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s/?#@:'\"<>]*:[^\s/?#@'\"<>]*)@"),
+        "a URL carrying user:password@, or a token as its user",
+        # Any userinfo with a password, and a bare one only when it looks
+        # generated: `https://<token>@host/` is a credential, while
+        # `ssh://git@host/` is a user name.
+        re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://([^\s/?#@'\"<>]+)@"),
         group=1,
+        accept=lambda match: ":" in match.group(1) or looks_random(match.group(1)),
     ),
     CredentialRule(
         "forge-token",
@@ -5927,14 +6047,32 @@ def redact_credentials_deep(value: Any) -> Any:
     return value
 
 
-# The shapes `TRACKED_ENVIRONMENT` lets this script record, after the tracked
-# documents' path redaction (`/a/b/tmp` becomes `<abs>/tmp`).
-RECORDABLE_ENVIRONMENT_VALUE_RE = re.compile(
-    r"|[0-9]{1,6}|0|1|true|false|yes|no|on|off"
-    r"|(?:<abs>|[A-Za-z]:|~)?[/\\][^\x00-\x1f\x7f-\x9f =@:]*",
-    re.IGNORECASE,
-)
+# What `redact_absolute_paths` leaves where an absolute prefix was:
+# `/a/b/tmp` becomes `<abs>/tmp`, and `~/a/b` becomes `~<abs>/b`.
+REDACTED_PATH_MARKER = "<abs>"
 WITHHELD_VALUE_RE = re.compile(r"not a [a-z][a-z-]*")
+
+
+def recordable_environment_value(name: str, value: str) -> bool:
+    """Whether ``value`` has a shape `recorded_environment` records for
+    ``name`` (`ENVIRONMENT_VALUE_SHAPES`, by its `TRACKED_ENVIRONMENT` kind,
+    or any of them for a name it does not track), read through the tracked
+    documents' path redaction.
+
+    The shapes are the generator's own, so the two cannot disagree about
+    what a recorded value looks like. The marker stands for an absolute
+    prefix, so the value is matched with one in its place.
+    """
+    if value == "":
+        return True
+    kind = TRACKED_ENVIRONMENT.get(name)
+    shapes = (
+        [ENVIRONMENT_VALUE_SHAPES[kind]]
+        if kind in ENVIRONMENT_VALUE_SHAPES
+        else list(ENVIRONMENT_VALUE_SHAPES.values())
+    )
+    candidate = value.replace(REDACTED_PATH_MARKER, "/abs")
+    return any(shape.fullmatch(candidate) for shape in shapes)
 
 
 def environment_value_problem(name: str, value: Any) -> str | None:
@@ -5961,9 +6099,49 @@ def environment_value_problem(name: str, value: Any) -> str | None:
         return "a value that is neither text nor a set-record"
     if re.search(CREDENTIAL_NAME, name, re.IGNORECASE) or name == "NIX_CONFIG":
         return "a value recorded for a variable that may hold a credential"
-    if not RECORDABLE_ENVIRONMENT_VALUE_RE.fullmatch(value):
+    if not recordable_environment_value(name, value):
         return "a value that is not a count, a flag or an absolute path"
     return None
+
+
+# The shapes a tracked `catalogEnumeration.quarantine[].detail` may take: the
+# probe's fixed descriptions (`PROBE_DETAIL_*`), an exit status, the timeout
+# bound, and the `no-member-cases` sentence, which names the group binary and
+# the source file (`classify_member_outcomes`). Anything else is text the
+# probed binary printed, which belongs in a digest.
+CATALOG_QUARANTINE_DETAIL_RE = re.compile(
+    "|".join(
+        [
+            re.escape(text)
+            for text in (
+                PROBE_DETAIL_NO_PROTOCOL,
+                PROBE_DETAIL_NOT_EXECUTED,
+                PROBE_DETAIL_LOADER,
+                PROBE_DETAIL_EMPTY,
+                PROBE_DETAIL_UNPARSEABLE,
+                PROBE_DETAIL_MALFORMED,
+                PROBE_DETAIL_MISSING_BINARY,
+            )
+        ]
+        + [
+            "",
+            r"exit -?[0-9]+",
+            r"--list-json exceeded [0-9]+(?:\.[0-9]+)?s \(process group killed\)",
+            r"[A-Za-z0-9_./+-]+ enumerates, and none of its cases is declared by "
+            r"[A-Za-z0-9_.+-]+ on this host",
+        ]
+    )
+)
+
+
+def is_catalog_quarantine_record(path: list[str | int]) -> bool:
+    """Whether ``path`` is that of a `catalogEnumeration.quarantine` record."""
+    return (
+        len(path) >= 3
+        and path[-3] == "catalogEnumeration"
+        and path[-2] == "quarantine"
+        and isinstance(path[-1], int)
+    )
 
 
 def describe_credential_rule(rule_name: str) -> str:
@@ -6023,6 +6201,24 @@ def scan_report_json(document: str, value: Any) -> list[ReportFinding]:
                         _json_pointer(here),
                         "captured-output",
                         "captured test output is kept out of tracked reports",
+                    )
+                )
+                continue
+            if (
+                key == "detail"
+                and is_catalog_quarantine_record(path)
+                and not (
+                    isinstance(item, str) and CATALOG_QUARANTINE_DETAIL_RE.fullmatch(item)
+                )
+            ):
+                findings.append(
+                    ReportFinding(
+                        document,
+                        _json_pointer(here),
+                        "probe-detail",
+                        "a quarantine detail that is not one of the probe's fixed "
+                        "descriptions; what a probed binary printed is kept out of "
+                        "tracked reports",
                     )
                 )
                 continue
@@ -6766,23 +6962,28 @@ def build_inventory(
                 )
             elif count_source == "quarantined":
                 quarantine_reason = str(outcome.get("status", "unknown"))
-                quarantine.append(
-                    {
-                        "source": spec.source,
-                        "binary": spec.binary,
-                        "reason": quarantine_reason,
-                        "reasonDescription": QUARANTINE_REASON_DESCRIPTIONS.get(
-                            quarantine_reason, "unclassified probe failure"
-                        ),
-                        # Sanitized: a loader failure's first stderr line
-                        # names an absolute `.so` path, and this record is
-                        # carried into the TRACKED artifact.
-                        "detail": redact_absolute_paths(
-                            str(outcome.get("detail", ""))
-                        ),
-                        "staticCaseCount": static_case_count,
-                    }
-                )
+                quarantine_record = {
+                    "source": spec.source,
+                    "binary": spec.binary,
+                    "reason": quarantine_reason,
+                    "reasonDescription": QUARANTINE_REASON_DESCRIPTIONS.get(
+                        quarantine_reason, "unclassified probe failure"
+                    ),
+                    # A fixed description (see PROBE_DETAIL_*), path-redacted
+                    # because a `no-member-cases` detail names a binary and
+                    # this record is carried into the TRACKED artifact.
+                    "detail": redact_absolute_paths(
+                        str(outcome.get("detail", ""))
+                    ),
+                    "staticCaseCount": static_case_count,
+                }
+                # What the probed binary printed, as it printed it. The
+                # tracked half keeps a digest of it and the build-local case
+                # catalog keeps the text (`split_case_catalog`).
+                for field in CATALOG_PROBE_OUTPUT_FIELDS:
+                    if outcome.get(field):
+                        quarantine_record[field] = str(outcome[field])
+                quarantine.append(quarantine_record)
 
         case_count = authoritative_case_count(
             count_source, catalog_cases, static_case_count
@@ -8271,15 +8472,23 @@ def split_case_catalog(
         # The text the tracked half leaves out of each runner record, with
         # the digests the tracked record carries in its place.
         "capturedOutput": captured_output_detail(data),
+        # The same for each quarantined binary's `--list-json` probe.
+        "catalogProbeOutput": catalog_probe_output_detail(data),
     }
     # The tracked half keeps a digest and a failure category of each case's
-    # captured output, never the text (see TRACKED_RUNNER_RECORD_FIELDS).
+    # captured output, never the text (see TRACKED_RUNNER_RECORD_FIELDS), and
+    # a digest and the probe status of what a quarantined binary printed
+    # (TRACKED_QUARANTINE_FIELDS).
     if "timing" in tracked:
         tracked["timing"] = tracked_timing(tracked["timing"])
     if isinstance(tracked.get("runnerSummaries"), list):
         tracked["runnerSummaries"] = [
             tracked_runner_summary(summary) for summary in tracked["runnerSummaries"]
         ]
+    if "catalogEnumeration" in tracked:
+        tracked["catalogEnumeration"] = tracked_catalog_enumeration(
+            tracked["catalogEnumeration"]
+        )
     # Enforced by construction, not by remembering: whatever any future
     # field carries, the tracked half leaves with no absolute path and no
     # credential-shaped text in it.
@@ -8399,21 +8608,39 @@ def render_catalog_enumeration(data: dict[str, Any]) -> list[str]:
         "enumeration authority in the first place."
     )
     lines.append("")
-    lines.extend(
-        md_table(
-            ["Source", "Reason", "Static count (excluded)", "Detail"],
+    # Reduced here as well as in `split_case_catalog`, so this tracked section
+    # never renders what a probed binary printed, whatever it is handed: a
+    # row names the probe's status, its fixed `detail` and the digest of the
+    # binary's output.
+    records = [
+        tracked_quarantine_record(item) if isinstance(item, Mapping) else item
+        for item in quarantine
+    ]
+    rows = []
+    for item in records:
+        detail = (item.get("detail") or "").replace("|", "\\|")[:120]
+        if item.get("capturedOutput"):
+            detail = f"{detail}; {captured_output_cell(item)}".lstrip("; ")
+        rows.append(
             [
-                [
-                    f"`{item['source']}`",
-                    f"`{item['reason']}`",
-                    str(item["staticCaseCount"]),
-                    (item.get("detail") or "").replace("|", "\\|")[:120],
-                ]
-                for item in quarantine
-            ],
+                f"`{item['source']}`",
+                f"`{item['reason']}`",
+                str(item["staticCaseCount"]),
+                detail,
+            ]
         )
+    lines.extend(
+        md_table(["Source", "Reason", "Static count (excluded)", "Detail"], rows)
     )
     lines.append("")
+    if any(item.get("capturedOutput") for item in records):
+        lines.append(
+            "What a quarantined binary printed is not copied into this tracked "
+            "report: it is named by the SHA-256 and length of its bytes, and "
+            "the text is in the build-local, untracked case catalog "
+            "(`catalogProbeOutput`)."
+        )
+        lines.append("")
     lines.append("Reason codes:")
     lines.append("")
     for reason in sorted(catalog.get("quarantineReasonCounts", {})):
