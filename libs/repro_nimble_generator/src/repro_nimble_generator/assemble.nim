@@ -45,6 +45,7 @@
 ##   whole history replaced). A package with no `tag` record is not: its
 ##   force-pushed `HEAD` stays a `history-rewritten` event.
 
+import repro_core/url_redaction
 import std/[algorithm, options, sets, strutils, tables]
 
 import repro_domain_types/nimble_index
@@ -233,19 +234,24 @@ proc expandCommits(entries: var seq[RequirementEntry]; params: GenerationParams;
       e.constraint = x.full
     of exAmbiguous:
       unreadable = true
-      diagnostics.add label & ": requirement " & e.source.escape() &
+      diagnostics.add label & ": requirement " &
+        redactUrlUserinfo(e.source).escape() &
         " is refused: abbreviation " & e.constraint & " names " &
-        $x.candidates.len & " commits of " & e.target & ": " &
+        $x.candidates.len & " commits of " & redactUrlUserinfo(e.target) & ": " &
         x.candidates.join(", ")
     of exNone:
       unreadable = true
-      diagnostics.add label & ": requirement " & e.source.escape() &
-        " is refused: no commit of " & e.target & " starts with " &
+      diagnostics.add label & ": requirement " &
+        redactUrlUserinfo(e.source).escape() &
+        " is refused: no commit of " & redactUrlUserinfo(e.target) &
+        " starts with " &
         e.constraint
     of exUnavailable:
       unreadable = true
-      diagnostics.add label & ": requirement " & e.source.escape() &
-        " is refused: the commits of " & e.target & " could not be listed " &
+      diagnostics.add label & ": requirement " &
+        redactUrlUserinfo(e.source).escape() &
+        " is refused: the commits of " & redactUrlUserinfo(e.target) &
+        " could not be listed " &
         "to expand " & e.constraint
 
 proc buildRecord*(input: PackageInput; params: GenerationParams;
@@ -305,7 +311,7 @@ proc buildRecord*(input: PackageInput; params: GenerationParams;
     result.flags.incl flGitlinks
     for sm in f.submodules:
       diagnostics.add label & ": gitlink " & sm.path.escape() & " url " &
-        sm.url.escape() & ": " & sm.verdict
+        redactUrlUserinfo(sm.url).escape() & ": " & sm.verdict
     for p in b.source.pins:
       result.submodules.add RecordSubmodule(path: p.path, url: p.url,
         commit: p.commit)
@@ -606,7 +612,7 @@ proc assemblePackage*(input: PackageInput; params: GenerationParams):
           b.source.detail
         for sm in b.source.facts.submodules:
           result.diagnostics.add label & ": gitlink " & sm.path.escape() &
-            " url " & sm.url.escape() & ": " & sm.verdict
+            " url " & redactUrlUserinfo(sm.url).escape() & ": " & sm.verdict
         if offeredBefore:
           continue
         # A submodule that cannot be obtained names itself and the reason

@@ -56,6 +56,7 @@
 ##   snapshot with the reason, before a byte of it is written to disk.
 
 from repro_core/process_streams import drainStream
+import repro_core/url_redaction
 import std/[options, os, osproc, sets, streams, strutils, tables]
 when defined(posix):
   import std/posix
@@ -500,7 +501,7 @@ proc ensureBaseObjectsUnbounded(gitExe, gitDir: string; snap: RepoSnapshot;
     if baseComplete(gitExe, gitDir, commit):
       return ""
     why.add("fetching from the configured remote did not complete it: " &
-      describe(res))
+      redactUrlUserinfo(describe(res)))
   elif not snap.hasBasePack:
     why.add("the snapshot carries no base pack and no remote is configured " &
       "to fetch it from")

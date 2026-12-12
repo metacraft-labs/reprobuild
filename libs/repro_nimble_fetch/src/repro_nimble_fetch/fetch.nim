@@ -609,13 +609,14 @@ proc capturesOfFetch*(r: FetchResult; at: uint64): seq[CaptureRecord] =
         result.add CaptureRecord(class: ccDigestMismatch, package: p.row.name,
           expected: (if a.rule == "archive_sha256": p.row.archiveSha256
                      else: p.row.tree),
-          observed: a.observed, source: source, detail: a.detail, at: at)
+          observed: a.observed, source: source,
+          detail: redactUrlUserinfo(a.detail), at: at)
       of aoRefused:
         result.add CaptureRecord(
           class: (if isEgressRefusalKind(a.rule): ccEgressRefusal
                   else: ccExtractionRefusal),
           package: p.row.name, expected: p.row.tree, observed: a.rule,
-          source: source, detail: a.detail, at: at)
+          source: source, detail: redactUrlUserinfo(a.detail), at: at)
       else: discard
 
 proc fetchLocked*(rows: seq[NimbleLockRow]; cfg: FetchConfig): FetchResult =

@@ -10,6 +10,7 @@
 ## (its observation differs) or a defect in the generator or in one
 ## operator.
 
+import repro_core/url_redaction
 import std/[algorithm, options, os, sets, strutils, tables]
 
 import repro_domain_types/nimble_index
@@ -95,7 +96,8 @@ proc compareIndexes*(published, repeated: IndexObjectSource;
         (if inB: "present" else: "absent"))
     if inA and inB:
       if ea.origins != eb.origins:
-        diff(n, "origins", $ea.origins, $eb.origins)
+        diff(n, "origins", redactUrlUserinfo($ea.origins),
+          redactUrlUserinfo($eb.origins))
       if ea.registryOrigin != eb.registryOrigin:
         diff(n, "registry_origin", $ea.registryOrigin, $eb.registryOrigin)
       var ra, rb = initTable[string, VersionRecord]()
@@ -142,7 +144,8 @@ proc compareIndexes*(published, repeated: IndexObjectSource;
       if oa.held != ob.held:
         diff(n, "held versions", $oa.held.len, $ob.held.len)
       if oa.origin != ob.origin:
-        diff(n, "observed origin", oa.origin.url, ob.origin.url)
+        diff(n, "observed origin", redactUrlUserinfo(oa.origin.url),
+          redactUrlUserinfo(ob.origin.url))
   if a.aliases != b.aliases:
     diff("", "aliases", $a.aliases.len, $b.aliases.len)
   if a.events != b.events:

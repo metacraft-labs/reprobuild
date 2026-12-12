@@ -38,6 +38,7 @@
 ## the environment or the host into an output. `repro catalog verify`
 ## repeats a generation from the same inputs and compares the roots.
 
+import repro_core/url_redaction
 import std/[algorithm, json, net, options, os, sets, strutils, tables, times]
 
 import blake3
@@ -1733,7 +1734,8 @@ proc generate*(config: GeneratorConfig): GenerationResult =
                   vcs: ovGit))
               frontier.add n
           else:
-            result.diagnostics.add "unlisted source " & e.target.escape() &
+            result.diagnostics.add "unlisted source " &
+              redactUrlUserinfo(e.target).escape() &
               " (a URL requirement) is not indexed: the source set says " &
               "unlisted = \"refuse\""
     if not changed and frontier.len == 0:

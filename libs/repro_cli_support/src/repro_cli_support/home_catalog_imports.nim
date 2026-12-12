@@ -29,6 +29,7 @@
 ##     checks, the declared `interface_artifact` does not match) refuses the
 ##     verb.
 
+import repro_core/url_redaction
 import std/[algorithm, options, os, strutils, tables]
 
 import repro_hash
@@ -101,7 +102,8 @@ proc readHomeCatalogImports*(profilePath: string): ImportedCatalogs =
           profileDir)
       if d.interfaceArtifact.len > 0 and
           catalog.interfaceArtifact != d.interfaceArtifact:
-        refusals.add("catalog \"" & d.repo & "\" (" & d.remote & ") at " &
+        refusals.add("catalog \"" & d.repo & "\" (" &
+          redactUrlUserinfo(d.remote) & ") at " &
           d.commit & " publishes interface artifact " &
           catalog.interfaceArtifact & ", but " & located.path & ":" &
           $d.line & " asserts " & d.interfaceArtifact &

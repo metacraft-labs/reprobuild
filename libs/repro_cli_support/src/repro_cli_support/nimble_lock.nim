@@ -31,6 +31,7 @@
 ##   under the `paths` entries count in the module collision check
 ##   (``layoutModuleCollisions``).
 
+import repro_core/url_redaction
 import std/[algorithm, options, os, sequtils, sets, strutils, tables, times]
 
 import repro_lock
@@ -188,11 +189,13 @@ proc nimbleAcceptances*(projectRoot: string; index: DiscoveredNimbleIndex;
         refusals.add "nimble:" & o.package & " is accepted twice, " &
           "differently: the [[policy]] at " & p.at & " accepts " &
           (if p.target.len > 0: "the alias target nimble:" & p.target
-           else: "the origin " & p.origin &
+           else: "the origin " & redactUrlUserinfo(p.origin) &
              (if p.revivedAt != 0: " revived at its `revived` time" else: "")) &
           ", and the [[override]] at " & here.at & " of the index's source " &
-          "set generates it from " & origin & ". One package takes one " &
-          "source: remove the [[policy]], or make it name " & origin
+          "set generates it from " & redactUrlUserinfo(origin) &
+          ". One package takes one " &
+          "source: remove the [[policy]], or make it name " &
+          redactUrlUserinfo(origin)
       continue
     result[k] = here
 
@@ -278,7 +281,8 @@ proc prepareNimbleSolve*(projectRoot: string; packages: var seq[PackageDecl];
   for pkg in result.input.packages:
     let a = options.acceptanceOf(pkg.name)
     if a.isSome and a.get.origin.len > 0:
-      result.notes.add pkg.identity & " is taken from " & a.get.origin &
+      result.notes.add pkg.identity & " is taken from " &
+        redactUrlUserinfo(a.get.origin) &
         (if a.get.revivedAt != 0:
            " as revived " & formatUtc(int64(a.get.revivedAt)) else: "") &
         ", the origin the " & a.get.what & " at " & a.get.at & " accepts"
@@ -934,8 +938,8 @@ proc acceptanceDiffLines(anchor: string; index: DiscoveredNimbleIndex;
       if row notin newRows or not changed(row): continue
       let before = if row in oldRows: rowOriginLabel(found.package, oldRows[row])
                    else: "(no row)"
-      result.add "  ~ " & row & ": origin " & before & " -> " &
-        rowOriginLabel(found.package, newRows[row]) & by
+      result.add redactUrlUserinfo("  ~ " & row & ": origin " & before & " -> " &
+        rowOriginLabel(found.package, newRows[row]) & by)
     elif found.alias.len > 0:
       let t = lookupPackage(idx, a.target)
       if not t.found: continue
@@ -988,7 +992,7 @@ proc nimbleSourceInfo*(projectRoot: string; index: DiscoveredNimbleIndex;
           " (the recorded target; no acceptance)"
     result.add "nimble:" & pkg.name & ": origins recorded by " &
       indexLabel(index) & ":"
-    for o in recordedOrigins(pkg): result.add "  " & o
+    for o in recordedOrigins(pkg): result.add "  " & redactUrlUserinfo(o)
     # The versions a solve does not offer for what their `.nimble` said,
     # or offers on one platform only (NPC-AREQ8).
     let notes = versionReadNotes(pkg)
@@ -1004,14 +1008,16 @@ proc nimbleSourceInfo*(projectRoot: string; index: DiscoveredNimbleIndex;
         lockUrl = d.coordinates.url
     if a.isSome and a.get.origin.len > 0:
       let i = originOf(pkg, a.get.origin, a.get.revivedAt)
-      result.add "  taken: " & (if i >= 0: originLabel(pkg.origins, i,
+      result.add "  taken: " &
+        redactUrlUserinfo(if i >= 0: originLabel(pkg.origins, i,
           int(pkg.registryOrigin)) else: a.get.origin) &
         ", accepted by the " & a.get.what & " at " & a.get.at
     elif lockUrl.len > 0:
-      result.add "  taken: " & lockUrl & " (the origin the lock's row records)"
+      result.add "  taken: " & redactUrlUserinfo(lockUrl) &
+        " (the origin the lock's row records)"
     elif pkg.origins.len > 0:
-      result.add "  taken: " & originLabel(pkg.origins, 0,
-        int(pkg.registryOrigin)) & " (no acceptance)"
+      result.add "  taken: " & redactUrlUserinfo(originLabel(pkg.origins, 0,
+        int(pkg.registryOrigin))) & " (no acceptance)"
   for r in refusals: result.add "  refused: " & r
 
 proc nimbleLockDiff*(oldText, newText, anchor: string; now: int64):
@@ -1065,7 +1071,7 @@ proc nimbleLockDiff*(oldText, newText, anchor: string; now: int64):
       let x = newRows[n]
       rowLines.add "  + " & n & " " & x.version & " (commit " &
         x.coordinates.revision & ", " & x.integrity & ", " &
-        x.coordinates.url & ")"
+        redactUrlUserinfo(x.coordinates.url) & ")"
     else:
       let o = oldRows[n]
       let x = newRows[n]
@@ -1080,7 +1086,8 @@ proc nimbleLockDiff*(oldText, newText, anchor: string; now: int64):
       if o.integrity != x.integrity:
         parts.add "digest " & o.integrity & " -> " & x.integrity
       if o.coordinates.url != x.coordinates.url:
-        parts.add "origin " & o.coordinates.url & " -> " & x.coordinates.url
+        parts.add "origin " & redactUrlUserinfo(o.coordinates.url) & " -> " &
+          redactUrlUserinfo(x.coordinates.url)
       if o.catalog != x.catalog:
         parts.add "catalog " & o.catalog & " -> " & x.catalog
       if parts.len > 0:

@@ -22,6 +22,7 @@
 ## whose files differ only in those generate the same root. The mirrors are
 ## not in it either: they say where the sources are kept, not what they are.
 
+import repro_core/url_redaction
 import std/[algorithm, sets, strutils]
 from std/unicode import validateUtf8
 
@@ -440,7 +441,8 @@ proc parseSourceSet*(text, path: string): SourceSet =
           "full-width commit id (40 or 64 hex digits); an abbreviated id " &
           "names a set of commits, not one")
       if hasRemote and nameDefect(remote).len > 0:
-        fail(at, "remote " & remote.escape() & " " & nameDefect(remote))
+        fail(at, "remote " & redactUrlUserinfo(remote).escape() & " " &
+          nameDefect(remote))
       registries.add RegistrySource(remote: remote,
         commit: commit.toLowerAscii(), line: at)
     of sRoot:
@@ -700,7 +702,8 @@ proc parseSourceSet*(text, path: string): SourceSet =
   var seenRemotes = initHashSet[string]()
   for r in registries:
     if r.remote in seenRemotes:
-      fail(r.line, "registry " & r.remote.escape() & " is listed twice")
+      fail(r.line, "registry " & redactUrlUserinfo(r.remote).escape() &
+        " is listed twice")
     seenRemotes.incl r.remote
 
   if errors.len > 0:
