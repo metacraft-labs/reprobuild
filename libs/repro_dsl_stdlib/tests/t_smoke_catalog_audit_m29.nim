@@ -23,7 +23,7 @@
 ##      future Ms can graduate to per-package pins by carving an
 ##      exception in this gate.)
 
-import std/[json, os, strutils, unittest]
+import std/[json, os, osproc, strutils, unittest]
 
 # The pin values come from the module the catalog itself imports. This test
 # used to carry its own copy of both strings — a third copy alongside the 274
@@ -33,6 +33,7 @@ import std/[json, os, strutils, unittest]
 import repro_dsl_stdlib/nixpkgs_pin
 
 from repro_test_support import nimSourceCodeOnly, nimSourceCommentsBlanked
+import repro_test_support/reasoned_skip
 # A package that moved to reprobuild-packages may leave a one-release stub
 # module here whose only content is a compile error naming the new home. It
 # is not a catalog entry, so the audit skips exactly those names.
@@ -136,12 +137,12 @@ const CanonicalPinExemptions = [
   # anticipates: a single coherent snapshot for the rest of the catalog,
   # with this one ABI-driven divergence documented + exempted explicitly.
   "accountsservice",
-  # 2026-11-24 (operator decision): ``nim`` is pinned to the snapshot that
-  # carries Nim 2.2.10, the release recipe compilation requires, instead of
-  # the canonical snapshot's 2.2.4. The pair equals the engine's own
-  # bootstrap pin (``BootstrapNimNixpkgsRev``); see the comment in
-  # ``packages/nim.nim`` and ``t_catalog_nim_nix_arm_is_the_recipe_compiler_release``.
-  "nim",
+  # ``nim`` is no longer here. From 2026-11-24 it was pinned to the snapshot
+  # that carries Nim 2.2.10 (the operator's decision for recipe compilation),
+  # and that snapshot's Nim wrapper built every C unit with ITS gcc and glibc,
+  # not the canonical ones the rest of the catalog uses, so what it built
+  # could not be loaded beside the catalog's other tools. The release is now
+  # built by the canonical snapshot through the ``nix/nim-2.2.10`` expression.
 ]
 
 iterator catalogFiles(): tuple[name, path: string] =
@@ -310,6 +311,7 @@ suite "M29 Part B — catalog audit":
         "rust-1.94.0",
         "rust-1.97.1",
         "rust-1.98.1",
+        "nim-2.2.10",
       ]
       # § 5.3 mode 2: not flakes, re-evaluated on every build; only their
       # realisation is cached. A stdlib expression added here is a
@@ -465,3 +467,28 @@ suite "M29 Part B — catalog audit":
     check rustReleases >= 2
     # No shared builder is left beside the flakes for a copy to drift from.
     check not fileExists(nixDir / "rust-release.nix")
+
+  test "every file of a stdlib Nix expression is tracked, not git-ignored":
+    # `.gitignore` ignores everything under `libs/*/src/` that it does not
+    # re-allow by extension. An expression's own files beside its
+    # `default.nix` (the patches `nix/nim-2.2.10` applies, for instance)
+    # then evaluate and build in the checkout that wrote them and are
+    # silently left out of the commit, so every other checkout fails to
+    # instantiate the package. Asked of git itself, so a new extension
+    # cannot slip past a list kept here.
+    let git = findExe("git")
+    if git.len == 0 or not dirExists(repoRoot() / ".git") and
+        not fileExists(repoRoot() / ".git"):
+      skip("not a git checkout, or no git on PATH: nothing can be ignored")
+    else:
+      var files: seq[string] = @[]
+      for path in walkDirRec(packagesDir() / "nix"):
+        files.add(path.relativePath(repoRoot()))
+      check files.len > 0
+      # `check-ignore` names every ignored path it is given and exits 0 when
+      # it names one, 1 when it names none, 128 on an error.
+      let (output, code) = execCmdEx(quoteShellCommand(
+        @[git, "-C", repoRoot(), "check-ignore", "--no-index", "--"] & files))
+      checkpoint "git check-ignore exit " & $code & ":\n" & output
+      check code == 1
+      check output.strip().len == 0
