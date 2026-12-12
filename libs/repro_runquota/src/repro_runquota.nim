@@ -4,6 +4,9 @@ when defined(posix):
   # but does not interpret on its deadline branch. See the note there.
   import std/posix
 from repro_core/paths import extendedPath
+when defined(posix):
+  from repro_core/owned_directory import namespaceMapsOwnerAway,
+    OverflowUidFile, UidMapFile
 
 # Windows: the sibling runquota repository now ships a Windows port
 # (named-pipe transport + Job-Object-based process spawning), so the real
@@ -2768,6 +2771,133 @@ proc runQuotaMissingGroupHint*(missing: RunQuotaMissingGroup): string =
       "An administrator must add the user to `" & missing.name & "`; a " &
       "login session started after that carries the group."
 
+# ---------------------------------------------------------------------------
+# AN ENDPOINT THE PROCESS'S USER NAMESPACE CANNOT NAME.
+#
+# A process in a user namespace that maps only its own ids (an Agent Harbor
+# sandbox, `unshare --map-current-user`, a rootless container) sees every
+# host account and group it has no mapping for as the kernel's overflow ids
+# (`/proc/sys/kernel/overflowuid` and `overflowgid`, 65534 unless
+# reconfigured). The host endpoint directory then reads `65534 65534 0750`,
+# and the process's own unmapped supplementary groups read as 65534 too. So
+# `runQuotaMissingGroup` finds "the group" among the process's groups and
+# names none, and the hint fell back to "start a new login session" -- a
+# remedy that cannot work there: `setgroups(2)` is not permitted in such a
+# namespace (`sg` fails), a login inside it is in the same namespace, and
+# RunQuota's owner check cannot verify the daemon's account when the owner
+# reads as the overflow uid. Measured on a fleet host, 2026-12-09.
+#
+# The classification is `namespaceMapsOwnerAway` (repro_core's
+# owned_directory, the rule Tool-Owned-Caches.md settles for ancestors) for
+# the owner against `uid_map` and, by the same rule, for the group against
+# `gid_map`: the id is the overflow id, the namespace is not the initial
+# one, and the map does not map the id itself. It is read for the endpoint's
+# directory and its socket, whichever can be inspected. It only changes the
+# hint; nothing is trusted or refused differently because of it.
+# ---------------------------------------------------------------------------
+
+type
+  RunQuotaUnmappedEndpoint* = object
+    ## An endpoint path whose owner or group this process's user namespace
+    ## does not map.
+    found*: bool
+    path*: string
+    ownerUid*: int64
+    groupGid*: int64
+    ownerUnmapped*: bool
+    groupUnmapped*: bool
+
+when defined(linux):
+  const
+    OverflowGidFile = "/proc/sys/kernel/overflowgid"
+    GidMapFile = "/proc/self/gid_map"
+
+  proc readOverflowId(path: string): int =
+    try: parseInt(readFile(path).strip())
+    except CatchableError: -1
+
+  proc readIdMap(path: string): string =
+    try: readFile(path)
+    except CatchableError: ""
+
+proc classifyUnmappedEndpointPath*(path: string; ownerUid, groupGid: int64;
+                                   uidMapText, gidMapText: string;
+                                   overflowUid, overflowGid: int):
+    RunQuotaUnmappedEndpoint =
+  ## The pure classification behind `runQuotaUnmappedEndpoint`, for one
+  ## path whose `lstat(2)` read `ownerUid` and `groupGid`, given this
+  ## process's `/proc/self/uid_map` and `gid_map` texts and the kernel's
+  ## overflow ids. Outside a user namespace (an identity map of every id)
+  ## nothing is unmapped, whatever the ids.
+  when defined(posix):
+    let ownerUnmapped = namespaceMapsOwnerAway(int(ownerUid), uidMapText,
+      overflowUid)
+    let groupUnmapped = namespaceMapsOwnerAway(int(groupGid), gidMapText,
+      overflowGid)
+    if ownerUnmapped or groupUnmapped:
+      result = RunQuotaUnmappedEndpoint(found: true, path: path,
+        ownerUid: ownerUid, groupGid: groupGid,
+        ownerUnmapped: ownerUnmapped, groupUnmapped: groupUnmapped)
+  else:
+    discard (path, ownerUid, groupGid, uidMapText, gidMapText, overflowUid,
+      overflowGid)
+
+proc runQuotaUnmappedEndpoint*(endpoint: string): RunQuotaUnmappedEndpoint =
+  ## Whether `endpoint`'s directory, or else the socket itself, is owned by
+  ## a user or a group this process's user namespace does not map (see the
+  ## section above). `found: false` outside Linux, outside a user namespace,
+  ## when `/proc` cannot be read, and when neither path can be inspected.
+  when defined(linux):
+    if endpoint.len == 0 or not endpoint.isAbsolute:
+      return
+    let uidMap = readIdMap(UidMapFile)
+    let gidMap = readIdMap(GidMapFile)
+    let overflowUid = readOverflowId(OverflowUidFile)
+    let overflowGid = readOverflowId(OverflowGidFile)
+    if uidMap.len == 0 or gidMap.len == 0 or overflowUid < 0 or
+        overflowGid < 0:
+      return
+    for path in [endpoint.parentDir, endpoint]:
+      var info: Stat
+      if lstat(path.cstring, info) != 0:
+        continue
+      result = classifyUnmappedEndpointPath(path, int64(info.st_uid),
+        int64(info.st_gid), uidMap, gidMap, overflowUid, overflowGid)
+      if result.found:
+        return
+  else:
+    discard endpoint
+
+proc runQuotaUnmappedEndpointHint*(unmapped: RunQuotaUnmappedEndpoint):
+    string =
+  ## The hint for an endpoint this process's user namespace cannot name. It
+  ## says why, and offers only remedies that act outside the namespace: no
+  ## new login session and no `sg`, which cannot give a process in it the
+  ## endpoint's group.
+  var unnamed: seq[string]
+  if unmapped.ownerUnmapped:
+    unnamed.add "owner (uid " & $unmapped.ownerUid & ")"
+  if unmapped.groupUnmapped:
+    unnamed.add "group (gid " & $unmapped.groupGid & ")"
+  # The owner clause only when the owner is the one the namespace cannot
+  # name: an owner it maps is checked against the daemon's account as usual.
+  let ownerClause =
+    if unmapped.ownerUnmapped:
+      ", and the endpoint's owner cannot be verified as the daemon's account"
+    else:
+      ""
+  "This process runs in a user namespace that does not map the " &
+    unnamed.join(" or ") & " of " & unmapped.path & ": the kernel shows " &
+    "every account and group the namespace has no mapping for as its " &
+    "overflow id, as in a sandbox or container that maps only its own " &
+    "user. A new login session or `sg` inside the namespace cannot give " &
+    "this process the endpoint's group (`setgroups` is not permitted " &
+    "there)" & ownerClause & ". Run the command outside the namespace, " &
+    "or have whatever " &
+    "creates the namespace carry the endpoint in with an owner and group " &
+    "it maps, naming them in `RUNQUOTA_ENDPOINT_OWNER_UID` and " &
+    "`RUNQUOTA_ENDPOINT_GROUP`."
+
 proc serviceManagerRestartRemedy(): string =
   ## How to restart the service manager a per-user daemon inherits its
   ## groups from. On Linux the daemon is a transient unit of the user's
@@ -2853,7 +2983,16 @@ proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
   ## What the failure usually means, and what to do about it ("" when there
   ## is nothing to add to the error's own words).
   case failure.kind
-  of refRefused:
+  of refRefused, refUntrusted:
+    # First: an endpoint this process's user namespace cannot name. Its
+    # owner and group read as the overflow ids, and so do the process's own
+    # unmapped groups, so the group reading below would find "the group"
+    # carried and fall back to a new login, which cannot help there.
+    let unmapped = runQuotaUnmappedEndpoint(failure.endpoint)
+    if unmapped.found:
+      return runQuotaUnmappedEndpointHint(unmapped)
+    if failure.kind == refUntrusted:
+      return ""
     let missing = runQuotaMissingGroup(failure.endpoint)
     if missing.found:
       return runQuotaMissingGroupHint(missing)
@@ -2865,7 +3004,7 @@ proc runQuotaFailureHint*(failure: RunQuotaEndpointFailure): string =
       "socket behind; start it (`runquota daemon start` or the host service)."
   of refAbsent:
     "No daemon is provisioned at that path."
-  of refUntrusted, refOther, refNone:
+  of refOther, refNone:
     ""
 
 proc runQuotaFailureReason*(failure: RunQuotaEndpointFailure): string =
