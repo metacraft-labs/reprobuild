@@ -6594,14 +6594,28 @@ proc resolveRunquotaRoot(anchorRoot, consumerParent: string;
     ownRoot = ""): string =
   ## runquota's checkout root for a recipe compile: ``ownRoot`` first -- the
   ## recipe's own repository when that is runquota (`recipeOwnPackageRoot`)
-  ## -- then the caller's `$RUNQUOTA_SRC`, the checkout beside the engine's
-  ## source tree, the consumer's, and the seeded engine snapshot last (see
-  ## ``explicitSourceEnv``).
+  ## -- then the caller's `$RUNQUOTA_SRC`, the consumer's own sibling
+  ## (``consumerParent``), the checkout beside the engine's source tree, and
+  ## the seeded engine snapshot last (see ``explicitSourceEnv``).
+  ##
+  ## The consumer's sibling outranks the engine-adjacent checkout
+  ## (Unified-Locking-And-Hooks.md §13.5, "The sources a recipe compile
+  ## reads"). The root chosen here is judged against the consumer's pin
+  ## (`siblingPinAuthority`), and the consumer's workspace is where a
+  ## checkout of that pin lives. The checkout beside the engine's source
+  ## tree is there because the ENGINE build needs it, at the engine's pin:
+  ## when a source-built engine sits outside the consumer's workspace (CI's
+  ## `setup-reprobuild`), trying it first refused every consumer whose
+  ## runquota pin differs from the engine's, though its own sibling sat at
+  ## exactly that pin. It remains the fallback for a consumer with no
+  ## runquota of its own. In a workspace where the engine's checkout is the
+  ## consumer's sibling the two candidates are the same directory.
   let marker = "libs" / "runquota_core" / "src" / "runquota_core.nim"
   for candidate in [ownRoot,
                     explicitSourceEnv("RUNQUOTA_SRC"),
+                    (if consumerParent.len > 0: consumerParent / "runquota"
+                     else: ""),
                     anchorRoot.parentDir / "runquota",
-                    consumerParent / "runquota",
                     getEnv("RUNQUOTA_SRC")]:
     if candidate.len > 0 and fileExists(extendedPath(candidate / marker)):
       return candidate

@@ -9925,6 +9925,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: var fx: Fixture"),
   TestSpec(
+    source: "libs/repro_interface_artifacts/tests/t_recipe_compile_takes_the_consumers_runquota_over_the_engines.nim",
+    binary: "build/test-bin/t_recipe_compile_takes_the_consumers_runquota_over_the_engines",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var fx: Fixture"),
+  TestSpec(
     source: "libs/repro_interface_artifacts/tests/t_recipe_configuration_above_the_recipe_must_be_trusted.nim",
     binary: "build/test-bin/t_recipe_configuration_above_the_recipe_must_be_trusted",
     defines: @[],
