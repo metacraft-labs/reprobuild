@@ -548,7 +548,7 @@ type
 proc describeLayer(layer: ManifestLayer): string =
   ## ``url '<u>'`` / ``local_path '<p>'``, with the branch and visibility.
   result =
-    if layer.url.isSome: "url '" & redactUrlUserinfo(layer.url.get()) & "'"
+    if layer.url.isSome: "url '" & redactUrl(layer.url.get()) & "'"
     else: "local_path '" & layer.local_path.get("") & "'"
   if layer.branch.isSome:
     result.add(" (branch " & layer.branch.get() & ")")

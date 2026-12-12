@@ -129,9 +129,9 @@ const
 proc refuse*(kind: EgressRefusalKind; url, detail: string;
              address = ""; cls = acPublic) {.noreturn.} =
   ## The refused url is recorded and shown with its credentials redacted
-  ## (``redactUrlUserinfo``): ``erCredentials`` refuses a url exactly
+  ## (``redactUrl``): ``erCredentials`` refuses a url exactly
   ## because it carries them, and every reader prints the record.
-  let shown = redactUrlUserinfo(url)
+  let shown = redactUrl(url)
   var e = newException(EgressError, "origin refused (" & $kind & "): " &
     shown & ": " & detail)
   e.refusal = EgressRefusal(kind: kind, url: shown, detail: detail,

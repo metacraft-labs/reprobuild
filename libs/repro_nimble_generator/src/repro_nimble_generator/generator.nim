@@ -1735,7 +1735,7 @@ proc generate*(config: GeneratorConfig): GenerationResult =
               frontier.add n
           else:
             result.diagnostics.add "unlisted source " &
-              redactUrlUserinfo(e.target).escape() &
+              redactUrl(e.target).escape() &
               " (a URL requirement) is not indexed: the source set says " &
               "unlisted = \"refuse\""
     if not changed and frontier.len == 0:

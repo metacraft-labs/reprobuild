@@ -20,7 +20,7 @@ type
     code*: int
 
 proc bundleFail*(msg: string) {.noreturn.} =
-  raise newException(BundleError, redactUrlUserinfo(msg))
+  raise newException(BundleError, redactUrlCredentials(msg))
 
 proc requireExe*(name: string): string =
   # Not following links: `nix-store` is a link to the multi-call `nix`,

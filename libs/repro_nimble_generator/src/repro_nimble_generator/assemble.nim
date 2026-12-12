@@ -235,22 +235,22 @@ proc expandCommits(entries: var seq[RequirementEntry]; params: GenerationParams;
     of exAmbiguous:
       unreadable = true
       diagnostics.add label & ": requirement " &
-        redactUrlUserinfo(e.source).escape() &
+        redactUrl(e.source).escape() &
         " is refused: abbreviation " & e.constraint & " names " &
-        $x.candidates.len & " commits of " & redactUrlUserinfo(e.target) & ": " &
+        $x.candidates.len & " commits of " & redactUrl(e.target) & ": " &
         x.candidates.join(", ")
     of exNone:
       unreadable = true
       diagnostics.add label & ": requirement " &
-        redactUrlUserinfo(e.source).escape() &
-        " is refused: no commit of " & redactUrlUserinfo(e.target) &
+        redactUrl(e.source).escape() &
+        " is refused: no commit of " & redactUrl(e.target) &
         " starts with " &
         e.constraint
     of exUnavailable:
       unreadable = true
       diagnostics.add label & ": requirement " &
-        redactUrlUserinfo(e.source).escape() &
-        " is refused: the commits of " & redactUrlUserinfo(e.target) &
+        redactUrl(e.source).escape() &
+        " is refused: the commits of " & redactUrl(e.target) &
         " could not be listed " &
         "to expand " & e.constraint
 
@@ -311,7 +311,7 @@ proc buildRecord*(input: PackageInput; params: GenerationParams;
     result.flags.incl flGitlinks
     for sm in f.submodules:
       diagnostics.add label & ": gitlink " & sm.path.escape() & " url " &
-        redactUrlUserinfo(sm.url).escape() & ": " & sm.verdict
+        redactUrl(sm.url).escape() & ": " & sm.verdict
     for p in b.source.pins:
       result.submodules.add RecordSubmodule(path: p.path, url: p.url,
         commit: p.commit)
@@ -612,7 +612,7 @@ proc assemblePackage*(input: PackageInput; params: GenerationParams):
           b.source.detail
         for sm in b.source.facts.submodules:
           result.diagnostics.add label & ": gitlink " & sm.path.escape() &
-            " url " & redactUrlUserinfo(sm.url).escape() & ": " & sm.verdict
+            " url " & redactUrl(sm.url).escape() & ": " & sm.verdict
         if offeredBefore:
           continue
         # A submodule that cannot be obtained names itself and the reason

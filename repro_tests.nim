@@ -5401,6 +5401,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_workspace_failure_report_redacts_url_credentials.nim",
+    binary: "build/test-bin/t_workspace_failure_report_redacts_url_credentials",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_cli_support_tests_g02",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_cli_support/tests/test_engine_publisher_wiring.nim",
     binary: "build/test-bin/test_engine_publisher_wiring",
     defines: @[],

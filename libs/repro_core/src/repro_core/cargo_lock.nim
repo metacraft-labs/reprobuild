@@ -170,16 +170,16 @@ proc parseGitSource*(source: string): tuple[configKey, url, refKind,
   ## present in a lockfile, and its absence is refused rather than guessed.
   if not source.startsWith("git+"):
     raise newException(CargoLockError,
-      "not a git source: " & redactUrlUserinfo(source))
+      "not a git source: " & redactUrl(source))
   let hashPos = source.rfind('#')
   if hashPos < 0:
     raise newException(CargoLockError,
       "git source has no '#<commit>' fragment, so there is no immutable" &
-      " revision to check out: " & redactUrlUserinfo(source))
+      " revision to check out: " & redactUrl(source))
   result.commit = source[hashPos + 1 .. ^1]
   if result.commit.len == 0:
     raise newException(CargoLockError,
-      "git source has an empty '#<commit>' fragment: " & redactUrlUserinfo(source))
+      "git source has an empty '#<commit>' fragment: " & redactUrl(source))
   result.configKey = source[0 ..< hashPos]
   let afterScheme = result.configKey["git+".len .. ^1]
   let qPos = afterScheme.find('?')
@@ -191,16 +191,16 @@ proc parseGitSource*(source: string): tuple[configKey, url, refKind,
     let eqPos = query.find('=')
     if eqPos < 0:
       raise newException(CargoLockError,
-        "git source qualifier is not '<kind>=<value>': " & redactUrlUserinfo(source))
+        "git source qualifier is not '<kind>=<value>': " & redactUrl(source))
     result.refKind = query[0 ..< eqPos]
     result.refValue = query[eqPos + 1 .. ^1]
     if result.refKind notin ["rev", "tag", "branch"]:
       raise newException(CargoLockError,
         "git source qualifier '" & result.refKind & "' is not one of" &
-        " rev/tag/branch: " & redactUrlUserinfo(source))
+        " rev/tag/branch: " & redactUrl(source))
   if result.url.len == 0:
     raise newException(CargoLockError,
-      "git source has no URL: " & redactUrlUserinfo(source))
+      "git source has no URL: " & redactUrl(source))
 
 const
   CratesIoRegistrySources* = [
@@ -436,7 +436,7 @@ proc vendorPlan*(packages: openArray[CargoLockPackage]): seq[VendorEntry] =
     if not isRegistrySource(pkg.source):
       raise newException(CargoLockError,
         "Cargo.lock: package '" & pkg.name & " " & pkg.version &
-        "' comes from '" & redactUrlUserinfo(pkg.source) &
+        "' comes from '" & redactUrl(pkg.source) &
         "', which is neither crates.io" &
         " nor a git source. A vendored build cannot express that source;" &
         " vendor the dependency into the fetched tarball or pin a release" &

@@ -1187,16 +1187,18 @@ proc failed(reason, diagnostic: string): ActionResult =
   ## Structured failure result: ``reason`` is the contract field the
   ## test suite asserts on (e.g. ``"dirty"`` for the M2 switch-on-dirty
   ## test). ``stderr`` carries the human-facing message, with the
-  ## credentials of every url in it redacted (``redactUrlUserinfo``): the
+  ## credentials of every url in it redacted (``redactUrlCredentials``): the
   ## messages quote the payload's remote url and git's own output, and
-  ## either can carry ``user:token@``.
+  ## either can carry ``user:token@``. ``executeWorkspaceVcsAction`` then
+  ## also removes the payload remote's credential wherever git echoed it
+  ## without its scheme.
   ActionResult(
     status: asFailed,
     exitCode: 1,
     launched: true,
     runQuotaBackend: "workspace-vcs",
     reason: reason,
-    stderr: redactUrlUserinfo(diagnostic))
+    stderr: redactUrlCredentials(diagnostic))
 
 proc succeeded(): ActionResult =
   ActionResult(
@@ -2009,8 +2011,8 @@ proc pinOriginDefect(payload: GitVcsPayload; bare: string): string =
   if canonicalRemoteIdentity(urls[0]) !=
       canonicalRemoteIdentity(payload.remoteUrl):
     return "the shared clone at " & bare & " is a clone of " &
-      redactUrlUserinfo(urls[0]) & ", not of " &
-      redactUrlUserinfo(payload.remoteUrl) & "; it is not fetched into"
+      redactUrl(urls[0]) & ", not of " &
+      redactUrl(payload.remoteUrl) & "; it is not fetched into"
   ""
 
 proc fetchPinById(payload: GitVcsPayload; bare: string):
@@ -2813,6 +2815,12 @@ proc executeWorkspaceVcsAction(action: BuildAction): ActionResult {.gcsafe.} =
   of gvoRemoteBranchProbe:
     result = executeRemoteBranchProbe(payload, action.cwd, receiptPath)
   result.id = action.id
+  if result.status == asFailed and payload.remoteUrl.len > 0:
+    # git and ssh can echo the remote's credential without its scheme
+    # (``unable to look up user:token@host``), which a scan of running text
+    # cannot tell from prose; the payload names the URL, so its credential
+    # goes wherever the message quotes it.
+    result.stderr = redactUrlCredentials(result.stderr, [payload.remoteUrl])
   # ``executeBuiltinAction`` wraps the returned ``ActionResult`` and
   # re-sets ``dependencyPolicyKind`` from the action's declared
   # dependency policy, so we deliberately leave that field at its

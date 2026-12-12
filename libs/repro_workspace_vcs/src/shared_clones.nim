@@ -921,7 +921,7 @@ proc holderCommandLine(): string {.gcsafe.} =
   try:
     var parts = @[getAppFilename()]
     for i in 1 .. paramCount(): parts.add(paramStr(i))
-    result = redactUrlUserinfo(quoteShellCommand(parts))
+    result = redactUrlCredentials(quoteShellCommand(parts))
   except CatchableError:
     result = ""
   for ch in result.mitems:
@@ -1632,10 +1632,13 @@ proc onlyPoolBookkeeping(dir: string): bool =
     sawAny = true
   sawAny
 
-proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
-                        progress: SharedBareProgressHook = nil;
-                        leafScope: openArray[string] = []):
+proc refreshSharedBareUnredacted(gitBin, cacheRoot, fetchUrl: string;
+                                  progress: SharedBareProgressHook;
+                                  leafScope: openArray[string]):
     SharedCloneResult =
+  ## ``refreshSharedBare``, whose ``diagnostic`` may still quote git's
+  ## output unredacted.
+  ##
   ## Clone-if-missing / fetch-if-present the shared bare for ``fetchUrl``.
   ## Returns ``ok = true`` with the bare path populated, or ``ok = false``
   ## with a diagnostic on any failure (the caller then falls back to a
@@ -1912,7 +1915,7 @@ proc cloneManifestCacheEntry(gitBin, target, manifestUrl, branch: string):
     return SharedCloneResult(ok: false, sharedBarePath: target,
       manifestEntry: mceAbsent,
       diagnostic: "git clone of manifest repo into cache failed (" &
-        $res.code & "): " & redactUrlUserinfo(res.output.strip()))
+        $res.code & "): " & redactUrlCredentials(res.output.strip()))
   SharedCloneResult(ok: true, sharedBarePath: target, manifestEntry: mceAbsent)
 
 proc unverifiableManifestCacheRefusal(entry: ManifestCacheEntry;
@@ -1938,13 +1941,24 @@ proc unverifiableManifestCacheRefusal(entry: ManifestCacheEntry;
   SharedCloneResult(ok: false, sharedBarePath: entry.path,
     manifestEntry: entry.status,
     diagnostic: "refusing to use the manifest cache entry at '" & entry.path &
-      "' for '" & redactUrlUserinfo(manifestUrl) & "': " & why &
+      "' for '" & redactUrl(manifestUrl) & "': " & why &
       ". A cache entry that cannot " &
       "prove which repository it holds is not usable as one; remove the " &
       "directory to let it be re-cloned.")
 
-proc ensureManifestCache*(gitBin, cacheRoot, manifestUrl: string;
-                          branch = ""): SharedCloneResult =
+proc refreshSharedBare*(gitBin, cacheRoot, fetchUrl: string;
+                        progress: SharedBareProgressHook = nil;
+                        leafScope: openArray[string] = []):
+    SharedCloneResult =
+  ## ``refreshSharedBareUnredacted`` with the credential of ``fetchUrl``
+  ## removed from its ``diagnostic`` wherever git's output quotes it, with
+  ## or without its scheme (``redactUrlCredentials``).
+  result = refreshSharedBareUnredacted(gitBin, cacheRoot, fetchUrl, progress,
+    leafScope)
+  result.diagnostic = redactUrlCredentials(result.diagnostic, [fetchUrl])
+
+proc ensureManifestCacheUnredacted(gitBin, cacheRoot, manifestUrl: string;
+                                   branch: string): SharedCloneResult =
   ## Clone-if-missing / fetch-and-fast-forward-if-present the manifest
   ## repo for ``manifestUrl`` into the bootstrap manifest cache. Returns
   ## ``ok = true`` with ``sharedBarePath`` set to the on-disk manifest
@@ -2009,13 +2023,22 @@ proc ensureManifestCache*(gitBin, cacheRoot, manifestUrl: string;
       return SharedCloneResult(ok: false, sharedBarePath: rekeyed,
         manifestEntry: mceForeign,
         diagnostic: "refusing to use the manifest cache for '" &
-          redactUrlUserinfo(manifestUrl) & "': the slug path '" & primary &
-          "' holds '" & redactUrlUserinfo(entry.observedUrl) &
+          redactUrl(manifestUrl) & "': the slug path '" & primary &
+          "' holds '" & redactUrl(entry.observedUrl) &
           "' and the re-keyed path '" & rekeyed & "' holds '" &
-          redactUrlUserinfo(alt.observedUrl) &
+          redactUrl(alt.observedUrl) &
           "', so neither is this URL's entry.")
     else:
       return unverifiableManifestCacheRefusal(alt, manifestUrl)
+
+proc ensureManifestCache*(gitBin, cacheRoot, manifestUrl: string;
+                          branch = ""): SharedCloneResult =
+  ## ``ensureManifestCacheUnredacted`` with the credential of
+  ## ``manifestUrl`` removed from its ``diagnostic`` wherever git's output
+  ## quotes it, with or without its scheme (``redactUrlCredentials``).
+  result = ensureManifestCacheUnredacted(gitBin, cacheRoot, manifestUrl,
+    branch)
+  result.diagnostic = redactUrlCredentials(result.diagnostic, [manifestUrl])
 
 # ---- alternates wiring -----------------------------------------------------
 
@@ -6573,7 +6596,7 @@ proc repairPoolMissing*(gitBin, cacheRoot, leaf,
   result.sharedBarePath = refreshed.sharedBarePath
   if not refreshed.ok:
     result.diagnostic = "cannot re-create the shared cache for " &
-      redactUrlUserinfo(fetchUrl) & ": " & refreshed.diagnostic
+      redactUrl(fetchUrl) & ": " & refreshed.diagnostic
     return
   let wired = wireAlternates(leaf, refreshed.sharedBarePath, gitBin)
   if not wired.ok:

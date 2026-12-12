@@ -14,9 +14,16 @@
 ## user's own configuration) points the credential-bearing url at a local
 ## fixture, so no network is involved and git really answers.
 ##
-## Falsifiable: drop `redactUrlUserinfo` from `git_actions`' `failed` and the
-## two action cases show `secret`; from `argvValueShown` and the refusal case
-## does; from the manifest-cache refusal and its case does.
+## git can also echo a url's authority without its scheme
+## (`unable to look up user:token@host`), which no scan of running text can
+## tell from prose; the action knows its remote url, and removes that url's
+## credential wherever its message quotes it.
+##
+## Falsifiable: drop `redactUrlCredentials` from `git_actions`' `failed` and
+## the first two action cases show `secret`; drop the remote-url pass from
+## `executeWorkspaceVcsAction` and the echo case does; drop `redactUrl` from
+## `argvValueShown` and the refusal case does; from the manifest-cache
+## refusal and its case does.
 
 import std/[os, osproc, strutils, tempfiles, unittest]
 
@@ -30,6 +37,7 @@ const
     "-c commit.gpgsign=false -c init.defaultBranch=main"
   CredentialUrl = "https://user:secret@host.invalid/repo"
   ShownUrl = "https://***@host.invalid/repo"
+  EchoedUrl = "git://user:secret-token@host.invalid/repo"
 
 proc must(cmd: string; cwd = ""): string =
   let r = execCmdEx(cmd,
@@ -111,6 +119,26 @@ suite "fetch and clone messages redact url credentials":
       checkpoint(said)
       check "clone-revision-fetch-failed" in said
       check ShownUrl in said
+      check "secret" notin said
+
+  test "git's own echo of the url without its scheme drops the credential":
+    when defined(windows):
+      skip()
+    else:
+      let gitBin = findExe("git")
+      require gitBin.len > 0
+      let root = createTempDir("repro-url-cred-echo-", "")
+      defer: removeDir(root)
+      # Nothing serves `host.invalid`: git fails to look it up and quotes the
+      # url's authority, credential and all, with no scheme before it.
+      let identity = ensureGitToolResolvable(tpmPathOnly, gitBin.parentDir)
+      var clone = gitCloneAction("credential-echo", identity,
+        remoteUrl = EchoedUrl, repoPath = "checkout",
+        receiptPath = "clone-receipt")
+      clone.cwd = root
+      let said = runCloneSaying(root, clone)
+      checkpoint(said)
+      check "***@host.invalid" in said
       check "secret" notin said
 
   test "a refused option-shaped url is quoted without its credential":

@@ -324,7 +324,7 @@ proc catalogObjectStore*(remote, projectRoot: string): string =
 proc catalogName*(repo, remote: string): string =
   ## How every discovery diagnostic names a catalog: by the ``repo`` and
   ## ``remote`` its import declares (M6 deliverable 4).
-  "catalog \"" & repo & "\" (" & redactUrlUserinfo(remote) & ")"
+  "catalog \"" & repo & "\" (" & redactUrl(remote) & ")"
 
 proc recloneCommand(remote, bare: string): string =
   "`git clone --bare " & quoteShell(remote) & " " & quoteShell(bare) & "`"

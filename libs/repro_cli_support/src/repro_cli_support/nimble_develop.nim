@@ -1235,7 +1235,7 @@ proc runNimbleDevelopCommand*(package, source, lockFlag,
     for n in namesakes:
       echo "not proposed: " & relPath(n.dir, projectDir) &
         " is named like nimble:" & n.package & ", but its remotes (" &
-        (if n.remotes.len > 0: redactUrlUserinfo(n.remotes.join(", ")) else: "none") &
+        (if n.remotes.len > 0: redactUrlCredentials(n.remotes.join(", ")) else: "none") &
         ") are not its origin " & originIdentity(
           rows.filterIt(it.name == n.package)[0].origin) &
         "; if it is a fork, record it with `" & verb & " " & n.package &

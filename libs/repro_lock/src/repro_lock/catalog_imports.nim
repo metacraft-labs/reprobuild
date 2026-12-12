@@ -252,7 +252,7 @@ proc serializeCatalogImports*(records: seq[LockedCatalogImport]): string =
       result.add(", ")
     if r.remote in remotes:
       raise newException(LockedCatalogImportError,
-        "two catalog imports are pinned for remote \"" & redactUrlUserinfo(r.remote) &
+        "two catalog imports are pinned for remote \"" & redactUrl(r.remote) &
         "\"; one remote is one catalog")
     remotes.add(r.remote)
     result.add(canonicalCatalogImportEntry(r))

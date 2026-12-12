@@ -130,7 +130,7 @@ proc rewriteFlakeRevInUrl*(url, oldRev, newRev: string):
   if base.endsWith("/" & old):
     pathHit = baseEnd - old.len
   if queryHits.len + (if pathHit >= 0: 1 else: 0) != 1:
-    return (false, url, "the url " & redactUrlUserinfo(url) & " does not name revision " &
+    return (false, url, "the url " & redactUrl(url) & " does not name revision " &
       oldRev & " exactly once (as rev=" & oldRev & " or as a /" & oldRev &
       " path component)")
   let at = if queryHits.len == 1: queryHits[0] + "rev=".len else: pathHit

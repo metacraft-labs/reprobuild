@@ -77,10 +77,10 @@ proc bounded(s: string): string =
 
 proc withoutCredentials*(url: string): string =
   ## ``url`` with the user information of its authority (`user:secret@`)
-  ## replaced by `***@`: an origin refused for carrying credentials is
-  ## recorded, its credentials are not. The one redaction every message
-  ## and record shares (``redactUrlUserinfo``).
-  redactUrlUserinfo(url)
+  ## and its query values replaced by `***`: an origin refused for carrying
+  ## credentials is recorded, its credentials are not. The one redaction
+  ## every message and record shares (``redactUrl``).
+  redactUrl(url)
 
 proc captureLine*(r: CaptureRecord): string =
   var parts = @[CaptureHeader]

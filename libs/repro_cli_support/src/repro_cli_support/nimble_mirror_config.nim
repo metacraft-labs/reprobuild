@@ -150,7 +150,7 @@ proc mirrorsOfFile(path: string): seq[string] =
     try:
       discard parseMirror(location)
     except CatchableError:
-      configError(at & " = " & redactUrlUserinfo(location).escape() & " is neither an " &
+      configError(at & " = " & redactUrl(location).escape() & " is neither an " &
         "https:// base URL nor an absolute directory")
     result.add location
 

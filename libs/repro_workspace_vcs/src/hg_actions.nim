@@ -343,14 +343,14 @@ proc renderUpdateReceipt(payload: HgVcsPayload; headSha: string): string =
 
 proc failed(reason, diagnostic: string): ActionResult =
   ## ``stderr`` carries the human-facing message, with the credentials of
-  ## every url in it redacted (``redactUrlUserinfo``).
+  ## every url in it redacted (``redactUrlCredentials``).
   ActionResult(
     status: asFailed,
     exitCode: 1,
     launched: true,
     runQuotaBackend: "workspace-vcs",
     reason: reason,
-    stderr: redactUrlUserinfo(diagnostic))
+    stderr: redactUrlCredentials(diagnostic))
 
 proc succeeded(): ActionResult =
   ActionResult(
@@ -471,6 +471,11 @@ proc executeHgVcsAction(action: BuildAction): ActionResult {.gcsafe.} =
   of hvoPull: result = executePull(payload, action.cwd, receiptPath)
   of hvoUpdate: result = executeUpdate(payload, action.cwd, receiptPath)
   result.id = action.id
+  if result.status == asFailed and payload.remoteUrl.len > 0:
+    # hg and ssh can echo the remote's credential without its scheme; the
+    # payload names the URL, so its credential goes wherever the message
+    # quotes it.
+    result.stderr = redactUrlCredentials(result.stderr, [payload.remoteUrl])
 
 proc installHgVcsExecutor*() =
   ## Explicit entry point so tests that need a fresh executor binding

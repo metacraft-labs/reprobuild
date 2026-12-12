@@ -32,7 +32,7 @@ proc git(identity: GitToolIdentity; args: openArray[string]): string =
   let response = queryGit(identity, args)
   if response.code != 0:
     # The argv names the source and fetch urls, and git's diagnostic can.
-    raise newException(ValueError, redactUrlUserinfo("git " & (@args).join(" ") & ": " &
+    raise newException(ValueError, redactUrlCredentials("git " & (@args).join(" ") & ": " &
         response.diagnostic))
   response.output.strip
 

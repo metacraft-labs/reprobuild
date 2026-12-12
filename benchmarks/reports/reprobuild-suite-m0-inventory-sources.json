@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3594,
+    "nimTestBinaries": 3595,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 932,
+    "pureUnitTests": 933,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3659
+    "testEntries": 3660
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -203,7 +203,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 14,
+      "count": 15,
       "defines": [],
       "dependencyShape": [
         "repro_cli_support"
@@ -223,7 +223,8 @@
         "libs/repro_cli_support/tests/t_refresh_flake_lock_text_writes_the_fields_nix_reports.nim",
         "libs/repro_cli_support/tests/t_test_counts_line.nim",
         "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
-        "libs/repro_cli_support/tests/t_watch_ct_incremental_flags.nim"
+        "libs/repro_cli_support/tests/t_watch_ct_incremental_flags.nim",
+        "libs/repro_cli_support/tests/t_workspace_failure_report_redacts_url_credentials.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2123,7 +2124,7 @@
       "graph-fixture": 33,
       "integration": 2041,
       "platform/destructive": 218,
-      "pure unit": 932,
+      "pure unit": 933,
       "unclassified": 435
     },
     "graphOwnedTestArtifacts": [
@@ -2356,9 +2357,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3594,
+    "nimTestBinaryCount": 3595,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3659
+    "testEntryCount": 3660
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18603,6 +18604,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_workspace_failure_report_redacts_url_credentials",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_workspace_failure_report_redacts_url_credentials.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_engine_publisher_wiring",
       "class": "unclassified",
       "classificationReason": "mutates the process environment",
@@ -20235,7 +20253,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_url_userinfo_redaction.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -37563,7 +37581,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_workspace_vcs/tests/t_fetch_and_clone_messages_redact_url_credentials.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -501,7 +501,7 @@ proc ensureBaseObjectsUnbounded(gitExe, gitDir: string; snap: RepoSnapshot;
     if baseComplete(gitExe, gitDir, commit):
       return ""
     why.add("fetching from the configured remote did not complete it: " &
-      redactUrlUserinfo(describe(res)))
+      redactUrlCredentials(describe(res)))
   elif not snap.hasBasePack:
     why.add("the snapshot carries no base pack and no remote is configured " &
       "to fetch it from")

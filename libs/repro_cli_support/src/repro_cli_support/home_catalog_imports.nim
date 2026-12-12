@@ -103,7 +103,7 @@ proc readHomeCatalogImports*(profilePath: string): ImportedCatalogs =
       if d.interfaceArtifact.len > 0 and
           catalog.interfaceArtifact != d.interfaceArtifact:
         refusals.add("catalog \"" & d.repo & "\" (" &
-          redactUrlUserinfo(d.remote) & ") at " &
+          redactUrl(d.remote) & ") at " &
           d.commit & " publishes interface artifact " &
           catalog.interfaceArtifact & ", but " & located.path & ":" &
           $d.line & " asserts " & d.interfaceArtifact &

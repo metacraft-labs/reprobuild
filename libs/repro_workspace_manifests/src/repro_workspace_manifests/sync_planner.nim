@@ -436,7 +436,7 @@ proc classifyRepoState*(resolved: ResolvedRepo;
     result.syncCase = scMissingCheckout
     result.action = saClone
     result.message = "scheduling clone of '" & resolved.path & "' from " &
-      redactUrlUserinfo(resolved.fetchUrl) & " @ " & resolved.revision
+      redactUrl(resolved.fetchUrl) & " @ " & resolved.revision
     return
 
   result.observed = observation.headSha
@@ -461,7 +461,7 @@ proc classifyRepoState*(resolved: ResolvedRepo;
       (if observation.fetchDiagnostic.len > 0:
          " (" & observation.fetchDiagnostic & ")"
        else: "") &
-      "; refused -- restore access to '" & redactUrlUserinfo(resolved.fetchUrl) &
+      "; refused -- restore access to '" & redactUrl(resolved.fetchUrl) &
       "' (auth / network / credentials), confirm with `git -C " &
       remedyPathWord(resolved.path) &
       " fetch --all --prune`, then re-run 'repro sync'"
@@ -907,7 +907,7 @@ proc classifyMainlineSync*(resolved: ResolvedRepo;
     result.syncCase = mscMissingCheckout
     result.action = msaClone
     result.message = "scheduling clone of '" & resolved.path & "' from " &
-      redactUrlUserinfo(resolved.fetchUrl) & " @ " & obs.roleBranch
+      redactUrl(resolved.fetchUrl) & " @ " & obs.roleBranch
     return
 
   if obs.currentBranch.len == 0:

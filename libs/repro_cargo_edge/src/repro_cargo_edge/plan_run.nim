@@ -364,7 +364,7 @@ proc checkSources(project, storeRoot: string; crates: openArray[CratePrefix]):
       let label = pkg.name & "@" & pkg.version
       locked.incl label
       if not isRegistrySource(pkg.source):
-        unserved.add label & " comes from " & redactUrlUserinfo(pkg.source) & ", which is not " &
+        unserved.add label & " comes from " & redactUrl(pkg.source) & ", which is not " &
           "crates.io"
         continue
       try:
@@ -419,7 +419,7 @@ proc checkServedManifests*(metadata: JsonNode; project: string;
     let label = pkg{"name"}.getStr & "@" & pkg{"version"}.getStr
     let manifestPath = pkg{"manifest_path"}.getStr
     if label notin expected:
-      fail("cargo resolved " & label & " from " & redactUrlUserinfo(source.getStr) &
+      fail("cargo resolved " & label & " from " & redactUrl(source.getStr) &
         ", which the record run did not serve")
     if manifestPath != expected[label]:
       fail("cargo read " & label & " from " & manifestPath & ", not from " &

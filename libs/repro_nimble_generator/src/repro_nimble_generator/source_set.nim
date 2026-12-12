@@ -441,7 +441,7 @@ proc parseSourceSet*(text, path: string): SourceSet =
           "full-width commit id (40 or 64 hex digits); an abbreviated id " &
           "names a set of commits, not one")
       if hasRemote and nameDefect(remote).len > 0:
-        fail(at, "remote " & redactUrlUserinfo(remote).escape() & " " &
+        fail(at, "remote " & redactUrl(remote).escape() & " " &
           nameDefect(remote))
       registries.add RegistrySource(remote: remote,
         commit: commit.toLowerAscii(), line: at)
@@ -702,7 +702,7 @@ proc parseSourceSet*(text, path: string): SourceSet =
   var seenRemotes = initHashSet[string]()
   for r in registries:
     if r.remote in seenRemotes:
-      fail(r.line, "registry " & redactUrlUserinfo(r.remote).escape() &
+      fail(r.line, "registry " & redactUrl(r.remote).escape() &
         " is listed twice")
     seenRemotes.incl r.remote
 

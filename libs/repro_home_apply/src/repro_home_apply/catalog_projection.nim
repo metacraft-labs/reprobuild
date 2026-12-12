@@ -427,7 +427,7 @@ proc importClashes*(imported: ImportedCatalogs; anchorFile: string):
   for name in names:
     let source = imported.packages[name].coordinate
     let here = "\"" & name & "\" is defined by the import \"" & source.repo &
-      "\" (" & redactUrlUserinfo(source.remote) & " at " & source.revision & ") and by "
+      "\" (" & redactUrl(source.remote) & " at " & source.revision & ") and by "
     if isBundledStdlibSelector(name) or isRegisteredPackage(name):
       result.add(here & "the standard library")
       continue
