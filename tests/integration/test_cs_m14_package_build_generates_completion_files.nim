@@ -8,8 +8,9 @@
 ## `<name>CliDescription` template of the thin `repro.nim`:
 ##
 ## * `csm14-describe`, with nim-entrypoints' `describeProgram`, built with
-##   `main` and the self-description entries enabled
-##   (`-d:entrypoint=main,complete,completion,help-json,config-schema`);
+##   `main` and the self-description entries named
+##   (`-d:entrypoint=main,complete,completion,help-json,config-schema`, the
+##   entries a build that names none holds too);
 ## * `csm14-entries`, with nim-entrypoints' `main:` but no `describeProgram`;
 ## * `csm14-plain`, without nim-entrypoints.
 ##
@@ -42,8 +43,9 @@
 ##      binary for another machine cannot run on the build host), the build
 ##      still writes its four files, byte-equal to those of a project whose
 ##      `csm14-describe` is a real program; then, with the program still
-##      registering `describeProgram` but built with `main` alone (the build
-##      that does not answer `__complete`: its `main` sees the request), its
+##      registering `describeProgram` but built with `main` alone
+##      (`-d:entrypoint=main`, the build that does not answer `__complete`:
+##      its `main` sees the request), its
 ##      note lists no `complete-request/1`, the edge reruns, and the build
 ##      succeeds with no completion files for it: the four files of the
 ##      earlier build are gone; built with its entries again, its files are
@@ -102,8 +104,13 @@ const
   Shells = ["bash", "zsh", "fish", "powershell"]
   DescribeEntry = "--exec-protocol=complete-request/1"
   DescribeEntries = "main,complete,completion,help-json,config-schema"
-    ## The entries `csm14-describe`'s build enables: nim-entrypoints builds
-    ## `main` alone by default.
+    ## The entries `csm14-describe`'s build names. A build that names none
+    ## holds the same ones, since `describeProgram` enables its four by
+    ## default; `main` alone takes `-d:entrypoint=main`.
+  MainOnlyEntries = "main"
+    ## The list case 2 builds `csm14-describe` with to leave out the
+    ## self-description entries. An empty list would name none and so keep
+    ## them.
   ClispecEntry = "__complete"
   DescribeCli = """    cli:
       help "The fixture's program that describes itself"
@@ -445,7 +452,7 @@ suite "test_cs_m14_package_build_generates_completion_files":
     let entriesConst = "DescribeEntries = \"" & DescribeEntries & "\""
     doAssert entriesConst in recipe
     writeFile(recipePath, recipe.replace(entriesConst,
-      "DescribeEntries = \"\""))
+      "DescribeEntries = \"" & MainOnlyEntries & "\""))
     let edited = real.reproBuild("main-only")
     check edited.code == 0
     check not real.listsCompleteRequest(Describe)

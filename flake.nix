@@ -580,7 +580,12 @@
       # Bumped 2026-12-11 from 4b25b3f to f84589d, the revision the
       # nim-entrypoints pin below (c661eba) pins, with nim-exec-protocols
       # ad6901b: both moved to the test/2 protocol together.
-      url = "github:metacraft-labs/nim-cli-spec/f84589d39e613ad168cd466cf2638ff01b9da733";
+      #
+      # Bumped 2026-12-12 from f84589d to 5817baf: ``cliOwnCommandLine``
+      # declares ``main`` and writes the program's note only in a build that
+      # holds ``main``, so a test-only build no longer carries the completion
+      # protocol.
+      url = "github:metacraft-labs/nim-cli-spec/5817bafe7289d7da947120ad818ba78c74cd2ca6";
       flake = false;
     };
     nim-entrypoints-src = {
@@ -595,10 +600,14 @@
       # repro.lock and .github/sibling-repos aligned.
       #
       # Bumped 2026-12-11 from d7edafa to c661eba: its tests entry answers
-      # test/2 and its note lists it, which runPerTest reads; a binary built
-      # with it has the entries its -d:entrypoint names (main alone by
-      # default).
-      url = "github:metacraft-labs/nim-entrypoints/c661eba44f34146ae7c878c904a4c611191c355d";
+      # test/2 and its note lists it, which runPerTest reads.
+      #
+      # Bumped 2026-12-12 from c661eba to 7faba39: a build that names no
+      # entries holds ``main`` plus the entries its libraries enable by
+      # default, so a ``describeProgram`` binary built with no define has the
+      # four self-description entries; a ``-d:entrypoint`` list is obeyed
+      # exactly (``-d:entrypoint=main`` builds ``main`` alone).
+      url = "github:metacraft-labs/nim-entrypoints/7faba39727e5b7c8aa8f05fa36877e6b9aa52ef7";
       flake = false;
     };
     nim-exec-protocols-src = {

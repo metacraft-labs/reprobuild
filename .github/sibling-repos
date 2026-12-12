@@ -489,7 +489,7 @@ nim-shm-lease
 # tests/integration/test_unittest_binaries_answer_test_protocol.nim. The
 # completion-files producer reads a built binary's note with it too. Cloned
 # at repro.lock's revision (ad6901b, whose test protocol is test/2, which
-# runPerTest speaks and the nim-entrypoints pin c661eba requires), like
+# runPerTest speaks and the nim-entrypoints pin requires), like
 # nim-entrypoints; flake.nix's nim-exec-protocols-src names the same
 # revision. It no longer follows the copy the pinned Nim fork vendors.
 nim-exec-protocols

@@ -30,8 +30,10 @@
 ## * `__DESCRIBE_LINKER__`: empty, or `tools/link-text.sh` (absolute) to make
 ##   `csm14-describe`'s link write a relocatable object instead of a
 ##   program;
-## * `__DESCRIBE_ENTRIES__`: the entries `csm14-describe`'s build enables
-##   (`-d:entrypoint=<entries>`), or empty for none (`main` alone).
+## * `__DESCRIBE_ENTRIES__`: the entries `csm14-describe`'s build names
+##   (`-d:entrypoint=<entries>`; `main` for `main` alone), or empty to pass
+##   no define, which builds `main` and the entries the program's libraries
+##   enable by default (`describeProgram`'s four, when it registers them).
 
 import repro_project_dsl
 

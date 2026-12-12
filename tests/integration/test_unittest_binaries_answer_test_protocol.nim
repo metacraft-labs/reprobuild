@@ -163,9 +163,10 @@ type Project = object
 
 proc declaresEntryPoints(entrypoints: string): bool =
   ## Whether the nim-entrypoints at `entrypoints` declares its entry points
-  ## with nim-exec-protocols' registry. Such a revision builds `main` alone
-  ## by default and takes a list in `-d:entrypoint=`; an older one builds
-  ## every entry by default and takes one name.
+  ## with nim-exec-protocols' registry. Such a revision builds `main` (and
+  ## any entry a library enables by default; this fixture enables none) when
+  ## no list is named, and takes a list in `-d:entrypoint=`; an older one
+  ## builds every entry by default and takes one name.
   "addProgramEntry" in readFile(entrypoints / "entrypoints.nim")
 
 proc entryDefines(entrypoints: string): seq[string] =

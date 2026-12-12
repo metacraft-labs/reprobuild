@@ -678,10 +678,10 @@ it gets no scripts, because a script may call only a word the program is
 known to answer: the build succeeds, and the edge's log says why it wrote
 none. A program that carries no note at all is asked through clispec's
 `__complete`. A program that registers nim-entrypoints'
-`describeProgram` lists `complete-request/1` when its build enables the
-`complete` entry (nim-entrypoints builds `main` alone unless the build
-names more, for example
-`-d:entrypoint=main,complete,completion,help-json,config-schema`).
+`describeProgram` lists `complete-request/1` when its build holds the
+`complete` entry. A build that names no entries holds it, with the other
+self-description entries, by default; a build that names a list holds
+only what it names (`-d:entrypoint=main` builds `main` alone).
 The compile is the one whose `--out:` file is named after the executable's
 binary; two such compiles in one package are refused. An executable no Nim
 compile builds gets no scripts. Under `repro build --target=<triple>` the

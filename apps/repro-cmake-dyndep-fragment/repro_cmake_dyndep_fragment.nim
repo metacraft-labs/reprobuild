@@ -16,12 +16,13 @@
 ## mode define, so it compiles in the project DSL's thin mode, which keeps
 ## only the ``cli:`` sections and none of the engine. It instantiates the
 ## section with nim-entrypoints' ``cliProgramWithEntryPoint`` and registers
-## the self-description entries (``describeProgram``), which the
-## ``repro_cmake_dyndep_fragment.nims`` beside this file enables in every
-## compile of it, so its Executable Protocol Note lists their protocols and
-## a package build writes its shell completion files from the description.
+## the self-description entries (``describeProgram``). A build that names
+## no entries holds them by default, so its Executable Protocol Note lists
+## their protocols and a package build writes its shell completion files
+## from the description; no compile of it passes ``-d:entrypoint``.
 ## Reprobuild's ``config.nims`` defines ``reproEvalMode`` for every compile
-## in the tree; that ``.nims`` removes it for this program's compiles, and
+## in the tree; the ``repro_cmake_dyndep_fragment.nims`` beside this file
+## removes it for this program's compiles, and
 ## the ``static`` check below refuses a compile in any other mode before
 ## ``repro.nim`` is imported.
 ##

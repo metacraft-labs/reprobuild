@@ -1,7 +1,7 @@
 ## `csm14-describe`: parses the command line `repro.nim` declares through
 ## nim-entrypoints, and registers the self-description entries. Built with
-## them enabled (`-d:entrypoint=main,complete,completion,help-json,
-## config-schema`), its Executable Protocol Note lists their protocols and
+## them (named in `-d:entrypoint`, or by default when the build names no
+## entries), its Executable Protocol Note lists their protocols and
 ## `--exec-protocol=completion-script/1 <shell>` prints its completion
 ## script.
 ##

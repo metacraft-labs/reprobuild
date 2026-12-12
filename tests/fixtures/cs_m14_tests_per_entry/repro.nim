@@ -44,7 +44,8 @@ package cs_m14_tests_per_entry:
     let suite = buildNimUnittest.build(
       source = "src/per_entry_suite.nim",
       binary = "build/test-bin/per_entry_suite",
-      # Both entries: nim-entrypoints builds `main` alone by default.
+      # Both entries: nim-entrypoints compiles `tests` in only when the
+      # build names it.
       defines = @["entrypoint=main,tests"],
       paths = @[EntrypointsSrc, ExecProtocolsSrc],
       actionId = "cs_m14.compile")

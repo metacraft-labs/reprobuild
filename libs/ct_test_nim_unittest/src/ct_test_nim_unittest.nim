@@ -614,10 +614,11 @@ proc runPerTest*(self: NimUnittestBinary;
   ## (https://github.com/metacraft-labs/nim-entrypoints): ``import
   ## entrypoints/tests``, ``testCase`` (or a ``tests:`` block), built with
   ## the tests entry, either beside ``main`` (``-d:entrypoint=main,tests``;
-  ## nim-entrypoints builds ``main`` alone by default) or alone
-  ## (``-d:entrypoint=tests``). ``ct_test_unittest_parallel``'s ``suite`` /
-  ## ``test`` in such a program go in a ``tests:`` block. A binary whose
-  ## note does not list ``test/2`` is run as a whole, as described below.
+  ## nim-entrypoints compiles ``tests`` in only when the build names it) or
+  ## alone (``-d:entrypoint=tests``). ``ct_test_unittest_parallel``'s
+  ## ``suite`` / ``test`` in such a program go in a ``tests:`` block. A
+  ## binary whose note does not list ``test/2`` is run as a whole, as
+  ## described below.
   ##
   ## Two edges are recorded:
   ##

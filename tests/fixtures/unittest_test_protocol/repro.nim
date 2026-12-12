@@ -18,9 +18,10 @@
 ## * `shim_entry_suite`: the shim's tests in a `tests:` block of a classic
 ##   program built with nim-entrypoints and both of its entries, which
 ##   answers its run-time `tests` entry. `entryDefinesPlaceholder` holds its
-##   defines: `-d:entrypoint=main,tests` with a nim-entrypoints that builds
-##   `main` alone by default, none with an older one, whose default is every
-##   entry and which takes one name in `-d:entrypoint=`. The test sets it to
+##   defines: `-d:entrypoint=main,tests` with a nim-entrypoints that
+##   compiles `tests` in only when the build names it, none with an older
+##   one, whose default is every entry and which takes one name in
+##   `-d:entrypoint=`. The test sets it to
 ##   `-d:entrypoint=tests` for its refused-compile control, a test-only
 ##   build in which the tests entry of `std/unittest` meets
 ##   nim-entrypoints' and the compile stops.

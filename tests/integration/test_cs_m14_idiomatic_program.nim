@@ -23,8 +23,10 @@
 ##      nothing on stdout, and writes no fragment;
 ##   3. `--help` prints the description's help on stdout and exits 0; the
 ##      internal `--entrypoint` parameter is not in it;
-##   4. the program's build enables `main` and the four self-description
-##      entries (`complete`, `completion`, `help-json`, `config-schema`):
+##   4. the program's build, which names no entries, holds `main` and the
+##      four self-description entries (`complete`, `completion`,
+##      `help-json`, `config-schema`) that `describeProgram` enables by
+##      default:
 ##      its Executable Protocol Note lists their protocols (read with
 ##      nim-exec-protocols' own reader), and `--entrypoint=list` names the
 ##      five for a person;

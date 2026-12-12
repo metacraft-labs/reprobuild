@@ -159,8 +159,8 @@
   cliSpecSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-cli-spec";
-    rev = "f84589d39e613ad168cd466cf2638ff01b9da733";
-    hash = "sha256-L6rUKEpYGfWDrmyLgUNrxMrVJd6LLo91mxe/w9W1IbA=";
+    rev = "5817bafe7289d7da947120ad818ba78c74cd2ca6";
+    hash = "sha256-Cv2rB5pLLmZz8TgOZ1Psslk1KDd1Nr64n5ZUy1/OUWc=";
   },
   # Added after the `src` commit too: nim-entrypoints, the `entrypoints`
   # package (the declarative description of a program's entry points); the
@@ -168,8 +168,8 @@
   entrypointsSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-entrypoints";
-    rev = "c661eba44f34146ae7c878c904a4c611191c355d";
-    hash = "sha256-wVQ8GYhnE02m8HthlOQpfwfFr7S5w+p2HM4DrEpVuos=";
+    rev = "7faba39727e5b7c8aa8f05fa36877e6b9aa52ef7";
+    hash = "sha256-4ywIs9gbM+ZreodLEZpyGHXp81RHSE82Yc2DZ0prsUc=";
   },
   # Added after the `src` commit too: nim-exec-protocols, the
   # `exec_protocols` package (the Executable Protocol Note's library), which
