@@ -18615,7 +18615,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_workspace_failure_report_redacts_url_credentials.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

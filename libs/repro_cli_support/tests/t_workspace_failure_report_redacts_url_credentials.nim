@@ -12,7 +12,8 @@
 ## and `secret` is nowhere in it.
 ##
 ## Falsifiable: drop `redactUrlCredentials` from `flushStagedFailureReport`
-## and the file holds `secret` four times.
+## and the file holds `secret` four times; redact the report as one compact
+## line and the second case's document no longer parses.
 
 import std/[json, os, strutils, tempfiles, unittest]
 
@@ -50,3 +51,23 @@ suite "workspace failure report redacts url credentials":
     check repos[1]["fetchUrl"].getStr == "https://***@host.invalid/lib"
     check report["report"]["archive"].getStr ==
       "https://host.invalid/a.tgz?private_token=***&ref=v1"
+
+  test "redacting the report leaves every other value of it intact":
+    # `https://host:port/path` reads as a password cut short by its `/`, and
+    # the search for that password's `@` stops at the end of a line. The
+    # report is redacted one value to a line, so the owner's address on
+    # another line is not taken for that `@`, and the document still parses.
+    let root = createTempDir("repro-failure-report-shape-", "")
+    defer: removeDir(root)
+    stageFailureReport(ReportSpec(), root, "sync", %*{
+      "repos": [{"name": "a", "hint": "https://host:port/path"}],
+      "owner": "ops@corp.example"})
+    flushStagedFailureReport(1)
+    let path = failureReportDestination(ReportSpec(), root, "sync", 1)
+    require fileExists(path)
+    let text = readFile(path)
+    checkpoint(text)
+    let report = parseJson(text)
+    check report["report"]["repos"][0]["hint"].getStr ==
+      "https://host:port/path"
+    check report["report"]["owner"].getStr == "ops@corp.example"

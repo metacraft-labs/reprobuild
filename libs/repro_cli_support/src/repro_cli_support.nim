@@ -18867,13 +18867,16 @@ proc flushStagedFailureReport*(exitCode: int) =
   try:
     createDir(extendedPath(parentDir(dest)))
     # The report quotes fetch URLs and git's output, as every report does
-    # (``redactUrlCredentials``, as in each verb's own report writer).
-    writeFile(extendedPath(dest), redactUrlCredentials($(%*{
+    # (``redactUrlCredentials``, as in each verb's own report writer). It is
+    # redacted pretty-printed, one value to a line, like those reports: the
+    # search for the ``@`` that ends a quoted URL's password stops at the end
+    # of a line, and on one compact line it could run into the next value.
+    writeFile(extendedPath(dest), redactUrlCredentials(pretty(%*{
       "schemaId": WorkspaceFailureReportSchemaId,
       "verb": staged.verb,
       "exitCode": exitCode,
       "report": staged.document
-    })))
+    }, indent = 2)) & "\n")
   except CatchableError:
     discard
 
