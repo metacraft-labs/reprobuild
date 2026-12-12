@@ -15917,6 +15917,56 @@ proc withImplicitScratchEnv*(action: BuildAction;
     if envNameKey(name) notin declared:
       result.scratchEnv.add(name)
 
+# The build-tool selection variables: the ones that choose WHICH compiler,
+# assembler, linker or binutil a process runs. An edge whose `PATH` is hermetic
+# (see `hermeticPathUnsetEnv`) runs the tools its declarations resolved, so
+# these must not come from the invoking shell: `CC=clang` in a dev shell whose
+# edge resolved gcc sends the Nim compiler to a clang its `PATH` does not have.
+const BuildToolSelectionEnvNames* = [
+  "CC", "CXX", "CPP", "CXXCPP", "AS", "LD", "AR", "NM", "RANLIB", "STRIP",
+  "OBJCOPY", "OBJDUMP", "READELF"]
+
+proc envNameIn(name: string; names: openArray[string]): bool =
+  let key = envNameKey(name)
+  for candidate in names:
+    if envNameKey(candidate) == key:
+      return true
+  false
+
+proc hermeticPathUnsetEnv*(action: BuildAction): seq[string] =
+  ## The inherited names an edge with a hermetic `PATH` must not pass on: the
+  ## build-tool selection variables it neither declares nor names passthrough.
+  ##
+  ## The edge's `PATH` is hermetic when it declares tool references, or a
+  ## `PATH` of its own, and does not name `PATH` as passthrough. That is the
+  ## opt-in `actionPathDecision` makes
+  ## (Hermetic-Builds-And-Path-Independence.md, "The action's `PATH`"). Such an
+  ## edge has stated what it runs, so the compiler choice it inherits from the
+  ## caller is not an input it declared. A declared value wins, and a name the
+  ## edge passes through is inherited on purpose, so neither is removed.
+  ##
+  ## Applied only to a launch that inherits (`isolateHostEnvironment` already
+  ## gives the child exactly what the engine composed). The launch removes the
+  ## names from the inherited base, and the action's observed-environment key
+  ## reads them as absent, which is what the child sees.
+  if action.kind != bakProcess or action.isolateHostEnvironment:
+    return @[]
+  # The `PATH` decision `actionPathDecision` makes, read back off the action.
+  # A hermetic `PATH` is composed and carries no passthrough; an inherited one
+  # names `PATH` as passthrough, even when it also carries a resolved prefix.
+  # So a passthrough `PATH` is inherited whatever else the edge declares.
+  if envNameIn("PATH", action.envPassthrough):
+    return @[]
+  if action.toolIdentityRefs.len == 0 and
+      not lookupEnv(action.env, "PATH").present:
+    return @[]
+  for name in BuildToolSelectionEnvNames:
+    if lookupEnv(action.env, name).present:
+      continue
+    if envNameIn(name, action.envPassthrough):
+      continue
+    result.add(name)
+
 proc actionEnvLookup*(action: BuildAction; name: string):
     tuple[present: bool, value: string] =
   result = lookupEnv(action.env, name)
@@ -15924,6 +15974,10 @@ proc actionEnvLookup*(action: BuildAction; name: string):
   # not declare is ABSENT for it, not the host's value.
   if not result.present and action.kind == bakProcess and
       not action.isolateHostEnvironment:
+    # A build-tool selection variable a hermetic-`PATH` edge does not declare
+    # is removed at launch (`hermeticPathUnsetEnv`), so it is absent here too.
+    if envNameIn(name, hermeticPathUnsetEnv(action)):
+      return (false, "")
     result = (existsEnv(name), getEnv(name))
 
 proc actionEnvResolver*(action: BuildAction;
@@ -15938,7 +15992,10 @@ proc actionEnvResolver*(action: BuildAction;
     # set is UNSET to it and the snapshot must not supply one either.
     if not action.isolateHostEnvironment and
         (config == nil or not config[].hermeticEnv):
+      let unset = hermeticPathUnsetEnv(action)
       for name, value in envPairs():
+        if envNameIn(name, unset):
+          continue
         env.add(name & "=" & value)
     if config != nil:
       env.add(preparedActionEnv(action, config[]))
@@ -18754,7 +18811,8 @@ const NimLibraryMetadataArgs* = ["dump", "--dump.format:json", "--skipCfg:on",
   ## its library must not evaluate the consumer's config.nims a second time.
 
 proc nimCompilerLibraryRoot(command, searchPath, cwd: string;
-                            env: seq[string]; isolatedEnv: bool):
+                            env: seq[string]; isolatedEnv: bool;
+                            unsetEnv: openArray[string] = []):
     tuple[libraryRoot, compilerPrefix: string] =
   var executable = command
   if not command.isAbsolute:
@@ -18790,12 +18848,13 @@ proc nimCompilerLibraryRoot(command, searchPath, cwd: string;
   # compiler from an inherited variable works at launch time; handing the
   # query only the overlay would make that same wrapper fail here first.
   var childEnv: StringTableRef
-  if env.len > 0 or isolatedEnv:
+  if env.len > 0 or isolatedEnv or unsetEnv.len > 0:
     childEnv = newStringTable(
       when defined(windows): modeCaseInsensitive else: modeCaseSensitive)
     if not isolatedEnv:
       for name, value in envPairs():
-        childEnv[name] = value
+        if not envNameIn(name, unsetEnv):
+          childEnv[name] = value
     for entry in env:
       let separator = entry.find('=')
       if separator >= 0:
@@ -18821,7 +18880,8 @@ proc nimCompilerLibraryRoot(command, searchPath, cwd: string;
 proc validateNimProducerRoots(argv: openArray[string]; base: int;
                               nimPathDirs: openArray[string];
                               compilerEnv: seq[string]; cwd: string;
-                              isolatedEnv: bool) =
+                              isolatedEnv: bool;
+                              unsetEnv: openArray[string] = []) =
   var modules: seq[tuple[root, relative: string]]
   for root in nimPathDirs:
     if root.len == 0:
@@ -18856,7 +18916,7 @@ proc validateNimProducerRoots(argv: openArray[string]; base: int;
     elif isolatedEnv: ""
     else: getEnv("PATH")
   let compiler = nimCompilerLibraryRoot(argv[base], searchPath, cwd,
-    compilerEnv, isolatedEnv)
+    compilerEnv, isolatedEnv, unsetEnv)
   var libraries = @[compiler.libraryRoot]
   var explicitLibrary = ""
   for i in base + 2 ..< argv.len:
@@ -18892,7 +18952,8 @@ proc applyNimPathArgs*(argv: openArray[string];
                        nimPathDirs: openArray[string];
                        compilerEnv: seq[string] = @[];
                        cwd = getCurrentDir();
-                       isolatedEnv = false): seq[string] =
+                       isolatedEnv = false;
+                       unsetEnv: openArray[string] = []): seq[string] =
   ## Cross-Repo-Source-Consumption SC-11 (§4.2a.3) — the Nim library-source
   ## channel's argv projection. Where the C/C++ channels prepend an ENV VAR,
   ## the Nim channel prepends a compiler FLAG: for each sibling Nim library
@@ -18928,7 +18989,7 @@ proc applyNimPathArgs*(argv: openArray[string];
   if base < 0:
     return
   validateNimProducerRoots(argv, base, nimPathDirs, compilerEnv, cwd,
-    isolatedEnv)
+    isolatedEnv, unsetEnv)
   var flags: seq[string] = @[]
   for d in nimPathDirs:
     if d.len > 0:
@@ -20093,8 +20154,9 @@ proc preparedRunQuotaCommand(action: BuildAction;
         "only as a locked store path")
     threadedEnv = isolatedNimEdgeEnv(threadedEnv,
       nimEdgeHome(config.cacheRoot, action.id))
+  let unsetEnv = hermeticPathUnsetEnv(action)
   let nimAdjustedArgv = applyNimPathArgs(action.argv, auxPaths.nimPathDirs,
-    threadedEnv, action.cwd, isolatedEnv)
+    threadedEnv, action.cwd, isolatedEnv, unsetEnv)
   let includePaths = partitionCompilerIncludePaths(auxPaths)
   let adjustedArgv = applyCompilerSystemIncludeArgs(nimAdjustedArgv,
     includePaths.systemDirs)
@@ -20104,7 +20166,13 @@ proc preparedRunQuotaCommand(action: BuildAction;
   # command inherits too (``MonitorPayloadUnsetEnvFlag``).
   # An isolated launch inherits nothing, but its monitor is still entered
   # through the packaged wrapper, which fills an unset root back in.
-  let unset = withholdSourceRoots(deferred.env)
+  var unset = withholdSourceRoots(deferred.env)
+  # The build-tool selection variables a hermetic-`PATH` edge does not
+  # declare (``hermeticPathUnsetEnv``) travel the same way, so the wrapped
+  # monitor's command does not get them back either.
+  for name in unsetEnv:
+    if not envNameIn(name, unset):
+      unset.add(name)
   let payloadIndex = monitorPayloadArgIndex(deferred.argv)
   if unset.len > 0 and payloadIndex > 0:
     deferred.argv = wrapMonitoredPayloadWithUnsetEnv(deferred.argv,
