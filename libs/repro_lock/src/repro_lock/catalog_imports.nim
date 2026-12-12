@@ -56,6 +56,7 @@ import std/[algorithm, strutils]
 
 import ./provisioning
 import ./toml_subset # tomlEscape
+import repro_core/url_redaction
 
 const
   LockedCatalogImportRecordV1* = "reprobuild.locked-catalog-import.v1"
@@ -251,7 +252,7 @@ proc serializeCatalogImports*(records: seq[LockedCatalogImport]): string =
       result.add(", ")
     if r.remote in remotes:
       raise newException(LockedCatalogImportError,
-        "two catalog imports are pinned for remote \"" & r.remote &
+        "two catalog imports are pinned for remote \"" & redactUrlUserinfo(r.remote) &
         "\"; one remote is one catalog")
     remotes.add(r.remote)
     result.add(canonicalCatalogImportEntry(r))

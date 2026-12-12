@@ -306,7 +306,7 @@ suite "D2 — a lock-publish hook refusal is not read as connectivity":
       #    where it actually lives — the URL's userinfo.
       check not evidence.contains(secretToken)
       check not evidence.contains("x-access-token")
-      check evidence.contains("<redacted>@forge.example.invalid/acme/" &
+      check evidence.contains("https://***@forge.example.invalid/acme/" &
         "manifests.git")
 
       # ---- Case B: a refusal this publisher genuinely cannot attribute ---

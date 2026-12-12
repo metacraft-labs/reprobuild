@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3591,
+    "nimTestBinaries": 3593,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 931,
+    "pureUnitTests": 932,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3656
+    "testEntries": 3658
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -300,7 +300,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 9,
+      "count": 10,
       "defines": [],
       "dependencyShape": [
         "repro_core"
@@ -315,7 +315,8 @@
         "libs/repro_core/tests/t_recipe_source_names_cost_once_per_compile.nim",
         "libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim",
         "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
-        "libs/repro_core/tests/t_target_object_check.nim"
+        "libs/repro_core/tests/t_target_object_check.nim",
+        "libs/repro_core/tests/t_url_userinfo_redaction.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2120,9 +2121,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 33,
-      "integration": 2039,
+      "integration": 2040,
       "platform/destructive": 218,
-      "pure unit": 931,
+      "pure unit": 932,
       "unclassified": 435
     },
     "graphOwnedTestArtifacts": [
@@ -2355,9 +2356,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3591,
+    "nimTestBinaryCount": 3593,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3656
+    "testEntryCount": 3658
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20222,6 +20223,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_url_userinfo_redaction",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_url_userinfo_redaction.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_volatile_runtime_input_by_file_type",
       "class": "unclassified",
       "classificationReason": "binds an OS-global endpoint",
@@ -37529,6 +37547,23 @@
       "source": "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_fetch_and_clone_messages_redact_url_credentials",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine"
+      ],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": true,
+      "source": "libs/repro_workspace_vcs/tests/t_fetch_and_clone_messages_redact_url_credentials.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

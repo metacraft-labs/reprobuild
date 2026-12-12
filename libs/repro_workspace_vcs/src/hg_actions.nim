@@ -47,6 +47,7 @@ import std/[os, osproc, strutils]
 
 import repro_build_engine
 import repro_core/codec
+import repro_core/url_redaction
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
 # of the merged stdout/stderr descriptor. These helpers run inside the build
 # engine's workspace-VCS executor, on the scheduler thread, while the engine's
@@ -341,13 +342,15 @@ proc renderUpdateReceipt(payload: HgVcsPayload; headSha: string): string =
   result.add("hg-identity\t" & payload.identityDigestHex & "\n")
 
 proc failed(reason, diagnostic: string): ActionResult =
+  ## ``stderr`` carries the human-facing message, with the credentials of
+  ## every url in it redacted (``redactUrlUserinfo``).
   ActionResult(
     status: asFailed,
     exitCode: 1,
     launched: true,
     runQuotaBackend: "workspace-vcs",
     reason: reason,
-    stderr: diagnostic)
+    stderr: redactUrlUserinfo(diagnostic))
 
 proc succeeded(): ActionResult =
   ActionResult(

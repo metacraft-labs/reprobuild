@@ -50,6 +50,8 @@
 
 import std/[algorithm, os, sets, strutils, tables]
 
+import ./url_redaction
+
 type
   CargoLockError* = object of CatchableError
     ## Raised for any lockfile this module will not read exactly. The
@@ -168,16 +170,16 @@ proc parseGitSource*(source: string): tuple[configKey, url, refKind,
   ## present in a lockfile, and its absence is refused rather than guessed.
   if not source.startsWith("git+"):
     raise newException(CargoLockError,
-      "not a git source: " & source)
+      "not a git source: " & redactUrlUserinfo(source))
   let hashPos = source.rfind('#')
   if hashPos < 0:
     raise newException(CargoLockError,
       "git source has no '#<commit>' fragment, so there is no immutable" &
-      " revision to check out: " & source)
+      " revision to check out: " & redactUrlUserinfo(source))
   result.commit = source[hashPos + 1 .. ^1]
   if result.commit.len == 0:
     raise newException(CargoLockError,
-      "git source has an empty '#<commit>' fragment: " & source)
+      "git source has an empty '#<commit>' fragment: " & redactUrlUserinfo(source))
   result.configKey = source[0 ..< hashPos]
   let afterScheme = result.configKey["git+".len .. ^1]
   let qPos = afterScheme.find('?')
@@ -189,16 +191,16 @@ proc parseGitSource*(source: string): tuple[configKey, url, refKind,
     let eqPos = query.find('=')
     if eqPos < 0:
       raise newException(CargoLockError,
-        "git source qualifier is not '<kind>=<value>': " & source)
+        "git source qualifier is not '<kind>=<value>': " & redactUrlUserinfo(source))
     result.refKind = query[0 ..< eqPos]
     result.refValue = query[eqPos + 1 .. ^1]
     if result.refKind notin ["rev", "tag", "branch"]:
       raise newException(CargoLockError,
         "git source qualifier '" & result.refKind & "' is not one of" &
-        " rev/tag/branch: " & source)
+        " rev/tag/branch: " & redactUrlUserinfo(source))
   if result.url.len == 0:
     raise newException(CargoLockError,
-      "git source has no URL: " & source)
+      "git source has no URL: " & redactUrlUserinfo(source))
 
 const
   CratesIoRegistrySources* = [
@@ -434,7 +436,8 @@ proc vendorPlan*(packages: openArray[CargoLockPackage]): seq[VendorEntry] =
     if not isRegistrySource(pkg.source):
       raise newException(CargoLockError,
         "Cargo.lock: package '" & pkg.name & " " & pkg.version &
-        "' comes from '" & pkg.source & "', which is neither crates.io" &
+        "' comes from '" & redactUrlUserinfo(pkg.source) &
+        "', which is neither crates.io" &
         " nor a git source. A vendored build cannot express that source;" &
         " vendor the dependency into the fetched tarball or pin a release" &
         " that does not use it.")

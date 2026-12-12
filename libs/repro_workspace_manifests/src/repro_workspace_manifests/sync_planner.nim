@@ -41,6 +41,7 @@
 ## ``SyncReport`` (per-repo diagnostic).
 
 import std/[os, strutils]
+import repro_core/url_redaction
 import resolver
 import repro_core/remedy_words
 
@@ -435,7 +436,7 @@ proc classifyRepoState*(resolved: ResolvedRepo;
     result.syncCase = scMissingCheckout
     result.action = saClone
     result.message = "scheduling clone of '" & resolved.path & "' from " &
-      resolved.fetchUrl & " @ " & resolved.revision
+      redactUrlUserinfo(resolved.fetchUrl) & " @ " & resolved.revision
     return
 
   result.observed = observation.headSha
@@ -460,7 +461,7 @@ proc classifyRepoState*(resolved: ResolvedRepo;
       (if observation.fetchDiagnostic.len > 0:
          " (" & observation.fetchDiagnostic & ")"
        else: "") &
-      "; refused -- restore access to '" & resolved.fetchUrl &
+      "; refused -- restore access to '" & redactUrlUserinfo(resolved.fetchUrl) &
       "' (auth / network / credentials), confirm with `git -C " &
       remedyPathWord(resolved.path) &
       " fetch --all --prune`, then re-run 'repro sync'"
@@ -906,7 +907,7 @@ proc classifyMainlineSync*(resolved: ResolvedRepo;
     result.syncCase = mscMissingCheckout
     result.action = msaClone
     result.message = "scheduling clone of '" & resolved.path & "' from " &
-      resolved.fetchUrl & " @ " & obs.roleBranch
+      redactUrlUserinfo(resolved.fetchUrl) & " @ " & obs.roleBranch
     return
 
   if obs.currentBranch.len == 0:

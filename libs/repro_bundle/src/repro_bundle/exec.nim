@@ -8,6 +8,7 @@ from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, tempfiles, times]
 import repro_core/ambient_execution
 import repro_core/host_nix_calls
+import repro_core/url_redaction
 
 type
   BundleError* = object of CatchableError
@@ -19,7 +20,7 @@ type
     code*: int
 
 proc bundleFail*(msg: string) {.noreturn.} =
-  raise newException(BundleError, msg)
+  raise newException(BundleError, redactUrlUserinfo(msg))
 
 proc requireExe*(name: string): string =
   # Not following links: `nix-store` is a link to the multi-call `nix`,

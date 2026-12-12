@@ -55,6 +55,7 @@ import std/[os, strutils]
 
 import repro_provider_runtime
 import repro_cargo_fetch
+import repro_core/url_redaction
 import repro_cargo_edge/[plan_edge, plan_run, plan_units_edge, wrapper_env]
 import repro_local_store/store
 from repro_core/source_root import publicCliImagePath
@@ -179,7 +180,7 @@ proc planWorkspace*(projectRoot: string; tools: PlanToolchain;
   if locked.unfetched.len > 0:
     let p = locked.unfetched[0]
     result.reason = "Cargo.lock holds " & p.name & "@" & p.version &
-      " from " & p.source & " (" & p.reason & "); only crates.io crates " &
+      " from " & redactUrlUserinfo(p.source) & " (" & p.reason & "); only crates.io crates " &
       "are built from the plan"
     return
   # Beside the image that re-enters reprobuild (`publicCliImagePath`), not

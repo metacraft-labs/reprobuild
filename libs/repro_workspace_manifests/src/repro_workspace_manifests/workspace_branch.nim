@@ -41,6 +41,7 @@
 ## re-running with the same values leaves the file byte-identical.
 
 import std/[options, os, strutils]
+import repro_core/url_redaction
 
 import types
 import diagnostics
@@ -547,7 +548,7 @@ type
 proc describeLayer(layer: ManifestLayer): string =
   ## ``url '<u>'`` / ``local_path '<p>'``, with the branch and visibility.
   result =
-    if layer.url.isSome: "url '" & layer.url.get() & "'"
+    if layer.url.isSome: "url '" & redactUrlUserinfo(layer.url.get()) & "'"
     else: "local_path '" & layer.local_path.get("") & "'"
   if layer.branch.isSome:
     result.add(" (branch " & layer.branch.get() & ")")

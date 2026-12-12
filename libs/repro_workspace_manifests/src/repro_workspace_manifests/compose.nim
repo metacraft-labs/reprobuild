@@ -81,6 +81,7 @@ import workspace_branch
 import repro_build_engine
 import git_tool
 import git_actions
+import repro_core/url_redaction
 
 # ---- M25 public surface ---------------------------------------------------
 #
@@ -296,7 +297,7 @@ proc acquireUrlLayer(
         schemaWorkspaceStateV1, schemaWorkspaceStateV1,
         manifestLayerUnreachableTag &
           " cannot resolve git tool to acquire manifest layer (visibility=" &
-          tier & ") '" & url & "': " & err.msg)
+          tier & ") '" & redactUrlUserinfo(url) & "': " & redactUrlUserinfo(err.msg))
   let receiptPath = dotRepo / (layerDirName(layerIdx, entry) & ".receipt")
   var action = gitCloneAction(
     "m8-manifest-clone-" & $layerIdx,
@@ -320,7 +321,7 @@ proc acquireUrlLayer(
       schemaWorkspaceStateV1, schemaWorkspaceStateV1,
       manifestLayerUnreachableTag &
         " failed to clone manifest layer (visibility=" & tier &
-        ") '" & url &
+        ") '" & redactUrlUserinfo(url) &
         "' (status=" & $outcome.status &
         ", reason=" & outcome.reason &
         ", stderr=" & outcome.stderr & ")")
@@ -329,7 +330,7 @@ proc acquireUrlLayer(
       "manifest[" & $layerIdx & "].url",
       schemaWorkspaceStateV1, schemaWorkspaceStateV1,
       manifestLayerUnreachableTag &
-        " manifest layer (visibility=" & tier & ") '" & url &
+        " manifest layer (visibility=" & tier & ") '" & redactUrlUserinfo(url) &
         "' clone reported success but the working tree does not exist at " &
         target)
   target
@@ -349,7 +350,7 @@ proc verifyLayerPin(workspaceTomlPath: string; layerIdx: int;
         "manifest[" & $layerIdx & "].revision",
         schemaWorkspaceStateV1, schemaWorkspaceStateV1,
         "cannot resolve git to verify the pin of manifest layer '" &
-          layerLabel(entry) & "': " & err.msg)
+          redactUrlUserinfo(layerLabel(entry)) & "': " & redactUrlUserinfo(err.msg))
   try:
     verifyManifestProvenance(identity.binaryPath, layerRoot,
       pinnedRevisionSpec(entry.revision.get()))
@@ -357,7 +358,7 @@ proc verifyLayerPin(workspaceTomlPath: string; layerIdx: int;
     raiseManifestError(workspaceTomlPath,
       "manifest[" & $layerIdx & "].revision",
       schemaWorkspaceStateV1, schemaWorkspaceStateV1,
-      "manifest layer '" & layerLabel(entry) & "' is not at its pinned " &
+      "manifest layer '" & redactUrlUserinfo(layerLabel(entry)) & "' is not at its pinned " &
         "revision: " & err.msg)
 
 proc acquireLocalPathLayer(

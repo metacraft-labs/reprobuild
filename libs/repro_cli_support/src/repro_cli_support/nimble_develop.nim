@@ -33,6 +33,7 @@ import std/[algorithm, options, os, osproc, sequtils, sets, strutils, tables,
   times]
 
 import blake3
+import repro_core/url_redaction
 from repro_domain_types/nimble_index/types import toHexLower
 
 import repro_lock
@@ -1234,7 +1235,7 @@ proc runNimbleDevelopCommand*(package, source, lockFlag,
     for n in namesakes:
       echo "not proposed: " & relPath(n.dir, projectDir) &
         " is named like nimble:" & n.package & ", but its remotes (" &
-        (if n.remotes.len > 0: n.remotes.join(", ") else: "none") &
+        (if n.remotes.len > 0: redactUrlUserinfo(n.remotes.join(", ")) else: "none") &
         ") are not its origin " & originIdentity(
           rows.filterIt(it.name == n.package)[0].origin) &
         "; if it is a fork, record it with `" & verb & " " & n.package &

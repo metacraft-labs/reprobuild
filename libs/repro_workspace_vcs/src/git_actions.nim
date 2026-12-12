@@ -42,6 +42,7 @@ import repro_build_engine
 import repro_core/codec
 import repro_core/remedy_words
 import repro_core/path_identity
+import repro_core/url_redaction
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
 # of the merged stdout/stderr descriptor. These helpers run inside the build
 # engine's workspace-VCS executor, on the scheduler thread, while the engine's
@@ -1185,14 +1186,17 @@ proc renderForcePushRebaseReceipt(payload: GitVcsPayload;
 proc failed(reason, diagnostic: string): ActionResult =
   ## Structured failure result: ``reason`` is the contract field the
   ## test suite asserts on (e.g. ``"dirty"`` for the M2 switch-on-dirty
-  ## test). ``stderr`` carries the human-facing message.
+  ## test). ``stderr`` carries the human-facing message, with the
+  ## credentials of every url in it redacted (``redactUrlUserinfo``): the
+  ## messages quote the payload's remote url and git's own output, and
+  ## either can carry ``user:token@``.
   ActionResult(
     status: asFailed,
     exitCode: 1,
     launched: true,
     runQuotaBackend: "workspace-vcs",
     reason: reason,
-    stderr: diagnostic)
+    stderr: redactUrlUserinfo(diagnostic))
 
 proc succeeded(): ActionResult =
   ActionResult(
@@ -2004,8 +2008,9 @@ proc pinOriginDefect(payload: GitVcsPayload; bare: string): string =
       " remote.origin.url values, not exactly one"
   if canonicalRemoteIdentity(urls[0]) !=
       canonicalRemoteIdentity(payload.remoteUrl):
-    return "the shared clone at " & bare & " is a clone of " & urls[0] &
-      ", not of " & payload.remoteUrl & "; it is not fetched into"
+    return "the shared clone at " & bare & " is a clone of " &
+      redactUrlUserinfo(urls[0]) & ", not of " &
+      redactUrlUserinfo(payload.remoteUrl) & "; it is not fetched into"
   ""
 
 proc fetchPinById(payload: GitVcsPayload; bare: string):

@@ -58,6 +58,7 @@
 
 import std/[algorithm, os, sequtils, strutils, tables]
 from repro_core/paths import extendedPath
+import repro_core/url_redaction
 from repro_core/source_root import resolveReprobuildSourceRoot,
   describeReprobuildSourceRootSearch
 import nimcrypto/sha2 as catalogSha2
@@ -426,7 +427,7 @@ proc importClashes*(imported: ImportedCatalogs; anchorFile: string):
   for name in names:
     let source = imported.packages[name].coordinate
     let here = "\"" & name & "\" is defined by the import \"" & source.repo &
-      "\" (" & source.remote & " at " & source.revision & ") and by "
+      "\" (" & redactUrlUserinfo(source.remote) & " at " & source.revision & ") and by "
     if isBundledStdlibSelector(name) or isRegisteredPackage(name):
       result.add(here & "the standard library")
       continue

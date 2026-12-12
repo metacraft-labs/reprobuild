@@ -86,6 +86,7 @@ import manifest_source
 import roles
 import settings
 import vcs_argv_values
+import repro_core/url_redaction
 
 export manifest_source
 export roles
@@ -387,8 +388,8 @@ proc conflictingFields*(existing, candidate: ResolvedRepo): seq[string] =
     of "name":
       result.add("name (" & existing.name & " vs " & candidate.name & ")")
     of "fetchUrl":
-      result.add("fetch url (" & existing.fetchUrl & " vs " &
-        candidate.fetchUrl & ")")
+      result.add("fetch url (" & redactUrlUserinfo(existing.fetchUrl) & " vs " &
+        redactUrlUserinfo(candidate.fetchUrl) & ")")
     of "revision":
       result.add("revision (" & existing.revision & " vs " &
         candidate.revision & ")")
@@ -853,7 +854,7 @@ proc planRepoRemote*(remotes: openArray[RemoteEntry];
 
   let (base, leaf) = splitLastSegment(wanted)
   if base.len == 0 or leaf.len == 0:
-    result.error = "remote URL '" & requestedUrl &
+    result.error = "remote URL '" & redactUrlUserinfo(requestedUrl) &
       "' has no repository path segment to compose a manifest entry from"
     return
 
@@ -940,7 +941,7 @@ proc planRepoUrlPrefix*(prefixes: Table[string, string];
 
   let (base, leaf) = splitLastSegment(wanted)
   if base.len == 0 or leaf.len == 0:
-    result.error = "remote URL '" & requestedUrl &
+    result.error = "remote URL '" & redactUrlUserinfo(requestedUrl) &
       "' has no repository path segment to compose a manifest entry from"
     return
   result.urlSuffix = leaf
@@ -991,7 +992,7 @@ proc loadUrlPrefixesAt*(source: ManifestSource): Table[string, string] =
       raiseManifestError(file, "url-prefix.name",
         schemaUrlPrefixV1, schemaUrlPrefixV1,
         "url prefix '" & name & "' is declared twice with different urls ('" &
-          result[name] & "' vs '" & url &
+          redactUrlUserinfo(result[name]) & "' vs '" & redactUrlUserinfo(url) &
           "'); a prefix is workspace-wide, so the name has to mean one place")
     result[name] = url
 

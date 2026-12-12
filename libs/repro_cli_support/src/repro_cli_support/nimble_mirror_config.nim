@@ -31,6 +31,7 @@
 import std/[os, strutils, tables]
 
 import toml_serialization
+import repro_core/url_redaction
 import toml_serialization/types as toml_types
 
 import repro_core/workspace_root
@@ -149,7 +150,7 @@ proc mirrorsOfFile(path: string): seq[string] =
     try:
       discard parseMirror(location)
     except CatchableError:
-      configError(at & " = " & location.escape() & " is neither an " &
+      configError(at & " = " & redactUrlUserinfo(location).escape() & " is neither an " &
         "https:// base URL nor an absolute directory")
     result.add location
 

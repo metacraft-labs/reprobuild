@@ -66,6 +66,7 @@ import nimcrypto/sha2
 import repro_build_engine
 import repro_lock/identity
 import repro_core/zlib_inflate
+import repro_core/url_redaction
 import git_tool
 
 import repro_peer_cache/evidence_record
@@ -710,8 +711,8 @@ proc fetchLocked*(rows: seq[NimbleLockRow]; cfg: FetchConfig): FetchResult =
               lines.add $a.transport & " " & a.location & ": " & $a.outcome &
                 (if a.rule.len > 0: " (" & a.rule & ")" else: "") & ": " &
                 a.detail
-            result.stderr = "nimble.fetch " & row.name & " " & row.tree &
-              " failed:\n  " & lines.join("\n  ")
+            result.stderr = redactUrlUserinfo("nimble.fetch " & row.name & " " & row.tree &
+              " failed:\n  " & lines.join("\n  "))
           else:
             writeFile(outPath, encodeReceipt(p))
       except CatchableError as e:

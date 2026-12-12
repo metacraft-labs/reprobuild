@@ -23,6 +23,7 @@ import std/[os, strutils]
 
 import repro_core/path_identity
 from repro_core/paths import extendedPath
+import repro_core/url_redaction
 
 const GitNoExtTransport* = ["-c", "protocol.ext.allow=never"]
   ## Global options for a git command that contacts a remote named by
@@ -42,8 +43,11 @@ proc gitOptionShaped*(value: string): bool =
 proc argvValueShown*(value: string): string =
   ## A committed value quoted in a refusal: escaped and double-quoted, so a
   ## control character in a hostile file never reaches the terminal and the
-  ## value reads as data, never as part of a command; and bounded.
-  strutils.escape(if value.len > 120: value[0 ..< 120] & "..." else: value)
+  ## value reads as data, never as part of a command; and bounded. A url's
+  ## credentials are redacted first (``redactUrlUserinfo``), before the bound
+  ## can cut the url inside its ``userinfo`` and leave the rest unrecognised.
+  let shown = redactUrlUserinfo(value)
+  strutils.escape(if shown.len > 120: shown[0 ..< 120] & "..." else: shown)
 
 # ---- committed values that name a path -------------------------------------
 #

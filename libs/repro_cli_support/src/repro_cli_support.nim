@@ -63,6 +63,8 @@ import repro_core/path_identity
 import repro_core/process_env
 import repro_core/relocation
 import repro_core/workspace_siblings
+import repro_core/url_redaction
+export url_redaction
 from repro_core/sibling_source_policy import SiblingReposEntry,
   siblingReposEntries
 # PG-14 — the managed-hook contract handshake has to run a `repro` this build
@@ -6976,7 +6978,7 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
     raise newException(OSError,
       "cross-repo producer \"" & dep.name &
       "\" is pinned in the lock but its VCS coordinates are incomplete " &
-      "(url=\"" & url & "\" revision=\"" & revision &
+      "(url=\"" & redactUrlUserinfo(url) & "\" revision=\"" & revision &
       "\"); cannot fetch it at the pinned revision. Regenerate the lock at a " &
       "concrete revision.")
   let gitBin = findExe("git")
@@ -7056,7 +7058,7 @@ proc fetchLockPinnedProducer*(dep: LockedDep; workspaceRoot: string): string =
     except OSError:
       discard
     raise newException(OSError,
-      "cross-repo producer \"" & dep.name & "\" " & detail)
+      "cross-repo producer \"" & dep.name & "\" " & redactUrlUserinfo(detail))
 
   # Initialize an empty repo and fetch exactly the pinned revision from the
   # remote, then check it out detached. ``git fetch <url> <rev>`` fetches the
@@ -29504,7 +29506,8 @@ proc writeHooksEnsureReport(report: HooksEnsureReport; destination: string) =
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc uninstallVcsHook(hooksDir, hookName: string;
     preserveCanonicalUser: bool): bool =
@@ -29752,7 +29755,7 @@ proc runVcsHooksEnsureCommand(parsed: ParsedHooksCommand;
   stageFailureReport(parsed.report, report.workspaceRoot, "hooks",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     echo "repro hooks: ensured " & $report.entries.len &
       " VCS hook(s) across " & $report.repos.len &
@@ -30036,11 +30039,11 @@ proc refreshSharedBareAnnounced(gitBin, cacheRoot, fetchUrl: string;
       case event.kind
       of sbpFetch:
         stderr.writeLine(label & ": refreshing the shared clone cache for " &
-          fetchUrl & " (" & purpose & ")...")
+          redactUrlUserinfo(fetchUrl) & " (" & purpose & ")...")
         stderr.flushFile()
       of sbpClone:
         stderr.writeLine(label & ": creating the shared clone cache for " &
-          fetchUrl & " (" & purpose & ")...")
+          redactUrlUserinfo(fetchUrl) & " (" & purpose & ")...")
         stderr.flushFile()
       of sbpLeafCheck:
         emitProgressItem(mode, isTty, label &
@@ -30281,7 +30284,7 @@ proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
     # gate. A publisher's own lock-record push returned above and a record
     # store returned before that: neither carries content anyone certified.
     discard propagateCertificates(prePushRepoRoot, remoteName, remoteLocation,
-      refsBytes, proc (line: string) = stderr.writeLine(line))
+      refsBytes, proc (line: string) = stderr.writeLine(redactUrlUserinfo(line)))
     var checkArgs = CheckArgs(mode: cmPrePush, currentRepo: repoRoot,
       pushedRefsPath: refsFile, toolProvisioning: tpmPathOnly)
     # The gate can REFUSE a push, and git gives the operator no argv to
@@ -30398,7 +30401,7 @@ proc emitCompletionReport(parsed: ParsedHooksCommand;
   # workspace to leave it in, and the current directory may be the user's
   # home. The refusals are on stderr and in the exit status.
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   report.exitCode
 
 proc nativeShellBlockPresent(shell: NativeShellKind): bool =
@@ -44470,7 +44473,8 @@ proc writeWorkspaceDevelopReport(report: WorkspaceDevelopReport;
   except CatchableError:
     return
   try:
-    writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+    writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
   except CatchableError:
     discard
 
@@ -44487,7 +44491,7 @@ proc runWorkspaceDevelopCommand(parsed: WorkspaceDevelopArgs): int =
   stageFailureReport(parsed.report, report.workspaceRoot, "develop",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderDevelopTextLines(report):
       if report.exitCode == 0:
@@ -45245,7 +45249,7 @@ proc developResetVictimRefusal(identity: GitToolIdentity;
   if linked.len > 0:
     return linked
   if not (dirExists(absTarget / ".git") or fileExists(absTarget / ".git")):
-    return "is not a git checkout, so it is not a checkout of " & lockUrl
+    return "is not a git checkout, so it is not a checkout of " & redactUrlUserinfo(lockUrl)
   var remotes: seq[string]
   let res = gitRunPlainQuery(identity, ["-C", absTarget, "config",
     "--get-regexp", "^remote\\..*\\.url$"])
@@ -45258,8 +45262,8 @@ proc developResetVictimRefusal(identity: GitToolIdentity;
     if canonicalRemoteIdentity(url) == wanted:
       return ""
   "is a git checkout of " &
-    (if remotes.len == 0: "no remote" else: remotes.join(", ")) &
-    ", not of the lock's " & lockUrl
+    (if remotes.len == 0: "no remote" else: redactUrlUserinfo(remotes.join(", "))) &
+    ", not of the lock's " & redactUrlUserinfo(lockUrl)
 
 proc removeResetCheckout(absTarget, workspaceRoot, intoDir: string) =
   ## ``--reset``'s delete of a checkout ``developResetVictimRefusal`` cleared.
@@ -45431,7 +45435,7 @@ proc cloneNodeAtLockedRevision(workspaceRoot, absTarget: string;
     discardPartialCheckout()
     return (ok: false,
       diagnostic: "placing '" & node.name & "' at its locked revision " &
-        coords.revision & " from " & coords.url & " failed: " & err.msg)
+        coords.revision & " from " & redactUrlUserinfo(coords.url) & " failed: " & redactUrlUserinfo(err.msg))
   var cloneStatus, resetStatus: ActionStatus
   var cloneSeen, resetSeen = false
   var diag = ""
@@ -50358,10 +50362,10 @@ proc announceMissingRecordStoreCheckout(workspaceRoot: string;
       if store.branch.len > 0: "-b " & quoteShellPosix(store.branch) & " "
       else: ""
     stderr.writeLine("repro: `[records] url` declares the lock record " &
-      "store " & store.url & branchNote & ", but no checkout of it exists " &
+      "store " & redactUrlUserinfo(store.url) & branchNote & ", but no checkout of it exists " &
       "at " & dest & ", so no lock record is written there (nor into the " &
       "root repository in its place). Run `git clone " & branchFlag &
-      quoteShellPosix(store.url) & " " & remedyPathWord(dest) &
+      quoteShellPosix(redactUrlUserinfo(store.url)) & " " & remedyPathWord(dest) &
       "` to keep records")
 
 proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
@@ -50422,7 +50426,7 @@ proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
       let cloned = gitRunPlain(identity, argv)
       if cloned.code != 0:
         raise newException(ValueError, "could not bootstrap manifest repo '" &
-          url & "': " & cloned.output)
+          redactUrlUserinfo(url) & "': " & redactUrlUserinfo(cloned.output))
       if path == ".repro/manifests" and isVerificationActive(args.verifySpec):
         verifyManifestProvenance(identity.binaryPath, staging, args.verifySpec)
       moveDir(staging, target)
@@ -50436,9 +50440,9 @@ proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
     args.manifestUrl, args.manifestBranch)
   if not cached.ok:
     raise newException(ValueError,
-      "could not bootstrap manifest repo '" & args.manifestUrl &
+      "could not bootstrap manifest repo '" & redactUrlUserinfo(args.manifestUrl) &
         "' into the manifest cache at '" & cacheRoot & "': " &
-        cached.diagnostic)
+        redactUrlUserinfo(cached.diagnostic))
 
   # RA-17 — fail closed BEFORE the manifest checkout is trusted. When the host
   # bootstrap config requires a signature (or pins a revision), verify the
@@ -50454,7 +50458,8 @@ proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
     except ManifestProvenanceError as e:
       raise newException(ValueError,
         "refusing to initialise workspace: manifest provenance " &
-          "verification failed for '" & args.manifestUrl & "': " & e.msg)
+          "verification failed for '" & redactUrlUserinfo(args.manifestUrl) & "': " &
+            redactUrlUserinfo(e.msg))
 
   # Materialise the workspace's manifest checkout from the cache. A
   # symlink keeps a single cached copy shared across workspaces; on a
@@ -50477,8 +50482,8 @@ proc bootstrapManifestCache(args: WorkspaceInitArgs): seq[
       if not privCached.ok:
         raise newException(ValueError,
           "could not bootstrap private companion manifest '" &
-            args.privateManifestUrl & "' into the private manifest cache " &
-            "at '" & privateCacheRoot & "': " & privCached.diagnostic)
+            redactUrlUserinfo(args.privateManifestUrl) & "' into the private manifest cache " &
+            "at '" & privateCacheRoot & "': " & redactUrlUserinfo(privCached.diagnostic))
       try:
         createSymlink(privCached.sharedBarePath, privateDir)
       except OSError, IOError:
@@ -51005,7 +51010,7 @@ proc alignWorkspaceRemotes*(workspaceRoot: string; repos: seq[ResolvedRepo]; ide
     # recognize as this manifest repo.
     if not repoCheckoutRecognized(identity, repoAbs, repo, existingRemoteUrls):
       stderr.writeLine("workspace: skipping remote alignment for '" & repo.path &
-        "' — its git remotes (" & existingRemoteUrls.join(", ") &
+        "' — its git remotes (" & redactUrlUserinfo(existingRemoteUrls.join(", ")) &
         ") do not match the manifest source and its HEAD is not at the pinned " &
         "revision; leaving this checkout untouched (not recognized as '" &
         repo.name & "').")
@@ -51247,8 +51252,8 @@ proc executeWorkspaceInit(argsIn: WorkspaceInitArgs): WorkspaceInitOutcome =
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
       stderr.writeLine("workspace init: shared-clone cache miss for " &
-        fetchUrl & " (falling back to standalone clone): " &
-        refreshed.diagnostic)
+        redactUrlUserinfo(fetchUrl) & " (falling back to standalone clone): " &
+        redactUrlUserinfo(refreshed.diagnostic))
     sharedBareByUrl[fetchUrl] = reference
     reference
 
@@ -51451,7 +51456,8 @@ proc writeWorkspaceInitReport(report: WorkspaceInitReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runWorkspaceInitCommand*(parsed: WorkspaceInitArgs;
     rootClone = WorkspaceInitClonedEntry()): int =
@@ -51483,10 +51489,10 @@ proc runWorkspaceInitCommand*(parsed: WorkspaceInitArgs;
     for _ in outcome.report.divergences: branches.add("")
     writePromptCache(outcome.report.workspaceRoot, "init", branches)
   if parsed.json:
-    stdout.writeLine(pretty(outcome.report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(outcome.report.toJsonNode(), indent = 2)))
   else:
     for line in renderInitTextLines(outcome.report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   if outcome.cloneFailures > 0:
     return 1
   if outcome.report.divergences.len > 0:
@@ -51626,7 +51632,7 @@ proc runWorkspaceInitFromUrl*(c: ReproCommandLineWorkspaceInit;
 
   # ``--print-resolved-url``: resolution-only dry run (hermetic, no clone).
   if parsed.printResolvedUrl:
-    stdout.writeLine(resolution.url)
+    stdout.writeLine(redactUrlUserinfo(resolution.url))
     return 0
 
   # Destination: explicit ``local-path`` else the derived org name. This is
@@ -51637,7 +51643,7 @@ proc runWorkspaceInitFromUrl*(c: ReproCommandLineWorkspaceInit;
     dest = resolution.org
   if dest.len == 0:
     raise newException(ValueError,
-      "could not derive a destination directory from '" & parsed.url &
+      "could not derive a destination directory from '" & redactUrlUserinfo(parsed.url) &
         "'; pass an explicit <local-path>")
   let destAbs = absolutePath(dest)
   let cwd = absolutePath(getCurrentDir())
@@ -51656,9 +51662,9 @@ proc runWorkspaceInitFromUrl*(c: ReproCommandLineWorkspaceInit;
 
   # Announce the plan (communicate-before-execute, RA-27 principle).
   stdout.writeLine("workspace init: resolved " & resolution.form & " '" &
-    parsed.url & "' → " & resolution.url)
+    redactUrlUserinfo(parsed.url) & "' → " & redactUrlUserinfo(resolution.url))
   stdout.writeLine("workspace init: plan — clone org root repo '" &
-    resolution.url & "' into '" & destAbs &
+    redactUrlUserinfo(resolution.url) & "' into '" & destAbs &
     "', then read its bootstrap config and sync the workspace")
 
   let identity = ensureGitToolResolvable(parsed.toolProvisioning, getEnv("PATH"))
@@ -51669,7 +51675,7 @@ proc runWorkspaceInitFromUrl*(c: ReproCommandLineWorkspaceInit;
     independentObjects = parsed.cloneObjects notin ["", "shared"])
   if not cloned.ok:
     stderr.writeLine("repro workspace init: error: could not clone org root " &
-      "repo '" & resolution.url & "': " & cloned.diagnostic)
+      "repo '" & redactUrlUserinfo(resolution.url) & "': " & redactUrlUserinfo(cloned.diagnostic))
     return 1
 
   # (4) Run the existing in-workspace init rooted in the cloned directory. It
@@ -58402,7 +58408,8 @@ type
       ## broken mutating action, so the run exits 1.
 
 proc relocationRefusal(tag, message: string): RepoRelocationOutcome =
-  RepoRelocationOutcome(kind: rokRefused, tag: tag, message: message)
+  RepoRelocationOutcome(kind: rokRefused, tag: tag,
+    message: redactUrlUserinfo(message))
 
 proc describeDirectoryContents(probe: RelocationGitProbe;
                                dir: string): string =
@@ -58795,8 +58802,8 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
           if refreshed.ok: refreshed.sharedBarePath else: ""
         if not refreshed.ok and refreshed.diagnostic.len > 0 and emitProgress:
           stderr.writeLine("workspace sync: relocation evidence for '" &
-            repo.name & "' cannot use the shared clone for " & newCloneUrl &
-            " (" & refreshed.diagnostic &
+            repo.name & "' cannot use the shared clone for " & redactUrlUserinfo(newCloneUrl) &
+            " (" & redactUrlUserinfo(refreshed.diagnostic) &
             "); falling back to the candidate's own remote-tracking tip")
       let bare = bareForUrl[newCloneUrl]
       if bare.len > 0:
@@ -58817,7 +58824,7 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
           if resolvedTip.len > 0:
             tipRepo = bare
             tipRef = resolvedTip
-            evidenceSource = "the shared clone for " & newCloneUrl &
+            evidenceSource = "the shared clone for " & redactUrlUserinfo(newCloneUrl) &
               " at " & refName
             break
     if tipRef.len == 0:
@@ -58837,7 +58844,7 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
           tipRepo = candidateAbs
           tipRef = own
           evidenceSource = "the candidate's own " & rName & "/" & branchName &
-            " (WEAKER: no shared clone for " & newCloneUrl &
+            " (WEAKER: no shared clone for " & redactUrlUserinfo(newCloneUrl) &
             " was reachable, so this is not independent evidence)"
     let candidateHead = resolveRef(probe, candidateAbs, "HEAD")
     var sharedEvidence = ""
@@ -58883,7 +58890,7 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
           result[repoIdx] = relocationRefusal("no_shared_history",
             "the checkout at '" & prior.path &
               "' has a matching remote, but no evidence of shared history with '" &
-              repo.name & "' as published at " & newCloneUrl &
+              repo.name & "' as published at " & redactUrlUserinfo(newCloneUrl) &
               ": merge-base(HEAD " &
               (if candidateHead.len > 0: candidateHead else: "<none>") &
               ", tip " & tipRef & ") is empty AND only " & $present & " of " &
@@ -58900,7 +58907,7 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
       result[repoIdx] = relocationRefusal("no_shared_history",
         "the checkout at '" & prior.path &
           "' has a matching remote, but no tip of '" & repo.name &
-          "' as published at " & newCloneUrl &
+          "' as published at " & redactUrlUserinfo(newCloneUrl) &
           " could be obtained to compare against — neither the shared clone " &
           "for that URL nor the candidate's own remote-tracking refs offer " &
           "one. A probe that cannot be run is itself a blocker here. " &
@@ -58976,7 +58983,7 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
         let setUrl = gitRunPlain(identity,
           ["-C", destination, "remote", "set-url", primary, newCloneUrl])
         if setUrl.code == 0:
-          outcome.rekeyed.add("remote." & primary & ".url -> " & newCloneUrl)
+          outcome.rekeyed.add("remote." & primary & ".url -> " & redactUrlUserinfo(newCloneUrl))
 
     # 2. `objects/info/alternates`. The file holds an ABSOLUTE path to the
     #    shared bare's `objects/` dir, and the bare is keyed by FETCH URL and
@@ -59681,8 +59688,8 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
       stderr.writeLine("workspace sync: shared-clone cache miss for " &
-        fetchUrl & " (cloning newly-declared repo standalone): " &
-        refreshed.diagnostic)
+        redactUrlUserinfo(fetchUrl) & " (cloning newly-declared repo standalone): " &
+        redactUrlUserinfo(refreshed.diagnostic))
     sharedBareForClone[fetchUrl] = reference
     reference
   var cloneRepoIdx = initHashSet[int]()
@@ -59862,7 +59869,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
         if repoIdx in cloneRepoIdx:
           let repo = resolved.repos[repoIdx]
           stderr.writeLine("workspace sync: cloning " & repo.path & " <- " &
-            cloneUrlFor(repo) & "...")
+            redactUrlUserinfo(cloneUrlFor(repo)) & "...")
       stderr.flushFile()
     var config = defaultBuildEngineConfig(engineCacheRoot)
     config.suppressTrace = true
@@ -59935,7 +59942,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
             else: ""
           let diagnostic = "repo '" & repo.name & "' declares branch '" &
             repo.branch & "' in '" & fragment & "', but remote '" &
-            remoteUrl & "' does not advertise that branch" & remoteHeadNote &
+            redactUrlUserinfo(remoteUrl) & "' does not advertise that branch" & remoteHeadNote &
             ". Repro did not substitute the remote HEAD. Remedy: update the " &
             "fragment to a branch the remote advertises, or restore branch '" &
             repo.branch & "' on the remote; then re-run 'repro sync'."
@@ -59964,7 +59971,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
           # generic path is for auth/network/URL failures; a bad declared
           # branch and a refused checkout path were classified above and get
           # their own remedies.
-          let remedy = "ensure read access to '" & repo.fetchUrl &
+          let remedy = "ensure read access to '" & redactUrlUserinfo(repo.fetchUrl) &
             "' (auth / network), then re-run 'repro sync'; or run " &
             "'repro ws remove " & repo.name & "' to drop the repository"
           checkoutStatus[repoIdx] = ("clone_failed",
@@ -60250,7 +60257,8 @@ proc writeWorkspaceSyncReport(report: WorkspaceSyncReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc emitLockCoherenceAdvisory*[T](toolProvisioning: ToolProvisioningMode;
                                    workspaceRoot, project: string;
@@ -60623,8 +60631,8 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
     let reference = if refreshed.ok: refreshed.sharedBarePath else: ""
     if not refreshed.ok and refreshed.diagnostic.len > 0:
       stderr.writeLine("workspace mainline sync: shared-clone cache miss for " &
-        fetchUrl & " (cloning newly-declared repo standalone): " &
-        refreshed.diagnostic)
+        redactUrlUserinfo(fetchUrl) & " (cloning newly-declared repo standalone): " &
+        redactUrlUserinfo(refreshed.diagnostic))
     sharedBareForClone[fetchUrl] = reference
     reference
 
@@ -60667,7 +60675,7 @@ proc executeMainlineSync(args: WorkspaceSyncArgs): MainlineSyncReport =
       for a in cloneActions:
         let repo = resolved.repos[cloneActionRepoIdx[a.id]]
         stderr.writeLine("workspace sync: cloning " & repo.path & " <- " &
-          cloneUrlFor(repo) & "...")
+          redactUrlUserinfo(cloneUrlFor(repo)) & "...")
       stderr.flushFile()
     var cloneConfig = defaultBuildEngineConfig(cacheRoot)
     cloneConfig.suppressTrace = true
@@ -60832,7 +60840,8 @@ proc writeMainlineSyncReport(report: MainlineSyncReport; destination: string) =
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runMainlineSyncCommand(parsed: WorkspaceSyncArgs): int =
   let report = executeMainlineSync(parsed)
@@ -60847,10 +60856,10 @@ proc runMainlineSyncCommand(parsed: WorkspaceSyncArgs): int =
     # refreshes the sibling set the same way. Skipped under `--dry-run`.
     refreshWorkspaceSiblingIgnoresBestEffort(report.workspaceRoot)
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderMainlineSyncTextLines(report, parsed.verbose):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 proc runWorkspaceSyncWithProjects(parsed: WorkspaceSyncArgs;
@@ -60953,10 +60962,10 @@ proc runWorkspaceSyncWithProjects(parsed: WorkspaceSyncArgs;
     # RA-27 machine surface: the plan + per-repo results + summary digest as
     # one JSON document on stdout (the same shape persisted to
     # ``sync-report.json``). Agents/CI consume this without scraping text.
-    stdout.writeLine(pretty(outcome.report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(outcome.report.toJsonNode(), indent = 2)))
   else:
     for line in renderSyncTextLines(outcome.report, parsed.verbose):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
     emitLockCoherenceAdvisory(parsed.toolProvisioning,
       outcome.report.workspaceRoot, outcome.report.project,
       outcome.report.repos)
@@ -61210,10 +61219,10 @@ proc runWorkspaceBranchRolesCommand*(
     stderr.writeLine("repro workspace branch-roles: " & err.msg)
     return 2
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderBranchRolesTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   0
 
 # ---- RA-11: `repro workspace pull` ----------------------------------------
@@ -62023,7 +62032,8 @@ proc writeWorkspacePullReport(report: WorkspacePullReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runWorkspacePullCommand*[T](c: T): int =
   ## ``repro workspace pull [<project>] [--workspace-root=PATH]
@@ -62072,7 +62082,7 @@ proc runWorkspacePullCommand*[T](c: T): int =
   refreshWorkspaceProjectsIndexBestEffort(outcome.report.workspaceRoot,
     "workspace pull")
   for line in renderPullTextLines(outcome.report):
-    stdout.writeLine(line)
+    stdout.writeLine(redactUrlUserinfo(line))
   outcome.report.exitCode
 
 # ---- M11: `repro workspace lock` ------------------------------------------
@@ -63461,7 +63471,8 @@ proc writeWorkspaceLockReport(report: WorkspaceLockReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 # ---- RA-7: lock publication (commit + push) ------------------------------
 #
@@ -63693,67 +63704,9 @@ proc pushOutputIsNonFastForward*(output: string): bool =
     (("is at" in low) and ("but expected" in low)) or
     ("stale info" in low)
 
-const urlUserinfoRedaction* = "<redacted>"
-  ## What replaces the ``userinfo`` component of a URL quoted into a
-  ## diagnostic. The COMPONENT, not the URL: the host and path name the backend
-  ## an operator has to reach, and withholding those is what made a push
-  ## refusal unactionable.
-
-proc redactUrlUserinfo*(text: string): string =
-  ## Replace the ``userinfo`` of every scheme-bearing URL in ``text`` with
-  ## ``urlUserinfoRedaction``, and leave every other byte alone.
-  ##
-  ## This is the WHOLE of the credential concern that used to justify dropping
-  ## a failed push's transcript. A credential reaches a git transcript by
-  ## exactly one route: baked into a remote URL as
-  ## ``<scheme>://<user>:<token>@<host>/<path>`` — a personal access token in
-  ## an ``https`` remote, or the ``x-access-token:<ghs_...>@github.com`` form a
-  ## forge's CI helper writes. Nothing ELSE in that stream is a secret, least
-  ## of all a Reprobuild managed hook's own stderr, which is this project's own
-  ## text describing this project's own refusal.
-  ##
-  ## Only ``userinfo`` goes, so the redacted URL still names the backend and
-  ## the ref — the two facts a reader needs. The scp-like SSH form
-  ## (``git@host:path``) is left intact on purpose: its ``git@`` is a LOGIN
-  ## NAME, the key never appears in the URL, and stripping it would delete a
-  ## host coordinate while protecting nothing.
-  result = newStringOfCap(text.len)
-  var i = 0
-  while i < text.len:
-    let sep = text.find("://", start = i)
-    if sep < 0:
-      result.add(text[i .. ^1])
-      return
-    # A scheme is a non-empty run of RFC 3986 scheme bytes ending at ``://``.
-    # Without one there is no URL here and ``://`` is ordinary text.
-    var schemeStart = sep
-    while schemeStart > i and text[schemeStart - 1] in
-        {'a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.'}:
-      dec schemeStart
-    if schemeStart == sep:
-      result.add(text[i .. sep + 2])
-      i = sep + 3
-      continue
-    # The authority ends at the first byte that cannot continue it. Within it,
-    # ``userinfo`` runs to the LAST ``@``: RFC 3986 permits percent-encoded
-    # bytes inside ``userinfo``, so it is the final ``@`` that delimits.
-    let authorityStart = sep + 3
-    var j = authorityStart
-    var at = -1
-    while j < text.len:
-      let ch = text[j]
-      if ch == '@': at = j
-      elif ch in {'/', '?', '#', '\\', '"', '\'', '`', '<', '>', ',', ';',
-                  '(', ')', '[', ']', '{', '}', ' ', '\t', '\r', '\n'}:
-        break
-      inc j
-    result.add(text[i ..< authorityStart])
-    if at >= 0:
-      result.add(urlUserinfoRedaction)
-      result.add(text[at ..< j])
-    else:
-      result.add(text[authorityStart ..< j])
-    i = j
+# ``urlUserinfoRedaction`` and ``redactUrlUserinfo`` live in
+# `repro_core/url_redaction`, shared with every library that quotes a fetch
+# or clone URL, and are re-exported from this module.
 
 proc pushOutputOneLine*(output: string): string =
   ## A push's transcript as one line, because a diagnostic is carried as one
@@ -66189,7 +66142,7 @@ proc runWorkspaceLockCommand*(c: ReproCommandLineWorkspaceLock): int =
   stageFailureReport(parsed.report, outcome.report.workspaceRoot, "lock",
     outcome.report.toJsonNode())
   for line in renderLockTextLines(outcome.report):
-    stdout.writeLine(line)
+    stdout.writeLine(redactUrlUserinfo(line))
   # A deleted file is reported, never silent: one stderr line per swept draft,
   # naming the record and the evidence (spec §"A draft whose commit no ref
   # reaches is swept, never published", "Each sweep is reported"). A probe
@@ -78076,9 +78029,9 @@ proc gatewayRatchetAnchor*(gitBin, gatewayBareDir, upstreamUrl: string;
   let refName = "refs/heads/" & target.name
   let listed = gitNoteQuery(gitBin, ["ls-remote", upstreamUrl, refName])
   if listed.code != 0:
-    result.source = "no anchor: 'git ls-remote " & upstreamUrl & " " &
+    result.source = "no anchor: 'git ls-remote " & redactUrlUserinfo(upstreamUrl) & " " &
       refName & "' failed (exit " & $listed.code & "): " &
-      listed.diagnostic
+      redactUrlUserinfo(listed.diagnostic)
     return
   var sha = ""
   for line in listed.output.splitLines():
@@ -78870,9 +78823,9 @@ proc gatewayForwardToUpstream*(gitBin, gatewayBareDir, upstreamUrl: string;
         let report = gatewayStaleLeaseReport(gitBin, gatewayBareDir,
           upstreamUrl, lease, received)
         if report.len > 0: stale.add(report)
-    return (ok: false, diagnostic: "the upstream " & upstreamUrl &
+    return (ok: false, diagnostic: "the upstream " & redactUrlUserinfo(upstreamUrl) &
       " refused the forward" & note & "; nothing was published by this " &
-      "gateway: " & res.output.strip() &
+      "gateway: " & redactUrlUserinfo(res.output.strip()) &
       (if stale.len > 0: "\n" & stale.join("\n") else: ""))
   (ok: true, diagnostic: note.strip())
 
@@ -80033,7 +79986,7 @@ proc runGatewayCommand*(phase, explicitGatewayDir: string): int =
       if gatewaySpoke:
         for u in updates:
           stderr.writeLine("reprobuild gateway: forwarded " & u.refName &
-            " -> " & cfg.upstreamUrl)
+            " -> " & redactUrlUserinfo(cfg.upstreamUrl))
     return 0
   of "post-receive":
     # Nothing to do. The forward (and its report) happened in
@@ -80337,7 +80290,7 @@ proc gateDecideUnreadableRepo*(repo: ResolvedRepo; store: LockStore;
     result.failure = CheckFailure(
       repo: repo.path,
       property: "clone-required",
-      remediation: "gain read access to '" & repo.fetchUrl &
+      remediation: "gain read access to '" & redactUrlUserinfo(repo.fetchUrl) &
         "' and clone it into " & repo.path &
         " (a shared-private repo must be checked out), or mark it " &
         "`participation = \"evidence-only\"` if it should participate by " &
@@ -83277,7 +83230,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
             "remove the private-only repo '" & lockedRepo.path &
             "' from the lock '" & relLockPath &
             "' before publishing it to the public manifest layer '" &
-            layerProv & "', or publish the lock under a non-public " &
+            redactUrlUserinfo(layerProv) & "', or publish the lock under a non-public " &
             "manifest layer instead",
           evidence: "lock=" & relLockPath &
             " repo=" & lockedRepo.path &
@@ -83301,7 +83254,8 @@ proc writeCheckReport(report: CheckReport; destination: string) =
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 type
   PerBackendPublishTarget = object
@@ -83956,10 +83910,10 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
     stageFailureReport(parsed.report, report.workspaceRoot, "check",
       report.toJsonNode())
     if parsed.json:
-      stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+      stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
     else:
       for line in renderCheckTextLines(report):
-        stdout.writeLine(line)
+        stdout.writeLine(redactUrlUserinfo(line))
     return report.exitCode
 
 # ---- RA-25: `repro push` (closure-ordered push + lock publish + certify) ---
@@ -86934,10 +86888,10 @@ proc runPushCommand*(c: ReproCommandLinePush): int =
   stageFailureReport(parsed.report, report.workspaceRoot, "push",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderPushTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # ---- M12: `repro workspace status / list / manifests` ---------------------
@@ -87714,7 +87668,8 @@ proc writeWorkspaceStatusReport(report: WorkspaceStatusReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runWorkspaceStatusCommand*(c: ReproCommandLineWorkspaceStatus): int =
   ## ``repro workspace status [<project>] [--workspace-root=PATH]
@@ -87731,10 +87686,10 @@ proc runWorkspaceStatusCommand*(c: ReproCommandLineWorkspaceStatus): int =
   stageFailureReport(parsed.report, report.workspaceRoot, "status",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderStatusTextLines(report, parsed.verbose):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
     emitLockCoherenceAdvisory(parsed.toolProvisioning, report.workspaceRoot,
       report.project, report.repos)
     emitLeafReports(report.leafReports)
@@ -87874,7 +87829,8 @@ proc writeWorkspaceListReport(report: WorkspaceListReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runWorkspaceListCommand*(c: ReproCommandLineWorkspaceList): int =
   ## ``repro workspace list [<project>] [--workspace-root=PATH]
@@ -87890,10 +87846,10 @@ proc runWorkspaceListCommand*(c: ReproCommandLineWorkspaceList): int =
   stageFailureReport(parsed.report, report.workspaceRoot, "list",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderListTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # ---- RA-30: `repro health` — environment doctor ---------------------------
@@ -91392,7 +91348,7 @@ proc applyHealthFixes(parsed: HealthArgs; checks: seq[HealthCheck];
             "location is intended (" & $(i + 1) & "/" & $total & ")")
           continue
         emit("fix: cloning missing sibling " & repo.path & " into " & abs &
-          " from " & repo.fetchUrl & " (" & $(i + 1) & "/" & $total & ")")
+          " from " & redactUrlUserinfo(repo.fetchUrl) & " (" & $(i + 1) & "/" & $total & ")")
         # The url is the manifest's: after `--end-of-options`, never over
         # `ext::` (the resolver refuses one that begins with `-`).
         let res = gitRunPlain(ctx.gitIdentity, @GitNoExtTransport &
@@ -91657,7 +91613,7 @@ proc runHealthCommand*(c: ReproCommandLineHealth): int =
     stdout.writeLine(pretty(healthChecksToJson(checks), indent = 2))
   else:
     for line in renderHealthTextLines(checks):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   # The shared-clone detector's messages (report-only here): what is wrong
   # in each checkout, in words, with the exact commands that fix it.
   emitLeafReports(ctx.leafReports & ctx.submoduleReports)
@@ -91896,7 +91852,8 @@ proc writeWorkspaceManifestsReport(report: WorkspaceManifestsReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runWorkspaceManifestsCommand*(c: ReproCommandLineWorkspaceManifests): int =
   ## ``repro workspace manifests [--workspace-root=PATH] [--json]``.
@@ -91914,10 +91871,10 @@ proc runWorkspaceManifestsCommand*(c: ReproCommandLineWorkspaceManifests): int =
   stageFailureReport(parsed.report, report.workspaceRoot, "manifests",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderManifestsTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # ---- RA-5: `repro workspace shared-clones` inspection and repair ----
@@ -92310,13 +92267,14 @@ proc resetRepoGatewayRefs(identity: GitToolIdentity;
   if cmpPaths(absolutePath(gatewayDir), absolutePath(expected)) != 0 or
       not gatewayIsComplete(gatewayDir):
     return (ok: true, note: "remote.origin.pushurl '" & gatewayDir &
-      "' is not this workspace's gateway for " & upstreamUrl &
+      "' is not this workspace's gateway for " & redactUrlUserinfo(upstreamUrl) &
       "; left untouched")
   let refreshed = refreshSharedBare(identity.binaryPath, cacheRoot,
     upstreamUrl)
   if not refreshed.ok:
     return (ok: false, note: "--reset-refs NOT applied: the pool for " &
-      upstreamUrl & " could not be refreshed: " & refreshed.diagnostic)
+      redactUrlUserinfo(upstreamUrl) & " could not be refreshed: " &
+        redactUrlUserinfo(refreshed.diagnostic))
   let reset = resetGatewayRefsToPool(identity.binaryPath, gatewayDir,
     refreshed.sharedBarePath)
   (ok: reset.ok, note: reset.diagnostic)
@@ -92596,7 +92554,8 @@ proc writeSharedClonesReport(report: SharedClonesReport;
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runWorkspaceSharedClonesCommand*(c: ReproCommandLineWorkspaceSharedClones): int =
   ## ``repro workspace shared-clones <verb> [<project>]
@@ -92613,10 +92572,10 @@ proc runWorkspaceSharedClonesCommand*(c: ReproCommandLineWorkspaceSharedClones):
     stageFailureReport(parsed.report, report.workspaceRoot, "shared-clones",
       report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderSharedClonesTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   emitLeafReports(report.leafReports)
   report.exitCode
 
@@ -92836,7 +92795,8 @@ proc writeWorkspaceForallReport(report: WorkspaceForallReport;
     return
   try:
     createDir(parentDir(destination))
-    writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+    writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
   except CatchableError:
     # The report file is a convenience artifact; never let it change the
     # command's exit code.
@@ -92853,10 +92813,10 @@ proc runWorkspaceForallCommand*(c: ReproCommandLineWorkspaceForall): int =
   stageFailureReport(parsed.report, report.workspaceRoot, "forall",
     report.toJsonNode())
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderForallTextLines(report, parsed.quiet):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # ---- M14: `repro branch` (show / create) ----------------------------------
@@ -93887,7 +93847,8 @@ proc writeBranchReport(report: BranchReport; destination: string) =
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runBranchCommand*[T](c: T; verb = "repro branch";
                        requirePath = false): int =
@@ -93952,10 +93913,10 @@ proc runBranchCommand*[T](c: T; verb = "repro branch";
       branches.add(report.recordedBranch)
     writePromptCache(branchReportRoot(report), "branch", branches)
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderBranchTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # --- RA-29: per-repo stash-on-leave / restore-on-return -------------------
@@ -95135,7 +95096,8 @@ proc writeSwitchReport(report: SwitchReport; destination: string) =
   if destination.len == 0:
     return
   createDir(parentDir(destination))
-  writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+  writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
 
 proc runSwitchCommand*[T](c: T): int =
   ## ``repro switch <branch> [-b|--new-branch] [--workspace-root=PATH]
@@ -95186,10 +95148,10 @@ proc runSwitchCommand*[T](c: T): int =
         branches.add(created.recordedBranch)
       writePromptCache(branchReportRoot(created), "switch", branches)
     if parsed.json:
-      stdout.writeLine(pretty(created.toJsonNode(), indent = 2))
+      stdout.writeLine(redactUrlUserinfo(pretty(created.toJsonNode(), indent = 2)))
     else:
       for line in renderBranchTextLines(created):
-        stdout.writeLine(line)
+        stdout.writeLine(redactUrlUserinfo(line))
     return created.exitCode
 
   let report = executeWorkspaceSwitch(parsed)
@@ -95211,10 +95173,10 @@ proc runSwitchCommand*[T](c: T): int =
   refreshWorkspaceProjectsIndexBestEffort(report.workspaceRoot,
     "repro switch")
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderSwitchTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # --- RA-22: `repro workspace add <repo>` (membership / develop-mode policy)
@@ -95599,10 +95561,10 @@ proc runWorkspaceAddCommand*(c: ReproCommandLineWorkspaceAdd): int =
   let parsed = addArgsOf(c)
   let report = executeAdd(parsed)
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderAddTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # --- RA-9: `repro workspace remove <repo>` (workspace context) ------------
@@ -96173,10 +96135,10 @@ proc runWorkspaceRemoveCommand*(c: ReproCommandLineWorkspaceRemove): int =
   let parsed = removeArgsOf(c)
   let report = executeRemove(parsed)
   if parsed.json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderRemoveTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 # --- `repro add <package>` / `repro remove <package>` -----------------------
@@ -97054,7 +97016,8 @@ proc executeBranchFork(parsed: BranchArgs): BranchReport =
         outcome: "destination_refused",
         diagnostic: "destination '" & parsed.forkPath & "' already exists, " &
           "is not empty, and is not a fork of this workspace " &
-          "(no `origin` matching '" & rootOrigin & "'); choose a different " &
+          "(no `origin` matching '" & redactUrlUserinfo(rootOrigin) &
+          "'); choose a different " &
           "path or remove it first"))
       return
 
@@ -110059,13 +110022,14 @@ proc reconcileRepoLocalState(identity: GitToolIdentity;
   # closure may not capture it.
   template runGit(gitArgs: openArray[string]; description: string) =
     if dryRun:
-      result.changes.add(description)
+      result.changes.add(redactUrlUserinfo(description))
     else:
       let res = gitRunPlain(identity, gitArgs)
       if res.code == 0:
-        result.changes.add(description)
+        result.changes.add(redactUrlUserinfo(description))
       else:
-        result.failures.add(description & " — failed: " & res.output.strip())
+        result.failures.add(redactUrlUserinfo(description & " — failed: " &
+          res.output.strip()))
 
   # ---- remotes -------------------------------------------------------------
   for binding in repo.remotes:
@@ -110347,13 +110311,14 @@ proc runWorkspaceMigrateCommand*(c: ReproCommandLineWorkspaceMigrate): int =
   let destination = reportDestination(reportSpec, workspaceRoot, "migrate")
   if destination.len > 0:
     createDir(parentDir(destination))
-    writeFile(destination, pretty(report.toJsonNode(), indent = 2) & "\n")
+    writeFile(destination,
+    redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)) & "\n")
   stageFailureReport(reportSpec, workspaceRoot, "migrate", report.toJsonNode())
   if json:
-    stdout.writeLine(pretty(report.toJsonNode(), indent = 2))
+    stdout.writeLine(redactUrlUserinfo(pretty(report.toJsonNode(), indent = 2)))
   else:
     for line in renderLocalStateTextLines(report):
-      stdout.writeLine(line)
+      stdout.writeLine(redactUrlUserinfo(line))
   report.exitCode
 
 proc reconcileLocalStateForHook(workspaceRoot: string):
@@ -111083,7 +111048,7 @@ proc flakeOriginalRepository(reference: FlakeInputOriginal):
     # ``canonicalRemoteIdentity`` of the fetch URL with its query dropped.
     let identity = canonicalRepositoryUrl(raw)
     if identity.len == 0:
-      result.diagnostic = "original git repository url '" & raw &
+      result.diagnostic = "original git repository url '" & redactUrlUserinfo(raw) &
         "' names no repository"
       return
     result.identity = identity
@@ -117983,7 +117948,7 @@ proc runWorkspaceSetsCommand(req: WorkspaceSetsRequest;
       stderr.writeLine(verb & " resolve: " & diagnostic)
       return 1
     for repo in resolved.repos:
-      stdout.writeLine(repo.name & "\t" & repo.path & "\t" & repo.fetchUrl &
+      stdout.writeLine(repo.name & "\t" & repo.path & "\t" & redactUrlUserinfo(repo.fetchUrl) &
         "\t" & repo.revision)
     return 0
 
@@ -118687,7 +118652,8 @@ proc runWorkspaceReposCommand*(c: ReproCommandLineWorkspaceRepos): int =
       let check = remoteRevisionState(gitBin, remote, requestedRef)
       if check.state == rrsMissing:
         stderr.writeLine("repro workspace repos add: '" & requestedRef &
-          "' does not exist on " & remote & " (no matching branch or tag).")
+          "' does not exist on " & redactUrlUserinfo(remote) &
+          " (no matching branch or tag).")
         return 1
       elif check.state == rrsUnknown:
         stderr.writeLine("repro workspace repos add: warning: could " &

@@ -41,6 +41,8 @@
 
 import std/[nativesockets, net, os, strutils]
 
+import repro_core/url_redaction
+
 type
   EgressRefusalKind* = enum
     erScheme = "scheme"
@@ -126,9 +128,13 @@ const
 
 proc refuse*(kind: EgressRefusalKind; url, detail: string;
              address = ""; cls = acPublic) {.noreturn.} =
+  ## The refused url is recorded and shown with its credentials redacted
+  ## (``redactUrlUserinfo``): ``erCredentials`` refuses a url exactly
+  ## because it carries them, and every reader prints the record.
+  let shown = redactUrlUserinfo(url)
   var e = newException(EgressError, "origin refused (" & $kind & "): " &
-    url & ": " & detail)
-  e.refusal = EgressRefusal(kind: kind, url: url, detail: detail,
+    shown & ": " & detail)
+  e.refusal = EgressRefusal(kind: kind, url: shown, detail: detail,
     address: address, addressClass: cls)
   raise e
 

@@ -51,6 +51,7 @@ from repro_core/ambient_execution import uncontrolledFindExe, uncontrolledStartP
 import repro_core/process_env
 import repro_core/process_liveness
 import repro_core/remedy_words
+import repro_core/url_redaction
 
 const
   AlternatesRelPath* = "objects/info/alternates"
@@ -914,11 +915,13 @@ proc vcsLockHolderPath*(lockFile: string): string {.gcsafe.} =
   if lockFile.len == 0: "" else: lockFile & ".holder"
 
 proc holderCommandLine(): string {.gcsafe.} =
-  ## This process's command line, on one bounded line.
+  ## This process's command line, on one bounded line, with the credentials
+  ## of a url argument (``repro ws clone https://user:token@host/repo``)
+  ## redacted: a waiter prints it.
   try:
     var parts = @[getAppFilename()]
     for i in 1 .. paramCount(): parts.add(paramStr(i))
-    result = quoteShellCommand(parts)
+    result = redactUrlUserinfo(quoteShellCommand(parts))
   except CatchableError:
     result = ""
   for ch in result.mitems:
@@ -1909,7 +1912,7 @@ proc cloneManifestCacheEntry(gitBin, target, manifestUrl, branch: string):
     return SharedCloneResult(ok: false, sharedBarePath: target,
       manifestEntry: mceAbsent,
       diagnostic: "git clone of manifest repo into cache failed (" &
-        $res.code & "): " & res.output.strip())
+        $res.code & "): " & redactUrlUserinfo(res.output.strip()))
   SharedCloneResult(ok: true, sharedBarePath: target, manifestEntry: mceAbsent)
 
 proc unverifiableManifestCacheRefusal(entry: ManifestCacheEntry;
@@ -1935,7 +1938,8 @@ proc unverifiableManifestCacheRefusal(entry: ManifestCacheEntry;
   SharedCloneResult(ok: false, sharedBarePath: entry.path,
     manifestEntry: entry.status,
     diagnostic: "refusing to use the manifest cache entry at '" & entry.path &
-      "' for '" & manifestUrl & "': " & why & ". A cache entry that cannot " &
+      "' for '" & redactUrlUserinfo(manifestUrl) & "': " & why &
+      ". A cache entry that cannot " &
       "prove which repository it holds is not usable as one; remove the " &
       "directory to let it be re-cloned.")
 
@@ -2004,10 +2008,12 @@ proc ensureManifestCache*(gitBin, cacheRoot, manifestUrl: string;
     of mceForeign:
       return SharedCloneResult(ok: false, sharedBarePath: rekeyed,
         manifestEntry: mceForeign,
-        diagnostic: "refusing to use the manifest cache for '" & manifestUrl &
-          "': the slug path '" & primary & "' holds '" & entry.observedUrl &
+        diagnostic: "refusing to use the manifest cache for '" &
+          redactUrlUserinfo(manifestUrl) & "': the slug path '" & primary &
+          "' holds '" & redactUrlUserinfo(entry.observedUrl) &
           "' and the re-keyed path '" & rekeyed & "' holds '" &
-          alt.observedUrl & "', so neither is this URL's entry.")
+          redactUrlUserinfo(alt.observedUrl) &
+          "', so neither is this URL's entry.")
     else:
       return unverifiableManifestCacheRefusal(alt, manifestUrl)
 
@@ -6566,8 +6572,8 @@ proc repairPoolMissing*(gitBin, cacheRoot, leaf,
   result.leafReports = refreshed.leafReports
   result.sharedBarePath = refreshed.sharedBarePath
   if not refreshed.ok:
-    result.diagnostic = "cannot re-create the shared cache for " & fetchUrl &
-      ": " & refreshed.diagnostic
+    result.diagnostic = "cannot re-create the shared cache for " &
+      redactUrlUserinfo(fetchUrl) & ": " & refreshed.diagnostic
     return
   let wired = wireAlternates(leaf, refreshed.sharedBarePath, gitBin)
   if not wired.ok:

@@ -3,6 +3,7 @@
 ## pinned commit has been verified; failures never expose a partial workspace.
 import std/[os, strutils, tables, tempfiles, uri]
 import repro_workspace_manifests
+import repro_core/url_redaction
 import git_tool
 import repro_core/path_identity
 
@@ -30,8 +31,9 @@ type
 proc git(identity: GitToolIdentity; args: openArray[string]): string =
   let response = queryGit(identity, args)
   if response.code != 0:
-    raise newException(ValueError, "git " & (@args).join(" ") & ": " &
-        response.diagnostic)
+    # The argv names the source and fetch urls, and git's diagnostic can.
+    raise newException(ValueError, redactUrlUserinfo("git " & (@args).join(" ") & ": " &
+        response.diagnostic))
   response.output.strip
 
 proc fullCommit(value: string): bool =
