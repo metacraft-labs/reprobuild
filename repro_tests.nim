@@ -17437,6 +17437,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_tool_profiles_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_tool_provisioning_keeps_url_credentials_out_of_errors.nim",
+    binary: "build/test-bin/t_tool_provisioning_keeps_url_credentials_out_of_errors",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_uses_realization_version_range.nim",
     binary: "build/test-bin/t_uses_realization_version_range",
     defines: @[],

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3591,
+    "nimTestBinaries": 3592,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 931,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3656
+    "testEntries": 3657
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2121,7 +2121,7 @@
     "classificationCounts": {
       "graph-fixture": 33,
       "integration": 2039,
-      "platform/destructive": 218,
+      "platform/destructive": 219,
       "pure unit": 931,
       "unclassified": 435
     },
@@ -2355,9 +2355,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3591,
+    "nimTestBinaryCount": 3592,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3656
+    "testEntryCount": 3657
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -37439,6 +37439,27 @@
       "source": "libs/repro_tool_profiles/tests/t_tool_prefix_identity_and_leak_scan.nim",
       "sourceSuiteCount": 7,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_tool_provisioning_keeps_url_credentials_out_of_errors",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_interface_artifacts",
+        "repro_peer_cache",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": true,
+      "source": "libs/repro_tool_profiles/tests/t_tool_provisioning_keeps_url_credentials_out_of_errors.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23777,
-      "suite": 5604
+      "case": 23781,
+      "suite": 5605
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28345,
+      "nim-unittest": 28350,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29381,
+    "itemsTotal": 29386,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,28 +563,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23777,
-    "casesAddressableThroughTheSurface": 22448,
+    "caseItemsInCatalog": 23781,
+    "casesAddressableThroughTheSurface": 22452,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23742,
+    "distinctCaseIdentities": 23746,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3574,
-      "compared": 3583,
+      "agree": 3575,
+      "compared": 3584,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3583,
+    "sourcesAddressableThroughTheSurface": 3584,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3591,
-    "trackedStaticCaseCount": 22864
+    "trackedNimSuiteSources": 3592,
+    "trackedStaticCaseCount": 22868
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
-    "resolvedBy": "PATH:ct-test",
-    "sha256": "f6edaa64bb1f1a3b25b97d98276efb9f867ed70adc3c5f4c3a2d57d6aa5d467c"
+    "resolvedBy": "environment",
+    "sha256": "cb16dcbe82227fd1927bc23d7cd2aac71ac6d9dd447b0708ba76203035587448"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2033,6 +2033,7 @@
     "libs/repro_tool_profiles/tests/t_tarball_arm_matching_reads_catalog_spellings.nim",
     "libs/repro_tool_profiles/tests/t_tool_archive_missing_decompressor_is_named.nim",
     "libs/repro_tool_profiles/tests/t_tool_prefix_identity_and_leak_scan.nim",
+    "libs/repro_tool_profiles/tests/t_tool_provisioning_keeps_url_credentials_out_of_errors.nim",
     "libs/repro_tool_profiles/tests/t_uses_realization_version_range.nim",
     "libs/repro_tool_profiles/tests/t_zip_extraction_cost_does_not_scale_with_progress_records.nim",
     "libs/repro_workspace_snapshot/tests/t_manifest_validation_and_tree_id.nim",

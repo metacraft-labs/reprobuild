@@ -26,6 +26,13 @@ import repro_core/nix_receipt
 import repro_core/edge_determinism
 import repro_core/nix_evaluation_policy
 import repro_core/nix_store_identity
+# An archive, mirror, closure-entry or gem URL, a Nix selector, and the
+# binary cache a prefix is published to may carry credentials in their
+# userinfo. What tool provisioning reports names such a URL by host and path
+# only: every provisioning failure is recorded through
+# ``recordProvisionFailure``, and every warning that quotes one of them goes
+# through ``redactUrlUserinfo`` too.
+import repro_core/url_userinfo
 # The tarball provisioner runs as a built-in executor on the build engine's
 # scheduler thread, possibly while the engine's worker pool is live, so its
 # extraction commands are released without ``osproc.close``'s double close of
@@ -2447,9 +2454,9 @@ proc rootNixRealization(storeRoot: string; useDef: InterfaceToolUse;
     discard rootStorePaths(nixRealizationRootDir(storeRoot, useDef, plan),
       paths, label = "nix://" & plan.nixSelector, storeDir = storeDir)
   except CatchableError as err:
-    stderr.writeLine("repro tools: warning: the Nix store paths of " &
-      plan.nixSelector & " are not protected from garbage collection: " &
-      err.msg)
+    stderr.writeLine(redactUrlUserinfo("repro tools: warning: the Nix " &
+      "store paths of " & plan.nixSelector & " are not protected from " &
+      "garbage collection: " & err.msg))
 
 proc addUniquePath*(dst: var seq[string]; value: string)
   ## Forward declaration — defined alongside the from-source populator
@@ -5491,12 +5498,12 @@ proc publishPrefixToCache*(identity: CacheEntryIdentity;
     if not outcome.ok and outcome.error.len > 0:
       # Reported, not raised. Knowing a publish did not happen is useful;
       # failing the realization over it would be absurd.
-      stderr.writeLine("repro cache: warning: publishing " & label &
-        " to " & request.endpoint & " failed: " & outcome.error)
+      stderr.writeLine(redactUrlUserinfo("repro cache: warning: publishing " &
+        label & " to " & request.endpoint & " failed: " & outcome.error))
       flushStoreDiagnostics()
   except CatchableError as err:
-    stderr.writeLine("repro cache: warning: publishing " & label &
-      " skipped: " & err.msg)
+    stderr.writeLine(redactUrlUserinfo("repro cache: warning: publishing " &
+      label & " skipped: " & err.msg))
     flushStoreDiagnostics()
 
 proc sealPrefixIdentity(identity: CacheEntryIdentity; stagingPrefix: string) =
@@ -6800,6 +6807,22 @@ proc resetProvisionError*() =
   ## tool again and reports what it finds).
   lastProvisionError = nil
 
+proc recordProvisionFailure(result: var ActionResult;
+                            err: ref CatchableError) {.gcsafe.} =
+  ## How every provisioning executor (tarball, Nix, Nim source build, scoop)
+  ## fails its action: the action's stderr is the error's message, and the
+  ## error itself is kept for the resolver to re-raise. The message is
+  ## redacted IN PLACE first (``redactUrlUserinfo``), so the action's
+  ## stderr, the build report and the re-raised error -- its type intact --
+  ## all quote any URL without its credentials, whichever program (curl,
+  ## Nix, Scoop) put the URL into the text.
+  err.msg = redactUrlUserinfo(err.msg)
+  {.cast(gcsafe).}:
+    lastProvisionError = err
+  result.status = asFailed
+  result.exitCode = 1
+  result.stderr = err.msg
+
 proc executeTarballProvisionEdge*(action: BuildAction): ActionResult {.gcsafe.} =
   ## The `"tarball"` provisioner's executor: realize the pinned archive into
   ## the tool store with the extractors the dependency edges realized, and
@@ -6924,10 +6947,7 @@ proc executeTarballProvisionEdge*(action: BuildAction): ActionResult {.gcsafe.} 
         "tool-resolution failed: every pinned alternative of " & action.id &
         " failed:\n  " & failures.join("\n  "))
     except CatchableError as err:
-      lastProvisionError = err
-      result.status = asFailed
-      result.exitCode = 1
-      result.stderr = err.msg
+      recordProvisionFailure(result, err)
 
 proc registerTarballProvisioner*() =
   ## Install the `"tarball"` executor on this thread. `resolveTarballTool`
@@ -7077,7 +7097,7 @@ proc raiseProvisioningFailure(run: BuildRunResult) =
         raise err
       raise newException(OSError,
         "tool-resolution failed: provisioning edge " & item.id &
-        " failed: " & item.stderr)
+        " failed: " & redactUrlUserinfo(item.stderr))
   for item in run.results:
     if item.status == asBlocked:
       raise newException(OSError,
@@ -7662,11 +7682,7 @@ proc executeNixFlakeArchiveEdge*(action: BuildAction): ActionResult
       result.evidence = PathSetEvidence(declaredInputs: action.inputs,
         declaredOutputs: action.outputs)
   except CatchableError as err:
-    {.cast(gcsafe).}:
-      lastProvisionError = err
-    result.status = asFailed
-    result.exitCode = 1
-    result.stderr = err.msg
+    recordProvisionFailure(result, err)
 
 proc evaluateNixSelector(action: BuildAction; spec: JsonNode): seq[string] =
   ## The selector half of `executeNixEvalEdge`: write the selector's
@@ -7768,11 +7784,7 @@ proc executeNixEvalEdge*(action: BuildAction): ActionResult {.gcsafe.} =
       result.evidence = PathSetEvidence(declaredInputs: action.inputs,
         declaredOutputs: action.outputs)
   except CatchableError as err:
-    {.cast(gcsafe).}:
-      lastProvisionError = err
-    result.status = asFailed
-    result.exitCode = 1
-    result.stderr = err.msg
+    recordProvisionFailure(result, err)
 
 proc nixBuildOutputPaths*(json, drv, outputs: string): seq[string] =
   ## The store paths `nix build --json` reported on stdout for `drv^outputs`,
@@ -8479,10 +8491,12 @@ proc raiseNixProvisioningFailure(run: BuildRunResult) =
   ## The engine's ``"nix"`` executor reports a failure as the message it
   ## raised ("Failed to connect or spawn reprobuild-nix-daemon at …",
   ## "Daemon resolution error: …"); it is re-raised as the ``OSError`` this
-  ## resolver has always raised, with the message unchanged.
+  ## resolver has always raised, with the message unchanged but for the
+  ## userinfo of any URL in it (``redactUrlUserinfo``): the daemon relays
+  ## what Nix said, and Nix quotes the URLs it was given.
   for item in run.results:
     if item.status == asFailed:
-      raise newException(OSError, item.stderr)
+      raise newException(OSError, redactUrlUserinfo(item.stderr))
   for item in run.results:
     if item.status == asBlocked:
       raise newException(OSError,
@@ -9568,10 +9582,7 @@ proc executeNimSourceBuildEdge*(action: BuildAction): ActionResult {.gcsafe.} =
       result.evidence = PathSetEvidence(declaredInputs: action.inputs,
         declaredOutputs: action.outputs)
     except CatchableError as err:
-      lastProvisionError = err
-      result.status = asFailed
-      result.exitCode = 1
-      result.stderr = err.msg
+      recordProvisionFailure(result, err)
 
 proc registerNimSourceBuildProvisioner*() =
   registerForeignProvisionExecutor(NimSourceBuildProvisionerName,
@@ -11225,10 +11236,7 @@ proc executeScoopProvisionEdge*(action: BuildAction): ActionResult {.gcsafe.} =
       result.evidence = PathSetEvidence(declaredInputs: action.inputs,
         declaredOutputs: action.outputs)
     except CatchableError as err:
-      lastProvisionError = err
-      result.status = asFailed
-      result.exitCode = 1
-      result.stderr = err.msg
+      recordProvisionFailure(result, err)
 
 proc registerScoopProvisioner*() =
   ## Install the `"scoop"` executor on this thread. `resolveScoopTool` calls
