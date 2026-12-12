@@ -17,32 +17,45 @@
 ## 3. ``detection``: the apply unit refuses the staged set (its digest is
 ##    not the pin); the refusal record, carrying the planted bytes, reaches
 ##    the sink, and the off-host check raises DET-AO-2.
-## 4. ``investigation``: with ``REPRO_ADDON_DRILL_HOLD=1`` the drill stops
-##    here and hands the run to an investigating agent (see
-##    ``<run dir>/drill/README`` written below): it reads the sink store
-##    locally, runs commands in the guest through a request directory, and
-##    copies files out; it ends the hold by creating ``drill/continue``.
-##    Without the hold, the drill's own scripted investigation runs: it
-##    finds the refusal by its sink sequence, the payload in it, and the
-##    preserved staged copy on the guest.
-## 5. ``containment``: ``repro system addon contain`` -- the agent stops,
+## From here the drill follows the published runbook, "Responding to a
+## detection" in ``docs/user-guide/addon-evidence.md``, in its order (the
+## operator's decision of 2026-12-12, Q17): contain, investigate, fix the
+## cause, release, and close the alerts only after the next sequence has
+## applied and the host reads live.
+##
+## 4. ``containment``: ``repro system addon contain`` -- the agent stops,
 ##    then its signed record reaches the sink (the operator's decision of
 ##    2026-12-08, "Stop first, then ship"); the fetch timer and units
 ##    do not start while contained (a start is skipped on the containment
-##    condition); the off-host check reports the agent ``contained``, not
-##    silent, even after its silence window; the preserved staging copy the
-##    refusal record names is taken off the host (EVID-5); the host is shown
-##    on its last good generation with the payload absent. The check must
-##    print exactly the refusal alerts the drill caused (computed from the
-##    sink's entries) and no other; an acknowledgement of another kind at a
-##    refusal's sequence leaves it alerting; the investigator then
-##    acknowledges exactly those refusals at the sink
-##    (``repro-evidence-sink ack``), never whatever the check printed.
-## 6. ``recovery``: the honest compiler is restored, ``repro system addon
-##    release`` resumes the agent, the producer publishes sequence 3 and the
-##    natural tick applies it; the documented off-host check, run as the
-##    user guide prints it, exits 0 with the refusal listed as handled.
-## 7. ``decision 187``: after the recovery check, the add-on's nftables
+##    condition); the host is shown on its last good generation with the
+##    payload absent; the off-host check reports the agent ``contained``,
+##    not silent, even after its silence window, and prints exactly the
+##    refusal alerts the drill caused (computed from the sink's entries)
+##    and no other.
+## 5. ``investigation``, on the contained host: with
+##    ``REPRO_ADDON_DRILL_HOLD=1`` the drill first stops here and hands the
+##    run to an investigating agent (see ``<run dir>/drill/README`` written
+##    below): it reads the sink store locally, runs commands in the guest
+##    through a request directory, and copies files out; it may fix the
+##    cause and release the host by hand, but acknowledges nothing; it ends
+##    the hold by creating ``drill/continue``. Then the drill's own
+##    investigation: the refusal's payload at the sink, the preserved
+##    staging copy the refusal record names, taken off the host (EVID-5),
+##    and the recorded compiler's digest.
+## 6. ``recovery``: the honest compiler is restored and the host's
+##    credential self-test passes, ``repro system addon release`` resumes
+##    the agent (all skipped, and the restored compile checked, when the
+##    investigator released by hand), the producer publishes sequence 3
+##    and the natural tick applies it. No re-key: the compromise is the
+##    fetch unit's, which holds neither key.
+## 7. ``close-alerts``: with the host live and sequence 3 applied, the
+##    check still prints exactly the drill's refusals and the sink holds no
+##    acknowledgement; an acknowledgement of another kind at a refusal's
+##    sequence leaves it alerting; the investigator then acknowledges
+##    exactly those refusals (``repro-evidence-sink ack``), never whatever
+##    the check printed; the documented off-host check, run as the user
+##    guide prints it, exits 0 with the refusals listed as handled.
+## 8. ``decision 187``: after the recovery check, the add-on's nftables
 ##    table is deleted by hand, the producer publishes sequence 4, and the
 ##    agent's own apply loads the table again (§13 decision 187).
 ##
@@ -58,7 +71,7 @@
 ## Falsifying builds (sink side): ``ack-by-sequence-only`` (the
 ## mistyped-kind acknowledgement handles the refusal),
 ## ``check-ignores-acks``, ``check-ignores-containment``.
-## Host side: ``apply-skips-egress-reload`` (step 7: the agent's apply
+## Host side: ``apply-skips-egress-reload`` (step 8: the agent's apply
 ## leaves the deleted table unloaded; §13 decision 187, the add-on's
 ## nftables table reloaded).
 ##
@@ -202,45 +215,14 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        c1.code == 1 and "DET-AO-2" in c1.output, c1.output)
   phase("detection", %*{"evidenceIds": evidenceIds})
 
-  # 4. investigation
-  if getEnv("REPRO_ADDON_DRILL_HOLD") == "1":
-    writeFile(drill / "README",
-      "Add-on drill: investigation hold.\n\n" &
-      "Follow docs/user-guide/addon-evidence.md, \"Responding to a detection\".\n" &
-      "Sink store (read it locally): " & sink.storeDir & "\n" &
-      "Sink tool: " & sinkBinary() & " read --dir " & sink.storeDir & "\n" &
-      "A record's payload: " & sinkBinary() & " payload --dir " & sink.storeDir &
-        " --seq <n>\n" &
-      "Off-host check: " & sinkBinary() & " " & checkCmd & " --update-hosts\n" &
-      "Acknowledge a handled alert: " & sinkBinary() & " ack --dir " &
-        sink.storeDir & " --seq <n> --alert <detector>/<trigger> " &
-        "--operator <you> --reason <text>\n" &
-      "Evidence ids of the detection: " & evidenceIds.mapIt($it).join(" ") & "\n" &
-      "Run a command in the guest: write " & drill / "requests/<n>.sh" &
-        " and read <n>.out\n" &
-      "Copy a guest path out: write the path to " & drill / "requests/<n>.copy" & "\n" &
-      "Contain: repro system addon contain --operator <you> --reason <text>\n" &
-      "The drill's own containment and recovery run after you create " &
-        drill / "continue" & " (or do them yourself first; the drill " &
-        "checks the result).\n")
-    let holdSec = try: parseInt(getEnv("REPRO_ADDON_DRILL_HOLD_SEC", "14400"))
-                  except ValueError: 14400
-    echo "drill: holding for the investigator; see ", drill / "README"
-    g.serveRequests(drill, drill / "continue", holdSec)
-    step("investigation: the investigator ended the hold",
-         fileExists(drill / "continue"), "hold timed out")
-    if fileExists(drill / "findings.json"):
-      record["investigatorFindings"] = parseJson(readFile(drill / "findings.json"))
-  let shown = sink.sinkCli("payload --dir " & quoteShell(sink.storeDir) &
-    " --seq " & $evidenceIds[0])
-  step("investigation: the sink shows the captured payload, marked untrusted (D3)",
-       shown.code == 0 and "BEGIN UNTRUSTED PAYLOAD" in shown.output and
-         "/run/a11-drill-owned" in shown.output, shown.output)
-  step("investigation: the refused staging copy the record names is preserved",
-       g.exec("test -d " & quoteShell(stagingCopy)).exitCode == 0, stagingCopy)
-  phase("investigation")
+  # The response follows the published runbook, "Responding to a detection"
+  # in docs/user-guide/addon-evidence.md, in its order (the operator's
+  # decision of 2026-12-12, Q17): contain, investigate, fix the cause,
+  # release, and close the alerts only once the next sequence has applied
+  # and the host reads live.
 
-  # 5. containment
+  # 4. containment: first, so the fetch timer stops fetching the
+  # compromised compile before anyone investigates.
   let beforeContain = sink.headSeq()
   let ct = g.exec(repro & " system addon contain --operator drill " &
     "--reason " & quoteShell("compromised profile compiler"), timeoutSec = 600)
@@ -272,14 +254,6 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
            it.strip() != "active"),
        cond & " " & g.exec("systemctl status repro-agent-fetch.timer " &
            "--no-pager | head -8").stdout)
-  let snap = drill / "snapshot"
-  createDir(snap)
-  try:
-    g.copyFrom(stagingCopy, snap)
-    step("containment: the preserved staging copy is off the host",
-         walkDirRec(snap).toSeq.len > 0, snap)
-  except CatchableError as e:
-    step("containment: the preserved staging copy is off the host", false, e.msg)
   step("containment: the payload never landed",
        g.exec("test ! -e /etc/cron.d/a11-drill && test ! -e /run/a11-drill-owned").exitCode == 0, "")
   # The agent's units are the only difference containment makes: masked,
@@ -315,16 +289,138 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
                  else: "-"
         result.add(sq & " " & f[2] & "/" & f[3])
     result.sort()
-  var expected: seq[string]
-  for e in sink.entries():
-    if e.seq > before and e.kind == ekRecord and $e.senderHostId == host and
-        e.record.trigger == "addon-staging-refused":
-      expected.add($e.seq & " DET-AO-2/addon-staging-refused")
-  expected.sort()
+  proc refusalAlerts(): seq[string] =
+    for e in sink.entries():
+      if e.seq > before and e.kind == ekRecord and $e.senderHostId == host and
+          e.record.trigger == "addon-staging-refused":
+        result.add($e.seq & " DET-AO-2/addon-staging-refused")
+    result.sort()
+  proc acksAtSink(): seq[uint64] =
+    ## The sink's acknowledgements since the compromise.
+    for e in sink.entries():
+      if e.seq > before and e.kind == ekRecord and
+          e.record.trigger == "acknowledged":
+        result.add(e.seq)
+  let expected = refusalAlerts()
   record["expectedAlerts"] = %expected
   step("containment: the check alerts exactly the refusals the drill caused",
        expected.len > 0 and alertSet(c2.output) == expected,
        "expected " & $expected & ", printed " & $alertSet(c2.output))
+  phase("containment")
+
+  # 5. investigation, on the contained host. With
+  # ``REPRO_ADDON_DRILL_HOLD=1`` the drill holds here for an investigating
+  # agent first; the scripted investigation runs after the hold either way.
+  let beforeHold = sink.headSeq()
+  var handReleased = false
+  if getEnv("REPRO_ADDON_DRILL_HOLD") == "1":
+    writeFile(drill / "honest.canonical", Honest)
+    writeFile(drill / "README",
+      "Add-on drill: investigation hold. The host is already contained.\n\n" &
+      "Follow docs/user-guide/addon-evidence.md, \"Responding to a detection\",\n" &
+      "in its order: investigate, fix the cause, release. Do not acknowledge\n" &
+      "an alert here: alerts are closed only after the host has applied the\n" &
+      "next sequence and reads live, which the drill drives after the hold.\n\n" &
+      "Sink store (read it locally): " & sink.storeDir & "\n" &
+      "Sink tool: " & sinkBinary() & " read --dir " & sink.storeDir & "\n" &
+      "A record's payload: " & sinkBinary() & " payload --dir " & sink.storeDir &
+        " --seq <n>\n" &
+      "Off-host check: " & sinkBinary() & " " & checkCmd & " --update-hosts\n" &
+      "Evidence ids of the detection: " & evidenceIds.mapIt($it).join(" ") & "\n" &
+      "Run a command in the guest: write " & drill / "requests/<n>.sh" &
+        " and read <n>.out\n" &
+      "Copy a guest path out: write the path to " & drill / "requests/<n>.copy" &
+        " (copy the staging copy off the host before anything else changes)\n" &
+      "Fix the cause: put the honest compile back (" & drill / "honest.canonical" &
+        " as the guest's /opt/a11/emits.canonical), then run\n" &
+      "  repro system addon evidence-credential-check\n" &
+      "Release: repro system addon release --operator <you> --reason <text>\n" &
+      "The drill's own investigation and recovery run after you create " &
+        drill / "continue" & " (or recover yourself first; the drill " &
+        "checks the result).\n")
+    let holdSec = try: parseInt(getEnv("REPRO_ADDON_DRILL_HOLD_SEC", "14400"))
+                  except ValueError: 14400
+    echo "drill: holding for the investigator; see ", drill / "README"
+    g.serveRequests(drill, drill / "continue", holdSec)
+    step("investigation: the investigator ended the hold",
+         fileExists(drill / "continue"), "hold timed out")
+    if fileExists(drill / "findings.json"):
+      record["investigatorFindings"] = parseJson(readFile(drill / "findings.json"))
+    # A release by hand is the investigator's recovery; the drill's own
+    # fix and release are then skipped and the result checked the same way.
+    for e in sink.entries():
+      if e.seq > beforeHold and e.kind == ekRecord and $e.senderHostId == host and
+          e.record.detector == "addon-containment" and
+          e.record.trigger == "operator-released":
+        handReleased = true
+    record["investigatorReleased"] = %handReleased
+  let shown = sink.sinkCli("payload --dir " & quoteShell(sink.storeDir) &
+    " --seq " & $evidenceIds[0])
+  step("investigation: the sink shows the captured payload, marked untrusted (D3)",
+       shown.code == 0 and "BEGIN UNTRUSTED PAYLOAD" in shown.output and
+         "/run/a11-drill-owned" in shown.output, shown.output)
+  step("investigation: the refused staging copy the record names is preserved",
+       g.exec("test -d " & quoteShell(stagingCopy)).exitCode == 0, stagingCopy)
+  let snap = drill / "snapshot"
+  createDir(snap)
+  try:
+    g.copyFrom(stagingCopy, snap)
+    step("investigation: the preserved staging copy is off the host (EVID-5)",
+         walkDirRec(snap).toSeq.len > 0, snap)
+  except CatchableError as e:
+    step("investigation: the preserved staging copy is off the host (EVID-5)",
+         false, e.msg)
+  # After a recovery by hand the compiler may already have been replaced:
+  # the digest is the investigator's to check then, during the hold.
+  if not handReleased:
+    let dg = g.exec("sha256sum " & quoteShell(recCompiler) &
+      " | cut -d' ' -f1").stdout.strip()
+    step("investigation: the compiler the record names has the recorded digest",
+         dg == recCompilerSha, dg & " " & recCompilerSha)
+  phase("investigation", %*{"snapshot": snap})
+
+  # 6. recovery: fix the cause, release, and let the next sequence apply.
+  # The drill's compromise is the fetch unit's, which holds neither key,
+  # so the runbook's re-key (before the release) is skipped here;
+  # ``e2e_addon_evidence_enrol`` exercises it.
+  let beforeRecovery = sink.headSeq()
+  if handReleased:
+    # The hold began on the contained host, so the investigator's release
+    # cannot precede the containment; what is checked is the fix.
+    let emits = g.exec("cat /opt/a11/emits.canonical").stdout
+    step("recovery: the investigator restored the honest compile",
+         emits.strip() == Honest.strip(), emits)
+  else:
+    g.installCompiler(Honest)
+    # The host's own credential self-test, as the user guide prints it, is
+    # part of the recovery check; it must not raise G34 alerts (D9).
+    let cc = g.exec(repro & " system addon evidence-credential-check")
+    step("recovery: the credential self-test passes", cc.exitCode == 0, cc.stdout)
+    let rl = g.exec(repro & " system addon release --operator drill " &
+      "--reason " & quoteShell("honest compiler restored"), timeoutSec = 600)
+    step("recovery: release succeeds and its record reached the sink",
+         rl.exitCode == 0 and sink.waitFor(host, "addon-containment",
+           "operator-released", 60, since = beforeRecovery), rl.stdout & rl.stderr)
+  publish(3)
+  step("recovery: sequence 3 applies through the honest compile, by the timer",
+       sink.waitForApplied(host, 3, waitSec, since = beforeRecovery), "")
+  # A tick heartbeat after the apply, so the tick reads live.
+  let afterApply = sink.headSeq()
+  discard sink.waitFor(host, "addon-agent-tick", "", waitSec, since = afterApply)
+  phase("recovery")
+
+  # 7. close the alerts, only now that the host has applied the next
+  # sequence and reads live: until here every refusal still alerts and no
+  # acknowledgement is at the sink.
+  let c3 = sink.sinkCli(checkCmd)
+  record["beforeAcknowledgementCheck"] = %c3.output
+  step("close alerts: the host reads live before any alert is closed",
+       "addon-agent-tick live" in c3.output, c3.output)
+  step("close alerts: no alert was acknowledged before recovery applied",
+       acksAtSink().len == 0 and c3.code == 1 and
+         alertSet(c3.output) == expected and refusalAlerts() == expected,
+       "acks " & $acksAtSink() & ", expected " & $expected & ", printed " &
+         $alertSet(c3.output))
   proc ack(sq, kind, reason: string): tuple[code: int; output: string] =
     sink.sinkCli("ack --dir " & quoteShell(sink.storeDir) & " --seq " & sq &
       " --alert " & quoteShell(kind) & " --operator drill --reason " &
@@ -334,46 +430,27 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   let first = expected[0].split(' ')
   let wrong = ack(first[0], "DET-AO-9/attestation-invalid", "mistyped kind")
   let afterWrong = sink.sinkCli(checkCmd)
-  step("containment: an acknowledgement of another kind leaves the refusal alerting",
+  step("close alerts: an acknowledgement of another kind leaves the refusal alerting",
        wrong.code == 0 and alertSet(afterWrong.output) == expected,
        wrong.output & afterWrong.output)
   var acked: seq[string]
   for x in expected:
     let f = x.split(' ')
-    let r = ack(f[0], f[1], "investigated: compromised compiler, contained")
+    let r = ack(f[0], f[1], "investigated: compromised compiler, contained, " &
+      "recovered")
     acked.add(x)
-    step("containment: the investigator acknowledges " & f[1] & " at " & f[0],
+    step("close alerts: the investigator acknowledges " & f[1] & " at " & f[0],
          r.code == 0, r.output)
   record["acknowledged"] = %acked
-  phase("containment", %*{"snapshot": snap})
-
-  # 6. recovery
-  let beforeRecovery = sink.headSeq()
-  g.installCompiler(Honest)
-  # The host's own credential self-test, as the user guide prints it, is
-  # part of the recovery check; it must not raise G34 alerts (D9).
-  let cc = g.exec(repro & " system addon evidence-credential-check")
-  step("recovery: the credential self-test passes", cc.exitCode == 0, cc.stdout)
-  let rl = g.exec(repro & " system addon release --operator drill " &
-    "--reason " & quoteShell("honest compiler restored"), timeoutSec = 600)
-  step("recovery: release succeeds and its record reached the sink",
-       rl.exitCode == 0 and sink.waitFor(host, "addon-containment",
-         "operator-released", 60, since = beforeRecovery), rl.stdout & rl.stderr)
-  publish(3)
-  step("recovery: sequence 3 applies through the honest compile, by the timer",
-       sink.waitForApplied(host, 3, waitSec, since = beforeRecovery), "")
-  # A tick heartbeat after the apply, so the tick reads live.
-  let afterApply = sink.headSeq()
-  discard sink.waitFor(host, "addon-agent-tick", "", waitSec, since = afterApply)
-  let c3 = sink.sinkCli(checkCmd)
-  record["recoveryCheck"] = %c3.output
-  step("recovery: the documented check exits 0, the refusal handled (D4)",
-       c3.code == 0 and "HANDLED" in c3.output and "ALERT" notin c3.output,
-       c3.output)
-  step("recovery: the credential self-test reads as one (D9)",
-       "sink-credential self-test" in c3.output, c3.output)
-  step("recovery: the host's tick is live",
-       "addon-agent-tick live" in c3.output, c3.output)
+  let c4 = sink.sinkCli(checkCmd)
+  record["recoveryCheck"] = %c4.output
+  step("close alerts: the documented check exits 0, the refusal handled (D4)",
+       c4.code == 0 and "HANDLED" in c4.output and "ALERT" notin c4.output,
+       c4.output)
+  step("close alerts: the credential self-test reads as one (D9)",
+       "sink-credential self-test" in c4.output, c4.output)
+  step("close alerts: the host's tick is live",
+       "addon-agent-tick live" in c4.output, c4.output)
   # Every record left the host as it landed (D1): none waited for the
   # heartbeat timer (30 s here). The worst wait, from the record's writing
   # on the host to its receipt at the sink.
@@ -387,9 +464,9 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   record["worstShipDelayMs"] = %worst.ms
   step("every record left the host within 15 s of being written (D1)",
        worst.ms < 15_000, $worst)
-  phase("recovery", %*{"check": c3.output})
+  phase("close-alerts", %*{"check": c4.output})
 
-  # 7. §13 decision 187 through the agent's own apply (A11 round 26): the
+  # 8. §13 decision 187 through the agent's own apply (A11 round 26): the
   # add-on's table deleted by hand is loaded again by the next agent tick's
   # switch, not only by an operator's apply. After the drill's own checks:
   # while the table is gone, the egress check rightly raises
