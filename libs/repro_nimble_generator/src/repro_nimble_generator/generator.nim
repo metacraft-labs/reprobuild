@@ -68,8 +68,10 @@ import ./source_tree
 import ./submodules
 
 const
-  GeneratorIdentity* = "reprobuild-nimble-generator/2"
-    ## /2: `revived` and `alias-retargeted` events, the full history check
+  GeneratorIdentity* = "reprobuild-nimble-generator/3"
+    ## /2: `revived` and `alias-retargeted` events, the full history check.
+    ## /3: a tagged package whose origin answers with none of its recorded
+    ## tag commits is `revived` with no outage observed.
     ## The root's `generator`: the generator's own version, never the host's
     ## tools, so two operators with different git builds agree.
   ReaderIdentity* = "repro_nimble_reader/4"

@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23772,
-      "suite": 5602
+      "case": 23777,
+      "suite": 5604
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28338,
+      "nim-unittest": 28345,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29374,
+    "itemsTotal": 29381,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,28 +563,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23772,
-    "casesAddressableThroughTheSurface": 22443,
+    "caseItemsInCatalog": 23777,
+    "casesAddressableThroughTheSurface": 22448,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23737,
+    "distinctCaseIdentities": 23742,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3572,
-      "compared": 3581,
+      "agree": 3574,
+      "compared": 3583,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3581,
+    "sourcesAddressableThroughTheSurface": 3583,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3589,
-    "trackedStaticCaseCount": 22859
+    "trackedNimSuiteSources": 3591,
+    "trackedStaticCaseCount": 22864
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "598baf5c9b77077e9a16a3a62ca05c344d18b3b222ccff7018d20e05ad7902ba"
+    "sha256": "f6edaa64bb1f1a3b25b97d98276efb9f867ed70adc3c5f4c3a2d57d6aa5d467c"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -1053,6 +1053,8 @@
     "libs/repro_cli_support/tests/test_npc_m17_source_set_override_accepts_an_origin.nim",
     "libs/repro_cli_support/tests/test_npc_m18_bindir_places_binaries.nim",
     "libs/repro_cli_support/tests/test_npc_m18_layout_paths_reach_the_compile_path.nim",
+    "libs/repro_cli_support/tests/test_npc_m21_one_surviving_tag_commit_is_not_a_revival.nim",
+    "libs/repro_cli_support/tests/test_npc_m21_tagged_history_replacement_without_outage_is_a_revival.nim",
     "libs/repro_cli_support/tests/test_npc_m6_pin_survives_repoint.nim",
     "libs/repro_cli_support/tests/test_npc_m6_refresh_rewind_refused.nim",
     "libs/repro_cli_support/tests/test_npc_m6_refresh_shows_index_age.nim",
