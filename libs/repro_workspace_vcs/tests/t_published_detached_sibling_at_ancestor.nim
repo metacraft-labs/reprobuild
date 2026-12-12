@@ -16,6 +16,12 @@
 ##      operator is told the remote could not be asked.
 ##
 ## Falsifiable: restore the tip-only check and case 1 reports unpublished.
+##
+## A second suite: a clone that HAS remote-tracking refs is answered by the
+## local walk alone (spec/CLI/workspace.md); the remote is not asked, so an
+## unpushed commit there is unpublished even with the remote unreachable.
+## Falsifiable: with the remote asked whenever the walk finds HEAD on no
+## remote-tracking ref, that case fails with "cannot reach remote".
 
 import std/[os, osproc, strutils, tempfiles, unittest]
 
@@ -83,3 +89,49 @@ suite "a detached sibling at an ancestor of a remote branch is published":
       identityForGit())
     check unreachable.status == gqsFailed
     check "cannot reach remote" in unreachable.diagnostic
+
+suite "a checkout with remote-tracking refs is answered without asking the remote":
+
+  test "an unpushed commit in a clone is unpublished without a remote query":
+    # The pre-push shape: a clone that HAS remote-tracking refs and a new
+    # local commit. The single local walk answers; the remote is never
+    # listed and no tip is probed (in a partial clone each probe lazily
+    # fetched that tip's history, measured 2026-12-10). The remote is made
+    # unreachable, so any remote query turns the answer into a probe error.
+    #
+    # Falsifiable: with the remote asked whenever the walk finds HEAD on no
+    # remote-tracking ref, the answer is gqsFailed "cannot reach remote".
+    let scratch = createTempDir("published-tracking-", "")
+    defer: removeDir(scratch)
+    let remote = scratch / "remote.git"
+    let seed = scratch / "seed"
+    let clone = scratch / "clone"
+    discard gitIn(scratch, ["init", "--bare", "-q", quoteShell(remote)])
+    discard gitIn(scratch, ["init", "-q", quoteShell(seed)])
+    writeFile(seed / "f.txt", "a\n")
+    discard gitIn(seed, ["add", "f.txt"])
+    discard gitIn(seed, ["commit", "-q", "-m", "A"])
+    discard gitIn(seed, ["push", "-q", quoteShell(remote), "HEAD:refs/heads/main"])
+    discard gitIn(seed, ["push", "-q", quoteShell(remote), "HEAD:refs/heads/other"])
+    discard gitIn(scratch, ["clone", "-q", "--branch", "main", quoteShell(remote),
+      quoteShell(clone)])
+    check gitIn(clone, ["for-each-ref", quoteShell("--format=%(refname)"),
+      "refs/remotes/origin/"]).len > 0
+
+    # The pushed commit itself is published (the walk finds it).
+    let atTip = queryGitState(isPublishedQuery(clone, "origin"),
+      identityForGit())
+    check atTip.status == gqsOk
+    check atTip.isPublished
+
+    # A new local commit, with the remote unreachable: unpublished, no error.
+    writeFile(clone / "g.txt", "local\n")
+    discard gitIn(clone, ["add", "g.txt"])
+    discard gitIn(clone, ["commit", "-q", "-m", "local-only"])
+    discard gitIn(clone, ["remote", "set-url", "origin",
+      quoteShell(scratch / "no-such-remote.git")])
+    let unpublished = queryGitState(isPublishedQuery(clone, "origin"),
+      identityForGit())
+    checkpoint("diagnostic: " & unpublished.diagnostic)
+    check unpublished.status == gqsOk
+    check not unpublished.isPublished

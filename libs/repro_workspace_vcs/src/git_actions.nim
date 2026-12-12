@@ -998,6 +998,23 @@ proc remoteBranchContainsHead(payload: GitVcsPayload; repoPath, remote: string;
   if localOnly:
     return (ok: true, published: false, scopedRemote: answeredScope,
       diagnostic: "")
+  # A checkout that HAS remote-tracking refs in scope was answered by the walk
+  # above, the single walk spec/CLI/workspace.md requires of every caller. The
+  # remote is asked only for the shape the walk cannot answer: no
+  # remote-tracking ref at all. Asking it otherwise made every pre-push of a
+  # new commit list each remote branch and probe its tip; in a blob:none
+  # partial clone each probe of a tip the checkout lacks lazily fetched that
+  # tip's history from the promisor, tip after tip, and the gate seemed to
+  # hang (measured 2026-12-10 with repro 0.2.38 on m4 and nixos-ci-bare-001:
+  # 360,857 objects per tip).
+  let trackingPrefix =
+    if answeredScope.len > 0: "refs/remotes/" & answeredScope & "/"
+    else: "refs/remotes/"
+  let tracking = runGitQuery(payload, ["-C", repoPath, "for-each-ref",
+    "--count=1", "--format=%(refname)", trackingPrefix])
+  if tracking.exitCode == 0 and tracking.output.strip().len > 0:
+    return (ok: true, published: false, scopedRemote: answeredScope,
+      diagnostic: "")
   # A commit is published when it is the tip of a remote branch OR an ancestor
   # of one. A detached sibling pinned at a commit that the remote branch has
   # since moved past (the common case for a pinned dependency) is HEAD of no
