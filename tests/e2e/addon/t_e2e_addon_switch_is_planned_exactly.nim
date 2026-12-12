@@ -325,10 +325,21 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       # Materialisation checks at the generations that make them visible.
       case gen.name
       of "g1-add":
-        step("g1: the managed file is a link into /etc/repro/static",
-             g.run("readlink /etc/repro-fixture/a.conf").strip() ==
-               "/etc/repro/static/repro-fixture/a.conf" and
-             g.run("cat /etc/repro-fixture/a.conf") == "one\n", "")
+        if b.osId == "arch":
+          # Plain Arch keeps the link form (spec §13 decision 206).
+          step("g1: the managed file is a link into /etc/repro/static",
+               g.run("readlink /etc/repro-fixture/a.conf").strip() ==
+                 "/etc/repro/static/repro-fixture/a.conf" and
+               g.run("cat /etc/repro-fixture/a.conf") == "one\n", "")
+        else:
+          # Debian, Ubuntu and Omarchy are copy-form bases (spec §13
+          # decisions 189 and 206): a root-owned 0644 regular file.
+          step("g1: the managed file is the add-on's root 0644 copy",
+               g.exec("test -f /etc/repro-fixture/a.conf && " &
+                      "test ! -L /etc/repro-fixture/a.conf && " &
+                      "[ \"$(stat -c %u:%g:%a /etc/repro-fixture/a.conf)\" = 0:0:644 ]").exitCode == 0 and
+               g.run("cat /etc/repro-fixture/a.conf") == "one\n",
+               g.run("ls -la /etc/repro-fixture/ || true"))
         step("g1: the unit is a regular file (enable must not resolve a link) and systemd loads it",
              g.exec("test -f /etc/systemd/system/repro-fixture-a.service && test ! -L /etc/systemd/system/repro-fixture-a.service").exitCode == 0 and
              "fixture A (v1)" in g.run("systemctl show -p Description --value repro-fixture-a.service"), "")
@@ -343,12 +354,13 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
         for e in parseLedger(l).entries:
           if e.resource.len > 0 and e.class in {lcEtcFile, lcUnit}: forms.add(e.path & "=" & e.form)
         step("g1: the ledger records the forms",
-             "/etc/repro-fixture/a.conf=link" in forms and
+             ("/etc/repro-fixture/a.conf=" &
+                (if b.osId == "arch": "link" else: "copy")) in forms and
              "/etc/systemd/system/repro-fixture-a.service=copy" in forms and
              "/etc/sysusers.d/repro-repro-fixture.conf=copy" in forms and
              "/etc/tmpfiles.d/repro-fixture.conf=copy" in forms, $forms)
       of "g4-dropin-sysctl":
-        step("g4: the drop-in is a link systemd reports and the sysctl is set",
+        step("g4: the drop-in is one systemd reports and the sysctl is set",
              "/etc/systemd/system/" & cron & ".d/50-repro-fixture.conf" in
                g.run("systemctl show -p DropInPaths --value " & cron) and
              g.run("cat /proc/sys/net/ipv4/ip_forward").strip() == "1", "")

@@ -45,6 +45,9 @@
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``
 ## (``just e2e_addon_declared_mode_file_is_a_private_copy``). Bases:
 ## ``REPRO_ADDON_BASES`` (default here: debian-13-amd64,ubuntu-24.04-amd64).
+## On those copy-form bases (spec §13 decision 206) an undeclared file is a
+## copy too, so the link-to-copy toggle is exercised on a link-form base
+## (plain Arch) only; the private-copy and static-tree checks hold on all.
 ##
 ## *Mocking.* None: a real guest as root, the real static add-on binary,
 ## the real switch.
@@ -90,6 +93,11 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       g.run("stat -c '%a %U:%G' " & path).strip()
     proc linkTarget(path: string): string =
       g.run("readlink " & path & " || true").strip()
+    # An undeclared file is a link only on a link-form base (plain Arch);
+    # Debian, Ubuntu and Omarchy write every object as a copy (spec §13
+    # decisions 189 and 206), so there it is a file like the others.
+    let linkBase = b.osId == "arch"
+    let undeclared = if linkBase: "link" else: "file"
     proc staticHolds(text: string): bool =
       # The static tree is what /etc/repro/static resolves to now.
       g.exec("grep -rqF " & quoteShell(text) &
@@ -98,14 +106,24 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     # --- generation 1.
     let a1 = g.applyProfile(repro, "gen1", profileText(false))
     step("generation 1 applies", a1.exitCode == 0, a1.stdout & a1.stderr)
-    step("an undeclared file is a link into the static tree",
-         kindOf("/etc/repro-fixture/plain.conf") == "link" and
-         linkTarget("/etc/repro-fixture/plain.conf").startsWith(
-           "/etc/repro/static/"),
-         kindOf("/etc/repro-fixture/plain.conf") & " " &
-         linkTarget("/etc/repro-fixture/plain.conf"))
-    step("vacuity guard: the static tree holds the undeclared file's bytes",
-         staticHolds("plain"), g.run("ls -laR /etc/repro/static/ || true"))
+    if linkBase:
+      step("an undeclared file is a link into the static tree",
+           kindOf("/etc/repro-fixture/plain.conf") == "link" and
+           linkTarget("/etc/repro-fixture/plain.conf").startsWith(
+             "/etc/repro/static/"),
+           kindOf("/etc/repro-fixture/plain.conf") & " " &
+           linkTarget("/etc/repro-fixture/plain.conf"))
+      step("vacuity guard: the static tree holds the undeclared file's bytes",
+           staticHolds("plain"), g.run("ls -laR /etc/repro/static/ || true"))
+    else:
+      step("an undeclared file is the add-on's root 0644 copy",
+           kindOf("/etc/repro-fixture/plain.conf") == "file" and
+           statOf("/etc/repro-fixture/plain.conf") == "644 root:root",
+           kindOf("/etc/repro-fixture/plain.conf") & " " &
+           statOf("/etc/repro-fixture/plain.conf"))
+      step("vacuity guard: the same search finds bytes where they are",
+           g.exec("grep -rqF plain /etc/repro-fixture/").exitCode == 0,
+           g.run("ls -la /etc/repro-fixture/ || true"))
     step("a declared-mode file is a regular file",
          kindOf("/etc/repro-fixture/secret.conf") == "file",
          kindOf("/etc/repro-fixture/secret.conf"))
@@ -118,8 +136,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          "exit " & $other.exitCode & "\n" & other.stdout & other.stderr)
     step("... and whose bytes are nowhere in the world-readable static tree",
          not staticHolds(Secret), g.run("ls -laR /etc/repro/static/ || true"))
-    step("a file to be toggled starts as a link",
-         kindOf("/etc/repro-fixture/toggled.conf") == "link",
+    step("a file to be toggled starts as an undeclared file does (" &
+         undeclared & ")",
+         kindOf("/etc/repro-fixture/toggled.conf") == undeclared,
          kindOf("/etc/repro-fixture/toggled.conf"))
 
     # --- drift of the declared mode.
@@ -136,14 +155,14 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     step("the declared mode is restored",
          statOf("/etc/repro-fixture/secret.conf") == "640 root:adm",
          statOf("/etc/repro-fixture/secret.conf"))
-    step("a link whose resource now declares form = copy becomes a regular file",
+    step("a file whose resource now declares form = copy is a regular file",
          kindOf("/etc/repro-fixture/toggled.conf") == "file" and
          g.run("cat /etc/repro-fixture/toggled.conf") == "toggled\n",
          kindOf("/etc/repro-fixture/toggled.conf"))
     step("... and the new static tree does not carry it",
          not staticHolds("toggled"), g.run("ls -laR /etc/repro/static/ || true"))
-    step("the undeclared file is still a link",
-         kindOf("/etc/repro-fixture/plain.conf") == "link",
+    step("the undeclared file is still a " & undeclared,
+         kindOf("/etc/repro-fixture/plain.conf") == undeclared,
          kindOf("/etc/repro-fixture/plain.conf"))
 
     # --- generation 3: toggled.conf declares nothing again (copy -> link).
@@ -160,8 +179,8 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     # --- generation 4: new bytes for toggled.conf, nothing declared.
     let a4 = g.applyProfile(repro, "gen4", profileText(false, "toggled-v2"))
     step("generation 4 applies", a4.exitCode == 0, a4.stdout & a4.stderr)
-    step("... and the changed undeclared file is a link again",
-         kindOf("/etc/repro-fixture/toggled.conf") == "link" and
+    step("... and the changed undeclared file is a " & undeclared & " again",
+         kindOf("/etc/repro-fixture/toggled.conf") == undeclared and
          g.run("cat /etc/repro-fixture/toggled.conf") == "toggled-v2\n",
          kindOf("/etc/repro-fixture/toggled.conf"))
     let vf = g.exec(repro & " system addon verify")

@@ -118,9 +118,19 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     step("the apply's observed values equal the host's",
          obs.len == 2 and ("net.ipv4.ip_forward", fwd) in obs and
          ("net.core.somaxconn", somax) in obs, $obs & "\n" & ap.stdout)
-    step("the fragments are links into the static tree under 90-repro-",
-         g.run("readlink /etc/sysctl.d/90-repro-net-ipv4-ip_forward.conf").strip() ==
-           "/etc/repro/static/sysctl.d/90-repro-net-ipv4-ip_forward.conf", "")
+    if b.osId == "arch":
+      step("the fragments are links into the static tree under 90-repro-",
+           g.run("readlink /etc/sysctl.d/90-repro-net-ipv4-ip_forward.conf").strip() ==
+             "/etc/repro/static/sysctl.d/90-repro-net-ipv4-ip_forward.conf", "")
+    else:
+      # A copy-form base (spec §13 decision 206): the fragment is the
+      # add-on's root 0644 copy under 90-repro-.
+      step("the fragments are root 0644 copies under 90-repro-",
+           g.exec("f=/etc/sysctl.d/90-repro-net-ipv4-ip_forward.conf; " &
+                  "test -f $f && test ! -L $f && " &
+                  "[ \"$(stat -c %u:%g:%a $f)\" = 0:0:644 ] && " &
+                  "grep -q 'net.ipv4.ip_forward' $f").exitCode == 0,
+           g.run("ls -la /etc/sysctl.d/ || true"))
     let f1 = g.takeFingerprint(repro)
     let l1 = g.ledgerOf()
     let d1 = deltaReport(f0, f1, l0, l1)

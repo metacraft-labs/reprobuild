@@ -16,10 +16,12 @@
 ##   gets). Over a regular file -- the add-on's copy-form unit
 ##   ``addon-fixture-copy.service``, met by a package conffile -- dpkg
 ##   installs the package's version and keeps the old one as ``.dpkg-old``;
-##   over the add-on's link into the static tree (``new.conf``) it leaves
-##   the link and its target alone and puts its version at
-##   ``new.conf.dpkg-new`` (measured on Debian 13, dpkg 1.22, 2026-10-31,
-##   for a link to a writable and to a read-only target alike);
+##   over the add-on's copy of ``new.conf`` (every object is a copy on
+##   Debian and Ubuntu, spec §13 decision 206) it does the same. (Over a
+##   link into the static tree, as the add-on wrote ``new.conf`` before
+##   that decision, dpkg left the link and its target alone and put its
+##   version at ``new.conf.dpkg-new``: measured on Debian 13, dpkg 1.22,
+##   2026-10-31.)
 ## - *taken*: a package built with ``dpkg-deb`` whose ``taken.conf`` is not
 ##   a conffile: dpkg unpacks it over the add-on's object;
 ## - *vendor units*: the fixture package's next version changes both units
@@ -31,9 +33,10 @@
 ## changed`` for the units. Every plan and apply after the first must refuse
 ## with ``EAddOnPackageOwned`` naming the package (applied twice: the
 ## ownership is never absorbed). Removing the three resources hands the
-## paths back: the files stay, package-owned, the add-on's link at
-## ``kept.conf`` a regular file with the same bytes, and the ledger no
-## longer lists them. A fourth conffile (``left.conf``) is left unresolved
+## paths back: the files stay, package-owned, with the bytes they hold
+## (``kept.conf`` the add-on's, a regular file even where the add-on wrote
+## it as a link; ``new.conf`` and ``taken.conf`` the package's), and the
+## ledger no longer lists them. A fourth conffile (``left.conf``) is left unresolved
 ## when the add-on is uninstalled: uninstall hands it back too, and the
 ## base fingerprint afterwards differs from the one before bootstrap only by
 ## the fixture packages and their files.
@@ -173,19 +176,27 @@ proc runBase(m: SnapshotMirror; b: BaseImage; record: JsonNode): seq[string] =
     step("kept: the ledger never absorbed the package's ownership",
          g.ledgerOf() == lb, "")
 
-    # confnew over the add-on's link: dpkg leaves it, version at .dpkg-new.
+    # confnew over the add-on's copy of new.conf (every object is a copy
+    # on Debian and Ubuntu, spec §13 decision 206): dpkg installs its
+    # version and keeps the add-on's bytes at .dpkg-old.
     let inw = g.exec("export DEBIAN_FRONTEND=noninteractive; apt-get -y " &
       "-o Dpkg::Options::=--force-confnew install " & fresh & " < /dev/null 2>&1",
       timeoutSec = 900)
-    step("confnew/link: apt-get install succeeds", inw.exitCode == 0, inw.stdout)
+    step("confnew/copy: apt-get install succeeds", inw.exitCode == 0, inw.stdout)
     let nowNew = g.exec("cat " & Fx & "new.conf; echo ---; cat " & Fx &
-                        "new.conf.dpkg-new").stdout
-    record["confnewLinkContent"] = %nowNew
-    step("confnew/link: the add-on's link stays, the package's version is " &
-         "at .dpkg-new", g.exec("test -L " & Fx & "new.conf").exitCode == 0 and
-         nowNew == "add-on new.conf\n---\npackage new.conf\n", nowNew)
-    step("confnew/link: the hook names the package and the path",
-         reported(inw.stdout, Pkg & "-new", Fx & "new.conf"), inw.stdout)
+                        "new.conf.dpkg-old").stdout
+    record["confnewCopyContent"] = %nowNew
+    step("confnew/copy: the package's version replaced the add-on's copy, " &
+         "whose bytes are at .dpkg-old",
+         g.exec("test -f " & Fx & "new.conf && test ! -L " & Fx &
+                "new.conf").exitCode == 0 and
+         nowNew == "package new.conf\n---\nadd-on new.conf\n", nowNew)
+    var changedLine = false
+    for l in inw.stdout.splitLines():
+      if "changed:" in l and (Fx & "new.conf") in l: changedLine = true
+    step("confnew/copy: the hook names the package, the path and `changed:`",
+         reported(inw.stdout, Pkg & "-new", Fx & "new.conf") and changedLine,
+         inw.stdout)
     # confnew over a regular file (the add-on's copy-form unit): replaced.
     let iu = g.exec("export DEBIAN_FRONTEND=noninteractive; apt-get -y " &
       "-o Dpkg::Options::=--force-confnew install " & unitPkg & " < /dev/null 2>&1",
@@ -236,7 +247,7 @@ proc runBase(m: SnapshotMirror; b: BaseImage; record: JsonNode): seq[string] =
          owns(Pkg & "-unit", unitPath) and
          g.run("cat " & unitPath) == vendorUnit("package copy") and
          g.exec("test -f " & Fx & "new.conf -a ! -L " & Fx & "new.conf").exitCode == 0 and
-         g.run("cat " & Fx & "new.conf") == "add-on new.conf\n" and
+         g.run("cat " & Fx & "new.conf") == "package new.conf\n" and
          g.run("cat " & Fx & "taken.conf") == "package taken.conf\n", "")
     let led = g.ledgerOf()
     var listed: seq[string]
