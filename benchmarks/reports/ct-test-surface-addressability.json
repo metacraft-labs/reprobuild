@@ -1,6 +1,11 @@
 {
   "caseCountDisagreements": [
     {
+      "ctTestCaseCount": 19,
+      "inventoryStaticCaseCount": 24,
+      "source": "libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim"
+    },
+    {
       "ctTestCaseCount": 3,
       "inventoryStaticCaseCount": 4,
       "source": "libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim"
@@ -50,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23835,
-      "suite": 5621
+      "case": 24154,
+      "suite": 5694
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28420,
+      "nim-unittest": 28812,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 29456,
+    "itemsTotal": 29848,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -563,28 +568,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.18,
-    "caseItemsInCatalog": 23835,
-    "casesAddressableThroughTheSurface": 22505,
+    "caseItemsInCatalog": 24154,
+    "casesAddressableThroughTheSurface": 22824,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 23800,
+    "distinctCaseIdentities": 24119,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3584,
-      "compared": 3593,
-      "disagree": 9
+      "agree": 3618,
+      "compared": 3628,
+      "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3593,
+    "sourcesAddressableThroughTheSurface": 3628,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3601,
-    "trackedStaticCaseCount": 22922
+    "trackedNimSuiteSources": 3636,
+    "trackedStaticCaseCount": 23246
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "f6edaa64bb1f1a3b25b97d98276efb9f867ed70adc3c5f4c3a2d57d6aa5d467c"
+    "sha256": "70c0a47ed451b577acb6c15981c9bae1ddccf03d1ed2694b30c7cecc67fd50a4"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -614,7 +619,11 @@
     "libs/repro_addon/tests/t_addon_agent_repin.nim",
     "libs/repro_addon/tests/t_addon_agent_split.nim",
     "libs/repro_addon/tests/t_addon_agent_staging_copy_streams.nim",
+    "libs/repro_addon/tests/t_addon_alpm_and_omarchy_hooks.nim",
     "libs/repro_addon/tests/t_addon_apt_hook_and_base_identity.nim",
+    "libs/repro_addon/tests/t_addon_arch_acceptance.nim",
+    "libs/repro_addon/tests/t_addon_arch_base.nim",
+    "libs/repro_addon/tests/t_addon_arch_takeover.nim",
     "libs/repro_addon/tests/t_addon_base_state_while_booting.nim",
     "libs/repro_addon/tests/t_addon_boot_hold_and_gen0_upgrade.nim",
     "libs/repro_addon/tests/t_addon_carried_state_fails_closed.nim",
@@ -681,6 +690,8 @@
     "libs/repro_addon/tests/t_addon_ledger_and_plan.nim",
     "libs/repro_addon/tests/t_addon_legacy_apt_closure_adoption.nim",
     "libs/repro_addon/tests/t_addon_legacy_move_round27.nim",
+    "libs/repro_addon/tests/t_addon_network_class.nim",
+    "libs/repro_addon/tests/t_addon_omarchy_base_layer.nim",
     "libs/repro_addon/tests/t_addon_operator_reviews_and_applies_an_agent_manifest.nim",
     "libs/repro_addon/tests/t_addon_plan_json_has_no_rendered_sections.nim",
     "libs/repro_addon/tests/t_addon_preflight_needs_a_c_compiler.nim",
@@ -697,6 +708,7 @@
     "libs/repro_addon/tests/t_addon_review_round4.nim",
     "libs/repro_addon/tests/t_addon_review_round5.nim",
     "libs/repro_addon/tests/t_addon_review_round8.nim",
+    "libs/repro_addon/tests/t_addon_root_snapshot.nim",
     "libs/repro_addon/tests/t_addon_secret_declarations.nim",
     "libs/repro_addon/tests/t_addon_secret_files_created_private_and_never_through_symlinks.nim",
     "libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim",
@@ -954,6 +966,7 @@
     "libs/repro_cli_support/tests/t_deploy_agent_keygen_cli.nim",
     "libs/repro_cli_support/tests/t_deploy_agent_operator_flags_cli.nim",
     "libs/repro_cli_support/tests/t_deploy_agent_probe_refuses_without_a_c_compiler.nim",
+    "libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim",
     "libs/repro_cli_support/tests/t_develop_override_records_the_identity_it_replaced.nim",
     "libs/repro_cli_support/tests/t_direnv_stand_down.nim",
     "libs/repro_cli_support/tests/t_dss10_early_attribute_read_refuses_by_name.nim",
@@ -1688,6 +1701,7 @@
     "libs/repro_profile_compile/tests/t_activity_scoped_intent_plans_per_host.nim",
     "libs/repro_profile_compile/tests/t_addon_and_home_adapter_carry_declarations.nim",
     "libs/repro_profile_compile/tests/t_addon_apt_closure_system_unit.nim",
+    "libs/repro_profile_compile/tests/t_addon_arch_realisation_and_omarchy_account.nim",
     "libs/repro_profile_compile/tests/t_addon_debian_realisation_profile_is_exhaustive.nim",
     "libs/repro_profile_compile/tests/t_addon_profile_collision_and_managed_prefixes.nim",
     "libs/repro_profile_compile/tests/t_addon_unit_state_and_tools.nim",
@@ -2263,6 +2277,7 @@
     "tests/e2e/addon/t_addon_plan_only_write_allowlist.nim",
     "tests/e2e/addon/t_addon_registry_mode_round_trip.nim",
     "tests/e2e/addon/t_addon_testbed_guests_boot_without_display_adapter.nim",
+    "tests/e2e/addon/t_addon_testbed_kernel_taint_accounting.nim",
     "tests/e2e/addon/t_e2e_addon_adopt_hand_configured_service.nim",
     "tests/e2e/addon/t_e2e_addon_agent_apply_sets_net_sysctl_in_host_namespace.nim",
     "tests/e2e/addon/t_e2e_addon_agent_end_to_end.nim",
@@ -2313,6 +2328,7 @@
     "tests/e2e/addon/t_e2e_addon_hostile_deb_cannot_escape_its_prefix.nim",
     "tests/e2e/addon/t_e2e_addon_induced_health_failure_cannot_revert_below_floor.nim",
     "tests/e2e/addon/t_e2e_addon_net_sysctl_applies_in_host_namespace.nim",
+    "tests/e2e/addon/t_e2e_addon_network_class_refusals.nim",
     "tests/e2e/addon/t_e2e_addon_no_plaintext_secret_on_disk.nim",
     "tests/e2e/addon/t_e2e_addon_operator_applies_a_refused_agent_manifest.nim",
     "tests/e2e/addon/t_e2e_addon_preflight_is_zero_write.nim",
@@ -2348,6 +2364,30 @@
     "tests/e2e/addon/t_e2e_addon_write_time_recheck.nim",
     "tests/e2e/addon/t_e2e_addon_writes_never_follow_symlinks.nim",
     "tests/e2e/addon/t_e2e_addon_zero_touch_image_synthesis_boots_converged.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_alpm_hook_reports.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_apt_closure_refused.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_archive_window_replay.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_bootstrap_uninstall_byte_identity.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_collision_matrix.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_no_base_layer_on_plain_arch.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_preflight_is_zero_write.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_removal_respects_ledger.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_root_snapshot_setting.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_store_placement_by_root_fs.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_takeover_restore_rechecked.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_takeover_survives_package_upgrade.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_uninstall_refuses_pending_switch.nim",
+    "tests/e2e/addon/t_e2e_arch_addon_unsupported_major_refuses.nim",
+    "tests/e2e/addon/t_e2e_arch_testbed_is_pinned.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_base_layer_refusal.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_hook_uninstall.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_link_form_converted.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_network_guard_disarm_conditions.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_network_guard_reverts_lost_address.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_network_link_adds_only.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_network_refuses_lan_duplicate.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_post_update_hook_reports.nim",
+    "tests/e2e/addon/t_e2e_omarchy_addon_root_snapshot_rollback.nim",
     "tests/e2e/addon/t_system_profile_host_selection.nim",
     "tests/e2e/addon/t_validator_safety_checks.nim",
     "tests/e2e/agent-harbor/t_e2e_agent_harbor_change_to_generation_and_remix.nim",

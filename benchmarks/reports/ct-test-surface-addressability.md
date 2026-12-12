@@ -49,19 +49,19 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Measure | Value |
 |---|---|
-| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `f6edaa64bb1f…` |
+| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `70c0a47ed451…` |
 | Surface provenance | not declared ($CT_TEST_PROVENANCE was empty when this was measured) |
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 29,456 — 23,835 cases, 5,621 suites |
+| Items returned | 29,848 — 24,154 cases, 5,694 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,601 |
-| …addressable through the surface | **3,593 (99.78%)** |
-| Tracked static case count | 22,922 |
-| …addressable through the surface | **22,505 (98.18%)** |
-| Per-source case-count agreement | 3,584 of 3,593 agree with the independent scanner |
-| Distinct case identities vs case items | 23,800 distinct for 23,835 items — **32** colliding identities |
+| Tracked Nim suite sources | 3,636 |
+| …addressable through the surface | **3,628 (99.78%)** |
+| Tracked static case count | 23,246 |
+| …addressable through the surface | **22,824 (98.18%)** |
+| Per-source case-count agreement | 3,618 of 3,628 agree with the independent scanner |
+| Distinct case identities vs case items | 24,119 distinct for 24,154 items — **32** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -81,10 +81,11 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | `tests/bundles/bundle_repro_peer_cache_pure_unit.nim` | `declares-no-cases-of-its-own` |
 | `tests/bundles/bundle_repro_solver_pure_unit.nim` | `declares-no-cases-of-its-own` |
 
-### The 9 per-source case-count disagreements
+### The 10 per-source case-count disagreements
 
 | Source | Inventory | Surface |
 |---|---|---|
+| `libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim` | 24 | 19 |
 | `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 4 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim` | 5 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_workspace_floor_windows_tarball_arms.nim` | 2 | 0 |
