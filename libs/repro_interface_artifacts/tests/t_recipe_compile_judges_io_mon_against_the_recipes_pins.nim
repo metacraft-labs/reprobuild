@@ -358,6 +358,112 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     check fx.engineIoMon in refusal
     check ("that " & fx.sdk & " pins for 'io-mon'") in refusal
 
+  test "a library's own recipe takes an io-mon checkout that passes the pin":
+    # The measured case (2026-12-11, packaged engine without the fix, under
+    # strace): `repro lock refresh` of a reprobuild checkout compiles the
+    # provider of nim-stackable-hooks' OWN recipe, from a work directory in
+    # the action cache, with the engine's store copy of its sources as the
+    # SDK. The recipe's own root is the workspace's nim-stackable-hooks; io-mon's
+    # candidates (beside the SDK, beside the work directory) name no
+    # workspace checkout, so io-mon fell to the engine's copy and the set was
+    # refused as mixed, although io-mon's checkout sat at the engine's pin
+    # and the recipe's configuration reaches it. It is now looked for where
+    # the configuration looks, judged against the pin, and taken.
+    fx = makeFixture()
+    sh("git checkout -q " & fx.revB, fx.ioMon)
+    let lib = fx.ws / "nim-stackable-hooks"
+    writeFile(lib / "config.nims", readFile(fx.project / "config.nims"))
+    writeFile(lib / "repro.nim", "")
+    discard commitAll(lib, "recipe")
+    let recipe = lib / "repro.nim"
+    # The other libraries, named by the caller, so only io-mon varies.
+    putEnv("SHM_GSET_SRC", fx.wsSrc("nim-shm-gset"))
+    putEnv("CLI_SPEC_SRC", fx.wsSrc("nim-cli-spec"))
+    createDir(fx.root / "scratch")
+    setCurrentDir(fx.root / "scratch")
+    proc libResolve(): SiblingPackagePaths =
+      bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.sdk.parentDir,
+        fx.identity, recipeConfigurationWorkspaceRoots(recipe), lib)
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = libResolve()
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    check refusal == ""
+    check ("--path:" & fx.wsSrc("io-mon")) in paths.flags
+    check ("--path:" & fx.engineIoMon) notin paths.flags
+    check ("IO_MON_SRC", fx.wsSrc("io-mon")) in paths.chosenRoots
+    # Taken, so not displaced: the provider compile keeps it on the path.
+    check fx.ioMon notin paths.displaced
+    for (name, _) in paths.displacedRoots:
+      check name != "IO_MON_SRC"
+    # The control: io-mon's checkout behind the engine's pin is stale; the
+    # engine's copy stands in and the mixed set is refused.
+    sh("git checkout -q " & fx.revA, fx.ioMon)
+    var behind = ""
+    try:
+      discard libResolve()
+    except SiblingSourceUnavailableError as err:
+      behind = err.msg
+    checkpoint("behind the pin: " & behind)
+    check fx.engineIoMon in behind
+
+  test "a configuration-root io-mon switched to the engine's copies is displaced":
+    # io-mon is found at a configuration root and passes the pin, but
+    # nim-cli-spec has no workspace checkout, so the whole set switches to
+    # this engine's copies. The workspace io-mon must then be displaced, as
+    # any sibling the resolver passed over is: the provider compile excludes
+    # it and hands the child `$IO_MON_SRC` = the engine's copy. Otherwise a
+    # configuration that adds `../io-mon/src` puts the workspace io-mon
+    # beside the engine's nim-shm-gset, the 2026-12-03 mix.
+    fx = makeFixture()
+    sh("git checkout -q " & fx.revB, fx.ioMon)
+    removeDir(fx.ws / "nim-cli-spec")
+    let lib = fx.ws / "nim-stackable-hooks"
+    writeFile(lib / "config.nims", readFile(fx.project / "config.nims"))
+    writeFile(lib / "repro.nim", "")
+    discard commitAll(lib, "recipe")
+    let recipe = lib / "repro.nim"
+    # This engine's copies of every member, seeded as the packaged engine
+    # seeds them, so the test binary's own build roots play no part.
+    var built = fx.identity.builtRoots
+    var seeds: seq[(string, string)]
+    for (env, marker) in [("STACKABLE_HOOKS_SRC", "stackable_hooks.nim"),
+                          ("SHM_GSET_SRC", "shm_gset.nim"),
+                          ("CLI_SPEC_SRC", "clispec.nim")]:
+      let copy = fx.root / "store" / ("engine-" & marker) / "src"
+      createDir(copy)
+      writeFile(copy / marker, "")
+      built.add((env, copy))
+      seeds.add((env, copy))
+    seedSourcePackageEnvironment(seeds)
+    let identity = EngineSourceIdentity(roots: fx.identity.roots,
+      builtRoots: built)
+    createDir(fx.root / "scratch")
+    setCurrentDir(fx.root / "scratch")
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.sdk.parentDir,
+        identity, recipeConfigurationWorkspaceRoots(recipe), lib)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    checkpoint("displaced: " & $paths.displaced)
+    checkpoint("displacedRoots: " & $paths.displacedRoots)
+    check refusal == ""
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    check ("--path:" & fx.wsSrc("io-mon")) notin paths.flags
+    check fx.ioMon in paths.displaced
+    var named = false
+    for (name, _) in paths.displacedRoots:
+      if name == "IO_MON_SRC": named = true
+    check named
+
   test "an IO_MON_SRC naming the workspace checkout is judged as that checkout":
     # The remedy the measured refusal suggested: set `IO_MON_SRC` to the
     # workspace's io-mon. A variable naming the sibling IS the sibling, and

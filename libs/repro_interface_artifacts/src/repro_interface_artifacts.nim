@@ -6068,6 +6068,10 @@ const BootstrapPackageLibraries* = [
   ## `config.nims` puts on its own path (`$STACKABLE_HOOKS_SRC`,
   ## `$SHM_GSET_SRC`, `$CLI_SPEC_SRC`); keep in step with that file.
 
+proc bootstrapPackageHasLibraries(envName: string): bool =
+  for (dependent, _) in BootstrapPackageLibraries:
+    if dependent == envName: return true
+
 proc sdkIsSourceCheckout(sdkRoot: string): bool =
   ## A git working tree (an ordinary clone's `.git` directory, or a linked
   ## worktree's `.git` file), as opposed to a store snapshot or an installed
@@ -6833,7 +6837,9 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
   ## ``configurationRoots``: further workspace roots, where the compile's
   ## RECIPE configuration reaches siblings (`../io-mon/src` from the
   ## directory of a `config.nims`; `recipeConfigurationWorkspaceRoots`).
-  ## They change no resolution -- the resolver does not look there -- but a
+  ## They change no resolution, except that a package with libraries in
+  ## `BootstrapPackageLibraries` (io-mon) is also looked for there, after its
+  ## own candidates and before this engine's copy; and a
   ## sibling checkout found in one, for a package resolved elsewhere, is
   ## displaced (`SiblingPackagePaths.displaced`) like any other: the
   ## provider compile's own resolver, running from a store copy of the
@@ -7067,6 +7073,7 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       if ownRoot.len > 0: @[recipeRoot] & spec.candidates
       else: spec.candidates
     var resolved = ""
+    var lookIn = @(spec.candidates)
     if ownRoot.len > 0:
       resolved = ownRoot
     elif spec.envName in SiblingFirstPackageEnvNames:
@@ -7079,12 +7086,35 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
         refuse(err.msg)
         continue
     else:
+      # A package whose libraries are resolved where the RECIPE's
+      # configuration finds them (`BootstrapPackageLibraries`) is looked for
+      # there too, after its own candidates and before this engine's seeded
+      # copy. Its candidates are anchored beside the SDK, so with an SDK that
+      # is a store copy they never name the workspace, and io-mon fell to the
+      # engine's copy without its checkout ever being judged -- while its
+      # libraries, found through the configuration, were the workspace's.
+      # Measured 2026-12-11 under strace (a packaged engine built from
+      # c3b77725): `repro lock refresh` of a reprobuild checkout compiled
+      # nim-stackable-hooks' own recipe from the action cache and refused the
+      # set as mixed, although io-mon's checkout passed the pin judgement.
+      # The checkout found this way is judged against the pins as any
+      # sibling is (`pinCheckedSiblingRoot`), and so is a `$IO_MON_SRC` that
+      # names it.
+      var judgeIn = @workspaceRoots
+      if bootstrapPackageHasLibraries(spec.envName):
+        for candidate in spec.candidates:
+          if not candidate.startsWith(reprobuildParent & DirSep): continue
+          let rest = candidate[reprobuildParent.len + 1 .. ^1]
+          for root in configRoots:
+            if root.len > 0 and (root / rest) notin lookIn:
+              lookIn.add(root / rest)
+        judgeIn.add(configRoots)
       try:
         resolved = pinCheckedSiblingRoot(identity, reprobuildRoot,
           spec.envName, spec.marker,
-          resolveBootstrapPackagePath(spec.envName, spec.candidates,
+          resolveBootstrapPackagePath(spec.envName, lookIn,
             spec.marker, builtSourcePackageRoot(spec.envName)),
-          workspaceRoots, notices, recipeRoot, buildRoot)
+          judgeIn, notices, recipeRoot, buildRoot)
       except SiblingSourceUnavailableError as err:
         refuse(err.msg)
         continue
@@ -7096,9 +7126,10 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
         if pkg.envName == spec.envName: known = true
       if not known:
         resolvedPackages.add(ResolvedBootstrapPackage(envName: spec.envName,
-          marker: spec.marker, root: resolved, candidates: candidates,
+          marker: spec.marker, root: resolved,
+          candidates: candidates & lookIn[spec.candidates.len .. ^1],
           engineCopy: resolvedFromEngineCopy(spec.envName, spec.marker,
-            resolved, candidates),
+            resolved, candidates & lookIn[spec.candidates.len .. ^1]),
           sameAsEngine: rootIsEngines(identity, spec.envName, spec.marker,
             resolved)))
   # The CodeTracer seams are NOT judged against a pin: `config.nims` ranks
@@ -7325,6 +7356,12 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       pkg.engineCopy = true
       pkg.sameAsEngine = true
       resolvedPackages[m] = pkg
+      # The workspace checkout it was taken from is displaced now, as any
+      # sibling the resolver passed over is, so the provider compile excludes
+      # it and hands the child this root (`providerCompileSourceSelection`).
+      # A package found at a configuration root (io-mon) was not displaced
+      # when it was taken there.
+      noteDisplaced(pkg.envName, pkg.candidates, pkg.marker, pkg.root)
     notices.add("repro: notice: " & dependent.envName & ": compiling " &
       "against this engine's own copies of " & dependent.envName &
       " and the libraries it builds on, not the workspace " &
