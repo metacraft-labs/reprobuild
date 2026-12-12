@@ -373,6 +373,12 @@ type
     snapshotLeft*: seq[string]
       ## A guarded revert: ``EAddOnSnapshotLeft`` for the reverted
       ## attempt's root snapshot when its step 9 could not delete it
+    revertSnapshotHandled*: string
+      ## A guarded revert: the key of the reverted attempt's root snapshot
+      ## its step 9 deleted (or tried to, reporting in ``snapshotLeft``
+      ## what it could not). The caller does not delete that key again:
+      ## a second try of a snapshot that cannot be deleted would only
+      ## report it a second time.
     rootSnapshot*: string
       ## The snapshot this switch took (``<config>#<number>
       ## (repro-addon=<key>)``); "" when none.
@@ -483,14 +489,24 @@ type LinkConversionState* = enum
   lcsDone     ## a regular file already holding the copy's bytes (a replay)
   lcsChanged  ## anything else: not the add-on's to overwrite
 
-proc linkConversionState*(path, linkTarget, content: string): LinkConversionState =
+proc linkConversionState*(path, linkTarget, content: string;
+                          owner = -1; group = -1): LinkConversionState =
   ## What is at ``path`` right before the link-to-copy conversion (spec
-  ## §13 decision 189), read without following a link.
+  ## §13 decision 189), read without following a link. A regular file is
+  ## the add-on's copy already only when it has the copy's bytes, its mode
+  ## 0644 and -- ``owner`` and ``group`` non-negative -- that owner and
+  ## group (decision 189: "root ``0:0``, ``0644``"); a file with the same
+  ## bytes and another owner or mode (an account's 0666 file) is not the
+  ## add-on's, and is left as found.
   var st: Stat
   if lstat(path.cstring, st) != 0: return lcsChanged
   if S_ISLNK(st.st_mode):
     return (if expandSymlink(path) == linkTarget: lcsLink else: lcsChanged)
   if S_ISREG(st.st_mode):
+    when not mutated("conversion-done-ignores-attributes"):
+      if (int(st.st_mode) and 0o7777) != 0o644: return lcsChanged
+      if owner >= 0 and int(st.st_uid) != owner: return lcsChanged
+      if group >= 0 and int(st.st_gid) != group: return lcsChanged
     try:
       if readFile(path) == content: return lcsDone
     except IOError: discard
@@ -518,11 +534,30 @@ proc sideFileAction*(verdict: CollisionVerdict; sideFile: bool): SideFileAction 
   of cvUpdate: sfaHold
   of cvDivert, cvDropIn, cvReplace, cvReconcile, cvTakeOver: sfaRefuse
 
+proc isCopyFormBase*(baseId: string): bool =
+  ## Whether every object is a copy on the base whose ``os-release`` ``ID``
+  ## is ``baseId``: Omarchy (spec §13 decision 189), and Debian, Ubuntu and
+  ## Raspberry Pi OS (§13 decision 206). Plain Arch keeps the link form.
+  when mutated("debian-objects-link-form"):
+    # FALSIFYING MUTATION: Debian and Ubuntu get link-form objects again.
+    return isOmarchyBase(baseId)
+  isOmarchyBase(baseId) or
+    baseId.toLowerAscii() in ["debian", "ubuntu", "raspbian"]
+
 proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
   ## Whether a resource of ``kind`` is materialised as a link into the
   ## static tree on the base whose ``os-release`` ``ID`` is ``baseId``:
-  ## ``LinkFormKinds``, except on an Omarchy base, where every object is a
-  ## copy (spec §4.3.2, §13 decision 189). Omarchy's migrations write
+  ## ``LinkFormKinds``, except on a copy-form base (``isCopyFormBase``),
+  ## where every object is a copy.
+  ##
+  ## Debian and Ubuntu (§13 decision 206): a package's maintainer scripts
+  ## resolve a link they find at a configuration path, and ``ucf`` wrote
+  ## its ``.ucf-dist`` beside the store copy, failing with EROFS and
+  ## leaving apt and unattended-upgrades half-configured (§7.8). A host
+  ## whose generation still holds the add-on's links has them converted
+  ## at its next apply by the link-to-copy exchange.
+  ##
+  ## Omarchy (§4.3.2, §13 decision 189): its migrations write
   ## ``/etc`` as the account through ``sudo tee``, ``sudo cp`` and ``sudo
   ## sed -i``, which follow a link; through a link into the read-only
   ## store the write fails with EROFS, the migration fails, and ``omarchy
@@ -532,10 +567,52 @@ proc linkFormOnBase*(kind: SystemResourceKind; baseId: string): bool =
   ## The cost is the link form's single-tree flip for those paths.
   when mutated("omarchy-objects-link-form"):
     # FALSIFYING MUTATION: an Omarchy base gets link-form objects again.
-    return kind in LinkFormKinds
-  kind in LinkFormKinds and not isOmarchyBase(baseId)
+    return kind in LinkFormKinds and
+      (isOmarchyBase(baseId) or not isCopyFormBase(baseId))
+  kind in LinkFormKinds and not isCopyFormBase(baseId)
 
 proc addonDir*(stateDir: string): string = stateDir / "addon"
+
+const NetworkGuardLogOp* = "addon.network-guard"
+  ## The generation log's record of the network guard (spec §4.5, §12.5
+  ## condition 4): ``armed`` once the attempt has a generation id, and
+  ## ``disarmed`` once the guard is disarmed. The pending marker, which
+  ## holds the guard's state while the switch runs, is deleted at commit;
+  ## these records are what shows afterwards that a network generation
+  ## was applied under the guard.
+
+proc hasGuardRecord*(stateDir, generationId, outcome: string): bool =
+  ## Whether the generation log of ``generationId`` already holds an
+  ## ``addon.network-guard`` record with ``outcome``. An unreadable log
+  ## holds none.
+  try:
+    for r in readAuditLog(applyLogPath(stateDir, generationId)).records:
+      if r.operationKind == NetworkGuardLogOp and r.outcome == outcome:
+        return true
+  except CatchableError:
+    discard
+  false
+
+proc recordGuardEvent*(stateDir, generationId, attempt, outcome,
+                       detail: string): string =
+  ## Append the guard's ``outcome`` (``armed`` or ``disarmed``) for the
+  ## guarded ``attempt`` to the generation log of ``generationId``. Returns
+  ## "" or why the record could not be written; the caller reports that,
+  ## and the switch goes on (the guard itself does not depend on the log).
+  when mutated("guard-events-unlogged"):
+    # FALSIFYING MUTATION: the guard leaves no record in the generation
+    # log, so §12.5 condition 4 cannot be shown after commit.
+    return ""
+  if generationId.len == 0: return "no generation id to record the guard in"
+  try:
+    appendAuditRecord(applyLogPath(stateDir, generationId), AuditRecord(
+      timestamp: getTime().toUnix(), operationKind: NetworkGuardLogOp,
+      resourceAddress: "guard:" & attempt, outcome: outcome,
+      diagnostic: detail, recordClass: AuditClassLiveState))
+    ""
+  except CatchableError as e:
+    "cannot record the network guard (" & outcome & ") in the generation " &
+      "log: " & e.msg
 proc ledgerCopyPath*(stateDir: string): string = stateDir / "addon-ledger"
 proc ownProfilePath*(stateDir: string): string = addonDir(stateDir) / "own.profile"
 
@@ -5122,6 +5199,10 @@ proc undoPreStop(m: PendingMarker): seq[string] =
     # unit whose control group is confirmed empty is started again.
     try:
       if unitIsActive(u) or unitAliveness(u) != uaEmpty: continue
+      when mutated("refused-switch-leaves-units-stopped"):
+        # FALSIFYING MUTATION (e2e_omarchy_addon_network_guard_reverts_lost_address,
+        # control (q)): a unit step 2 stopped cleanly is left stopped.
+        continue
       startUnit(u)
     except CatchableError as e: result.add(e.msg)
 
@@ -6306,6 +6387,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         "is pending (" & pendingMarkerPath(stateDir) & "); a deploy-agent " &
         "apply leaves it to the re-assert unit or `repro system addon " &
         "recover`, arms no timer and applies nothing")
+  var guardSwept = false
   if not opts.planOnly and purpose notin ["replay", "revert"] and
       hasPendingMarker(stateDir):
     # An apply recovers an interrupted switch first when that switch's
@@ -6320,14 +6402,20 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     if pendingSwitchGuard != nil:
       let g = pendingSwitchGuard(stateDir, SystemProfile(), false)
       result.snapshotNotes.add(g.notes)
+      guardSwept = g.ok and g.sweepDone
       if not g.ok: why = "recovery did not resolve it: " & g.why
     if hasPendingMarker(stateDir):
       raise newException(AddonApplyError, "an interrupted switch is " &
         "pending (" & pendingMarkerPath(stateDir) & "); " & why)
   # The orphan sweep (spec §7.2, §13 decision 116): every apply's pending
   # check, under the host apply lock, once the marker has been decided.
-  # A replay or a revert runs inside the recovery that sweeps.
-  if not opts.planOnly and purpose notin ["replay", "revert"]:
+  # A replay or a revert runs inside the recovery that sweeps. Once per
+  # apply: when the guard above recovered a switch it swept already, and a
+  # snapshot that cannot be deleted is reported once, not once per layer.
+  when mutated("apply-sweeps-per-layer"):
+    guardSwept = false
+  if not opts.planOnly and purpose notin ["replay", "revert"] and
+      not guardSwept:
     result.snapshotNotes.add(sweepFor(stateDir, markerStateDirs(stateDir)))
   var replayPlan: PendingPlan
   if opts.replay:
@@ -8517,14 +8605,20 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     var armProblem = ""
     var unit = ""
     try:
-      writeGuardRecord(stateDir, rec)
-      # Verified again just before the arm (decision 128).
+      # Verified again just before the arm (decision 128). The digest it
+      # was verified with goes on the guard record, written durably before
+      # the arm: every later arm for this attempt with the store unreadable
+      # (a successor, a recovery's fresh timer) compares the copy with it,
+      # not with the ledger, which names the previous add-on binary until
+      # this switch reaches its ledger step.
       var ledgerDigest = guardBinaryDigest
       let chk = ensureGuardBinary(storeAddonBinaryOf(ownText), ledgerDigest)
       if not chk.ok:
         armProblem = diagnosticMessage(adGuardTimer, chk.why)
       else:
         if chk.note.len > 0: result.guardNotes.add(chk.note)
+        rec.binaryDigest = chk.digest
+        writeGuardRecord(stateDir, rec)
         let a = armGuardTimer(stateDir, attempt, committedPrevious, "",
                               timeout)
         armProblem = a.problem
@@ -9013,7 +9107,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                 conversionProblems.add("cannot record " & c.path & " as " &
                   "left as found (" & e.msg & "); the revert refuses it " &
                   "as drift")
-          let state = linkConversionState(c.path, c.linkTarget, c.content)
+          let state = linkConversionState(c.path, c.linkTarget, c.content,
+                                          owner, owner)
           if state == lcsDone: continue
           if state == lcsChanged:
             when not mutated("conversion-skips-recheck"):
@@ -9128,6 +9223,13 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         except CatchableError as ex:
           problems.add("cannot record the root snapshot in the generation " &
                        "log: " & ex.msg)
+      # The guard armed before step 1 is recorded once the attempt has an
+      # id (spec §4.5, §12.5 condition 4).
+      if guarded and marker.guardAttempt.len > 0:
+        let why = recordGuardEvent(stateDir, generationId,
+          marker.guardAttempt, "armed", "timer " & marker.guardTimer &
+          ", timeout " & $marker.guardTimeout & " s")
+        if why.len > 0: problems.add(why)
       marker.step = ssReconcileLinks
       writePendingMarker(stateDir, marker)
       seamPause(stateDir, seamPrefix & "step-4")
@@ -9964,6 +10066,13 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           hookGuardNotes.add(w.notes)
           if not w.disarmed:
             problems.add(diagnosticMessage(adNetworkGuard, w.reason))
+          else:
+            # Disarmed: the generation commits; its log says so (§12.5
+            # condition 4). A failed record is reported, not a revert: the
+            # guard is already disarmed.
+            let why = recordGuardEvent(stateDir, marker.attempt,
+              marker.guardAttempt, "disarmed", w.reason)
+            if why.len > 0: hookGuardNotes.add(why)
         if problems.len > 0 or not clean:
           let b = beginGuardRevert(stateDir, marker, (if problems.len > 0:
             problems.join("; ") else: "the switch did not complete cleanly"))
@@ -10141,7 +10250,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       result.guardNotes.add(b.notes)
       guardReason = b.reason
       try:
-        for p in restoreNetworkObjects(readGuardRecord(stateDir)):
+        for p in restoreNetworkObjects(readGuardRecord(stateDir), stateDir):
           result.guardNotes.add("network restore: " & p)
       except CatchableError as ex:
         result.guardNotes.add("network restore: the guard record is " &
@@ -10251,10 +10360,15 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     # This process completed the revert: it deletes the attempt's root
     # snapshot (spec §7.2, §13 decisions 105, 119). One it cannot delete
     # is reported with `EAddOnSnapshotLeft`; the orphan sweep retries it.
+    # A guarded revert deleted it at its own step 9 and reported what was
+    # left (``reverted.snapshotLeft``): the key is not tried again, so a
+    # snapshot left is reported once.
     var left = reverted.snapshotLeft
-    if marker.rootSnapshot.len > 0:
-      left.add(deleteSnapshotByKey(stateDir, marker.rootSnapshot,
-        "the revert", snapshotSite).left)
+    when not mutated("self-revert-keeps-snapshot"):
+      if marker.rootSnapshot.len > 0 and
+          marker.rootSnapshot != reverted.revertSnapshotHandled:
+        left.add(deleteSnapshotByKey(stateDir, marker.rootSnapshot,
+          "the revert", snapshotSite).left)
     # The guard's timers go last, once the revert is complete (decision 106).
     if guarded and marker.guardAttempt.len > 0:
       for n in finishGuardRevert(stateDir, marker.guardAttempt):
@@ -10364,13 +10478,15 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     # then the reverted attempt's root snapshot is deleted, then the marker
     # goes -- so no crash between them loses the record, and the snapshot
     # is never left owned by nothing but the orphan sweep. Its callers do
-    # neither again (a deletion of a snapshot already gone does nothing).
+    # neither again: ``revertSnapshotHandled`` names the key, and what
+    # could not be deleted is reported from ``snapshotLeft`` alone, once.
     if not hasRolledBackRecord(stateDir, marker.revertOf):
       recordRolledBack(stateDir, marker.revertOf, committedPrevious,
                        result.generationId, marker.revertReason, false)
     if marker.revertSnapshot.len > 0:
       result.snapshotLeft = deleteSnapshotByKey(stateDir,
         marker.revertSnapshot, "the revert", hostSnapshotSite()).left
+      result.revertSnapshotHandled = marker.revertSnapshot
   clearPendingMarker(stateDir)
   clearPendingPlan(stateDir)
   if marker.guardAttempt.len > 0:
@@ -10547,9 +10663,12 @@ proc revertAfterFailedReplay*(stateDir: string; prior: PendingMarker;
     recordRolledBack(stateDir, prior.attempt, fromGen, r.generationId, reason,
                    false)
   # The recovery completed the revert: it deletes the attempt's root
-  # snapshot (spec §13 decisions 105, 119).
+  # snapshot (spec §13 decisions 105, 119), unless the guarded revert's
+  # own step 9 did (it reported what it could not delete in
+  # ``r.snapshotLeft``; a second try would report it twice).
   var left = r.snapshotLeft
-  if prior.rootSnapshot.len > 0:
+  if prior.rootSnapshot.len > 0 and
+      prior.rootSnapshot != r.revertSnapshotHandled:
     left.add(deleteSnapshotByKey(stateDir, prior.rootSnapshot,
       "the recovery's revert", hostSnapshotSite()).left)
   FailedReplayRevert(reverted: true, generationId: r.generationId,

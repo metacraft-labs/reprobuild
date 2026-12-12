@@ -90,6 +90,12 @@ type
       ## What the orphan sweep of the root snapshots deleted, and an
       ## ``EAddOnSnapshotLeft`` line for each it could not (spec §7.2).
       ## Apart from ``lines``: a sweep is not a recovered switch.
+    sweepRan*: bool
+      ## The recovery ran the orphan sweep for its state directory. False
+      ## when it left the sweep to its caller (an apply's pending check,
+      ## which sweeps once for the whole apply), to another apply (one
+      ## holds the host apply lock) or to nobody (deferred, or the marker
+      ## stays).
 
 proc reassertReportPath*(stateDir: string): string =
   stateDir / "addon" / "reassert-report"
@@ -343,6 +349,13 @@ proc recoverGuardedMarker(stateDir: string; m: PendingMarker; atBoot: bool;
           "generation " & mm.attempt & " was disarmed; committing it failed (" &
           why & "); the marker stays `disarmed`, nothing is reverted, and " &
           "the next recovery retries the commit (§13 decision 117)"])
+    # The watch records the disarm in the generation log as it disarms; a
+    # crash between the two leaves the record to this commit (§12.5
+    # condition 4).
+    if not hasGuardRecord(stateDir, mm.attempt, "disarmed"):
+      let why = recordGuardEvent(stateDir, mm.attempt, attempt, "disarmed",
+        "found disarmed by recovery")
+      if why.len > 0: result.lines.add(why)
     result.lines.add(finishCommittedSwitch(stateDir, mm))
     result.lines.add("committed the disarmed network generation " &
       mm.attempt & " without replaying or re-confirming it (§13 decision 117)")
@@ -363,7 +376,7 @@ proc recoverGuardedMarker(stateDir: string; m: PendingMarker; atBoot: bool;
   result.lines.add(b.notes)
   if mm.guard == "armed": reason = b.reason
   try:
-    for p in restoreNetworkObjects(readGuardRecord(stateDir)):
+    for p in restoreNetworkObjects(readGuardRecord(stateDir), stateDir):
       result.lines.add("network restore: " & p)
   except CatchableError as e:
     result.lines.add("network restore: the guard record is unreadable: " &
@@ -381,7 +394,13 @@ proc recoverGuardedMarker(stateDir: string; m: PendingMarker; atBoot: bool;
         revertOf: mm.revertOf, revertReason: guardDiagnostic(reason) &
           " (the revert was finished by recovery)",
         replayOf: mm.purpose, confirmCapSec: cap))
-      if mm.revertSnapshot.len > 0:
+      # The replayed revert's own step 9 deleted the reverted attempt's
+      # root snapshot and reported what it could not; the key is tried
+      # here only when it did not, so a snapshot left is reported once.
+      if mm.revertSnapshot.len > 0 and
+          mm.revertSnapshot == r.revertSnapshotHandled:
+        result.lines.add(r.snapshotLeft)
+      elif mm.revertSnapshot.len > 0:
         result.lines.add(deleteSnapshotByKey(stateDir, mm.revertSnapshot,
           "the recovery's revert", hostSnapshotSite()).left)
       result.lines.add("finished the network guard's revert: generation " &
@@ -574,7 +593,12 @@ proc recoverMarker(stateDir: string; atBoot: bool;
       # and its root snapshot goes (spec §13 decisions 105, 119).
       recordRolledBack(stateDir, m.revertOf, m.fromGeneration, r.generationId,
         m.revertReason & " (the revert was finished at boot)", false)
-      if m.revertSnapshot.len > 0:
+      # (Deleted once: by the replayed revert's step 9 when it was a
+      # guarded one, which reported what it could not delete; else here.)
+      if m.revertSnapshot.len > 0 and
+          m.revertSnapshot == r.revertSnapshotHandled:
+        result.lines.add(r.snapshotLeft)
+      elif m.revertSnapshot.len > 0:
         result.lines.add(deleteSnapshotByKey(stateDir, m.revertSnapshot,
           "the recovery's revert", hostSnapshotSite()).left)
     result.lines.add("replayed the switch to completion: generation " &
@@ -627,7 +651,8 @@ proc afterRecovery*(rec: RecoveryOutcome; stateDir: string;
 proc recoverPendingSwitch*(stateDir: string; atBoot: bool;
                            driver: CollisionDriver = nil;
                            bootConfirm = false;
-                           site = hostSnapshotSite()): RecoveryOutcome =
+                           site = hostSnapshotSite();
+                           sweep = true): RecoveryOutcome =
   ## Finish or revert an interrupted switch (see the module header), and
   ## start again the triggers a revert could not (§13 decision 160) --
   ## also those the switch it finishes or reverts leaves on record, so a
@@ -647,7 +672,11 @@ proc recoverPendingSwitch*(stateDir: string; atBoot: bool;
   ## that apply's own pending check. A recovery that did not resolve the
   ## marker sweeps nothing: the marker stays for an operator, and the
   ## snapshots of the switch it records are its way back. ``site`` is
-  ## where snapper is (a fixture tree in a unit test).
+  ## where snapper is (a fixture tree in a unit test). ``sweep`` false is
+  ## an apply's pending check asking for the recovery alone: that check
+  ## runs the sweep itself, once, after every marker is decided
+  ## (``checkPendingSwitches``), so one apply does not sweep -- and report
+  ## a snapshot it cannot delete -- once per layer.
   result = afterRecovery(recoverMarker(stateDir, atBoot, driver, bootConfirm),
                          stateDir, atBoot = atBoot and not bootConfirm)
   if result.deferred: return
@@ -659,10 +688,15 @@ proc recoverPendingSwitch*(stateDir: string; atBoot: bool;
     result.swept = @[diagnosticMessage(adSnapshotLeft, "the orphan sweep " &
       "did not run: the pending marker in " & stateDir & " stays")]
     return
+  var runSweep = sweep
+  when mutated("apply-sweeps-per-layer"):
+    runSweep = true
+  if not runSweep: return
   var (hostLock, holder, _) = tryAcquireHostApplyLock("add-on snapshot sweep")
   if holder.len > 0: return
   defer: hostLock.release()
   result.swept = sweepFor(stateDir, markerStateDirs(stateDir), site)
+  result.sweepRan = true
 
 type CommittedStarts* = object
   ## What a recovery starts again (``committedStarts``).
@@ -878,7 +912,7 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
                            pointerOwner = 0;
                            target = SystemProfile(); hasTarget = false;
                            site = hostSnapshotSite()):
-    tuple[ok: bool; why: string; notes: seq[string]] =
+    tuple[ok: bool; why: string; notes: seq[string]; sweepDone: bool] =
   ## The apply-side check (§7.7), run with the host apply lock held. For
   ## each pending marker: one written by this process, in this boot, is
   ## the caller's own switch and is left to it. A marker an older build
@@ -887,6 +921,29 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
   ## apply refuses. Every other marker belongs to a switch that is gone,
   ## whatever process now has its PID: it is recovered first, and the
   ## apply refuses when recovery does not resolve it.
+  ##
+  ## Then the orphan sweep, once per apply and state directory (spec §7.2,
+  ## §13 decision 116). A recovery this check ran reports whether it swept
+  ## (``sweepRan``); a directory it did not sweep is swept here -- also
+  ## when a later marker is not resolved and the apply refuses, so a
+  ## recovered directory is swept whatever becomes of the others. Nothing
+  ## is swept for ``applyStateDir`` while the caller's own switch is under
+  ## way there (its marker is the caller's): the engine apply inside a
+  ## switch runs this check again, and the sweep for that switch is the
+  ## pending check's of the apply that started it (a fresh apply's own, or,
+  ## for a replay or a revert, the recovery's or the apply's that runs it).
+  ## ``sweepDone`` tells the caller the sweep of ``applyStateDir`` is done
+  ## for this apply.
+  var recoveredUnswept: seq[string]
+  var ownSwitch, applyDirSwept = false
+  template sweepRecovered() =
+    # The directories a recovery of this check resolved and left unswept.
+    when not mutated("recovery-skips-snapshot-sweep"):
+      for d in recoveredUnswept:
+        result.notes.add(sweepFor(d, markerStateDirs(d, pointer,
+          pointerOwner), site))
+        if d == applyStateDir: applyDirSwept = true
+      recoveredUnswept.setLen(0)
   for dir in guardStateDirs(applyStateDir, pointer, pointerOwner):
     if not hasPendingMarker(dir):
       # §13 decision 160: a revert left triggers it could not start again;
@@ -900,7 +957,9 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
           if hasTarget and hasTriggersToRestart(dir) and
               unresolvedRestartEntries(dir, target).len == 0:
             continue
-          return (false, dir & ": " & rec.lines.join("; "), result.notes)
+          sweepRecovered()
+          return (false, dir & ": " & rec.lines.join("; "), result.notes,
+                  false)
       continue
     var m = PendingMarker()
     var readable = true
@@ -910,22 +969,36 @@ proc checkPendingSwitches*(applyStateDir: string; recover: SwitchRecovery;
       readable = false
     if readable:
       if markerOwnedByCaller(m, pid, bootId):
+        if dir == applyStateDir: ownSwitch = true
         continue
       if m.ownerPid == 0:
         let live = ownerlessSwitchMayBeLive(dir, pid)
         if live.len > 0:
+          sweepRecovered()
           return (false, "the pending marker in " & dir & " records no " &
-            "owner (an older build wrote it) and " & live, result.notes)
+            "owner (an older build wrote it) and " & live, result.notes,
+            false)
     let rec = recover(dir)
     result.notes.add(rec.swept)
     if not (rec.resolved and not rec.deferred):
-      return (false, dir & ": " & rec.lines.join("; "), result.notes)
+      sweepRecovered()
+      return (false, dir & ": " & rec.lines.join("; "), result.notes, false)
+    if rec.sweepRan:
+      if dir == applyStateDir: applyDirSwept = true
+    else:
+      recoveredUnswept.add(dir)
   # Every apply's pending check runs the orphan sweep once the markers are
   # decided (spec §7.2, §13 decision 116); the caller holds the host apply
   # lock. What it deleted and what it could not are the caller's to print.
+  sweepRecovered()
+  when mutated("apply-sweeps-per-layer"):
+    ownSwitch = false
+    applyDirSwept = false
   when not mutated("recovery-skips-snapshot-sweep"):
-    result.notes.add(sweepFor(applyStateDir, markerStateDirs(applyStateDir,
-      pointer, pointerOwner), site))
+    if not (ownSwitch or applyDirSwept):
+      result.notes.add(sweepFor(applyStateDir, markerStateDirs(applyStateDir,
+        pointer, pointerOwner), site))
+    result.sweepDone = true
   result.ok = true
 
 proc fullApplyRecordProfile*(target: SystemProfile): SystemProfile =
@@ -981,10 +1054,12 @@ proc installPendingSwitchGuard*(recover: SwitchRecovery = nil;
   if r == nil:
     r = proc (dir: string): RecoveryOutcome {.closure, gcsafe.} =
       {.cast(gcsafe).}:
-        recoverPendingSwitch(dir, atBoot = false)
+        # The check sweeps once itself, after every marker is decided.
+        recoverPendingSwitch(dir, atBoot = false, sweep = false)
   pendingSwitchGuard = proc (applyStateDir: string; target: SystemProfile;
                             hasTarget: bool):
-      tuple[ok: bool; why: string; notes: seq[string]] {.closure, gcsafe.} =
+      tuple[ok: bool; why: string; notes: seq[string]; sweepDone: bool] {.
+        closure, gcsafe.} =
     {.cast(gcsafe).}:
       checkPendingSwitches(applyStateDir, r, pointer = pointer,
         pointerOwner = pointerOwner,
@@ -1266,7 +1341,7 @@ proc runRevertNetwork*(stateDir, previous, attempt, reason: string): int =
   if before == "armed":
     say("the guard of attempt " & attempt & " fired (" & firedReason & ")")
     try:
-      let problems = restoreNetworkObjects(readGuardRecord(stateDir))
+      let problems = restoreNetworkObjects(readGuardRecord(stateDir), stateDir)
       if problems.len == 0:
         say("restored the previous generation's network objects")
       for p in problems: say("network restore: " & p)

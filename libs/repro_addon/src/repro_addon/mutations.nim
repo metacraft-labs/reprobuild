@@ -319,6 +319,17 @@
 ## ``omarchy-objects-link-form``              an Omarchy base gets
 ##                                            link-form objects (spec
 ##                                            §4.3.2, decision 189)
+## ``debian-objects-link-form``              Debian and Ubuntu get
+##                                            link-form objects (§13
+##                                            decision 206)
+## ``conversion-done-ignores-attributes``    a regular file with the
+##                                            copy's bytes counts as the
+##                                            add-on's converted copy
+##                                            whatever its owner and mode
+## ``guard-events-unlogged``                 the network guard leaves no
+##                                            ``addon.network-guard``
+##                                            record in the generation log
+##                                            (spec §4.5, §12.5 condition 4)
 ## ``omarchy-override-not-rechecked``         the verification after an
 ##                                            Omarchy update does not
 ##                                            re-check ``overrideBaseLayer``
@@ -1799,6 +1810,29 @@
 ## ``guard-accepts-own-address``             an SSH session or a confirm
 ##                                            from an address the host
 ##                                            holds itself counts (T55)
+## ``refused-switch-leaves-units-stopped``    a switch refused before its
+##                                            flip does not start again
+##                                            the units step 2 stopped
+##                                            cleanly (AR5's control (q))
+## ``snapshot-timeout-drops-record``          a ``snapper create`` that
+##                                            timed out loses its record,
+##                                            like one that failed, and a
+##                                            sweep drops a record whose
+##                                            snapshot has not come yet, so
+##                                            a snapshot snapperd still
+##                                            makes is found by no sweep
+## ``retention-verb-skips-host-lock``         ``repro system addon
+##                                            retention`` releases store
+##                                            roots and deletes snapshots
+##                                            without the host apply lock
+## ``apply-sweeps-per-layer``                 the recovery an apply's
+##                                            pending check runs, that
+##                                            check and the apply each run
+##                                            the orphan sweep, as before
+##                                            they were made to run it once
+## ``self-revert-keeps-snapshot``             a switch that reverts itself
+##                                            leaves the failed attempt's
+##                                            root snapshot in place
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3090,12 +3124,20 @@ const
                           "omarchy-hook-remover-follows-links",
                           "omarchy-hook-preflight-skips-walk",
                           "omarchy-objects-link-form",
+                          "guard-events-unlogged",
+                          "debian-objects-link-form",
                           "pacnew-not-held",
                           "omarchy-link-not-converted",
                           "conversion-skips-recheck",
                           "conversion-refusal-unrecorded",
                           "conversion-refusal-commits",
-                          "omarchy-override-not-rechecked"]
+                          "omarchy-override-not-rechecked",
+                          "refused-switch-leaves-units-stopped",
+                          "snapshot-timeout-drops-record",
+                          "retention-verb-skips-host-lock",
+                          "apply-sweeps-per-layer",
+                          "self-revert-keeps-snapshot",
+                          "conversion-done-ignores-attributes"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

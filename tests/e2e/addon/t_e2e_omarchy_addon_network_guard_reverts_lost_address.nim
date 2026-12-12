@@ -32,8 +32,11 @@
 ##
 ## Falsifying mutations: ``guard-skips-arm`` (no transient revert unit:
 ## the killed-apply MS-2 run leaves the parent without its address at the
-## timeout) and ``recovery-replays-armed`` (recovery replays an ``armed``
-## marker: the hard-reset MS-2 run re-applies the bad generation).
+## timeout), ``recovery-replays-armed`` (recovery replays an ``armed``
+## marker: the hard-reset MS-2 run re-applies the bad generation) and
+## ``refused-switch-leaves-units-stopped`` (a switch refused at step 2
+## does not start again the exclusive unit step 2 stopped cleanly:
+## control (q)'s "the stopped units are started again").
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1`` (``just
 ## e2e_omarchy_addon_network_guard_reverts_lost_address``; the seam build).
@@ -694,6 +697,17 @@ proc runBase(base: BaseImage; record: JsonNode): seq[string] =
            "EAddOnSnapshotLeft and removes the marker",
            "EAddOnSnapshotLeft" in log and b.mux("test -e " & MarkerPath).exitCode != 0,
            log)
+      # One line per snapshot left: the guarded revert deletes the
+      # attempt's snapshot at its own step 9, and the actor that completed
+      # the revert reports what that deletion left -- it does not try the
+      # same key again and report it a second time (spec §4.5 "As
+      # implemented (AR5)": the snapshot is reported by the actor that
+      # completed the revert).
+      var leftLines = 0
+      for l in log.splitLines():
+        if "EAddOnSnapshotLeft" in l and key in l: inc leftLines
+      step("(o) the snapshot left is reported once", leftLines == 1,
+           $leftLines & " EAddOnSnapshotLeft line(s) naming " & key & "\n" & log)
       discard b.mux("chattr -i /.snapshots/" & newNum)
       let rec = b.mux(repro & " system addon recover").stdout
       b.reverted("o", GuardTimerReason)
@@ -1013,22 +1027,40 @@ proc runBase(base: BaseImage; record: JsonNode): seq[string] =
       const Stubborn = "/usr/local/bin/repro-gate-stubborn"
       const Flag = "/run/repro-gate-stubborn"
       const QUnit = "repro-gate-stubborn.service"
+      # Beside it, a second exclusive unit that stops cleanly (milestone AR5,
+      # control (q): "the stopped units are started again"). Step 2 stops
+      # the exclusive units first, in the plan's order, and this one comes
+      # before the stubborn one (its name sorts first, and the profile
+      # declares it first), so it is stopped -- and confirmed exited --
+      # before the refusal; the revert must start it again. The stubborn
+      # unit alone does not show that: the revert leaves a unit whose stop
+      # failed alone by design, and the harness restarts it itself.
+      const Clean = "/usr/local/bin/repro-gate-aclean"
+      const CUnit = "repro-gate-aclean.service"
       discard b.mux("printf '%s\\n' '#!/bin/sh' \"trap 'if [ -e " & Flag &
         " ]; then :; else exit 0; fi' TERM\" 'while :; do sleep 0.2; done' > " &
         Stubborn & " && chmod 0755 " & Stubborn)
-      proc stubbornUnit(id: string): string =
-        "systemd.systemUnit {\n" & FixtureFloorWaiver & "  name = \"" & QUnit &
+      discard b.mux("printf '%s\\n' '#!/bin/sh' 'while :; do sleep 0.2; done' > " &
+        Clean & " && chmod 0755 " & Clean)
+      proc exclusiveUnit(name, exe, id, stop: string): string =
+        "systemd.systemUnit {\n" & FixtureFloorWaiver & "  name = \"" & name &
           "\"\n  content = \"[Unit]\nDescription=AR5 gate exclusive fixture " &
-          id & "\nX-Repro-Exclusive=true\n\n[Service]\nExecStart=" & Stubborn &
-          " " & id & "\nTimeoutStopSec=3\nSendSIGKILL=no\n\n[Install]\n" &
+          id & "\nX-Repro-Exclusive=true\n\n[Service]\nExecStart=" & exe &
+          " " & id & "\n" & stop & "\n[Install]\n" &
           "WantedBy=multi-user.target\n\"\n  enabled = true\n}\n"
+      proc stubbornUnit(id: string): string =
+        exclusiveUnit(CUnit, Clean, id, "") &
+          exclusiveUnit(QUnit, Stubborn, id, "TimeoutStopSec=3\nSendSIGKILL=no\n")
       let q0 = b.profileG & stubbornUnit("q1")
       let a0 = g.applyProfile(repro, "q0", q0)
       step("(q) the previous generation with the exclusive fixture applies",
-           a0.exitCode == 0 and g.exec("systemctl is-active --quiet " & QUnit).exitCode == 0,
+           a0.exitCode == 0 and g.exec("systemctl is-active --quiet " & QUnit &
+             " " & CUnit).exitCode == 0,
            a0.stdout & a0.stderr)
       b.snapshotA()
       let pidBefore = b.mux("systemctl show -p MainPID --value " & QUnit).stdout.strip()
+      let cleanPidBefore = b.mux("systemctl show -p MainPID --value " &
+        CUnit).stdout.strip()
       discard b.mux("touch " & Flag)
       b.pause("guard-refused-step-2")
       let unit = b.start(b.profileG & stubbornUnit("q2") & linkStanza(nb.parentMac))
@@ -1043,9 +1075,31 @@ proc runBase(base: BaseImage; record: JsonNode): seq[string] =
            "refusal, and the timer is still loaded", p and
            "guard\treverting" in m and "EAddOnExclusiveOverlap" in m and
            loaded != "0", m & "\n" & loaded)
+      # Before the revert puts anything back: step 2 stopped the clean unit
+      # (the marker names it among the stopped) and it is not running.
+      var stoppedField = ""
+      for l in m.splitLines():
+        if l.startsWith("stopped\t"): stoppedField = l
+      let cleanState = b.mux("systemctl is-active " & CUnit).stdout.strip()
+      step("(q) step 2 stopped the exclusive unit that stops cleanly",
+           CUnit in stoppedField and cleanState != "active",
+           stoppedField & "\n" & CUnit & ": " & cleanState)
       b.resume("guard-refused-step-2")
       discard b.nb.waitApplyDone(unit, 600)
       let log = b.nb.applyLog(unit)
+      # Before the harness touches anything: the revert started the cleanly
+      # stopped unit again, as the old generation's (a new instance of q1,
+      # none of q2).
+      let cleanPidAfter = b.mux("systemctl show -p MainPID --value " &
+        CUnit).stdout.strip()
+      step("(q) the revert starts the cleanly stopped unit again",
+           b.mux("systemctl is-active --quiet " & CUnit).exitCode == 0 and
+           cleanPidAfter notin ["", "0", cleanPidBefore] and
+           b.mux("pgrep -f '^/bin/sh " & Clean & " q1$'").exitCode == 0 and
+           b.mux("pgrep -f '^/bin/sh " & Clean & " q2$'").exitCode != 0,
+           CUnit & ": " & b.mux("systemctl status --no-pager " & CUnit &
+             " 2>&1 | head -5").stdout & "\nMainPID " & cleanPidBefore & " => " &
+             cleanPidAfter)
       step("(q) the refusal is EAddOnExclusiveOverlap, recorded rolled-back " &
            "with EAddOnNetworkGuard; the old instance is the only one",
            "EAddOnExclusiveOverlap" in log and "recorded rolled-back with " &
@@ -1065,10 +1119,11 @@ proc runBase(base: BaseImage; record: JsonNode): seq[string] =
           "; for i in $(seq 1 30); do systemctl is-active --quiet " & QUnit &
           " && exit 0; sleep 1; done; exit 1", 120))
       let a1 = g.applyProfile(repro, "q-back", b.profileG)
-      discard b.mux("rm -f " & Stubborn)
+      discard b.mux("rm -f " & Stubborn & " " & Clean)
       step("(q) the fixture goes with the previous generation", a1.exitCode == 0,
            a1.stdout & a1.stderr)
       b.snapshotA()
+    if mut == "refused-switch-leaves-units-stopped": return fails
     # ---- (s): uninstall over a pending marker, the unit loop, the lock.
     block:
       for state in ["armed", "disarmed"]:
@@ -1160,6 +1215,14 @@ proc expected(mut: string; b: BaseImage): Falsifier =
       mustRunGreen: @["bootstrap",
         "MS-2: with no operator action the host is back within the timeout " &
         "plus the revert time"])
+  of "refused-switch-leaves-units-stopped":
+    Falsifier(required: @["(q) the revert starts the cleanly stopped unit again"],
+      mayBeRed: @["(q) the fingerprint equals the previous generation's"],
+      mustRunGreen: @["bootstrap",
+        "(q) the previous generation with the exclusive fixture applies",
+        "(q) step 2 stopped the exclusive unit that stops cleanly",
+        "(q) the refusal is EAddOnExclusiveOverlap, recorded rolled-back " &
+        "with EAddOnNetworkGuard; the old instance is the only one"])
   else: raise unknownMutation(Gate, mut)
 
 suite Gate:

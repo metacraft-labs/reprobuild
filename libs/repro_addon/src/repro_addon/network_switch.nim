@@ -157,7 +157,7 @@ proc writeNetworkObjects*(stateDir: string; m: PendingMarker;
     try:
       if a.remove:
         let e = prevByPath[a.path]
-        let p = removeNetworkObject(a.path, e.value, e.unit)
+        let p = removeNetworkObject(a.path, e.value, e.unit, stateDir)
         if p.len > 0:
           result.problems.add("network: " & p)
           result.kept.add(e)

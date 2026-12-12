@@ -23,6 +23,7 @@ import repro_infra/addon_diagnostics
 import repro_addon/[base_identity, collision, fingerprint, generation0,
                     ledger, omarchy, pacman_db, preflight, static_tree,
                     uninstall]
+import repro_addon/snapper_userdata
 
 let root = getTempDir() / ("repro-addon-arch-" & $getCurrentProcessId())
 removeDir(root)
@@ -372,12 +373,12 @@ suite "the fingerprint on Arch":
     check l[3].path == "@snapshots/1/snapshot"
     expect FingerprintError:
       discard parseBtrfsSubvolumeList("ID 256 gen 1 top level\n")
-    check snapperUserdataHasAddonKey("<snapshot><userdata>\n  <key>repro-addon" &
-      "</key>\n  <value>gen-3</value>\n</userdata></snapshot>")
-    check not snapperUserdataHasAddonKey("<snapshot><userdata><key>important" &
+    check snapperUserdataValue("<snapshot><userdata>\n  <key>repro-addon" &
+      "</key>\n  <value>gen-3</value>\n</userdata></snapshot>") == (true, "gen-3")
+    check not snapperUserdataValue("<snapshot><userdata><key>important" &
       "</key><value>yes</value></userdata><description>repro-addon" &
-      "</description></snapshot>")
-    check not snapperUserdataHasAddonKey("<snapshot></snapshot>")
+      "</description></snapshot>").found
+    check not snapperUserdataValue("<snapshot></snapshot>").found
 
 suite "the ledger's delta on a btrfs root":
   test "/repro as a subvolume accounts for one btrfs-subvolumes record":

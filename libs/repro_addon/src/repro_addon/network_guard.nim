@@ -22,9 +22,9 @@
 ##   127-129), which every guard unit runs, so the guard works with the
 ##   store unreadable. Before every arm it is verified against the store's
 ##   CURRENT add-on binary and rewritten from it when it differs or is
-##   missing; with the store unreadable, a copy matching the current
-##   ledger's digest is used, and anything else is a failed arm. Never
-##   drift;
+##   missing; with the store unreadable, a copy matching the digest the
+##   guarded switch verified it with (the guard record's, else the current
+##   ledger's) is used, and anything else is a failed arm. Never drift;
 ## - **the timers**: transient ``repro-addon-guard-<attempt>-<tag>``
 ##   timer/service pairs (``systemd-run --on-active``), with
 ##   ``RemainAfterElapse=no`` so an elapsed timer leaves no unit behind,
@@ -127,6 +127,14 @@ type
     attemptObjects*: seq[GuardObject] ## what the attempt writes
     previousObjects*: seq[GuardObject] ## the previous generation's, with the
                                      ## path of their preserved bytes
+    binaryDigest*: string
+      ## The SHA-256 of the out-of-store copy as the switch verified it
+      ## against the store's current add-on binary just before the arm
+      ## (§13 decision 128). A later arm for this attempt with the store
+      ## unreadable compares the copy with this, not with the ledger: a
+      ## switch that also refreshes the add-on binary writes its ledger
+      ## only at the ledger step, so until then the ledger's digest names
+      ## the binary before it. "" in a record written before the field.
 
 proc guardRecordPath*(stateDir: string): string =
   stateDir / "addon" / "guard-record"
@@ -135,6 +143,8 @@ proc render*(r: GuardRecord): string =
   result = "# repro-addon-guard-record v1\n"
   result.add("attempt\t" & escapeField(r.attempt) & "\n")
   result.add("previous\t" & escapeField(r.previous) & "\n")
+  if r.binaryDigest.len > 0:
+    result.add("guard-binary\t" & escapeField(r.binaryDigest) & "\n")
   for o in r.attemptObjects:
     result.add("attempt-object\t" & escapeField(o.path) & "\t" &
       escapeField(o.uuid) & "\t" & escapeField(o.sha256) & "\t" &
@@ -155,6 +165,7 @@ proc parseGuardRecord*(text: string): GuardRecord =
     case f[0]
     of "attempt": result.attempt = f[1]
     of "previous": result.previous = f[1]
+    of "guard-binary": result.binaryDigest = f[1]
     of "attempt-object":
       if f.len != 5: raise newException(ValueError, "malformed guard record")
       result.attemptObjects.add(GuardObject(path: f[1], uuid: f[2],
@@ -235,8 +246,10 @@ proc ensureGuardBinary*(storeExe, ledgerDigest: string;
   ## Verify the copy against the store's current add-on binary and rewrite
   ## it (directory 0700 root, file 0755) when it differs or is missing,
   ## reporting the repair (decision 128). With the store unreadable, a copy
-  ## matching ``ledgerDigest`` (the current ledger's ``guardBinary``
-  ## digest) is used; anything else is a failed arm.
+  ## matching ``ledgerDigest`` (the reference the caller holds: the digest
+  ## this switch verified, or the one its guard record carries, else the
+  ## current ledger's ``guardBinary`` digest) is used; anything else is a
+  ## failed arm.
   let store = storeBinaryVerified(storeExe)
   var have = ""
   if fileExists(path) and not symlinkExists(path):
@@ -245,11 +258,11 @@ proc ensureGuardBinary*(storeExe, ledgerDigest: string;
   if not store.ok:
     if have.len > 0 and have == ledgerDigest:
       return GuardBinaryCheck(ok: true, digest: have, note: "the store is " &
-        "unreadable (" & store.why & "); " & path & " matches the ledger's " &
+        "unreadable (" & store.why & "); " & path & " matches the recorded " &
         "digest and is used")
     return GuardBinaryCheck(ok: false, digest: have, why: "the store is " &
       "unreadable (" & store.why & ") and " & path &
-      (if have.len == 0: " is missing" else: " does not match the ledger's " &
+      (if have.len == 0: " is missing" else: " does not match the recorded " &
          "digest " & ledgerDigest) & "; no good copy can be made")
   if have == store.digest:
     return GuardBinaryCheck(ok: true, digest: have)
@@ -329,17 +342,26 @@ proc verifyGuardBinaryOf*(stateDir: string): GuardBinaryCheck =
   ## Decision 128 for an arm made outside the switch's own check before
   ## step 1 (a recovery's or a failure path's fresh timer, a successor):
   ## the copy is verified against the store's add-on binary that the
-  ## host's own profile names, and repaired; with the store unreadable,
-  ## against the current ledger's ``guardBinary`` digest.
+  ## host's own profile names, and repaired. With the store unreadable the
+  ## reference is the digest the guarded switch verified the copy with
+  ## (the guard record's ``binaryDigest``): decision 128 compares the copy
+  ## with the CURRENT add-on binary, and the ledger may still name the one
+  ## before it (a switch that refreshes the binary writes its ledger only
+  ## at its ledger step). Only with no such record -- none is pending, or
+  ## one written before the field -- is it the current ledger's
+  ## ``guardBinary`` digest.
   var own = ""
   try: own = readFile(stateDir / "addon" / "own.profile")
   except CatchableError: discard
   var digest = ""
-  try:
-    for e in readLedger(stateDir / "addon-ledger").entries:
-      if e.class == lcGuardBinary: digest = e.sha256
-  except CatchableError:
-    discard
+  try: digest = readGuardRecord(stateDir).binaryDigest
+  except CatchableError: discard
+  if digest.len == 0:
+    try:
+      for e in readLedger(stateDir / "addon-ledger").entries:
+        if e.class == lcGuardBinary: digest = e.sha256
+    except CatchableError:
+      discard
   ensureGuardBinary(storeAddonBinaryOf(own), digest)
 
 proc armVerifiedGuardTimer*(stateDir, attempt, previous, reason: string;
@@ -443,12 +465,15 @@ proc stopEveryGuardUnit*(maxPasses = 30): seq[string] =
 # Restoring the network objects without the store (revert-network step 3).
 # ---------------------------------------------------------------------------
 
-proc restoreNetworkObjects*(rec: GuardRecord): seq[string] =
+proc restoreNetworkObjects*(rec: GuardRecord; stateDir: string): seq[string] =
   ## Put the previous generation's connections back from their preserved
   ## bytes and remove the connections the attempt wrote that the previous
   ## generation does not have; if a preserved copy cannot be read, the
   ## attempt's own connections are removed all the same (spec §4.5 step
-  ## 1). Needs no store. Returns the problems.
+  ## 1). Needs no store. Returns the problems. A leftover link shown to be
+  ## the attempt's is recorded under ``stateDir`` until it is deleted, so
+  ## a retry of the restore (a successor, a recovery) deletes one this
+  ## pass could not (``network_link.removeNetworkObject``).
   var previous = initHashSet[string]()
   for o in rec.previousObjects: previous.incl(o.path)
   for o in rec.attemptObjects:
@@ -456,7 +481,7 @@ proc restoreNetworkObjects*(rec: GuardRecord): seq[string] =
     let uuid = if o.uuid.len > 0: o.uuid
                elif fileExists(o.path): keyfileUuid(readFile(o.path))
                else: ""
-    let p = removeNetworkObject(o.path, uuid, o.name)
+    let p = removeNetworkObject(o.path, uuid, o.name, stateDir)
     if p.len > 0: result.add(p)
   for o in rec.previousObjects:
     var have = ""

@@ -95,9 +95,8 @@ const
     ## ``sudo tee -a``, as Omarchy's migrations write ``/etc``, and so names
     ## it. On an Omarchy base that object is a copy (spec §13 decision 189),
     ## so the write succeeds; as a link into the read-only store it failed
-    ## and stopped ``omarchy update`` (measured 2026-11-23; reprobuild-pm
-    ## issue
-    ## ``2026-11-23-an-omarchy-migration-writing-a-link-form-ledger-path-stops-omarchy-update``).
+    ## with EROFS, which stopped ``omarchy update`` at that migration on
+    ## every later run (measured 2026-11-23 on the Omarchy VM).
   OmarchyFixturePath* = FixtureFile
   OmarchyDroppedPath* = "/etc/fido2"
     ## The path (with ``/etc/fido2/fido2``) the second version's scripts no

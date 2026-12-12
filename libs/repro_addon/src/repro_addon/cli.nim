@@ -743,6 +743,16 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
     of AddonVerb.retention:
       let policy = retentionOf(c.retention.keepGenerations,
         c.retention.keepDays).get(DefaultRetention)
+      # Retention releases store roots and deletes the dropped generations'
+      # root snapshots: a store and snapshot writer, so it runs under the
+      # host-wide apply lock like every other one (`repro store gc`, an
+      # apply's own retention at step 9, the sweep, uninstall). Without it
+      # it could drop the roots and the snapshot of a generation a running
+      # switch or rollback is about to make current.
+      var hostLock: HostApplyLock
+      when not mutated("retention-verb-skips-host-lock"):
+        hostLock = acquireHostApplyLock("repro system addon retention")
+      defer: hostLock.release()
       let current = readCurrentGenerationId(DefaultStateDir)
       let previous = previousGenerationOf(DefaultStateDir, current)
       let dropped = pruneGenerationRoots(current, previous, policy,

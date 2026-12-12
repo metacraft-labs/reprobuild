@@ -94,11 +94,10 @@ const
   ModprobeDir* = "/etc/modprobe.d"
   ModprobeFile* = "/etc/modprobe.d/repro-ar3-fixture.conf"
     ## A file inside another directory Omarchy's scripts write: the file
-    ## an override acknowledges. Not a ``/etc/sudoers.d`` file: the add-on
-    ## writes every ``fs.systemFile`` mode 0644 (``mode`` cannot be
-    ## expressed; reprobuild-pm issue
-    ## 2026-11-12-fs-systemfile-cannot-express-mode-group-or-copy-form), and
-    ## ``visudo -c`` rejects a sudoers file that is not 0440.
+    ## an override acknowledges. Not a ``/etc/sudoers.d`` file: ``visudo
+    ## -c`` rejects a sudoers file that is not 0440, so such a fixture would
+    ## test the file's mode as well as the override; a modprobe file's mode
+    ## does not matter.
   ModprobeBytes* = "# Reprobuild add-on test fixture: no option\n"
 
 proc baseLayerStanza*(prefixes: openArray[string]; account: string): string =

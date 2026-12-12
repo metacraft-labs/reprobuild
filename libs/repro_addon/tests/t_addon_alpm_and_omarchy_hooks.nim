@@ -53,6 +53,8 @@
 
 import std/[os, osproc, posix, streams, strutils, tables, tempfiles, times, unittest]
 
+import repro_core/process_streams
+
 import repro_infra/profile
 import repro_elevation/nofollow_write
 
@@ -99,7 +101,48 @@ proc script(name, body: string): string =
   writeFile(result, "#!/bin/sh\n" & body & "\n")
   setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec})
 
-proc runBounded(argv: seq[string]; boundSec: int; marker = ""):
+proc readPid(path: string): int =
+  ## The pid a stand-in recorded in ``path`` (0 when absent or malformed).
+  ## Only pids this test's own stand-ins wrote are ever signalled.
+  try:
+    result = parseInt(readFile(path).strip())
+  except CatchableError:
+    result = 0
+  if result <= 1: result = 0
+
+proc pidAlive(pid: int): bool =
+  ## True while ``pid`` is a live process; a zombie counts as gone.
+  if pid <= 1 or posix.kill(Pid(pid), 0) != 0: return false
+  try:
+    let st = readFile("/proc/" & $pid & "/stat")
+    let rp = st.rfind(')')
+    if rp >= 0 and rp + 2 < st.len and st[rp + 2] == 'Z': return false
+  except CatchableError:
+    discard
+  true
+
+proc killRecorded(pidFiles: openArray[string]) =
+  ## SIGKILL exactly the processes this test's stand-ins recorded; never a
+  ## pattern match over other people's processes.
+  for f in pidFiles:
+    let pid = readPid(f)
+    if pid > 1 and pidAlive(pid):
+      discard posix.kill(Pid(pid), SIGKILL)
+
+proc hangScript(name: string): tuple[path, pidFile, childFile: string] =
+  ## A verification that ignores SIGTERM and leaves a grandchild, recording
+  ## its own pid and the grandchild's so the test can check and stop
+  ## exactly those.
+  result.pidFile = dir / (name & ".pid")
+  result.childFile = dir / (name & ".child")
+  removeFile(result.pidFile)
+  removeFile(result.childFile)
+  result.path = script(name, "trap '' TERM\necho $$ > " & result.pidFile &
+    "\nsleep 3600 &\necho $! > " & result.childFile &
+    "\nwhile :; do sleep 1; done")
+
+proc runBounded(argv: seq[string]; boundSec: int;
+                pidFiles: seq[string] = @[]):
     tuple[code: int; secs: float; timedOut: bool; output: string] =
   let t0 = epochTime()
   let p = startProcess(argv[0], args = argv[1 .. ^1],
@@ -107,13 +150,12 @@ proc runBounded(argv: seq[string]; boundSec: int; marker = ""):
   defer: p.close()
   while p.peekExitCode() == -1:
     if epochTime() - t0 > boundSec.float:
-      if marker.len > 0:
-        discard execCmd("pkill -KILL -f " & quoteShell(marker) & " >/dev/null 2>&1")
+      killRecorded(pidFiles)
       p.kill()
       discard p.waitForExit()
       return (-1, epochTime() - t0, true, "")
     sleep(50)
-  (p.peekExitCode(), epochTime() - t0, false, p.outputStream.readAll())
+  (p.peekExitCode(), epochTime() - t0, false, drainStream(p.outputStream))
 
 suite "the ALPM hook":
   let exe = "/repro/store/0123-repro/bin/repro"
@@ -136,11 +178,12 @@ suite "the ALPM hook":
     check "repro-addon-alpm-hook" in w[2]
     check AlpmHookLogPath in w[2]
 
-  proc runAlpm(verifier, log: string; timeoutSec, boundSec: int; marker = ""):
+  proc runAlpm(verifier, log: string; timeoutSec, boundSec: int;
+               pidFiles: seq[string] = @[]):
       tuple[code: int; secs: float; timedOut: bool; output: string] =
     let cmd = boundedHookCommand(verifier, AlpmBoundedHook, timeoutSec, log,
       tool("setsid"), "/nonexistent/logger", dir)
-    runBounded(@[tool("sh"), "-c", cmd], boundSec, marker)
+    runBounded(@[tool("sh"), "-c", cmd], boundSec, pidFiles)
 
   test "clean, missing and failing verifications: exit 0, the non-clean recorded":
     let log = dir / "alpm-hook.log"
@@ -155,16 +198,18 @@ suite "the ALPM hook":
   test "a hung verification: ended at the deadline plus the grace, exit 0":
     let log = dir / "alpm-hook-hang.log"
     removeFile(log)
-    let marker = $(200000 + getCurrentProcessId() mod 700000)
-    let r = runAlpm(script("hang", "trap '' TERM\nsleep " & marker & " &\n" &
-                    "while :; do sleep 1; done"), log, 2, 20, "sleep " & marker)
+    let h = hangScript("hang")
+    let r = runAlpm(h.path, log, 2, 20, @[h.pidFile, h.childFile])
     check not r.timedOut
     check r.code == 0
     check r.secs < 2.0 + AptHookKillGraceSeconds.float + 3.0
     check fileExists(log) and "verify-timeout" in readFile(log)
     sleep(500)
-    check execCmd("pgrep -x -f 'sleep " & marker & "' >/dev/null") != 0
-    discard execCmd("pkill -KILL -x -f 'sleep " & marker & "' >/dev/null 2>&1")
+    let child = readPid(h.childFile)
+    check child > 1
+    check not pidAlive(child)
+    # This run's grandchild, if a mutated hook left it (never anyone else's).
+    killRecorded([h.childFile])
 
 suite "the Omarchy post-update hook script":
   let exe = "/repro/store/0123-repro/bin/repro"
@@ -179,7 +224,8 @@ suite "the Omarchy post-update hook script":
     check omarchyHookPath("/home/omarchy/") ==
       "/home/omarchy/.config/omarchy/hooks/post-update.d/90-repro-addon"
 
-  proc run(sudoBody, verifier: string; boundSec = 20; marker = ""):
+  proc run(sudoBody, verifier: string; boundSec = 20;
+          pidFiles: seq[string] = @[]):
       tuple[code: int; secs: float; timedOut: bool; output: string; logged: string] =
     let logged = dir / "logger-out"
     removeFile(logged)
@@ -191,7 +237,8 @@ suite "the Omarchy post-update hook script":
       setsidTool = tool("setsid"), loggerTool = logger, sudoTool = sudo,
       trueTool = tool("true"))
     writeFile(dir / "90-repro-addon", s)
-    let r = runBounded(@[tool("bash"), dir / "90-repro-addon"], boundSec, marker)
+    let r = runBounded(@[tool("bash"), dir / "90-repro-addon"], boundSec,
+                       pidFiles)
     sleep(300)              # the backgrounded logger
     (r.code, r.secs, r.timedOut, r.output,
      (if fileExists(logged): readFile(logged) else: ""))
@@ -214,17 +261,18 @@ suite "the Omarchy post-update hook script":
     check "verify-unprivileged" notin r.output
 
   test "a hung root-side verification is bounded; the script still exits 0":
-    let marker = $(300000 + getCurrentProcessId() mod 600000)
-    let r = run("[ \"$1\" = -n ] && shift\nexec \"$@\"",
-                script("v-hang", "trap '' TERM\nsleep " & marker & " &\n" &
-                       "while :; do sleep 1; done"), 20, "sleep " & marker)
+    let h = hangScript("v-hang")
+    let r = run("[ \"$1\" = -n ] && shift\nexec \"$@\"", h.path, 20,
+                @[h.pidFile, h.childFile])
     check not r.timedOut
     check r.code == 0
     check r.secs < 2.0 + AptHookKillGraceSeconds.float + 3.0
     check "verify-timeout" in readFile(dir / "omarchy-hook.log")
     sleep(500)
-    check execCmd("pgrep -x -f 'sleep " & marker & "' >/dev/null") != 0
-    discard execCmd("pkill -KILL -x -f 'sleep " & marker & "' >/dev/null 2>&1")
+    let child = readPid(h.childFile)
+    check child > 1
+    check not pidAlive(child)
+    killRecorded([h.childFile])
 
 suite "the no-follow writer with the owner checks":
   let uid = int(getuid())
@@ -517,7 +565,20 @@ suite "objects on an Omarchy base are copies":
     removeFile(p)
     check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsChanged
     writeFile(p, "x\n")       # a replay after a reset: already the copy
+    setFilePermissions(p, {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead})
     check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsDone
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n",
+      owner = int(getuid()), group = int(getgid())) == lcsDone
+    # The same bytes in a file of another mode or owner are not the add-on's
+    # copy (``conversion-done-ignores-attributes`` turns these red).
+    setFilePermissions(p, {fpUserRead, fpUserWrite, fpGroupRead, fpGroupWrite,
+                           fpOthersRead, fpOthersWrite})
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsChanged
+    setFilePermissions(p, {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead})
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n",
+      owner = int(getuid()) + 1, group = int(getgid())) == lcsChanged
+    check linkConversionState(p, "/etc/repro/static/x.conf", "x\n",
+      owner = int(getuid()), group = int(getgid()) + 1) == lcsChanged
     writeFile(p, "edited\n")  # a hand edit or a migration since the plan
     check linkConversionState(p, "/etc/repro/static/x.conf", "x\n") == lcsChanged
 
@@ -702,6 +763,14 @@ suite "objects on an Omarchy base are copies":
       check not linkFormOnBase(k, "omarchy")
       check not linkFormOnBase(k, "Omarchy")
     check not linkFormOnBase(srkSystemdSystemUnit, "arch")
+
+  test "every link-form kind is a copy on Debian, Ubuntu and Raspberry Pi OS":
+    # §13 decision 206 (``debian-objects-link-form`` turns this red).
+    for k in LinkFormKinds:
+      for id in ["debian", "ubuntu", "raspbian", "Debian"]:
+        check not linkFormOnBase(k, id)
+    check isCopyFormBase("debian") and isCopyFormBase("omarchy")
+    check not isCopyFormBase("arch")
 
 suite "pacman's side files and the hook's name":
   test ".pacnew and .pacsave beside ledger paths are reported, naming the package":

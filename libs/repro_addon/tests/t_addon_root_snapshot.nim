@@ -25,6 +25,7 @@
 ## ``e2e_omarchy_addon_root_snapshot_rollback``).
 
 import std/[os, sets, strutils, unittest]
+from std/posix import getuid
 
 import repro_infra/addon_diagnostics
 import repro_infra/errors
@@ -42,6 +43,11 @@ type Fake = ref object
   root: string
   calls: seq[seq[string]]
   failCreate, failDelete: bool
+  timeoutCreate: bool
+    ## ``create`` returns as ``runHostTool`` does for a client it killed at
+    ## its deadline (exit 124, nothing printed) and makes no snapshot yet;
+    ## ``finishLateCreate`` is snapperd finishing the work afterwards.
+  lateUserdata: string
   recordSeenAtCreate: bool
   stateDir: string
 
@@ -79,10 +85,13 @@ proc runner(f: Fake): SnapperRunner =
       if f.stateDir.len > 0:
         f.recordSeenAtCreate = readRecords(f.stateDir).len > 0
       if f.failCreate: return (1, "Failure (error.something).")
-      let n = f.highest + 1
       var ud = ""
       let i = args.find("--userdata")
       if i >= 0: ud = args[i + 1]
+      if f.timeoutCreate:
+        f.lateUserdata = ud
+        return (SnapperTimedOutExit, "")
+      let n = f.highest + 1
       let kv = ud.split('=', 1)
       put(f.root, ".snapshots/" & $n & "/info.xml",
           infoXml(n, "x", kv[0], (if kv.len > 1: kv[1] else: "")))
@@ -95,6 +104,18 @@ proc runner(f: Fake): SnapperRunner =
       removeDir(sub / ".snapshots" / args[^1])
       return (0, "")
     (2, "unexpected")
+
+proc finishLateCreate(f: Fake): int =
+  ## snapperd finishing a ``create`` whose client was killed at the deadline.
+  result = f.highest + 1
+  let kv = f.lateUserdata.split('=', 1)
+  put(f.root, ".snapshots/" & $result & "/info.xml",
+      infoXml(result, "x", kv[0], (if kv.len > 1: kv[1] else: "")))
+  createDir(f.snapDir(result) / "snapshot")
+
+proc deletes(f: Fake): int =
+  for c in f.calls:
+    if "delete" in c: inc result
 
 proc newSite(name: string; withConfig = true; configName = "root"):
     tuple[f: Fake; site: SnapshotSite; state: string] =
@@ -237,6 +258,43 @@ suite "taking the snapshot":
                              "d", site)
     check not t.ok and "create failed" in t.why and "error.something" in t.why
     check readRecords(state).len == 0
+  test "a create that timed out keeps its record, and the sweep deletes the snapshot snapperd still made":
+    # AR4 second review, finding 2: the client is killed at the deadline,
+    # snapperd is not, and may write the snapshot after the apply looked.
+    var (f, site, state) = newSite("take-timeout")
+    f.timeoutCreate = true
+    let t = takeRootSnapshot(state, planRootSnapshot(rsIfConfigured, true, site),
+                             "d", site, bootId = "boot-1")
+    check not t.ok and "timed out" in t.why
+    check keysOnHost(site).len == 0
+    check readRecords(state).len == 1 and readRecords(state)[0].key == t.record.key
+    check readRecords(state)[0].timedOutBoot == "boot-1"
+    # A sweep before snapperd is done (the operator retried at once) must
+    # not drop the record: the snapshot would then be nobody's.
+    check sweepOrphanSnapshots(state, "", "", [state], site, (true, @[]),
+                               bootId = "boot-1").len == 0
+    check readRecords(state).len == 1
+    discard f.finishLateCreate()
+    check keysOnHost(site) == @[t.record.key]
+    let swept = sweepOrphanSnapshots(state, "", "", [state], site, (true, @[]),
+                                     bootId = "boot-1")
+    check swept.len == 1 and swept[0].startsWith("deleted the orphan root snapshot")
+    check keysOnHost(site).len == 0
+    check readRecords(state).len == 0
+  test "a create that timed out and made nothing: its record goes in a later boot":
+    var (f, site, state) = newSite("take-timeout-nothing")
+    f.timeoutCreate = true
+    let t = takeRootSnapshot(state, planRootSnapshot(rsRequired, true, site),
+                             "d", site, bootId = "boot-1")
+    check not t.ok and readRecords(state).len == 1
+    # An unreadable boot id keeps it too.
+    check sweepOrphanSnapshots(state, "", "", [state], site, (true, @[]),
+                               bootId = "").len == 0
+    check readRecords(state).len == 1
+    # No snapperd of boot-1 is left to write the snapshot.
+    check sweepOrphanSnapshots(state, "", "", [state], site, (true, @[]),
+                               bootId = "boot-2").len == 0
+    check readRecords(state).len == 0 and f.deletes == 0
 
 suite "deleting by key, never by number alone (threat model T61)":
   test "only the snapshot carrying the key, and then its record":
@@ -425,7 +483,101 @@ suite "the sweep's call sites: recovery and the apply's pending check":
     check g.ok
     check g.notes == @["deleted the orphan root snapshot root#" & $a.number &
       " (repro-addon=" & a.key & ")"]
+    check g.sweepDone
     check keysOnHost(site).len == 0
+  # One apply sweeps once (AR4 second review, finding 5): the recovery its
+  # pending check runs, that check and the apply itself used to sweep in
+  # turn, so a snapshot that could not be deleted was attempted and
+  # reported with `EAddOnSnapshotLeft` up to three times in one apply.
+  test "a recovery asked for the recovery alone leaves the sweep to its caller":
+    let a = takeOne(state, site)
+    let r = recoverPendingSwitch(state, atBoot = false, site = site,
+                                 sweep = false)
+    check r.resolved and not r.sweepRan and r.swept.len == 0
+    check keysOnHost(site) == @[a.key] and f.deletes == 0
+    let r2 = recoverPendingSwitch(state, atBoot = false, site = site)
+    check r2.sweepRan and keysOnHost(site).len == 0
+  test "a pending check whose recovery already swept does not sweep again":
+    discard takeOne(state, site)
+    f.failDelete = true
+    createDir(parentDir(pendingMarkerPath(state)))
+    writeFile(pendingMarkerPath(state), render(PendingMarker(
+      fromGeneration: "g1", step: ssRealise, status: "in-progress",
+      purpose: "apply", ownerPid: 1, ownerBoot: "another-boot")))
+    var recoveries = 0
+    let sweeping: SwitchRecovery = proc (dir: string): RecoveryOutcome
+        {.closure, gcsafe.} =
+      {.cast(gcsafe).}:
+        inc recoveries
+        clearPendingMarker(dir)
+        result = recoverPendingSwitch(dir, atBoot = false, site = site)
+    let g = checkPendingSwitches(state, sweeping,
+      pointer = f.root / "no-pointer", site = site)
+    check g.ok and g.sweepDone and recoveries == 1
+    check f.deletes == 1
+    check g.notes.len == 1 and g.notes[0].startsWith($adSnapshotLeft)
+  test "a pending check sweeps once for a recovery that left the sweep to it":
+    discard takeOne(state, site)
+    f.failDelete = true
+    createDir(parentDir(pendingMarkerPath(state)))
+    writeFile(pendingMarkerPath(state), render(PendingMarker(
+      fromGeneration: "g1", step: ssRealise, status: "in-progress",
+      purpose: "apply", ownerPid: 1, ownerBoot: "another-boot")))
+    let alone: SwitchRecovery = proc (dir: string): RecoveryOutcome
+        {.closure, gcsafe.} =
+      {.cast(gcsafe).}:
+        clearPendingMarker(dir)
+        result = recoverPendingSwitch(dir, atBoot = false, site = site,
+                                      sweep = false)
+    let g = checkPendingSwitches(state, alone,
+      pointer = f.root / "no-pointer", site = site)
+    check g.ok and g.sweepDone
+    check f.deletes == 1
+    check g.notes.len == 1 and g.notes[0].startsWith($adSnapshotLeft)
+  test "a recovered directory is swept even when a later marker refuses the apply":
+    # The apply's own directory is recovered; the directory bootstrap's
+    # pointer names holds a marker nothing can resolve. The apply refuses,
+    # and the recovered directory's orphan is still swept.
+    let a = takeOne(state, site)
+    createDir(parentDir(pendingMarkerPath(state)))
+    writeFile(pendingMarkerPath(state), render(PendingMarker(
+      fromGeneration: "g1", step: ssRealise, status: "in-progress",
+      purpose: "apply", ownerPid: 1, ownerBoot: "another-boot")))
+    let other = f.root / "other-state"
+    createDir(parentDir(pendingMarkerPath(other)))
+    writeFile(pendingMarkerPath(other), render(PendingMarker(
+      fromGeneration: "g1", step: ssRealise, status: "in-progress",
+      purpose: "apply", ownerPid: 1, ownerBoot: "another-boot")))
+    let pointer = f.root / "pointer"
+    writeFile(pointer, other & "\n")
+    let firstOnly: SwitchRecovery = proc (dir: string): RecoveryOutcome
+        {.closure, gcsafe.} =
+      {.cast(gcsafe).}:
+        if dir == state:
+          clearPendingMarker(dir)
+          result = RecoveryOutcome(resolved: true)
+        else:
+          result = RecoveryOutcome(resolved: false, lines: @["stays"])
+    let g = checkPendingSwitches(state, firstOnly, pointer = pointer,
+      pointerOwner = int(getuid()), site = site)
+    check not g.ok and not g.sweepDone
+    check g.notes == @["deleted the orphan root snapshot root#" & $a.number &
+      " (repro-addon=" & a.key & ")"]
+    check keysOnHost(site).len == 0
+  test "the engine apply of the caller's own switch does not sweep again":
+    # The switch's sweep is the pending check's of the apply that started
+    # it; the engine apply inside the switch runs this check again, with
+    # the switch's marker present.
+    let orphan = takeOne(state, site)
+    let mine = takeOne(state, site)
+    writeMarker(state, mine.key)
+    let noRecovery: SwitchRecovery = proc (dir: string): RecoveryOutcome
+        {.closure, gcsafe.} = RecoveryOutcome(resolved: true)
+    let g = checkPendingSwitches(state, noRecovery,
+      pointer = f.root / "no-pointer", site = site)
+    check g.ok and g.sweepDone and g.notes.len == 0
+    check f.deletes == 0
+    check orphan.key in keysOnHost(site) and mine.key in keysOnHost(site)
 
 suite "retention and uninstall":
   test "retention deletes exactly the dropped generations' snapshots":

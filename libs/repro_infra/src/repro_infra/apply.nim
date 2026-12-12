@@ -626,9 +626,14 @@ proc dispatchBuildActions(opts: ApplyOptions; result: var ApplyResult) =
 type
   PendingSwitchGuard* = proc (applyStateDir: string; target: SystemProfile;
                               hasTarget: bool):
-    tuple[ok: bool; why: string; notes: seq[string]] {.closure, gcsafe.}
+    tuple[ok: bool; why: string; notes: seq[string]; sweepDone: bool] {.
+      closure, gcsafe.}
     ## ``notes``: what the guard's own housekeeping reports (the add-on's
     ## orphan sweep of its root snapshots), for the apply to print.
+    ## ``sweepDone``: that sweep has run for ``applyStateDir`` in this
+    ## apply -- by the guard or by a recovery it ran -- or is not this
+    ## call's to run (the caller's own switch is under way there, and what
+    ## started it sweeps), so the caller does not run it again.
   PendingSwitchCommitted* = proc (applyStateDir: string; target: SystemProfile;
                                   clean: bool) {.closure, gcsafe.}
   PendingSwitchStartResolved* = proc (applyStateDir: string;

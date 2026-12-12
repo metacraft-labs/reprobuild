@@ -189,10 +189,19 @@ e2e_omarchy_addon_base_layer_refusal:
 e2e_arch_addon_no_base_layer_on_plain_arch:
     REPRO_ADDON_BASES="${REPRO_ADDON_BASES:-arch-btrfs-amd64,arch-ext4-amd64}" bash ./scripts/run_addon_gate.sh t_e2e_arch_addon_no_base_layer_on_plain_arch
 
-# AR4: A4's switch gates and A5's crash and rollback gates, unchanged, on
-# the Arch guests (and A5's on the Omarchy VM); the per-base fixtures are
-# tests/e2e/addon/gate_bases.nim's. Every gate runs, and the recipe fails
-# when any did.
+# Falsifying mutation of the switch's self-revert deletion of its root
+# snapshot (spec ReproOS-Add-On-Mode §7.2, §13 decision 105), for the Omarchy
+# cell of t_e2e_addon_confirm_or_revert (the gate must then fail on the
+# snapshot left behind):
+#   REPRO_ADDON_MUTATION=self-revert-keeps-snapshot REPRO_ADDON_BASES=omarchy-amd64 \
+#     bash ./scripts/run_addon_gate.sh t_e2e_addon_confirm_or_revert
+
+# AR4: A4's switch gates and A5's crash and rollback gates, with the same
+# steps and checks, on the Arch guests (and A5's on the Omarchy VM). What
+# differs per base -- the guest, its cron unit, a package's conffile, the
+# Omarchy account, a reboot after the test bed's pacman installs and the
+# Arch-family boot variance -- is tests/e2e/addon/gate_bases.nim's. Every
+# gate runs, and the recipe fails when any did.
 e2e_arch_addon_switch_gates:
     #!/usr/bin/env bash
     rc=0

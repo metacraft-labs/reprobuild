@@ -12,9 +12,8 @@
 ## The second version adds a *fixture migration* that writes a ledger path
 ## (it appends to the generation's ``fs.systemFile`` fixture file, which on
 ## an Omarchy base is a copy, spec §13 decision 189: as a link into the
-## read-only store the migration's write failed and stopped ``omarchy
-## update``, reprobuild-pm issue
-## ``2026-11-23-an-omarchy-migration-writing-a-link-form-ledger-path-stops-omarchy-update``)
+## read-only store the migration's write failed with EROFS and stopped
+## ``omarchy update``, measured 2026-11-23 on the Omarchy VM)
 ## and no longer names ``/etc/fido2``,
 ## which the generation acknowledges with ``collision = "overrideBaseLayer"``.
 ##

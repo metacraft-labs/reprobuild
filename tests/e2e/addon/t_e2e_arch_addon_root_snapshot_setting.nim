@@ -268,8 +268,9 @@ proc omarchyLeg(g: Guest; b: BaseImage; repro: string; step: StepFn;
   step("the refused switch wrote no rolled-back record",
        rolled.strip().len == 0 and g.run("ls /var/lib/repro/system/generations | sort") == logsBefore,
        rolled)
-  discard g.run("systemctl kill -s KILL " & StubbornUnit & "; pkill -KILL -f '^/bin/sh " &
-                StubbornPath & "' ; true")
+  # Every process in the unit's cgroup (systemctl kill's default
+  # --kill-whom=all), the stubborn script included.
+  discard g.run("systemctl kill -s KILL " & StubbornUnit & "; true")
   # --- Uninstall: every repro-addon snapshot, recorded or not, and no other.
   let planted = g.run("snapper -c root create --cleanup-algorithm '' --description " &
     "'not recorded by the add-on' --userdata repro-addon=planted --print-number").strip()

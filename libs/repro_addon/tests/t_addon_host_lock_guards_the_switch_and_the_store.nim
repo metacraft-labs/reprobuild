@@ -301,3 +301,48 @@ suite "store gc and the host apply lock":
     c = 'r'
     doAssert posix.write(release[1], addr c, 1) == 1
     doAssert waitpid(tick, st, 0) == tick
+
+suite "retention and the host apply lock":
+  test "retention refuses while a tick holds the lock":
+    # AR4 second review, finding 3: `repro system addon retention` releases
+    # store roots and deletes the dropped generations' root snapshots, and
+    # was the one deletion path that took no host apply lock. The bounds
+    # asked for here keep every generation, so a build that does not refuse
+    # (the falsifying mutation) drops nothing on the machine running this.
+    let tmp = createTempDir("addon-retention-lock-", "")
+    defer: removeDir(tmp)
+    putEnv(HostApplyLockEnvVar, tmp / "apply.lock")
+    defer: delEnv(HostApplyLockEnvVar)
+    putEnv(HostApplyLockWaitEnvVar, "0")
+    defer: delEnv(HostApplyLockWaitEnvVar)
+    var held, release: array[2, cint]
+    doAssert pipe(held) == 0 and pipe(release) == 0
+    let tick = fork()
+    doAssert tick >= 0
+    if tick == 0:
+      var lock = acquireHostApplyLock("a tick switching generations")
+      var c = 'h'
+      discard posix.write(held[1], addr c, 1)
+      discard posix.read(release[0], addr c, 1)
+      lock.release()
+      exitnow(0)
+    var c: char
+    doAssert posix.read(held[0], addr c, 1) == 1
+    let errPath = tmp / "retention.stderr"
+    let ret = fork()
+    doAssert ret >= 0
+    if ret == 0:
+      let fd = posix.open(errPath.cstring, O_WRONLY or O_CREAT or O_TRUNC,
+        Mode(0o600))
+      discard dup2(fd, 2)
+      exitnow(cint(runAddonCli(@["retention", "--keep-generations",
+        "1000000", "--keep-days", "1000000"])))
+    var st: cint
+    doAssert waitpid(ret, st, 0) == ret
+    check WIFEXITED(st) and WEXITSTATUS(st) == 1
+    let err = readFile(errPath)
+    check "another apply is changing this host" in err
+    check ("pid " & $tick) in err
+    c = 'r'
+    doAssert posix.write(release[1], addr c, 1) == 1
+    doAssert waitpid(tick, st, 0) == tick

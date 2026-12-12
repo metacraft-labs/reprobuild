@@ -66,6 +66,7 @@ import ./nft_tables
 import ./linux_fs
 import ./omarchy
 import ./pacman_db
+import ./snapper_userdata
 
 type
   FingerprintComponent* = enum
@@ -946,17 +947,6 @@ proc parseBtrfsSubvolumeList*(text: string):
     if path.startsWith(top): path = path[top.len .. ^1]
     result.add((id: id, parent: parent, path: path))
 
-proc snapperUserdataHasAddonKey*(infoXml: string): bool =
-  ## Does a snapper snapshot's ``info.xml`` carry the ``repro-addon``
-  ## userdata key the add-on tags its own snapshots with (§7.2)? snapper
-  ## writes each pair as ``<userdata><key>K</key><value>V</value></userdata>``.
-  for chunk in infoXml.split("<userdata>")[1 .. ^1]:
-    let e = chunk.find("</userdata>")
-    let body = if e >= 0: chunk[0 ..< e] else: chunk
-    if "<key>repro-addon</key>" in body.replace(" ", "").replace("\n", ""):
-      return true
-  false
-
 proc btrfsTool(): string =
   resolveHostTool(["/usr/bin/btrfs", "/usr/sbin/btrfs", "/sbin/btrfs",
                    "/bin/btrfs"])
@@ -985,7 +975,7 @@ proc foreignSnapperSnapshotIds(exe: string): seq[string] =
       let info = n / "info.xml"
       let snap = n / "snapshot"
       if not dirExists(snap): continue
-      if fileExists(info) and snapperUserdataHasAddonKey(readFile(info)):
+      if fileExists(info) and snapperUserdataValue(readFile(info)).found:
         continue
       let r = runHostTool([exe, "inspect-internal", "rootid", snap],
                           timeoutSec = 30)

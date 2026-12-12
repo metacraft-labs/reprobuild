@@ -68,7 +68,7 @@ proc stanza(name, extra: string): string =
     "  content = \"" & name & "-bytes\"\n" & extra & "}\n\n"
 
 suite "an fs.systemFile with mode, group or form = copy is a copy":
-  test "only the undeclared file is linked into the static tree":
+  test "no declared or undeclared file is linked into the static tree on Debian":
     let tag = $getCurrentProcessId()
     let state = getTempDir() / ("t-addon-private-copy-" & tag)
     let fixture = getTempDir() / ("t-addon-private-copy-dpkg-" & tag)
@@ -104,7 +104,10 @@ suite "an fs.systemFile with mode, group or form = copy is a copy":
     if r.staticTree == all:
       checkpoint "every file, the mode-0640 secret included, is in the " &
         "world-readable static tree: all four were planned as links"
-    check r.staticTree == onlyPlain
+    # On Debian every object is a copy (spec §13 decision 206), so not even
+    # the undeclared file is linked: the static tree holds none of them.
+    check r.staticTree != all and r.staticTree != onlyPlain
+    check r.staticTree == staticTreePath(@[])
 
 proc scratch(name: string): string =
   result = getTempDir() / ("t-addon-private-copy-" & name & "-" &

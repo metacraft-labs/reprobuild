@@ -2190,7 +2190,7 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
     if d.len > 0 and d != "missing":
       result.drift.add(n.path & ": " & d)
       continue
-    let p = removeNetworkObject(n.path, n.value, n.unit)
+    let p = removeNetworkObject(n.path, n.value, n.unit, stateDir)
     if p.len > 0:
       result.errors.add(p)
     else:

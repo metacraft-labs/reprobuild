@@ -305,7 +305,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     # Negative controls: the verify binary replaced by a stand-in.
     discard g.run("mkdir -p /root/fault-empty; " &
       "printf '#!/bin/sh\\nexit 1\\n' > /root/fault-fail; " &
-      "printf '#!/bin/sh\\ntrap \"\" TERM\\nsleep 1919 &\\nwhile :; do sleep 1; done\\n' > /root/fault-hang; " &
+      # The hung stand-in records its own pid and its grandchild's, so the
+      # case checks and stops exactly those (never a pattern match).
+      "printf '#!/bin/sh\\ntrap \"\" TERM\\necho $$ > /root/fault-hang.pid\\nsleep 1919 &\\necho $! > /root/fault-hang.child\\nwhile :; do sleep 1; done\\n' > /root/fault-hang; " &
       "chmod 0755 /root/fault-fail /root/fault-hang")
     var noopNext = noop2
     proc noopTransaction(timeoutSec: int): tuple[code: int; secs: float; output: string] =
@@ -329,10 +331,16 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       let before = g.logLines(AlpmHookLog).len
       discard g.run("mount --bind /root/fault-hang " & exe)
       let r = noopTransaction(HangDeadlineSec)
-      let left = g.exec("pgrep -f 'sleep 1919'").exitCode == 0
-      # Whatever the hook left (a mutated hook leaves all of it).
-      discard g.exec("pkill -KILL -f fault-hang; pkill -KILL -f 'sleep 1919'; " &
-                     "sleep 1; umount " & exe & "; rm -f /var/lib/pacman/db.lck")
+      const Recorded = "/root/fault-hang.pid /root/fault-hang.child"
+      let left = g.exec("for f in " & Recorded & "; do p=$(cat $f 2>/dev/null); " &
+        "case \"$p\" in ''|*[!0-9]*) continue ;; esac; " &
+        "kill -0 $p 2>/dev/null && exit 0; done; exit 1").exitCode == 0
+      # Whatever the hook left (a mutated hook leaves all of it): exactly the
+      # processes the stand-in recorded.
+      discard g.exec("for f in " & Recorded & "; do p=$(cat $f 2>/dev/null); " &
+        "case \"$p\" in ''|*[!0-9]*) continue ;; esac; " &
+        "[ \"$p\" -gt 1 ] && kill -KILL $p 2>/dev/null; done; rm -f " &
+        Recorded & "; sleep 1; umount " & exe & "; rm -f /var/lib/pacman/db.lck")
       step("hangs: the transaction finishes within the watchdog's bound plus 5 s",
            r.code == 0 and r.secs <= HookBoundSec.float,
            "exit " & $r.code & " after " & $r.secs & " s (bound " &

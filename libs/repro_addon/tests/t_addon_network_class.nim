@@ -21,17 +21,38 @@
 ##   forward-only transitions (`transitionGuard`), including a step write
 ##   that must not undo a `fired` written meanwhile.
 ##
-## *Mocking.* None of the host is mocked: the parsers are fed the exact
-## output measured on the Omarchy VM (2026-11-20, NetworkManager 1.58.1,
-## iproute2, OpenSSH 10), the lock and the markers live in a real
-## temporary directory, and the guard lock is pointed there
-## (`guard_lock.guardLockPath`) only because a unit test runs unprivileged
-## and must not touch `/run`.
+## - the guard binary's reference with the store unreadable: the digest
+##   the switch verified, carried on the guard record (§13 decision 128);
+## - a connection's removal and its leftover link: a link whose deletion
+##   failed after the connection was shown to be the add-on's is deleted
+##   by the next pass, though that pass finds neither the keyfile nor the
+##   UUID (§4.5 "As implemented (AR5)").
+##
+## *Mocking.* None of the host is mocked but `nmcli` and `ip` in the last
+## suite: the parsers are fed the exact output measured on the Omarchy VM
+## (2026-11-20, NetworkManager 1.58.1, iproute2, OpenSSH 10), the lock and
+## the markers live in a real temporary directory, and the guard lock is
+## pointed there (`guard_lock.guardLockPath`) only because a unit test runs
+## unprivileged and must not touch `/run`. The removal suite drives
+## `removeNetworkObject` through two small shell stand-ins for `nmcli` and
+## `ip` (`network_link.nmcliCandidates`, `ipCandidates`, and the keyfile
+## directory `nmConnectionsDir` pointed at a temporary directory). That is
+## justified: the build host has no NetworkManager, deleting a link needs
+## root and a real one, and the finding is about the ORDER of what the
+## removal knows across two passes (a link deletion that fails once), which
+## a real host cannot be made to fail on demand. The stand-ins answer only
+## the commands the removal runs, with the exit statuses and messages
+## measured on the Omarchy VM ("unknown connection", exit 10; "Cannot find
+## device"), and the real behaviour is gated by the VM gates
+## (e2e_omarchy_addon_network_guard_reverts_lost_address, control (v) and
+## the cable-pull run).
 
 import std/[os, strutils, tables, unittest]
 
 import repro_infra/addon_diagnostics
+import repro_infra/audit_log
 import repro_infra/errors
+import repro_infra/state_dir
 import repro_infra/intent
 import repro_infra/profile
 import repro_profile
@@ -519,6 +540,33 @@ suite "the guard record and the marker's guard (§4.5 step 4)":
     removeFile(guardLockPath)
     check not removeGuardLock()
 
+suite "the network guard in the generation log (spec §12.5 condition 4)":
+  test "armed and disarmed are recorded in the attempt's generation log":
+    # The pending marker holds the guard's state only while the switch
+    # runs; after the commit the generation log is the record that a
+    # network generation was applied under the guard
+    # (``guard-events-unlogged`` turns this red).
+    let sd = root / "guard-log-state"
+    createDir(sd)
+    let gen = "20261212T000000Z-guardlog"
+    let a = repeat('c', 32)
+    check not hasGuardRecord(sd, gen, "armed")
+    check recordGuardEvent(sd, gen, a, "armed", "timer t1, timeout 300 s") == ""
+    check hasGuardRecord(sd, gen, "armed")
+    check not hasGuardRecord(sd, gen, "disarmed")
+    check recordGuardEvent(sd, gen, a, "disarmed", "confirm") == ""
+    check hasGuardRecord(sd, gen, "disarmed")
+    var outcomes: seq[string]
+    for r in readAuditLog(applyLogPath(sd, gen)).records:
+      check r.operationKind == NetworkGuardLogOp
+      check r.resourceAddress == "guard:" & a
+      outcomes.add(r.outcome)
+    check outcomes == @["armed", "disarmed"]
+    # Another generation's log holds none.
+    check not hasGuardRecord(sd, "other", "armed")
+    # Without a generation id there is nowhere to record it: reported.
+    check recordGuardEvent(sd, "", a, "armed", "") != ""
+
 suite "the guard binary's place in the own profile":
   test "the add-on binary is the one the re-assert unit runs":
     let own = "systemd.systemUnit {\n  name = \"repro-addon-reassert.service\"\n" &
@@ -529,5 +577,174 @@ suite "the guard binary's place in the own profile":
     check attemptOfUnit(guardUnitName(repeat('e', 32), "0123abcd") & ".timer") ==
       repeat('e', 32)
     check attemptOfUnit("repro-addon-reassert.service") == ""
+
+suite "the guard binary with the store unreadable (§13 decision 128)":
+  # A switch that also refreshes the add-on binary verifies the copy
+  # against the store's NEW binary before step 1 and rewrites it, but
+  # writes its ledger only at the ledger step. An arm in between (its
+  # timer's successor, a recovery's fresh timer) with the store unreadable
+  # must compare the copy with the digest that switch verified -- carried
+  # on the guard record -- not with the ledger's, which still names the old
+  # binary. (Issue 2026-11-23-ar5-network-guard-minor-findings, item 2.)
+  let stateDir = root / "state-binary"
+  createDir(stateDir / "addon")
+  let savedPath = guardBinaryPath
+  guardBinaryPath = root / "bin-copy" / "repro"
+  createDir(parentDir(guardBinaryPath))
+  let oldBytes = "the add-on binary the ledger recorded\n"
+  let newBytes = "the add-on binary the switch verified\n"
+  let oldDigest = sha256Hex(oldBytes)
+  let newDigest = sha256Hex(newBytes)
+  # The store is unreadable: no own profile names an add-on binary (and
+  # the build host has no /repro/store at all).
+  writeLedger(stateDir / "addon-ledger", Ledger(generation: "g1",
+    entries: @[guardBinaryEntry(oldDigest)]))
+  proc writeCopy(bytes: string) =
+    writeFile(guardBinaryPath, bytes)
+  proc writeRecordWith(digest: string) =
+    # The record as it is on disk, so the test pins the field's spelling.
+    writeFile(guardRecordPath(stateDir), "# repro-addon-guard-record v1\n" &
+      "attempt\t" & repeat('a', 32) & "\nprevious\tg1\n" &
+      "guard-binary\t" & digest & "\n")
+
+  test "the copy the switch verified is used, though the ledger is older":
+    writeRecordWith(newDigest)
+    writeCopy(newBytes)
+    let chk = verifyGuardBinaryOf(stateDir)
+    check chk.ok
+    check chk.digest == newDigest
+    check not chk.repaired
+
+  test "a copy matching only the stale ledger digest is a failed arm":
+    writeRecordWith(newDigest)
+    writeCopy(oldBytes)
+    let chk = verifyGuardBinaryOf(stateDir)
+    check not chk.ok
+    check newDigest in chk.why
+
+  test "with no guard record the current ledger's digest is the reference":
+    clearGuardRecord(stateDir)
+    writeCopy(oldBytes)
+    check verifyGuardBinaryOf(stateDir).ok
+    writeCopy(newBytes)
+    check not verifyGuardBinaryOf(stateDir).ok
+
+  test "the verified digest round-trips on the guard record":
+    let r = GuardRecord(attempt: repeat('b', 32), previous: "g2",
+                        binaryDigest: newDigest)
+    writeGuardRecord(stateDir, r)
+    check readGuardRecord(stateDir) == r
+    check ("\nguard-binary\t" & newDigest & "\n") in
+      readFile(guardRecordPath(stateDir))
+    clearGuardRecord(stateDir)
+
+  guardBinaryPath = savedPath
+
+suite "a connection's removal and the link it leaves (§4.5)":
+  # The stand-ins keep the host's state as files under `fake`: `conn-<uuid>`
+  # (a connection NetworkManager knows, holding its keyfile's path),
+  # `link-<name>` (a link that exists) and `link-delete-fails` (the link's
+  # deletion is refused, as by a busy device). Only shell builtins and the
+  # absolute `rm` run in them: a host tool runs with the distribution's
+  # PATH, which on the build host holds nothing.
+  let fake = root / "fake-host"
+  let conns = root / "fake-connections"
+  createDir(fake)
+  createDir(conns)
+  let stateDir = root / "state-links"
+  createDir(stateDir / "addon")
+  let rm = findExe("rm", followSymlinks = false)
+    # (Not resolved through its link: on the build host `rm` is a link to
+    # the coreutils multi-call binary, which needs the name it was run by.)
+  doAssert rm.len > 0
+  let saved = (nmConnectionsDir, nmcliCandidates, ipCandidates)
+  nmConnectionsDir = conns
+  writeFile(fake / "nmcli", "#!/bin/sh\nS=" & fake & "\n" &
+    "echo \"nmcli $*\" >> $S/calls\n" &
+    "if [ \"$1 $2 $3\" = 'connection delete uuid' ]; then\n" &
+    "  if [ -e \"$S/conn-$4\" ]; then read f < \"$S/conn-$4\"; " & rm &
+    " -f \"$f\" \"$S/conn-$4\"; exit 0; fi\n" &
+    "  echo \"Error: unknown connection '$4'.\"; exit 10\nfi\n" &
+    "if [ \"$1 $2\" = 'connection load' ]; then exit 0; fi\n" &
+    "if [ \"$1 $2 $3 $4\" = '-g GENERAL.CONNECTION device show' ]; then\n" &
+    "  [ -e \"$S/link-$5\" ] && exit 0\n" &
+    "  echo \"Error: Device '$5' not found.\"; exit 10\nfi\n" &
+    "if [ \"$1 $2\" = 'device delete' ]; then\n" &
+    "  [ -e \"$S/link-delete-fails\" ] && { echo 'Error: not allowed'; exit 1; }\n" &
+    "  " & rm & " -f \"$S/link-$3\"; exit 0\nfi\n" &
+    "echo \"unexpected nmcli $*\"; exit 2\n")
+  writeFile(fake / "ip", "#!/bin/sh\nS=" & fake & "\n" &
+    "echo \"ip $*\" >> $S/calls\n" &
+    "if [ \"$1 $2 $3 $4 $5\" = '-j -d link show dev' ]; then\n" &
+    "  [ -e \"$S/link-$6\" ] || { echo \"Device \\\"$6\\\" does not exist.\" >&2; exit 1; }\n" &
+    "  echo '[{\"ifindex\":4,\"link\":\"enp0s3\",\"ifname\":\"'$6'\",\"flags\":" &
+    "[\"BROADCAST\",\"MULTICAST\"],\"address\":\"52:54:00:02:a9:e7\",\"linkinfo\":" &
+    "{\"info_kind\":\"ipvlan\",\"info_data\":{\"mode\":\"l2\"}}}]'; exit 0\nfi\n" &
+    "if [ \"$1 $2 $3\" = 'link delete dev' ]; then\n" &
+    "  [ -e \"$S/link-delete-fails\" ] && { echo 'RTNETLINK answers: Operation not permitted'; exit 2; }\n" &
+    "  " & rm & " -f \"$S/link-$4\"; exit 0\nfi\n" &
+    "if [ \"$1 $2 $3\" = 'link show dev' ]; then [ -e \"$S/link-$4\" ]; exit $?; fi\n" &
+    "echo \"unexpected ip $*\"; exit 2\n")
+  for t in ["nmcli", "ip"]:
+    setFilePermissions(fake / t, {fpUserRead, fpUserWrite, fpUserExec})
+  nmcliCandidates = @[fake / "nmcli"]
+  ipCandidates = @[fake / "ip"]
+
+  proc hostHas(what: string): bool = fileExists(fake / what)
+  proc put(what, content = "") = writeFile(fake / what, content)
+
+  test "a link whose deletion failed is deleted by the next pass":
+    # The first pass shows the connection is the add-on's (its keyfile is
+    # on the host and NetworkManager deletes its UUID), takes both away,
+    # and fails to delete the link. The retry finds no keyfile and a UUID
+    # NetworkManager does not know -- and must still delete the link.
+    let name = "rhome"
+    let path = keyfilePath(name)
+    let uuid = connectionUuid(name)
+    writeFile(path, "[connection]\nuuid=" & uuid & "\n")
+    put("conn-" & uuid, path)
+    put("link-" & name)
+    put("link-delete-fails")
+    let first = removeNetworkObject(path, uuid, name, stateDir)
+    check "cannot delete the link " & name in first
+    check not fileExists(path)
+    check not hostHas("conn-" & uuid)
+    check hostHas("link-" & name)
+    removeFile(fake / "link-delete-fails")
+    let second = removeNetworkObject(path, uuid, name, stateDir)
+    check second == ""
+    check not hostHas("link-" & name)
+    # Done: a third pass has nothing to prove ownership with again.
+    put("link-" & name)
+    check removeNetworkObject(path, uuid, name, stateDir) == ""
+    check hostHas("link-" & name)
+    removeFile(fake / ("link-" & name))
+
+  test "a link of an attempt that never wrote its connection is left alone":
+    # Neither the keyfile nor the UUID, and no earlier pass that showed
+    # the connection was the add-on's: the link of that name is someone
+    # else's (spec §4.5).
+    let name = "rother"
+    put("link-" & name)
+    check removeNetworkObject(keyfilePath(name), connectionUuid(name), name,
+                              stateDir) == ""
+    check hostHas("link-" & name)
+    removeFile(fake / ("link-" & name))
+
+  test "a pass that deletes the link at once leaves nothing to retry":
+    let name = "rquick"
+    let path = keyfilePath(name)
+    let uuid = connectionUuid(name)
+    writeFile(path, "[connection]\nuuid=" & uuid & "\n")
+    put("conn-" & uuid, path)
+    put("link-" & name)
+    check removeNetworkObject(path, uuid, name, stateDir) == ""
+    check not hostHas("link-" & name)
+    put("link-" & name)
+    check removeNetworkObject(path, uuid, name, stateDir) == ""
+    check hostHas("link-" & name)
+    removeFile(fake / ("link-" & name))
+
+  (nmConnectionsDir, nmcliCandidates, ipCandidates) = saved
 
 removeDir(root)

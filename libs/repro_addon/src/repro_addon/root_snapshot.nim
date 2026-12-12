@@ -81,6 +81,7 @@
 import std/[algorithm, os, sets, strutils, sysrand]
 
 import repro_infra/addon_diagnostics
+import repro_infra/apply_lock
 import repro_infra/gen_envelope
 import repro_infra/profile
 import repro_infra/state_dir
@@ -90,17 +91,24 @@ import ./generation0
 import ./host_exec
 import ./mutations
 import ./preflight
+import ./snapper_userdata
 import ./static_tree
 import ./store_custody
 import ./store_root
 
 const
-  SnapperUserdataKey* = "repro-addon"
-    ## The userdata key every add-on snapshot carries (§7.2).
   RootSnapshotRecordHeader* = "# repro-addon root-snapshot v1"
   SnapperCandidates = ["/usr/bin/snapper", "/usr/sbin/snapper", "/bin/snapper",
                        "/sbin/snapper"]
   SnapperTimeoutSec = 300
+  SnapperTimedOutExit* = 124
+    ## ``runHostTool``'s exit code for a tool it killed at its deadline
+    ## (``timeout(1)``'s). snapper's client was killed; ``snapperd``, which
+    ## does the work, was not.
+
+export snapper_userdata
+  # ``SnapperUserdataKey`` and ``snapperUserdataValue``: the one reader of a
+  # snapshot's ``info.xml``, shared with the fingerprint.
 
 type
   RootSnapshotError* = object of CatchableError
@@ -120,6 +128,11 @@ type
     key*: string
     config*: string
     number*: int        ## 0 until ``snapper create`` returned it
+    timedOutBoot*: string
+      ## The boot id of the boot in which the record's ``snapper create``
+      ## timed out ("" otherwise). ``snapperd`` of that boot may still write
+      ## the snapshot, so within it the sweep keeps the record even while no
+      ## snapshot carries the key.
 
   RootSnapshotPlan* = object
     ## What a switch will do about its root snapshot (decided at plan time).
@@ -160,24 +173,6 @@ proc underRoot(site: SnapshotSite; path: string): string =
 # ---------------------------------------------------------------------------
 # snapper's own files.
 # ---------------------------------------------------------------------------
-
-proc snapperUserdataValue*(infoXml: string): tuple[found: bool; value: string] =
-  ## The value of the ``repro-addon`` userdata in a snapshot's ``info.xml``
-  ## (snapper writes each pair as ``<userdata><key>K</key><value>V</value>
-  ## </userdata>``); ``found`` false when the snapshot has none.
-  for chunk in infoXml.split("<userdata>")[1 .. ^1]:
-    let e = chunk.find("</userdata>")
-    let body = if e >= 0: chunk[0 ..< e] else: chunk
-    let ks = body.find("<key>")
-    let ke = body.find("</key>")
-    if ks < 0 or ke < ks: continue
-    if body[ks + 5 ..< ke].strip() != SnapperUserdataKey: continue
-    let vs = body.find("<value>")
-    let ve = body.find("</value>")
-    if vs >= 0 and ve > vs:
-      return (true, body[vs + 7 ..< ve].strip())
-    return (true, "")
-  (false, "")
 
 proc snapperConfigs*(site: SnapshotSite): seq[tuple[name, subvolume: string]] =
   ## Every snapper configuration with its ``SUBVOLUME``, sorted by name.
@@ -285,7 +280,9 @@ proc recordPath(stateDir, key: string): string =
 
 proc renderRecord(r: RootSnapshotRecord): string =
   RootSnapshotRecordHeader & "\nconfig\t" & r.config & "\n" &
-    (if r.number > 0: "number\t" & $r.number & "\n" else: "")
+    (if r.number > 0: "number\t" & $r.number & "\n" else: "") &
+    (if r.timedOutBoot.len > 0: "timed-out-boot\t" & r.timedOutBoot & "\n"
+     else: "")
 
 proc parseRecord*(key, text: string): RootSnapshotRecord =
   let lines = text.splitLines()
@@ -303,6 +300,7 @@ proc parseRecord*(key, text: string): RootSnapshotRecord =
       try: result.number = parseInt(f[1])
       except ValueError:
         raise newException(RootSnapshotError, "malformed number in " & key)
+    of "timed-out-boot": result.timedOutBoot = f[1]
     else:
       raise newException(RootSnapshotError, "unknown field " & f[0] & " in " & key)
 
@@ -423,11 +421,20 @@ proc cleanupAlgorithmArg(): string =
     ""
 
 proc takeRootSnapshot*(stateDir: string; plan: RootSnapshotPlan;
-                       description: string; site: SnapshotSite):
+                       description: string; site: SnapshotSite;
+                       bootId = currentBootId()):
     tuple[ok: bool; record: RootSnapshotRecord; why: string] =
   ## Record the attempt's key durably, then create the snapshot and record
   ## its number. On failure the record is removed again (nothing is left
-  ## for a refused apply) and ``why`` says what snapper reported.
+  ## for a refused apply) and ``why`` says what snapper reported -- unless
+  ## the snapshot may exist all the same: one already on the host under the
+  ## key, or a ``create`` that timed out, which ``snapperd`` may still
+  ## finish after this returns. Then the record stays, owned by nothing, so
+  ## an orphan sweep finds the snapshot by its key and deletes it. A
+  ## timed-out record names the boot (``bootId``): a sweep in that boot
+  ## keeps it while no snapshot has come, because ``snapperd`` may not be
+  ## done; a sweep in a later boot, when no ``snapperd`` of that boot is
+  ## left to write one, removes it.
   let key = newSnapshotKey()
   var rec = RootSnapshotRecord(key: key, config: plan.config)
   writeRecord(stateDir, rec)
@@ -448,10 +455,21 @@ proc takeRootSnapshot*(stateDir: string; plan: RootSnapshotPlan;
     var left = false
     for s in addonSnapshotsOnHost(site):
       if s.key == key: left = true
-    if not left:
+    # A create that timed out is not a create that failed: only the client
+    # was killed, and snapperd may write the snapshot after the look above.
+    # A record removed now would leave that snapshot to uninstall alone.
+    var timedOut = r.exitCode == SnapperTimedOutExit
+    when mutated("snapshot-timeout-drops-record"):
+      timedOut = false
+    if timedOut:
+      rec.timedOutBoot = bootId
+      writeRecord(stateDir, rec)
+    elif not left:
       removeRecord(stateDir, key)
-    return (false, rec, "snapper -c " & plan.config & " create failed (exit " &
-      $r.exitCode & "): " & r.output.strip())
+    return (false, rec, "snapper -c " & plan.config & " create " &
+      (if timedOut: "timed out after " & $SnapperTimeoutSec & " s; a " &
+         "snapshot it still makes is deleted by a later orphan sweep"
+       else: "failed") & " (exit " & $r.exitCode & "): " & r.output.strip())
   rec.number = number
   writeRecord(stateDir, rec)
   (true, rec, "")
@@ -583,7 +601,8 @@ proc storeGenerationRoots*(): tuple[ok: bool; ids: seq[string]] =
 proc sweepOrphanSnapshots*(stateDir: string; current, previous: string;
                            markerDirs: openArray[string];
                            site: SnapshotSite;
-                           storeRoots = storeGenerationRoots()): seq[string] =
+                           storeRoots = storeGenerationRoots();
+                           bootId = currentBootId()): seq[string] =
   ## The orphan sweep (§7.2, decision 116), run under the host apply lock
   ## after the pending marker has been decided. Returns what it deleted and
   ## an ``EAddOnSnapshotLeft`` line for each it could not delete.
@@ -617,6 +636,15 @@ proc sweepOrphanSnapshots*(stateDir: string; current, previous: string;
       # holds. Left alone, and not reported: nothing failed.
       continue
     if not found:
+      # A create that timed out in this boot: snapperd may still be writing
+      # the snapshot, and a record removed now would leave it to uninstall
+      # alone. Kept until a sweep finds the snapshot, or a later boot (an
+      # unreadable boot id keeps it too).
+      var createMayFinish = rec.timedOutBoot.len > 0 and
+        (bootId.len == 0 or rec.timedOutBoot == bootId)
+      when mutated("snapshot-timeout-drops-record"):
+        createMayFinish = false
+      if createMayFinish: continue
       # Nothing left to delete: a create that never happened, or a
       # snapshot deleted another way. The record goes.
       removeRecord(stateDir, rec.key)

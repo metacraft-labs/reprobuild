@@ -114,15 +114,25 @@ const
     ## How long one ``nmcli connection up`` may take (an activation waits
     ## for the link and, with ``dad-timeout``, for its probe).
 
+var
+  nmConnectionsDir* = NmConnectionsDir
+    ## NetworkManager's connection directory; only a unit test points it
+    ## elsewhere (as ``network_guard.guardBinaryPath``), because a unit
+    ## test runs unprivileged and must not touch ``/etc``.
+  nmcliCandidates* = @NmcliCandidates
+  ipCandidates* = @IpCandidates
+    ## Where ``nmcli`` and ``ip`` are looked for; only a unit test points
+    ## them at stand-ins, to drive a connection's removal without a host.
+
 proc keyfilePath*(name: string): string =
-  NmConnectionsDir / ("repro-" & name & ".nmconnection")
+  nmConnectionsDir / ("repro-" & name & ".nmconnection")
 
 proc connectionId*(name: string): string = "repro-" & name
 
 proc isAddOnKeyfile*(path: string): bool =
   ## A path the class writes: ``repro-<name>.nmconnection`` directly in
   ## NetworkManager's connection directory.
-  parentDir(path) == NmConnectionsDir and
+  parentDir(path) == nmConnectionsDir and
     extractFilename(path).startsWith("repro-") and
     path.endsWith(".nmconnection")
 
@@ -303,7 +313,7 @@ proc defaultRoutes*(h: HostNetwork): seq[string] =
   result.sort()
 
 proc ipTool(): string =
-  resolveHostTool(IpCandidates)
+  resolveHostTool(ipCandidates)
 
 proc observeHostNetwork*(): HostNetwork =
   ## The host's links, addresses and (main table) routes, through the
@@ -666,7 +676,7 @@ proc probeDuplicates*(arping: string; probe: seq[tuple[parent, address: string]]
 
 proc nmcli(args: openArray[string]; timeoutSec = NmcliTimeoutSec):
     HostToolResult =
-  let exe = resolveHostTool(NmcliCandidates)
+  let exe = resolveHostTool(nmcliCandidates)
   if exe.len == 0:
     return HostToolResult(exitCode: 127, output: "no nmcli on the host")
   runHostTool(@[exe] & @args, timeoutSec = timeoutSec)
@@ -726,7 +736,7 @@ proc removeOwnLink(name, connectionId: string): string =
   ## other than ``connectionId`` is someone else's, and is left. "" on
   ## success.
   if name.len == 0: return ""
-  let ip = resolveHostTool(IpCandidates)
+  let ip = resolveHostTool(ipCandidates)
   if ip.len == 0: return ""
   try:
     let r = runHostTool([ip, "-j", "-d", "link", "show", "dev", name],
@@ -752,23 +762,81 @@ proc removeOwnLink(name, connectionId: string): string =
     return "cannot delete the link " & name & ": " & e.msg
   ""
 
-proc removeNetworkObject*(path, uuid: string; linkName = ""): string =
+proc isInterfaceName(name: string): bool =
+  ## A Linux interface name (``dev_valid_name`` in the kernel's
+  ## ``net/core/dev.c``): 1-15 bytes, not "." or "..", and no "/", ":" or
+  ## whitespace -- so it is also a safe file name under the state directory.
+  if name.len == 0 or name.len > 15 or name in [".", ".."]: return false
+  for c in name:
+    if c in {'/', ':'} or c in Whitespace or ord(c) < 0x20 or ord(c) >= 0x7f:
+      return false
+  true
+
+proc linkPendingPath(stateDir, name: string): string =
+  stateDir / "addon" / "network-links-pending" / name
+
+proc linkDeletionPending*(stateDir, name: string): bool =
+  ## Did an earlier pass show that link ``name``'s connection was the
+  ## add-on's, and not get the link deleted?
+  stateDir.len > 0 and isInterfaceName(name) and
+    fileExists(linkPendingPath(stateDir, name)) and
+    not symlinkExists(linkPendingPath(stateDir, name))
+
+proc recordLinkPending(stateDir, name, path: string): string =
+  ## Record, durably and before the evidence goes (the keyfile, the
+  ## connection NetworkManager knows), that link ``name`` belongs to the
+  ## add-on's connection ``path`` and is to be deleted: a pass that takes
+  ## the connection away and then fails to delete the link -- or dies
+  ## before it -- leaves the next pass this record as its proof. "" on
+  ## success, else why it could not be written.
+  if stateDir.len == 0 or not isInterfaceName(name): return ""
+  try:
+    let dir = parentDir(linkPendingPath(stateDir, name))
+    if not dirExists(dir): createDir(dir)
+    writeFileNoFollow(linkPendingPath(stateDir, name), path & "\n", 0o600)
+  except CatchableError as e:
+    return "cannot record the link " & name & " for deletion: " & e.msg
+  ""
+
+proc clearLinkPending(stateDir, name: string) =
+  ## The link is gone: nothing is left to retry.
+  if stateDir.len == 0 or not isInterfaceName(name): return
+  try: discard removeLeafNoFollow(linkPendingPath(stateDir, name))
+  except CatchableError: discard   # retried, harmlessly, by the next pass
+
+proc removeNetworkObject*(path, uuid: string; linkName = "";
+                          stateDir = ""): string =
   ## Take one of the class's connections off the host: ``nmcli connection
   ## delete uuid <uuid>`` (which deactivates it and removes its file), the
   ## file again by name in case NetworkManager did not know it, and its own
   ## link ``linkName`` if that is left behind. A connection already gone,
   ## or NetworkManager not running yet, is not an error. "" on success.
+  ##
+  ## With ``stateDir``, the proof that the link is the add-on's is kept
+  ## across passes (``<state>/addon/network-links-pending/<name>``) until
+  ## the link is gone, so a pass that deleted the keyfile and the
+  ## connection but not the link is completed by the next one.
   if not isAddOnKeyfile(path):
     return "not a keyfile of the network class: " & path
   var problems: seq[string]
-  # What shows the link is the add-on's: its keyfile on the host, or a
-  # connection of its UUID that NetworkManager deleted. A revert of an
-  # attempt that never wrote its connection proves neither, and leaves a
-  # link of that name alone.
+  # What shows the link is the add-on's: its keyfile on the host, a
+  # connection of its UUID that NetworkManager deleted, or an earlier pass
+  # that saw either and recorded the link before it was deleted. A revert
+  # of an attempt that never wrote its connection proves none of them, and
+  # leaves a link of that name alone.
   var owned = fileExists(path) and not symlinkExists(path)
+  var recordProblem = ""
+  if owned:
+    # Recorded before the connection is deleted: that deletion takes the
+    # keyfile, the evidence a later pass would otherwise need.
+    recordProblem = recordLinkPending(stateDir, linkName, path)
+  if linkDeletionPending(stateDir, linkName): owned = true
   if uuid.len > 0:
     let d = nmcli(["connection", "delete", "uuid", uuid])
-    if d.exitCode == 0: owned = true
+    if d.exitCode == 0:
+      if not owned:
+        recordProblem = recordLinkPending(stateDir, linkName, path)
+      owned = true
     if d.exitCode != 0 and not nmNotRunning(d) and
         "not found" notin d.output.toLowerAscii() and
         "unknown connection" notin d.output.toLowerAscii() and
@@ -784,5 +852,12 @@ proc removeNetworkObject*(path, uuid: string; linkName = ""): string =
     problems.add("cannot remove " & path & ": " & e.msg)
   if owned:
     let l = removeOwnLink(linkName, "repro-" & linkName)
-    if l.len > 0: problems.add(l)
+    if l.len > 0:
+      problems.add(l &
+        (if recordProblem.len > 0: " (and " & recordProblem & ")"
+         elif stateDir.len > 0 and isInterfaceName(linkName):
+           "; recorded, so a retry of this removal deletes it"
+         else: ""))
+    else:
+      clearLinkPending(stateDir, linkName)
   problems.join("; ")
