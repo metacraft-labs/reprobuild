@@ -53,17 +53,18 @@ type BuildOutcome* = object
   output*: string
   report*: JsonNode
 
-proc reproBuild*(env: ReproBuildEnv; ws: string): BuildOutcome =
+proc reproBuild*(env: ReproBuildEnv; ws: string;
+                 extraArgs: openArray[string] = []): BuildOutcome =
   ## `repro build` of the workspace's default target, with an action log and
   ## a build report, without a resident daemon (which would run in another
   ## environment). The tools come from `PATH` (`--tool-provisioning=path`):
   ## the fixture's `uses: rust` is resolved there, where the convention
-  ## finds cargo and rustc too.
+  ## finds cargo and rustc too. `extraArgs` follow (`--target=<triple>`).
   var e = newStringTable(modeCaseSensitive)
   for (k, v) in env.vars: e[k] = v
   let p = startProcess(env.repro, workingDir = ws,
-    args = ["build", ws, "--daemon=off", "--log=actions", "--write-report",
-      "--tool-provisioning=path"],
+    args = @["build", ws, "--daemon=off", "--log=actions", "--write-report",
+      "--tool-provisioning=path"] & @extraArgs,
     env = e, options = {poStdErrToStdOut})
   result.output = drainStream(p.outputStream)
   result.code = p.waitForExit()

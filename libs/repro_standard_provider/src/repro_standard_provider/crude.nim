@@ -62,7 +62,7 @@
 ##   Glob support would be overkill for the M6 scope — adding it later
 ##   is a non-breaking signature change.
 
-import std/[algorithm, os, strutils]
+import std/[algorithm, os, sequtils, strutils]
 
 import repro_core
 import repro_provider_runtime
@@ -302,7 +302,9 @@ proc emitCrudeFragment*(projectRoot: string;
                        widthFlag = "";
                        testArgv: openArray[string] = [];
                        testStampPath = "";
-                       stateDependentPeak = false):
+                       stateDependentPeak = false;
+                       buildEnv: openArray[(string, string)] = [];
+                       buildDeps: proc(): seq[BuildActionDef] = nil):
                          GraphFragment {.gcsafe.} =
   ## ``toolCacheDirs`` are directories the delegated tool owns for its own
   ## reuse (cargo's ``target``): pruned from the inputs like an output
@@ -317,6 +319,13 @@ proc emitCrudeFragment*(projectRoot: string;
   ## ``target``, which is why it is one of ``toolCacheDirs``): the build and
   ## test actions then ask RunQuota never to cap them from their history
   ## (``BuildActionDef.stateDependentPeak``).
+  ##
+  ## ``buildEnv`` is given to the build action only (a cross build's
+  ## ``RUSTC``). ``buildDeps``, when given, makes actions declared beside it
+  ## that the build action waits for (a cross build's target sysroot); they
+  ## are in the default target, the test run does not wait for them. It is
+  ## called while the package's actions are registered, because an action
+  ## made outside that registration is not part of the fragment.
   ##
   ## ``testArgv``, when non-empty, is the delegated tool's test command
   ## (``cargo test ...``). It becomes a run action that waits for the build
@@ -348,6 +357,7 @@ proc emitCrudeFragment*(projectRoot: string;
       raise newException(ValueError,
         "crude fallback: testArgv needs a testStampPath for its stamp")
     let outputsSeq = @outputDirs
+    let envSeq = @buildEnv
     let inputs = collectCrudeInputs(projectRoot,
       @outputDirs & @toolCacheDirs, inputGlob)
     let absoluteOutputs = block:
@@ -361,6 +371,7 @@ proc emitCrudeFragment*(projectRoot: string;
     let pkg = syntheticPackage(projectRoot, packageName)
     let registerAll = proc() =
       discard buildPool("compile", 8'u32)
+      let depActions = if buildDeps.isNil: @[] else: buildDeps()
       let call = inlineExecCall(argvSeq, cwd = projectRoot)
       let action = buildAction(
         id = crudeActionIdFor(packageName),
@@ -372,7 +383,9 @@ proc emitCrudeFragment*(projectRoot: string;
         dependencyPolicy = automaticMonitorPolicy(),
         commandStatsId = "standard-provider.crude",
         sizedBy = widthFlag,
-        stateDependentPeak = stateDependentPeak)
+        stateDependentPeak = stateDependentPeak,
+        deps = depActions.mapIt(it.id),
+        env = envSeq)
       # Single-action target: register exactly ONE alias so the engine's
       # "direct target alias" bookkeeping (libs/repro_cli_support) doesn't
       # complain about two distinct target names pointing at the same
@@ -381,7 +394,10 @@ proc emitCrudeFragment*(projectRoot: string;
       # because each target carries >1 action and thus doesn't trigger
       # the single-action alias path. The ``test`` target below carries two
       # actions (run and stamp), neither of which ``default`` names.
-      defaultTarget(target("default", action))
+      if depActions.len > 0:
+        defaultTarget(target("default", depActions & @[action]))
+      else:
+        defaultTarget(target("default", action))
       if testArgvSeq.len > 0:
         registerCrudeTestTarget(packageName, projectRoot, testArgvSeq,
           testStampPath, inputs, widthFlag, deps = @[action.id],

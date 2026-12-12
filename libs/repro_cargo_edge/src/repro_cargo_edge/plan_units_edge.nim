@@ -51,7 +51,8 @@ const
   PlanUnitsUsage* = "usage: repro-standard-provider " & PlanUnitsFlag &
     " --plan FILE --fragment FILE --mode-b FILE --collector ID" &
     " --project-root DIR --out-root DIR [--store-root DIR]" &
-    " [--toolchain-env NAME=VALUE]... [--crate NAME@VERSION=CKSUM]...\n"
+    " [--toolchain-env NAME=VALUE]... [--crate NAME@VERSION=CKSUM]..." &
+    " [--target-sysroot TRIPLE RUSTC MERGE-EDGE]\n"
 
 type
   PlanUnitsEdgeError* = object of CatchableError
@@ -63,6 +64,8 @@ type
     projectRoot*, storeRoot*, outRoot*: string
     toolchainEnv*: seq[string]
     crates*: seq[CrateRow]
+    targetSysroot*: TargetSysroot
+      ## the sysroot of a foreign `--target` (`plan_units.TargetSysroot`)
 
   PlanUnitsOutcome* = object
     ## What the edge wrote.
@@ -102,6 +105,9 @@ proc planUnitsArgv*(helper: string; o: PlanUnitsOptions): seq[string] =
     result.add ["--toolchain-env", e]
   for r in o.crates:
     result.add ["--crate", crateRowArg(r)]
+  if o.targetSysroot.triple.len > 0:
+    result.add ["--target-sysroot", o.targetSysroot.triple,
+      o.targetSysroot.rustc, o.targetSysroot.mergeEdge]
 
 proc parsePlanUnitsArgs*(args: seq[string]): PlanUnitsOptions =
   ## The options after `PlanUnitsFlag`. Raises `PlanUnitsEdgeError`.
@@ -123,6 +129,12 @@ proc parsePlanUnitsArgs*(args: seq[string]): PlanUnitsOptions =
     of "--out-root": result.outRoot = value(a)
     of "--toolchain-env": result.toolchainEnv.add value(a)
     of "--crate": result.crates.add parseCrateRowArg(value(a))
+    of "--target-sysroot":
+      if result.targetSysroot.triple.len > 0:
+        raise newException(PlanUnitsEdgeError, a & " given twice")
+      result.targetSysroot.triple = value(a)
+      result.targetSysroot.rustc = value(a)
+      result.targetSysroot.mergeEdge = value(a)
     else:
       raise newException(PlanUnitsEdgeError, "unexpected argument " &
         a.escape())
@@ -144,6 +156,7 @@ proc unitsConfig*(o: PlanUnitsOptions;
   PlanUnitsConfig(projectRoot: o.projectRoot, storeRoot: o.storeRoot,
     outRoot: o.outRoot, registryCrates: o.crates,
     toolchainEnv: o.toolchainEnv, deferOutputDirs: true,
+    targetSysroot: o.targetSysroot,
     governingLockIdentity: governingLockIdentity)
 
 proc modeBRecord(o: PlanUnitsOptions): CreatedActionSpec =

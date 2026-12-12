@@ -180,6 +180,8 @@ import repro_standard_provider/crude
 import repro_cargo_edge/edge_cli
 import repro_standard_provider/conventions/cargo_workspace_toml
 import repro_standard_provider/conventions/rust_plan_mode
+import repro_dsl_stdlib/adapters/rust_target_sysroot
+import repro_dsl_stdlib/packages/rust_std
 import repro_core/cargo_lock
 import repro_cargo_edge/[mode_b, plan_edge, plan_units_edge, wrapper_env]
 import repro_cargo_fetch
@@ -2898,14 +2900,50 @@ proc rustModeBTestArgv(cargoExe: string): seq[string] =
 proc rustModeBTestStamp(projectRoot, packageName: string): string =
   projectRoot / ".repro" / "build" / "cargo" / (packageName & ".test.stamp")
 
+proc withEvaluationInputs(fragment: GraphFragment;
+                          inputs: openArray[GraphEvaluationInput]):
+    GraphFragment =
+  ## ``fragment`` with ``inputs`` added to its evaluation inputs, and its
+  ## digest (which covers them) recomputed.
+  result = fragment
+  for input in inputs:
+    result.evaluationInputs.add input
+  if result.fragmentDigest.len > 0:
+    result.fragmentDigest = computeGraphFragmentDigest(result)
+
 proc rustModeBSpec(projectRoot, packageName, cargoExe: string;
-                   inputs: openArray[string]): CreatedActionSpec =
+                   inputs: openArray[string];
+                   targetTriple = ""): CreatedActionSpec =
   ## The workspace's Mode B build edge (``mode_b.modeBBuildSpec``), run by
   ## this provider image as the thin cargo edge: the one constructor of
   ## Mode B's build, for the static fragment and for the record a workspace
-  ## built from cargo's plan falls back to.
+  ## built from cargo's plan falls back to. ``targetTriple`` is the build's
+  ## foreign target ("" for native).
   modeBBuildSpec(crudeActionIdFor(packageName), getAppFilename(), cargoExe,
-    projectRoot, packageName, inputs)
+    projectRoot, packageName, inputs, targetTriple)
+
+type
+  CrossSysroot = object
+    ## The target sysroot of a build with a foreign target
+    ## (``rust_target_sysroot``): the edge that fetches the target's
+    ## ``rust-std`` component, the edge that merges it with the toolchain,
+    ## and the merged prefix's rustc, which every target unit runs (the
+    ## plan's) or cargo is pointed at with ``RUSTC`` (Mode B's).
+    fetch, merge: BuildActionDef
+    rustc: string
+
+proc crossSysroot(projectRoot, triple: string): CrossSysroot =
+  ## The two sysroot edges of ``triple`` for the workspace at
+  ## ``projectRoot``, named after the workspace (``edgeName``). A triple the
+  ## catalog has no ``rust-std`` component for is a ``ValueError`` naming it
+  ## and the catalogued ones (Rust.md § "Cross-compiling": refused by name
+  ## at emission).
+  let root = absolutePath(projectRoot)
+  let name = edgeName(root)
+  result.fetch = emitRustStdFetchAction(root, name, triple)
+  result.merge = emitRustTargetSysrootAction(root, name, triple,
+    result.fetch)
+  result.rustc = rustTargetRustcPath(root, triple)
 
 proc rustCrudeFallback(projectRoot: string;
                        request: ProviderGraphRequest):
@@ -2960,7 +2998,24 @@ proc rustCrudeFallback(projectRoot: string;
     # The command and output are ``rustModeBSpec``'s, the constructor a
     # workspace built from cargo's plan falls back to as well; its inputs are
     # the crude fallback's, which ``emitCrudeFragment`` collects.
-    let modeB = rustModeBSpec(projectRoot, packageName, cargoExe, [])
+    # A build with a foreign target (``repro build --target``): cargo builds
+    # for it with the target sysroot's rustc (``RUSTC``), which the two
+    # sysroot edges make first, as a workspace built from cargo's plan
+    # does. The variant is an evaluation input of the fragment below.
+    let triple = buildCrossTarget()
+    var buildEnv: seq[(string, string)]
+    var buildDeps: proc(): seq[BuildActionDef] = nil
+    if triple.len > 0:
+      # Refused here, at evaluation, for a triple with no `rust-std`
+      # component; the edges themselves are made while the package's
+      # actions are registered (``emitCrudeFragment``).
+      discard rustStdComponent(triple)
+      buildEnv = @[("RUSTC", rustTargetRustcPath(absolutePath(projectRoot),
+        triple))]
+      buildDeps = proc(): seq[BuildActionDef] =
+        let sysroot = crossSysroot(projectRoot, triple)
+        @[sysroot.fetch, sysroot.merge]
+    let modeB = rustModeBSpec(projectRoot, packageName, cargoExe, [], triple)
     let argv = modeB.argv
     let productsFile = modeB.outputs[0]
     # The ``test`` target (Rust.md, "Test commands", Mode B): cargo builds
@@ -2991,7 +3046,10 @@ proc rustCrudeFallback(projectRoot: string;
       # cargo's `target` decides whether a run compiles every crate or
       # none, so an up-to-date run's peak is no bound on the next one: no
       # learned memory cap for either edge.
-      stateDependentPeak = true)
+      stateDependentPeak = true,
+      buildEnv = buildEnv,
+      buildDeps = buildDeps)
+    result = withEvaluationInputs(result, [environmentInput("REPRO_VARIANTS")])
 
 type
   RustModeKind* = enum
@@ -3074,7 +3132,8 @@ proc rustModeDecision*(projectRoot: string): RustModeDecision =
   ## The mode ``rustEmitFragment`` builds the workspace at ``projectRoot``
   ## in, from its static conditions (``decideRustMode``), without running
   ## graph production. Raises what the emitter raises for a workspace it
-  ## cannot read.
+  ## cannot read. Under a foreign target (``buildCrossTarget``) a workspace
+  ## Mode A's own emission would build is Mode B's, as the emitter decides.
   if hasBuildRs(projectRoot):
     return RustModeDecision(kind: rmkModeB,
       reason: "Rust.md § Recognition item 5: the root package has a " &
@@ -3083,19 +3142,12 @@ proc rustModeDecision*(projectRoot: string): RustModeDecision =
   if cargoExe.len == 0:
     raise newException(ValueError,
       "rust convention: 'cargo' executable not on PATH")
-  decideRustMode(loadProject(projectRoot,
+  result = decideRustMode(loadProject(projectRoot,
     runCargoMetadata(projectRoot, cargoExe)))
-
-proc withEvaluationInputs(fragment: GraphFragment;
-                          inputs: openArray[GraphEvaluationInput]):
-    GraphFragment =
-  ## ``fragment`` with ``inputs`` added to its evaluation inputs, and its
-  ## digest (which covers them) recomputed.
-  result = fragment
-  for input in inputs:
-    result.evaluationInputs.add input
-  if result.fragmentDigest.len > 0:
-    result.fragmentDigest = computeGraphFragmentDigest(result)
+  if result.kind == rmkModeA and buildCrossTarget().len > 0:
+    result = RustModeDecision(kind: rmkModeB,
+      reason: "Rust.md § Cross-compiling: Mode A's own emission builds " &
+        "for the host only, and the build's target is " & buildCrossTarget())
 
 proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
                       project: RustProject; graph: PlanGraph;
@@ -3117,6 +3169,9 @@ proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
     providerEnvironmentInput(ModeARegistrySwitch)
     providerEnvironmentInput("PATH")
     providerEnvironmentInput(WrapperPathEnv)
+    # The build's cross target (`buildCrossTarget`) decides the record
+    # run's `--target` and the sysroot edges.
+    providerEnvironmentInput("REPRO_VARIANTS")
     for name in StoreRootEvaluationVariables:
       providerEnvironmentInput(name)
     providerFileInput(root / "Cargo.lock")
@@ -3134,6 +3189,16 @@ proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
           f.receipt, graph.storeRoot, CratesIoOrigin),
         outputs = [f.receipt], cacheable = false,
         commandStatsId = "cargo.fetch")
+    # 1b. Under a foreign target, the target sysroot: the target's
+    #     `rust-std` component fetched, and merged with the toolchain into
+    #     the prefix whose rustc every target unit runs
+    #     (`rust_target_sysroot`). The unit edges depend on the merge edge;
+    #     the plan does not, because recording needs no standard library.
+    var sysroot: CrossSysroot
+    if graph.targetTriple.len > 0:
+      sysroot = crossSysroot(root, graph.targetTriple)
+      all.add sysroot.fetch
+      all.add sysroot.merge
     # 2. The plan edge: its one output is the plan. Ordered after the fetch
     #    edges, which put the prefixes it serves cargo in the store; its key
     #    comes from what the monitor records it reading.
@@ -3159,7 +3224,7 @@ proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
     #    declares, with its inputs.
     let modeBRecordId = "cargo.mode-b-record/" & graph.name
     var modeB = rustModeBSpec(root, packageName, tools.cargo,
-      collectCrudeInputs(root, ["target"], ["**/*"]))
+      collectCrudeInputs(root, ["target"], ["**/*"]), graph.targetTriple)
     # A created action is not lowered. It is given the `PATH` this
     # evaluation found cargo, rustc and the C driver on (a fragment input),
     # which is the `PATH` the static Mode B edge runs with. That edge is an
@@ -3170,6 +3235,10 @@ proc rustPlanFragment(projectRoot: string; request: ProviderGraphRequest;
     # that `PATH` is not recognised at all (Build-Engine-And-Scheduler.md,
     # Integration tiers, Cargo item (c), "The static Mode B edge").
     modeB.env = @["PATH=" & getEnv("PATH")]
+    if graph.targetTriple.len > 0:
+      # The same target sysroot the static Mode B edge is given.
+      modeB.env.add "RUSTC=" & sysroot.rustc
+      modeB.deps.add sysroot.merge.id
     all.add writeText(ReproFs(), root / ModeBRecordRel,
       createActionRecord(modeB) & "\n", actionId = modeBRecordId)
     # 4. The units edge: the plan to the fragment of its edges.
@@ -3280,7 +3349,8 @@ proc rustEmitFragment(projectRoot: string;
       return
     of rmkPlan:
       let tools = planToolchain(cargoExe, rustcExe)
-      let graph = planWorkspace(projectRoot, tools, getAppFilename())
+      let graph = planWorkspace(projectRoot, tools, getAppFilename(),
+        buildCrossTarget())
       if graph.ok:
         return rustPlanFragment(projectRoot, request, project, graph, tools)
       # What evaluation alone can tell (a package from another source, no
@@ -3299,7 +3369,13 @@ proc rustEmitFragment(projectRoot: string;
       return withEvaluationInputs(rustCrudeFallback(projectRoot, request),
         inputs)
     of rmkModeA:
-      discard
+      # Mode A's own emission compiles for the host only. A build with a
+      # foreign target goes to Mode B, which builds the target's units for
+      # it through the target sysroot, instead of building them for the
+      # host (Rust.md § "Cross-compiling"). The variant is an input of both
+      # fragments, so turning the target on or off re-decides.
+      if buildCrossTarget().len > 0:
+        return rustCrudeFallback(projectRoot, request)
     # Verify every declared source path actually exists; cargo metadata
     # can sometimes report stale entries if the user edits Cargo.toml
     # without saving the source file.
@@ -3557,6 +3633,9 @@ proc rustEmitFragment(projectRoot: string;
         discard target("test", testActions)
     result = buildPackageFragment(pkgDef, request, registerAll,
       includeDefault = false)
+    # The build's cross target sent this workspace here only because there
+    # is none; a target given later re-decides it (to Mode B, above).
+    result = withEvaluationInputs(result, [environmentInput("REPRO_VARIANTS")])
 
 proc rustConvention*(): LanguageConvention =
   ## The single value the standard provider binary registers at startup.

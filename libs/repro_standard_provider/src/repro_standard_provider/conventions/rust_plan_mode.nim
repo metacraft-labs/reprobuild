@@ -56,10 +56,13 @@ import std/[os, strutils]
 import repro_provider_runtime
 import repro_cargo_fetch
 import repro_cargo_gc/real_cargo
-import repro_cargo_edge/[plan_edge, plan_run, plan_units_edge, wrapper_env]
+import repro_cargo_edge/[plan_edge, plan_run, plan_units, plan_units_edge, wrapper_env]
 import repro_local_store/store
 from repro_core/source_root import publicCliImagePath
 from repro_core/cli_images import engineCompanionDir
+from repro_core/target_object_check import objectCheckTripleFromVariants
+import repro_dsl_stdlib/packages/rust_std
+import repro_dsl_stdlib/adapters/rust_target_sysroot
 
 const
   ModeARegistrySwitch* = "REPRO_CARGO_MODE_A_REGISTRY"
@@ -146,6 +149,12 @@ type
       ## collector and the thin cargo edge.
     wrapper*: string
       ## The record wrapper, the plan edge's process.
+    targetTriple*: string
+      ## The build's foreign target (`repro build --target`), "" for a
+      ## native build. When set, the record run plans for it and the
+      ## fragment holds the target sysroot's two edges (`rust_target_sysroot`).
+    targetSysrootPackage*: string
+      ## The name the two sysroot edges' ids carry (the workspace's).
 
 proc receiptPath*(root: string; row: CrateRow): string =
   ## Where the fetch edge of ``row`` writes its receipt.
@@ -160,15 +169,36 @@ proc edgeName*(root: string): string =
                else: '_')
   if result.len == 0: result = "workspace"
 
+proc buildCrossTarget*(): string =
+  ## The build's foreign target, from the variant `repro build --target`
+  ## writes (`REPRO_VARIANTS`, `targetTriple=<triple>`), or "" for a native
+  ## build (no assignment, `native`, or the host's own triple). An
+  ## evaluation input of the fragment that read it
+  ## (`environmentInput(ProviderVariantEnv)`).
+  objectCheckTripleFromVariants(getEnv("REPRO_VARIANTS"))
+
 proc planWorkspace*(projectRoot: string; tools: PlanToolchain;
-                    helper: string): PlanGraph =
+                    helper: string; targetTriple = ""): PlanGraph =
   ## The graph-production edges of the workspace at `projectRoot` (the
   ## module docstring). Runs no tool and writes nothing. Never raises for a
   ## workspace it cannot build from the plan: it returns `ok = false` with
   ## the reason.
+  ##
+  ## `targetTriple` is the build's foreign target ("" for native): the
+  ## record run plans `--target <triple>`, so cargo compiles the target's
+  ## units for it and the host's (build scripts, proc macros) for the host,
+  ## and every target unit runs the target sysroot's rustc, which the
+  ## fragment's two sysroot edges make from the toolchain and the target's
+  ## `rust-std` component. A triple the catalog has no component for is a
+  ## `ValueError` naming it, not a Mode B verdict: Mode B needs the same
+  ## standard library.
   let root = absolutePath(projectRoot)
   result.name = edgeName(root)
   result.helper = helper
+  if targetTriple.len > 0:
+    discard rustStdComponent(targetTriple)   # raises, naming the triple
+    result.targetTriple = targetTriple
+    result.targetSysrootPackage = result.name
   when not defined(posix):
     result.reason = "the record run is not supported on this platform"
     return
@@ -208,7 +238,9 @@ proc planWorkspace*(projectRoot: string; tools: PlanToolchain;
   result.planEdge = CargoPlanEdgeConfig(name: result.name, projectRoot: root,
     planFile: PlanFileRel, scratchDir: PlanScratchRel,
     wrapper: result.wrapper, cargo: tools.cargo, rustc: tools.rustc,
-    storeRoot: result.storeRoot, cargoArgs: @PlanCargoArgs,
+    storeRoot: result.storeRoot,
+    cargoArgs: (if targetTriple.len > 0: @PlanCargoArgs & @["--target",
+      targetTriple] else: @PlanCargoArgs),
     devEnv: @["PATH=" & toolchainPath(tools)], fetchEdges: fetchIds,
     crates: crates)
   result.units = PlanUnitsOptions(planFile: PlanFileRel,
@@ -216,4 +248,9 @@ proc planWorkspace*(projectRoot: string; tools: PlanToolchain;
     collector: planCollectorId(result.name), projectRoot: root,
     storeRoot: result.storeRoot, outRoot: root / UnitsOutRel,
     toolchainEnv: @["PATH=" & toolchainPath(tools)], crates: locked.rows)
+  if targetTriple.len > 0:
+    result.units.targetSysroot = TargetSysroot(triple: targetTriple,
+      rustc: rustTargetRustcPath(root, targetTriple),
+      mergeEdge: rustSysrootActionId(result.targetSysrootPackage,
+        targetTriple))
   result.ok = true

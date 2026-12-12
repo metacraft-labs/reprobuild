@@ -29,8 +29,17 @@ proc modeBProductsFile*(projectRoot, packageName: string): string =
   ## The thin edge's one declared output: the final products cargo reports.
   projectRoot / ".repro" / "build" / "cargo" / (packageName & ".products")
 
+proc modeBCargoArgs*(targetTriple = ""): seq[string] =
+  ## `ModeBBuildArgs`, and `--target <triple>` for a build with a foreign
+  ## target, so cargo builds the target's units for it and the host's
+  ## (build scripts, proc macros) for the host, as Mode A's plan does.
+  result = @ModeBBuildArgs
+  if targetTriple.len > 0:
+    result.add ["--target", targetTriple]
+
 proc modeBBuildSpec*(id, helper, cargo, projectRoot, packageName: string;
-                     inputs: openArray[string]): CreatedActionSpec =
+                     inputs: openArray[string];
+                     targetTriple = ""): CreatedActionSpec =
   ## The Mode B build edge of the workspace at ``projectRoot`` (absolute):
   ## ``helper`` (the `repro` image that runs the thin edge) running
   ## ``cargo`` with `ModeBBuildArgs`, sized by `-j`, in the `compile` pool,
@@ -40,9 +49,12 @@ proc modeBBuildSpec*(id, helper, cargo, projectRoot, packageName: string;
   ## records it reading. `target`, cargo's own incremental state, is neither
   ## an input nor an output; because it decides how much a run compiles, the
   ## edge asks RunQuota never to cap it from its history
-  ## (`stateDependentPeak`).
+  ## (`stateDependentPeak`). ``targetTriple`` is the build's foreign target
+  ## ("" for native, `modeBCargoArgs`); the caller gives the edge the target
+  ## sysroot's `RUSTC` and orders it after that sysroot's merge.
   result = initCreatedActionSpec(id, edgeCommand(helper,
-    modeBProductsFile(projectRoot, packageName), @[cargo] & @ModeBBuildArgs))
+    modeBProductsFile(projectRoot, packageName), @[cargo] &
+      modeBCargoArgs(targetTriple)))
   result.cwd = projectRoot
   result.inputs = @inputs
   result.outputs = @[modeBProductsFile(projectRoot, packageName)]

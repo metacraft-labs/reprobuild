@@ -19,12 +19,15 @@
 ## creating a member's directory while checking (before the registry
 ## crate's refusal) fails the fifth; letting a test target through fails
 ## the sixth; not declaring the feeding run's directive files as inputs
-## fails "a fed unit runs through the launcher".
+## fails "a fed unit runs through the launcher"; leaving a target unit's
+## rustc as cargo recorded it fails "a target unit runs the target
+## sysroot's rustc".
 
 import std/[os, sequtils, strutils, tempfiles, unittest]
 
 import repro_build_engine
-import repro_cargo_edge/[cargo_plan, directive_record, launcher, plan_units]
+import repro_cargo_edge/[cargo_plan, directive_record, launcher, plan_units,
+  plan_units_edge]
 import repro_cargo_fetch/crate_rows
 import repro_lock/identity
 
@@ -310,3 +313,57 @@ suite "the edges of a plan's units":
     var ids: seq[string]
     for edge in planUnitEdges(plan, cfg): ids.add edge.unit.id
     check ids == @[fed.id]
+
+  test "a target unit runs the target sysroot's rustc and waits for its merge":
+    # Under a foreign `--target` cargo passes `--target` to target units
+    # only. Given the target sysroot (the merged prefix of the host rustc
+    # and the target's `rust-std`), a target unit's edge runs that prefix's
+    # rustc and depends on the edge that merges it; a host unit keeps the
+    # rustc cargo recorded; a unit for any other target is refused.
+    let work = createTempDir("plan-units-", "")
+    defer: removeDir(work)
+    const Triple = "x86_64-unknown-linux-musl"
+    let host = libUnit("h", "0000000000000001")
+    let target = libUnit("t", "0000000000000002",
+      extra = @["--target", Triple])
+    var cfg = config(work)
+    let sysrootRustc = work / "sysroot" / "bin" / "rustc"
+    cfg.targetSysroot = TargetSysroot(triple: Triple, rustc: sysrootRustc,
+      mergeEdge: "rust-sysroot-ws-" & Triple)
+    let edges = planUnitEdges(CargoPlan(units: @[host, target]), cfg)
+    require edges.len == 2
+    for e in edges:
+      checkpoint e.action.id
+      if e.unit.id == target.id:
+        check e.action.argv[0] == sysrootRustc
+        check cfg.targetSysroot.mergeEdge in e.action.deps
+        check sysrootRustc in e.action.inputs
+      else:
+        check e.action.argv[0] == work / "ws" / "rustc"
+        check cfg.targetSysroot.mergeEdge notin e.action.deps
+    let other = libUnit("o", "0000000000000003",
+      extra = @["--target", "aarch64-unknown-linux-musl"])
+    check refusedIds(CargoPlan(units: @[host, other]), cfg) == @[other.id]
+
+  test "the units edge's command line carries the target sysroot":
+    # The units edge is given the sysroot on its command line
+    # (`planUnitsArgv`) and reads it back (`parsePlanUnitsArgs`); a
+    # sysroot given twice, or with a value missing, is refused.
+    let o = PlanUnitsOptions(planFile: "p", fragmentFile: "f",
+      modeBFile: "m", collector: "c", projectRoot: "/ws", outRoot: "/o",
+      targetSysroot: TargetSysroot(triple: "x86_64-unknown-linux-musl",
+        rustc: "/ws/sysroot/bin/rustc", mergeEdge: "rust-sysroot-ws"))
+    let argv = planUnitsArgv("/helper", o)
+    let back = parsePlanUnitsArgs(argv[2 .. ^1])
+    check back.targetSysroot == o.targetSysroot
+    let native = planUnitsArgv("/helper",
+      PlanUnitsOptions(planFile: "p", fragmentFile: "f", modeBFile: "m",
+        collector: "c", projectRoot: "/ws", outRoot: "/o"))
+    check "--target-sysroot" notin native
+    let i = argv.find("--target-sysroot")
+    require i > 0
+    expect PlanUnitsEdgeError:
+      discard parsePlanUnitsArgs(argv[2 .. ^1] & argv[i .. i + 3])
+    expect PlanUnitsEdgeError:
+      discard parsePlanUnitsArgs(argv[2 ..< i] & @["--target-sysroot",
+        "x86_64-unknown-linux-musl", "/ws/sysroot/bin/rustc"])

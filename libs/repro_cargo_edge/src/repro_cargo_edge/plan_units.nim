@@ -144,6 +144,16 @@ type
     refused*: seq[(string, string)]
       ## (plan id of the unit or run, why), sorted by id
 
+  TargetSysroot* = object
+    ## The rustc a target unit runs under a foreign `--target`: the merged
+    ## prefix of the host toolchain and the target's `rust-std` component
+    ## (`repro_dsl_stdlib/adapters/rust_target_sysroot`), and the edge that
+    ## merges it. The default (no triple) leaves every unit with the rustc
+    ## cargo recorded.
+    triple*: string      ## the target triple the sysroot is for
+    rustc*: string       ## absolute: the merged prefix's `bin/rustc`
+    mergeEdge*: string   ## the id of the edge that writes the prefix
+
   PlanUnitsConfig* = object
     projectRoot*: string
       ## The workspace root, absolute: `${project}` in the plan.
@@ -162,6 +172,11 @@ type
       ## action's output parents before it runs (`ensureOutputParents`):
       ## the units edge writes the edges' records and must create nothing
       ## else. False (the default) creates them here.
+    targetSysroot*: TargetSysroot
+      ## The target sysroot of a foreign `--target` (see `TargetSysroot`).
+      ## A unit cargo compiled for that triple runs its rustc and depends on
+      ## its merge edge; a unit compiled for another triple is refused; a
+      ## host unit (no `--target`) is unchanged.
     launcher*: string
       ## Absolute: the launcher (`launcher`, `repro-rustc-launcher`) that
       ## runs a fed unit's rustc, a declared input of each fed unit's edge.
@@ -248,6 +263,13 @@ proc codegenOption*(argv: openArray[string]; key: string):
     elif opt.startsWith(key & "="):
       result = (true, opt[key.len + 1 .. ^1])
     inc i
+
+proc unitTarget*(argv: openArray[string]): string =
+  ## The `--target` a rustc command line names, "" for none (a host unit,
+  ## or a build with no foreign target).
+  for i, a in argv:
+    if a == "--target" and i + 1 < argv.len: result = argv[i + 1]
+    elif a.startsWith("--target="): result = a["--target=".len .. ^1]
 
 proc effectiveSplitDebuginfo*(argv: openArray[string]): string =
   ## The `-C split-debuginfo` a rustc command line compiles with: the value
@@ -469,6 +491,7 @@ type
     argv, env, launchEnv, outputs, declared, inputs, deps, scratch: seq[string]
     cwd, outDir, depInfo: string
     fed: bool
+    targetSysroot: bool   ## runs the target sysroot's rustc
     launch: FedLaunch
     lock: LockIdentity
 
@@ -498,6 +521,13 @@ proc planContext(plan: CargoPlan; cfg: PlanUnitsConfig): PlanContext =
   if cfg.storeRoot.len > 0 and not cfg.storeRoot.isAbsolute:
     raise newException(ValueError, "the store root must be absolute: " &
       cfg.storeRoot)
+  if cfg.targetSysroot.triple.len > 0 and
+      (not cfg.targetSysroot.rustc.isAbsolute or
+       cfg.targetSysroot.mergeEdge.len == 0):
+    raise newException(ValueError, "a target sysroot needs an absolute " &
+      "rustc and the id of the edge that merges it: " &
+      cfg.targetSysroot.rustc.escape() & ", " &
+      cfg.targetSysroot.mergeEdge.escape())
   if cfg.launcher.len > 0 and (not cfg.launcher.isAbsolute or
       not fileExists(cfg.launcher)):
     raise newException(ValueError, "the launcher must be an absolute, " &
@@ -531,6 +561,18 @@ proc prepareUnit(u: PlanUnit; cfg: PlanUnitsConfig; ctx: PlanContext;
   let where = "the unit " & u.id
   for a in u.argv: p.argv.add expandKeepingSlots(ctx.roots, a, where)
   p.cwd = expand(ctx.roots, u.cwd, where)
+  # A target unit under a foreign `--target` runs the target sysroot's
+  # rustc, which has the target's standard library; cargo recorded the host
+  # rustc for it. A host unit keeps the rustc cargo recorded.
+  let target = unitTarget(p.argv)
+  let sysroot = cfg.targetSysroot
+  if target.len > 0 and sysroot.triple.len > 0:
+    if target != sysroot.triple:
+      refused.add (u.id, "is compiled for the target " & target &
+        ", and the target sysroot given is for " & sysroot.triple)
+      return
+    p.argv[0] = sysroot.rustc
+    p.targetSysroot = true
   var named: seq[string]
   for (name, value) in u.env:
     # What the dev shell's cargo wrapper changed for itself, which cargo
@@ -570,6 +612,9 @@ proc prepareUnit(u: PlanUnit; cfg: PlanUnitsConfig; ctx: PlanContext;
         let path = expand(ctx.roots, o, where)
         if path notin p.inputs: p.inputs.add path
   for c in u.consumes: p.deps.add planUnitEdgeId(ctx.byId[c])
+  if p.targetSysroot:
+    p.deps.add sysroot.mergeEdge
+    p.inputs.add sysroot.rustc
   if u.cargoIncrementalDir.len > 0: p.scratch.add p.outDir / "incremental"
   if p.fed:
     if p.depInfo.len == 0:

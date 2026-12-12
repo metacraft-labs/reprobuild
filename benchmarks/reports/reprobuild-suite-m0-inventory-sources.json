@@ -3,7 +3,7 @@
     "graphOwnedHelperArtifacts": 38,
     "nimTestBinaries": 3662,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 935,
+    "pureUnitTests": 934,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
     "testEntries": 3727
   },
@@ -2125,8 +2125,8 @@
       "graph-fixture": 34,
       "integration": 2083,
       "platform/destructive": 229,
-      "pure unit": 935,
-      "unclassified": 446
+      "pure unit": 934,
+      "unclassified": 447
     },
     "graphOwnedTestArtifacts": [
       {
@@ -8971,7 +8971,7 @@
             "oracleTarget",
             "t"
           ],
-          "line": 202,
+          "line": 225,
           "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
           "patterns": [
             "rustc"
@@ -8988,7 +8988,7 @@
             "oracleTarget",
             "t"
           ],
-          "line": 307,
+          "line": 330,
           "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
           "patterns": [
             "rustc"
@@ -9005,7 +9005,7 @@
             "oracleTarget",
             "t"
           ],
-          "line": 336,
+          "line": 359,
           "path": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
           "patterns": [
             "rustc"
@@ -16509,8 +16509,8 @@
     },
     {
       "binary": "build/test-bin/t_plan_units",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "unclassified",
+      "classificationReason": "imports `directive_record`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -16523,7 +16523,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cargo_edge/tests/t_plan_units.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 8,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -65995,14 +65995,16 @@
         "repro_build_engine",
         "repro_cargo_edge",
         "repro_cargo_fetch",
+        "repro_dsl_stdlib",
         "repro_lock",
+        "repro_standard_provider",
         "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
@@ -66077,8 +66079,8 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_rqe_cg5_registry_lift_graph_production.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
