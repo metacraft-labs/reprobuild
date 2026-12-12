@@ -34,9 +34,12 @@
 ## 5. an egress check run's record goes through the drop directory: the
 ##    shipping unit's harvest reports moving it;
 ## 6. the sink accepts the host again, and every record queued in step 2
-##    reaches it exactly once, numbered by the harvest on the way in (the
-##    host's evidence sequence, A19: compared without that number and the
-##    harvest's source mark); this engine's shipping lock is then the
+##    reaches it exactly once (compared without the host's evidence number
+##    and the harvest's source mark, A19). On the pre-181 stand-in the
+##    harvest moves them out of the old outbox and numbers each on the way
+##    in; on the pre-188 stand-in they already sit in the shipping user's
+##    own outbox, which no harvest touches, so they ship as that engine
+##    wrote them, unnumbered (spec §10.4, "Who numbers"); this engine's shipping lock is then the
 ##    shipping user's own, 0600 (A11 round 29: round 28's legacy move made
 ##    it root's, and no shipping run could take it again);
 ## 6b. a shipping lock an earlier engine left root-owned 0644 is handed
@@ -309,8 +312,13 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     "journalctl -q -o cat --no-pager -u repro-addon-evidence.service | tail -25; true").stdout
   step("every record queued before the upgrade reached the sink exactly once",
        counts.len == queued.len and counts.allIt(it == 1), $counts & shipDiag)
-  step("the harvest numbered each of them on the way in (G57)",
-       numberedCount == queued.len, $numberedCount & " of " & $queued.len)
+  if pre181:
+    step("pre-181: the harvest numbered each of them on the way in (G57)",
+         numberedCount == queued.len, $numberedCount & " of " & $queued.len)
+  else:
+    step("pre-188: they shipped as the stand-in wrote them, unnumbered " &
+         "(no harvest moves the shipping user's own outbox)",
+         numberedCount == 0, $numberedCount & " of " & $queued.len)
   # The shipping lock is the shipping user's own (A11 round 29). On the
   # pre-181 stand-in the legacy move, as root, took it first.
   let lockOwner = g.exec("stat -c '%u %a %h' " & ShipState & "/ship.lock; " &
