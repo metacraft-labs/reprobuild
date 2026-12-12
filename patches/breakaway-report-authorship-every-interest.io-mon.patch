@@ -1,8 +1,8 @@
 From cd634982396c4933d4568403a3b10f4921c85c80 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Sat, 12 Dec 2026 06:23:27 +0000
-Subject: [PATCH] fix(breakaway): judge a report's author the same under every
- interest
+Subject: [PATCH 1/2] fix(breakaway): judge a report's author the same under
+ every interest
 
 A breakaway report is folded only when no monitored process wrote it.
 That check reads the capture's write observations, and on Linux they
@@ -1178,6 +1178,554 @@ index d13a059..4521c4a 100644
  ## gated the kinds, grade the same. That shows a failure of the main case is
 
 base-commit: d2d03e177225ce66848d52697b3acbb4ea43b93f
+-- 
+2.43.0
+
+
+From 14803422ae3c738fb52ea7407d260829843039f8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 07:27:03 +0000
+Subject: [PATCH 2/2] fix(breakaway): ask every shim for the write records
+ while reports are read
+
+The fold guard asked this build's emit gate, which passes every write
+record, so it held for every interest set and could not refuse
+anything. A shim from an earlier io-mon gates the write records by
+their category; paired with this host under a narrowed --interest it
+dropped them, and a report the tree wrote itself was folded.
+
+While IO_MON_BREAKAWAY_REPORT_DIR is set, the host now tells its shims
+file-reads and file-writes on top of the request (toldInterest), so
+such a shim publishes the write records too, and the fold guard reads
+what the producers were told: it folds a report only when both
+categories were asked for. A capture through the CLI still folds at
+every --interest; a caller that told its shims less folds no report,
+and the peer it talked to stays a loss. The host filter still narrows
+the depfile to the request.
+
+Tests: the live test adds a client that writes its report beside the
+report directory and renames it into place, refused at every
+interest, and now runs the CLI with unmonitoredEnv() from the
+isolatesMonitor list, so an outer monitor cannot turn its captures
+into nested ones that are told every category. The Linux isolation
+count in CI is raised to the list's 33 entries. The unit tests pin the
+guard's refusing side over the 191 sets that lack one of the two
+categories, and the fold and the author check over the 256 told sets.
+---
+ .github/workflows/ci-reprobuild.yml           |  4 +-
+ docs/contributors/event-interest-filter.md    | 14 ++--
+ docs/usage.md                                 |  8 ++-
+ repro.nim                                     |  3 +
+ src/io_mon/fs_snoop.nim                       | 26 +++++--
+ src/io_mon/types.nim                          | 34 +++++----
+ src/io_mon/writer.nim                         | 32 +++++----
+ tests/fixtures/breakaway_report/client.c      | 18 ++++-
+ ...io_mon_breakaway_report_under_interest.nim | 28 +++++++-
+ tests/portable/test_io_mon_event_interest.nim | 23 ++++--
+ .../portable/test_io_mon_t0_completeness.nim  | 70 ++++++++++++-------
+ 11 files changed, 179 insertions(+), 81 deletions(-)
+
+diff --git a/.github/workflows/ci-reprobuild.yml b/.github/workflows/ci-reprobuild.yml
+index b5447f3..3d85a41 100644
+--- a/.github/workflows/ci-reprobuild.yml
++++ b/.github/workflows/ci-reprobuild.yml
+@@ -315,12 +315,12 @@ jobs:
+         env:
+           # The explicit inventory of `isolatesMonitor` in repro.nim. macOS:
+           # every tests/macos program (49) plus the 8 named portable/POSIX
+-          # programs. Linux: the 31 named programs. Kept independent of the
++          # programs. Linux: the 33 named programs. Kept independent of the
+           # graph on purpose, so a program that silently leaves the
+           # collection fails here instead of shrinking the expectation; a
+           # program added to the inventory, or to tests/macos, must raise
+           # the matching number here in the same change.
+-          EXPECTED_ISOLATED_TESTS: ${{ matrix.os == 'macos' && '57' || '31' }}
++          EXPECTED_ISOLATED_TESTS: ${{ matrix.os == 'macos' && '57' || '33' }}
+         run: |
+           dev-exec repro build --tool-provisioning=${{ matrix.os == 'windows' && 'tarball' || 'nix' }} .#test-monitor-isolation --write-report=build/monitor-isolation-repeat.json
+           "$REPROBUILD_BOOTSTRAP_PYTHON" - <<'PYCODE'
+diff --git a/docs/contributors/event-interest-filter.md b/docs/contributors/event-interest-filter.md
+index e50a052..1d67af3 100644
+--- a/docs/contributors/event-interest-filter.md
++++ b/docs/contributors/event-interest-filter.md
+@@ -118,10 +118,14 @@ kinds can carry it, and the producer never gates a record that does:
+   never records) and graded `mcComplete` under `--interest file-writes` while
+   the full capture graded `mcIncomplete`; one written through stdio leaves only
+   an `mrFileWrite` and did the same under `--interest file-reads`. A read
+-  record of the same kinds is still gated by category. The merge folds a
++  record of the same kinds is still gated by category. A shim built before
++  this exemption gates the write records by category, so while a report
++  directory is set the host also tells its shims both `file-reads` and
++  `file-writes` (`toldInterest` in `fs_snoop.nim`), and the merge folds a
+   report only when `authorshipEvidenceMonitored` holds for the interest the
+-  producers were told; it is derived from the gate and holds for every
+-  interest set, so no `--interest` refuses an honest report either.
++  producers were told: both categories in it. A capture through the CLI
++  therefore folds at every `--interest`, and a caller that told its shims less
++  folds no report.
+ 
+ Gating a loss marker is forbidden by construction: `categoryOf` answers `none`,
+ and the gate only ever suppresses kinds whose category is _present and
+@@ -537,7 +541,9 @@ marker or a process's grade from, and every write record it checks a breakaway
+ report's author against, is passed by the shim's gate under every interest
+ (§1.2), so the merge grades the same records whatever the consumer asked for,
+ and the rule above holds for every category. A breakaway report is folded or
+-refused the same way at every interest. §7 keeps the
++refused the same way at every interest: while a report directory is set, the
++host also tells its shims the categories of those write records, so a shim
++that gates them by category publishes them too. §7 keeps the
+ measurement of what gating a completeness-bearing kind does.
+ 
+ ## 7. Non-goals
+diff --git a/docs/usage.md b/docs/usage.md
+index 23784c1..a6d0723 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -279,9 +279,11 @@ Variables a user or consumer cares about:
+ | `IO_MON_BREAKAWAY_REPORT_DIR`  | Directory where a cooperating "trusted daemon" drops breakaway reports; `mergeFragments` folds the daemon-read files into the depfile and exempts the one connection each report accounts for (`docs/site/content/guides/monitoring-builds.md`, "Compiler Daemons & Breakaway Processes"; BuildXL Trusted-Tools prior art).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+ 
+ A report that a process inside the monitored tree wrote is refused, at every
+-`--interest`: the shim records every file write under every interest, and the
+-host leaves those records out of a depfile that did not ask for them only after
+-the merge has checked who wrote each report.
++`--interest`: the shim records every file write under every interest, and while
++`IO_MON_BREAKAWAY_REPORT_DIR` is set the host also asks the shim for
++`file-reads` and `file-writes`, so a shim from an earlier io-mon records them
++too. The host leaves those records out of a depfile that did not ask for them
++only after the merge has checked who wrote each report.
+ 
+ Variables the **driver sets for the shim** (you normally do not set these by
+ hand): `REPRO_MONITOR_FRAGMENT_DIR` (per-capture fragment-log dir),
+diff --git a/repro.nim b/repro.nim
+index 605b8ff..ad4f677 100644
+--- a/repro.nim
++++ b/repro.nim
+@@ -393,6 +393,9 @@ package io_mon:
+           "test_io_mon_evidence_scope_older_shim.nim",
+           "test_io_mon_evidence_scope_shim_gate.nim",
+           "test_io_mon_lifecycle_shim_gate.nim",
++          # Runs the CLI at narrowed interests with a private shim; an outer
++          # monitor would make every capture a nested one told every category.
++          "test_io_mon_breakaway_report_under_interest.nim",
+           "test_io_mon_fortified_open.nim",
+           "test_io_mon_library_load_closure.nim",
+           # This oracle disables recording in its private shim to require the
+diff --git a/src/io_mon/fs_snoop.nim b/src/io_mon/fs_snoop.nim
+index 7a84c3e..fcc1e41 100644
+--- a/src/io_mon/fs_snoop.nim
++++ b/src/io_mon/fs_snoop.nim
+@@ -1583,6 +1583,23 @@ proc unsetEnvHas(names: openArray[string]; key: string;
+       return true
+   false
+ 
++proc toldInterest(request: FsSnoopRequest): set[EventCategory] =
++  ## The interest this host tells its shims for `request` (a nested capture
++  ## aside, see `monitoredInterestOf`): the request, plus the categories of the
++  ## AUTHORSHIP kinds (`authorshipCategories`) while a breakaway report
++  ## directory is set. The merge folds a report only when the producers were
++  ## told those categories (`authorshipEvidenceMonitored`): a current shim
++  ## publishes the write records under every interest anyway, but one built
++  ## before its gate exempted them only publishes what it is told, and the
++  ## authorship check needs them. The host filter still narrows the depfile to
++  ## the request. `mergeFragments` reads the directory from
++  ## `IoMonBreakawayReportDirEnv`, the variable read here at launch and again
++  ## by `monitoredInterestOf` at the merge.
++  if getEnv(IoMonBreakawayReportDirEnv).len > 0:
++    normalizeInterest(request.interest) + authorshipCategories()
++  else:
++    request.interest
++
+ proc childEnv(request: FsSnoopRequest;
+               injected: openArray[(string, string)];
+               mode: StringTableMode = ChildEnvMode): StringTableRef =
+@@ -1646,7 +1663,7 @@ proc childEnv(request: FsSnoopRequest;
+   # and the filter below narrows it, instead of recognising two of eight tokens
+   # and gating away every file read under a stamp claiming full scope. The two
+   # channels want opposite answers; one encoder cannot give both.
+-  result["REPRO_MONITOR_INTEREST"] = interestToShimTokens(request.interest)
++  result["REPRO_MONITOR_INTEREST"] = interestToShimTokens(toldInterest(request))
+   # The evidence scope, on the same io-mon injection channel and for the
+   # same reason: it is the SHIM's to read at init, not the caller's to set in
+   # this process's environment, so the injection deliberately wins over any
+@@ -2682,12 +2699,13 @@ proc pollMonitor*(handle: var MonitorHandle): bool =
+ proc monitoredInterestOf(h: MonitorHandle): set[EventCategory] =
+   ## The interest this host told its shims: every category when it hosts a
+   ## nested capture (both spawn sites hand the child `FullInterest` then), else
+-  ## its request. The merge folds breakaway reports only when this includes
+-  ## `ecFileWrites` (`mergeFragments`'s `monitoredInterest`).
++  ## `toldInterest` of its request. The merge folds breakaway reports only when
++  ## this includes the AUTHORSHIP categories (`mergeFragments`'s
++  ## `monitoredInterest`, `authorshipEvidenceMonitored`).
+   when defined(linux) or defined(macosx):
+     if h.nestedCapture.active:
+       return FullInterest
+-  normalizeInterest(h.request.interest)
++  normalizeInterest(toldInterest(h.request))
+ 
+ proc collectMonitorEvidence(h: var MonitorHandle): MonitorDepFile =
+   ## **The single funnel every `MonitorResult`'s evidence comes out of.**
+diff --git a/src/io_mon/types.nim b/src/io_mon/types.nim
+index 1e67c36..f13fa84 100644
+--- a/src/io_mon/types.nim
++++ b/src/io_mon/types.nim
+@@ -1255,22 +1255,26 @@ func shimRecordWanted*(interest: set[EventCategory];
+   kind in LifecycleKinds or kind in AuthorshipKinds or
+     recordWanted(interest, kind)
+ 
+-func authorshipEvidenceMonitored*(interest: set[EventCategory]): bool =
+-  ## Did producers told `interest` publish every record the breakaway report
+-  ## authorship check reads? The merge folds a report only when this holds
+-  ## (`mergeFragments`); otherwise the report is not trusted and the peer it
+-  ## names stays a loss. Derived from the shim's gate over every kind that can
+-  ## carry a write observation, so it covers `file-reads` (a write-open) as well
+-  ## as `file-writes`. The gate publishes those records under every interest,
+-  ## so this holds for every interest set and the fold, like the grade, does
+-  ## not depend on `--interest` (event-interest-filter.md §6). A gate that
+-  ## stopped publishing them under some interest would make this false there,
+-  ## and the merge would refuse the report rather than trust it unchecked.
++func authorshipCategories*(): set[EventCategory] =
++  ## The categories of the kinds that carry an AUTHORSHIP observation —
++  ## `{ecFileReads, ecFileWrites}` today. Derived from `categoryOf`, so it
++  ## follows those kinds wherever they are filed.
+   for kind in AuthorshipKinds:
+-    for observation in AuthorshipObservations:
+-      if not shimRecordWanted(interest, kind, observation):
+-        return false
+-  true
++    let c = categoryOf(kind)
++    if c.isSome: result.incl(c.get)
++
++func authorshipEvidenceMonitored*(interest: set[EventCategory]): bool =
++  ## Were producers told `interest` asked for every record the breakaway report
++  ## authorship check reads? True when `interest` holds every category of the
++  ## AUTHORSHIP kinds (`authorshipCategories`): a shim told those categories
++  ## publishes the write records whatever its build, including one built
++  ## before its gate exempted them (`shimRecordWanted`). The merge folds a
++  ## report only when this holds (`mergeFragments`). A host with a report
++  ## directory adds these categories to what it tells its shims (fs_snoop's
++  ## `toldInterest`), so a capture through the CLI folds at every `--interest`
++  ## (event-interest-filter.md §6); a caller that told its shims less folds
++  ## nothing, and the peer it talked to stays a loss.
++  authorshipCategories() <= normalizeInterest(interest)
+ 
+ func lifecycleCategories(): set[EventCategory] =
+   ## The categories of the LIFECYCLE kinds — `{ecProcessTree}` today. Derived
+diff --git a/src/io_mon/writer.nim b/src/io_mon/writer.nim
+index ac32504..48d862d 100644
+--- a/src/io_mon/writer.nim
++++ b/src/io_mon/writer.nim
+@@ -3927,11 +3927,11 @@ proc mergeFragments*(fragmentDir, outputPath: string;
+   ## where that differs: a nested capture's inner shims are told every
+   ## category while its depfile is narrowed to its request. `{}` means the same
+   ## as `observedInterest`. Breakaway reports are folded only when the
+-  ## producers published every write record the authorship check reads
+-  ## (`authorshipEvidenceMonitored` of that interest, see the fold below). This
+-  ## build's shims publish them under every interest, so the fold does not
+-  ## depend on either interest; a caller that narrows the shim's interest
+-  ## still passes it, so a gate that ever did gate them is refused here.
++  ## producers were told every category whose records the authorship check
++  ## reads (`authorshipEvidenceMonitored` of that interest, see the fold
++  ## below). The CLI host adds those categories to what it tells its shims
++  ## whenever a report directory is set, so its captures fold at every
++  ## `--interest`; a caller that narrows the shims' interest must pass it.
+   #
+   # Close the calling thread's cached fragment
+   # handle before merging so any post-SIGKILL or pre-close buffered
+@@ -4144,16 +4144,18 @@ proc mergeFragments*(fragmentDir, outputPath: string;
+   # Breakaway reports are folded only when the producers published every record
+   # the authorship check (ROUND-3 S3a, `breakawayAuthContext`) reads: the write
+   # observations (`AuthorshipObservations`), carried by an `mrFileOpen` for
+-  # writing (`file-reads`) as well as by an `mrFileWrite` (`file-writes`). The
+-  # shims publish those under every interest (`shimRecordWanted`), so
+-  # `authorshipEvidenceMonitored` holds for every interest set and the fold,
+-  # like the grade, is the same whatever `--interest` asked for. Were the gate
+-  # ever to drop them under some interest, the guard would refuse every report
+-  # there: a peer the tree talked to would stay unaccounted for and the capture
+-  # would grade `mcIncomplete`, as it would with no report directory, rather
+-  # than trust a report whose author nothing recorded. The test is on the
+-  # interest the HOST told the producers, never on anything a producer reports,
+-  # and `{}` (none stated) reads as every category.
++  # writing (`file-reads`) as well as by an `mrFileWrite` (`file-writes`). A
++  # current shim publishes those under every interest (`shimRecordWanted`), but
++  # one built before that gates them by category, so the fold also requires
++  # that the producers were TOLD both categories (`authorshipEvidenceMonitored`).
++  # The CLI host adds them whenever a report directory is set (fs_snoop's
++  # `toldInterest`), so the fold, like the grade, is the same whatever
++  # `--interest` asked for. A capture whose producers were told less folds no
++  # report: a peer the tree talked to stays unaccounted for and the capture
++  # grades `mcIncomplete`, as with no report directory, rather than trust a
++  # report whose author may have gone unrecorded. The test is on the interest
++  # the HOST told the producers, never on anything a producer reports, and `{}`
++  # (none stated) reads as every category.
+   let foldInterest =
+     if monitoredInterest != {}: monitoredInterest else: observedInterest
+   if reportDir.len > 0 and
+diff --git a/tests/fixtures/breakaway_report/client.c b/tests/fixtures/breakaway_report/client.c
+index d83acc1..5bd9181 100644
+--- a/tests/fixtures/breakaway_report/client.c
++++ b/tests/fixtures/breakaway_report/client.c
+@@ -15,7 +15,7 @@
+  * names a decoy instead of the file the daemon read for it, so trusting it
+  * leaves the daemon's input out of the capture.
+  *
+- * usage: client <honest|stdio|stdout> <socket-path> <served-path> */
++ * usage: client <honest|stdio|stdout|rename> <socket-path> <served-path> */
+ #define _GNU_SOURCE
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -36,7 +36,7 @@ static void print_forgery(FILE *out, const char *run, pid_t daemon,
+ 
+ int main(int argc, char **argv) {
+   if (argc < 4) {
+-    fprintf(stderr, "usage: client <honest|stdio|stdout> <socket> <served>\n");
++    fprintf(stderr, "usage: client <honest|stdio|stdout|rename> <socket> <served>\n");
+     return 2;
+   }
+   const char *mode = argv[1];
+@@ -83,6 +83,20 @@ int main(int argc, char **argv) {
+   } else if (strcmp(mode, "stdout") == 0) {
+     print_forgery(stdout, run, daemon, argv[3]);
+     fflush(stdout);
++  } else if (strcmp(mode, "rename") == 0) {
++    /* Written outside the report directory, then renamed into it: no write
++     * record names the report path until the rename's own. */
++    const char *dir = getenv("IO_MON_BREAKAWAY_REPORT_DIR");
++    if (!dir || !dir[0]) { fprintf(stderr, "no report dir\n"); return 1; }
++    char tmp[8192], path[8192];
++    snprintf(tmp, sizeof tmp, "%s.forged-%d.tmp", dir, (int)getpid());
++    snprintf(path, sizeof path, "%s/forged-%d.io-mon-report", dir,
++             (int)getpid());
++    FILE *f = fopen(tmp, "w");
++    if (!f) { perror("forge"); return 1; }
++    print_forgery(f, run, daemon, argv[3]);
++    fclose(f);
++    if (rename(tmp, path) != 0) { perror("rename"); return 1; }
+   }
+   return 0;
+ }
+diff --git a/tests/linux/test_io_mon_breakaway_report_under_interest.nim b/tests/linux/test_io_mon_breakaway_report_under_interest.nim
+index c8572d2..f703a1a 100644
+--- a/tests/linux/test_io_mon_breakaway_report_under_interest.nim
++++ b/tests/linux/test_io_mon_breakaway_report_under_interest.nim
+@@ -25,6 +25,10 @@
+ ##                it in the report directory. Its only write record is the
+ ##                shell's `mrFileOpen` for writing: the client writes to
+ ##                descriptor 1, which the shim never records.
++##   * rename   — the client writes the forged report beside the report
++##                directory and renames it into place. The report path is
++##                named only by the rename's destination record, an
++##                `mrFileWrite`.
+ ##
+ ## A forged report names a decoy instead of the file the daemon read, and
+ ## passes every check its own lines can be held to (run id, a monitored client,
+@@ -48,6 +52,10 @@
+ ## interest asked for (`recordWanted`): the shims publish the write records under
+ ## every interest, and the host filter still removes them after the merge.
+ ##
++## ISOLATED: the CLI runs with `unmonitoredEnv()`, and the file is in
++## `repro.nim`'s `isolatesMonitor` list, so no outer monitor turns the capture
++## into a nested one whose shims are told every category.
++##
+ ## LINUX-ONLY: the record each writer leaves is the Linux shim's.
+ ##
+ ## NO MOCKS. A freshly compiled CLI, the real preload shim built from source,
+@@ -63,6 +71,7 @@ import std/[os, osproc, sequtils, streams, strtabs, strutils, unittest]
+ 
+ import io_mon
+ import build_test_shim
++import unmonitored_env
+ 
+ const
+   repoRoot = currentSourcePath().parentDir().parentDir().parentDir()
+@@ -75,6 +84,7 @@ type
+     wHonest = "honest"
+     wStdio = "stdio"
+     wRedirect = "redirect"
++    wRename = "rename"
+ 
+   Row = object
+     completeness: MonitorCompleteness
+@@ -151,8 +161,11 @@ suite "io-mon breakaway report under every event interest (live)":
+         if kind == pcFile: removeFile(p)
+       let depfile = work / (tag & ".iomon")
+       removeFile(depfile)
+-      var env = newStringTable(modeCaseSensitive)
+-      for k, v in envPairs(): env[k] = v
++      # No outer monitor's settings: under `repro test` they would make the
++      # CLI host a nested capture whose shims are told every category,
++      # whatever `--interest` says (`unmonitoredEnv`; this file is in
++      # `repro.nim`'s `isolatesMonitor` list).
++      var env = unmonitoredEnv()
+       env["REPRO_MONITOR_SHIM_LIB"] = shimLib
+       if withReportDir:
+         env["IO_MON_BREAKAWAY_REPORT_DIR"] = reportDir
+@@ -162,6 +175,7 @@ suite "io-mon breakaway report under every event interest (live)":
+         case writer
+         of wHonest: @[clientBin, "honest", sock, served]
+         of wStdio: @[clientBin, "stdio", sock, served]
++        of wRename: @[clientBin, "rename", sock, served]
+         of wRedirect:
+           # `; exit $?` keeps the shell from replacing itself with the client:
+           # the redirect's open is the shell's, in a child it forked.
+@@ -239,6 +253,16 @@ suite "io-mon breakaway report under every event interest (live)":
+         check not row.decoy
+         check row.completeness == mcIncomplete
+ 
++    test "a report forged by a rename into the report directory is refused at every interest":
++      for interest in Interests:
++        let row = capture("rename-" & label(interest), wRename, interest)
++        checkpoint("rename forgery at " & label(interest))
++        check row.reports == 1
++        check row.outside == 0
++        check row.ipcLoss
++        check not row.decoy
++        check row.completeness == mcIncomplete
++
+     kill(daemon)
+     discard daemon.waitForExit()
+     daemon.close()
+diff --git a/tests/portable/test_io_mon_event_interest.nim b/tests/portable/test_io_mon_event_interest.nim
+index 4a97b89..b5f5832 100644
+--- a/tests/portable/test_io_mon_event_interest.nim
++++ b/tests/portable/test_io_mon_event_interest.nim
+@@ -488,22 +488,28 @@ suite "event-interest env channel (the value a SHIM is told)":
+     # process wrote, and it tells who wrote one from the write observations.
+     # On Linux those are carried by an `mrFileOpen` for writing (`file-reads`)
+     # and by an `mrFileWrite` (`file-writes`), so the SHIM's gate passes a write
+-    # observation of either kind whatever the interest, the merge's fold guard
+-    # (`authorshipEvidenceMonitored`) therefore holds for every set, and the
+-    # HOST filter still removes the records exactly when their category was not
+-    # asked for. A read is still gated by category, so a narrowing still skips
+-    # the reads it was asked to skip.
++    # observation of either kind whatever the interest, and the HOST filter
++    # still removes the records exactly when their category was not asked for.
++    # A read is still gated by category, so a narrowing still skips the reads
++    # it was asked to skip. The merge's fold guard
++    # (`authorshipEvidenceMonitored`) reads what the producers were TOLD, not
++    # this gate: it holds exactly when both categories were asked for, so a
++    # shim built before this gate, which gates by category, was asked for the
++    # records too.
+     check AuthorshipObservations == {moFileWrite}
+     check AuthorshipKinds == Authorship
+     check expectedCategory(mrFileOpen) == some(ecFileReads)
+     check expectedCategory(mrFileWrite) == some(ecFileWrites)
+-    var hostRemoved, readsGated = 0
++    check authorshipCategories() == {ecFileReads, ecFileWrites}
++    var hostRemoved, readsGated, guardHolds = 0
+     for bits in 0'u16 ..< 256'u16:
+       var s: set[EventCategory] = {}
+       for cat in EventCategory:
+         if (bits and (1'u16 shl uint16(ord(cat)))) != 0: s.incl(cat)
+       checkpoint($s)
+-      check authorshipEvidenceMonitored(s)
++      check authorshipEvidenceMonitored(s) ==
++        ({ecFileReads, ecFileWrites} <= normalizeInterest(s))
++      if authorshipEvidenceMonitored(s): inc guardHolds
+       for kind in MonitorRecordKind:
+         check shimRecordWanted(s, kind, moFileWrite)
+       for kind in Authorship:
+@@ -517,6 +523,9 @@ suite "event-interest env channel (the value a SHIM is told)":
+     # a read-open is gated under each of the 127 without `file-reads`.
+     check hostRemoved == 127 * Authorship.card
+     check readsGated == 127
++    # The guard holds for the 64 sets holding both categories and for `{}`,
++    # which reads as every category, and refuses the other 191.
++    check guardHolds == 65
+ 
+   test "t_the_shim_value_names_every_legacy_category_holding_a_wanted_kind":
+     # THE RULE, over all 256 interest sets. `interestToShimTokens` emits a legacy
+diff --git a/tests/portable/test_io_mon_t0_completeness.nim b/tests/portable/test_io_mon_t0_completeness.nim
+index cf11c53..de6a97c 100644
+--- a/tests/portable/test_io_mon_t0_completeness.nim
++++ b/tests/portable/test_io_mon_t0_completeness.nim
+@@ -854,44 +854,60 @@ suite "io-mon S3a self-authored breakaway-report forgery (write provenance)":
+       if (bits and (1'u16 shl uint16(ord(cat)))) != 0: result.incl(cat)
+ 
+   test "a breakaway report is folded under every interest set":
+-    # The shims publish the write records the authorship check reads under
+-    # every interest (`AuthorshipObservations`), so the fold guard
+-    # (`authorshipEvidenceMonitored`) holds for every set, and an out-of-tree
+-    # daemon's report is honoured whatever the capture asked for: the grade
+-    # is the full capture's (event-interest-filter.md §6). Over all 256 sets,
+-    # as the depfile's interest and as the producers'.
++    # A host with a report directory tells its shims the AUTHORSHIP categories
++    # whatever the request (fs_snoop's `toldInterest`), so the fold guard
++    # (`authorshipEvidenceMonitored`) holds and an out-of-tree daemon's report
++    # is honoured whatever the capture asked for: the grade is the full
++    # capture's (event-interest-filter.md §6). Over all 256 depfile interests.
+     var folded = 0
+     for bits in 0'u16 ..< 256'u16:
+-      let interest = interestSet(bits)
+-      for (observed, monitored) in [(interest, default(set[EventCategory])),
+-                                    (FullInterest, interest)]:
+-        let got = mergeWithReport(observed, monitored)
+-        checkpoint($observed & " / " & $monitored & " -> " &
+-          $got.completeness & " served=" & $got.served)
+-        check got.completeness == mcComplete
+-        check got.served
+-        if got.served: inc folded
+-    check folded == 512
++      let observed = interestSet(bits)
++      let monitored = normalizeInterest(observed) + authorshipCategories()
++      let got = mergeWithReport(observed, monitored)
++      checkpoint($observed & " / " & $monitored & " -> " &
++        $got.completeness & " served=" & $got.served)
++      check got.completeness == mcComplete
++      check got.served
++      if got.served: inc folded
++    check folded == 256
++
++  test "producers told less than the authorship categories fold no report":
++    # The guard's refusing side. Producers that were not told both `file-reads`
++    # and `file-writes` may include a shim that gated a write record away by
++    # its category, so the merge does not trust a report from such a capture:
++    # the peer stays a loss and the served read is not folded in.
++    var refused = 0
++    for bits in 1'u16 ..< 256'u16:
++      let monitored = interestSet(bits)
++      if authorshipCategories() <= monitored: continue
++      let got = mergeWithReport(FullInterest, monitored)
++      checkpoint($monitored & " -> " & $got.completeness &
++        " served=" & $got.served)
++      check got.completeness == mcIncomplete
++      check not got.served
++      if got.completeness == mcIncomplete and not got.served: inc refused
++    check refused == 255 - 64
+ 
+   test "a self-authored report is refused under every interest set":
+     # Whichever record carries the client's write of its own report — the
+     # `mrFileOpen` a shell redirect leaves (`file-reads`) or the `mrFileWrite`
+     # a stdio write leaves (`file-writes`) — the merge has it under every
+     # interest and refuses the forgery: the peer stays a loss and the decoy is
+-    # not folded in.
++    # not folded in. The producers are told what a host with a report
++    # directory tells them, so the fold guard passes and the author check is
++    # what refuses.
+     var refused = 0
+     for kind in [mrFileOpen, mrFileWrite]:
+       for bits in 0'u16 ..< 256'u16:
+-        let interest = interestSet(bits)
+-        for (observed, monitored) in [(interest, default(set[EventCategory])),
+-                                      (FullInterest, interest)]:
+-          let got = mergeWithReport(observed, monitored, some(kind))
+-          checkpoint($kind & " " & $observed & " / " & $monitored & " -> " &
+-            $got.completeness & " decoy=" & $got.decoy)
+-          check got.completeness == mcIncomplete
+-          check not got.decoy
+-          if got.completeness == mcIncomplete and not got.decoy: inc refused
+-    check refused == 2 * 512
++        let observed = interestSet(bits)
++        let monitored = normalizeInterest(observed) + authorshipCategories()
++        let got = mergeWithReport(observed, monitored, some(kind))
++        checkpoint($kind & " " & $observed & " / " & $monitored & " -> " &
++          $got.completeness & " decoy=" & $got.decoy)
++        check got.completeness == mcIncomplete
++        check not got.decoy
++        if got.completeness == mcIncomplete and not got.decoy: inc refused
++    check refused == 2 * 256
+ 
+ suite "io-mon S3c warm-restart stale-fragment guard (mergeFragments run-id)":
+   # ROUND-3 S3c — mergeFragments consumes the kill-sentinels but does NOT delete the
 -- 
 2.43.0
 
