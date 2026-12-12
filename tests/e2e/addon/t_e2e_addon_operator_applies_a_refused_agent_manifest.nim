@@ -7,7 +7,11 @@
 ## built from this tree) is given a signed manifest -- canonical text, a
 ## sealed secret, the v3 attestation block -- whose generation gives a
 ## running unit that had no floor its first floor, and waives the floor of
-## a running unit that had one. Then:
+## a running unit that had one. Its ``--secrets-dir`` is made the ramfs
+## sink first, with ``repro deploy-agent secrets-sink``, as an add-on host
+## runs it before the agent's ticks (§10.3, *Legacy delivery*): the plan
+## and the apply go through the engine's privilege split and its sink.
+## Then:
 ##
 ## 1. the unattended tick refuses it: exit 2, ``aoOperatorAction``
 ##    (``operator_action_required``), and its message names
@@ -154,6 +158,17 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        keygen.stdout & keygen.stderr)
   if keygen.exitCode != 0: return
   let recipient = pubKeyOf(keygen.stdout)
+  # The sink an add-on host runs before the agent's ticks (spec §10.3,
+  # *Legacy delivery*): without it every tick refuses the directory.
+  let sink = g.exec(engine & "/bin/repro deploy-agent secrets-sink" &
+    " --target " & Target & " --state-dir " & StateDir &
+    " --secrets-key " & KeyPath & " --secrets-dir " & SecretsDir &
+    " --allowed-signers /etc/repro/anchors/deploy-signers.anchors")
+  let fsType = g.exec("stat -f -c %T " & SecretsDir).stdout.strip()
+  step("secrets-sink makes the secrets directory a ramfs",
+       sink.exitCode == 0 and fsType == "ramfs",
+       fsType & "\n" & sink.stdout & sink.stderr)
+  if sink.exitCode != 0: return
 
   # Sequence 1: the installed generation, as the agent's: no change.
   var m1 = DeployManifest(target: Target, sequence: 1,
