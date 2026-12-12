@@ -1,10 +1,12 @@
 ## `csm14-describe`: parses the command line `repro.nim` declares through
-## nim-entrypoints, and registers the self-description entries, so
-## `--entrypoint=completion <shell>` prints its completion script.
+## nim-entrypoints, and registers the self-description entries. Built with
+## them enabled (`-d:entrypoint=main,complete,completion,help-json,
+## config-schema`), its Executable Protocol Note lists their protocols and
+## `--exec-protocol=completion-script/1 <shell>` prints its completion
+## script.
 ##
 ## When the test removes the `cli:` section, the description's template is
-## not declared and the program is a bare `main:`: its compile would still
-## write an entry list if it were given the define.
+## not declared and the program is a bare `main:`.
 
 import clispec, entrypoints, entrypoints/[clispec, describe]
 import ../repro

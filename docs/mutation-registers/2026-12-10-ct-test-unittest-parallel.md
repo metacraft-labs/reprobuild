@@ -64,6 +64,72 @@ code 37 of the legs below mutated.
 |---|---|---|---|---|
 | after the stand-down | the shim that stands down, with the rewritten ENTRY test | 50 (84 − 37 retired + 3 new) | 35 | 15 (12 equivalent, 2 not promised, 1 timing-only) |
 
+## Update 2026-12-12: a command line not addressed to the program is refused, and names carry every suite
+
+Two behaviours of the shim's classic build changed.
+
+* **Refusal.** In a classic program without nim-entrypoints, a first
+  argument `--exec-protocol=<id>` or `--entrypoint[=<name>]` (also
+  `--entrypoint <name>`) is not addressed to the program. The shim's first
+  `suite` or `test` to run now refuses it before any test runs: no test, no
+  answer file, a message on standard error that names `-d:entrypoint=tests`
+  and `--import:unittest_entry`, and exit 64 (`refuseNotAddressed`,
+  `protocol_output.nim`). This resolves FINDING F3. Where nim-entrypoints is
+  in the program (decided where each `suite` / `test` is written) such a
+  command line is still nim-entrypoints', and the shim reads none of its
+  flags.
+* **Names.** A test's classic name carries every enclosing suite, outermost
+  first (`outer::inner::deep`), in `--list`, in `--list-json` (whose
+  `suite` is the whole path) and in the `--run` match. The fork's
+  `std/unittest` runs a `--run` case only when its own `<suite>::<test>`
+  matches, taking `<suite>` from the `testSuiteName` in scope, so the shim
+  puts the whole path there before it hands the case over (see F1).
+
+What that does to the register:
+
+* **N01–N03:** the text they replace is unchanged; the ENTRY cases that
+  kill them were renamed (`the_two_argument_selector_is_refused_and_nothing_is_listed`,
+  `run_after_the_selector_is_refused_and_nothing_runs`,
+  `run_exact_with_run_after_the_selector_is_refused`) and now assert the
+  refusal instead of the stand-down. Not re-measured.
+* **M72:** its replaced text is gone. The line is now
+  `let ctpSuite = when declared(ctpSuitePath): ctpSuitePath else: ""`; leg
+  S02 below mutates it.
+* **M65–M67, M68:** the match arms are unchanged; `ctpSuite` is now the
+  whole path. Not re-measured.
+* **`t_tests_entry_lists_and_selects_exactly`:** 13 → 15 cases (one for
+  the test protocol refused with no answer, one for nested names), and the
+  fixture `fixture_protocol_entry_cases` gains `outer::inner::deep`.
+* **`t_shim_answers_test_protocol`:** its classic case (renamed `a classic
+  build keeps the shim's flags and refuses a protocol`) asserts the refusal,
+  and compiles a program whose only test is outside every suite, which only
+  the `test` site can refuse (leg R02).
+
+New legs, measured on 2026-12-12 against reprobuild `14f1aa8d4a` plus this
+change, each applied as an exact single-match replacement, the three
+fixtures ENTRY drives rebuilt, the test binary run, and both files restored
+and compared with `cmp` (R07 drives `t_shim_answers_test_protocol`, which
+compiles its own programs, instead):
+
+| leg | file | replace ⇒ with | result | red at head, or disposition |
+|---|---|---|---|---|
+| R01 | M | `when not (declared(selectedEntry) or declared(frameworkArgs)): ⏎   refuseNotAddressed() ⏎ let ctpParentSuitePath` ⇒ `when false: ⏎   refuseNotAddressed() ⏎ let ctpParentSuitePath` | SURVIVED | EQUIVALENT — the `suite`'s own refusal: without it the suite's first `test` refuses, still before any test runs. Only the suite's own code ahead of that test runs, which the refusal does not promise to stop (module code ahead of it runs too). |
+| R02 | M | ``` # As in ``suite``: before this test runs. ⏎   refuseNotAddressed() ``` ⇒ ``` # As in ``suite``: before this test runs. ⏎   discard ``` | KILLED | `t_shim_answers_test_protocol`: `a classic build keeps the shim's flags and refuses a protocol` (a program whose only test is outside every suite; ENTRY's fixtures all have a suite, whose refusal stands in, so ENTRY alone leaves it SURVIVED) |
+| R03 | P | `if not firstArgumentIsForAnother(): ⏎   return ⏎ var program` ⇒ `if true: ⏎   return ⏎ var program` | KILLED | ENTRY: 12 cases (every refusal case, and the selector halves of `no_argument_runs_every_test_and_fails_when_one_failed`, `a_passing_binary_exits_zero_and_no_selector_runs_it`, `run_runs_exactly_the_named_test`, `a_name_with_a_line_break_is_whole_in_the_catalog_only`) |
+| R04 | P | `exitNow(NotAddressedExitCode)` ⇒ `discard` | KILLED | ENTRY: the same 12 cases |
+| R05 | P | `const NotAddressedExitCode* = 64` ⇒ `const NotAddressedExitCode* = 0` | KILLED | ENTRY: the same 12 cases |
+| R06 | P | `"--import:unittest_entry (the std/unittest adapter)")` ⇒ `"(the std/unittest adapter)")` | KILLED | ENTRY: the same 12 cases |
+| R07 | M | `when not (declared(selectedEntry) or declared(frameworkArgs)): ⏎   # As in ``suite``` ⇒ `when true: ⏎   # As in ``suite``` | KILLED | `t_shim_answers_test_protocol`: `with nim-entrypoints: test-only stops the compile, classic answers` (a program with nim-entrypoints would refuse its own selector) |
+| S01 | M | `if ctpParentSuitePath.len > 0: ctpParentSuitePath & "::" & suiteName` ⇒ `if false: ctpParentSuitePath & "::" & suiteName` | KILLED | ENTRY: `list_prints_every_name_one_per_line_on_stdout`, `a_nested_suite_s_test_is_named_after_every_enclosing_suite` |
+| S02 | M | `let ctpSuite = when declared(ctpSuitePath): ctpSuitePath else: ""` ⇒ `let ctpSuite = when declared(testSuiteName): testSuiteName else: ""` (the innermost suite, as before) | KILLED | ENTRY: `list_prints_every_name_one_per_line_on_stdout`, `a_nested_suite_s_test_is_named_after_every_enclosing_suite` |
+| S03 | M | `let testSuiteName {.inject, used.} = ctpSuite` ⇒ `discard` | KILLED | ENTRY: `a_nested_suite_s_test_is_named_after_every_enclosing_suite` (the fork no longer runs `--run outer::inner::deep`) |
+
+The baseline after the last leg: ENTRY 15 OK, `t_shim_answers_test_protocol` 9 OK.
+
+| pass | legs | killed | survived |
+|---|---|---|---|
+| this update | 10 new (R01–R07, S01–S03) | 9 | 1 (R01, equivalent) |
+
 ## FINDING F2 — a line break in a name breaks the plain `--list`
 
 `fixture_protocol_unlistable_name --list` prints `names::ordinary`, then
@@ -77,6 +143,9 @@ that it is not a promise. Either `--list` refuses such a name or the header
 says that `--list-json` is the only listing that carries it.
 
 ## FINDING F3 — a selector nothing answers exits 0
+
+**Resolved 2026-12-12:** such a command line is refused with exit 64; see
+the update above. The text below is the finding as it was.
 
 With the selector first, a classic program without nim-entrypoints runs no
 test, writes no result file, prints only its suite banners and the suite
@@ -234,7 +303,7 @@ and the cases that fail with the tests of this change (`ENTRY` is
 | M69 | M | `if entryRunWanted(ctpSuite, testName, entrypointsLinked =` ⇒ `if true or entryRunWanted(ctpSuite, testName, entrypointsLinked =` | SURVIVED | KILLED | ENTRY: 19 cases **RETIRED 2026-12-11** — the code is gone: the tests entry's run guard in `test` was removed when the shim stopped answering the selector itself; nothing is left to mutate. |
 | M70 | M | `line: ctpInfo.line))` ⇒ `line: 0))` | KILLED | KILLED | LIST: `list_json_returns_valid_catalog`; SMOKE: `registry_populated_at_module_init` |
 | M71 | M | `suite: ctpSuite, ⏎ name: testName,` ⇒ `suite: "", ⏎ name: testName,` | KILLED | KILLED | LIST: `list_json_returns_valid_catalog`, `list_plain_returns_one_name_per_line`; SMOKE: `registry_populated_at_module_init`; ENTRY: 5 cases. **Re-measured 2026-12-11: KILLED** — ENTRY: `list_prints_every_name_one_per_line_on_stdout`, `a_name_with_a_line_break_is_whole_in_the_catalog_only` |
-| M72 | M | `let ctpSuite = when declared(testSuiteName): testSuiteName else: ""` ⇒ `let ctpSuite = ""` | KILLED | KILLED | LIST: `list_json_returns_valid_catalog`, `list_plain_returns_one_name_per_line`; SMOKE: `registry_populated_at_module_init`; RUN: 9 cases; ENTRY: 5 cases. **Re-measured 2026-12-11: KILLED** — ENTRY: `list_prints_every_name_one_per_line_on_stdout`, `run_runs_exactly_the_named_test`, `a_name_with_a_line_break_is_whole_in_the_catalog_only` |
+| M72 | M | `let ctpSuite = when declared(testSuiteName): testSuiteName else: ""` ⇒ `let ctpSuite = ""` | KILLED | KILLED | LIST: `list_json_returns_valid_catalog`, `list_plain_returns_one_name_per_line`; SMOKE: `registry_populated_at_module_init`; RUN: 9 cases; ENTRY: 5 cases. **Re-measured 2026-12-11: KILLED** — ENTRY: `list_prints_every_name_one_per_line_on_stdout`, `run_runs_exactly_the_named_test`, `a_name_with_a_line_break_is_whole_in_the_catalog_only` **REPLACED 2026-12-12** — the line now reads `ctpSuitePath`, the whole suite path; leg S02 mutates it. |
 | P01 | P | `if first.startsWith("--entrypoint="):` ⇒ `if false:` | SURVIVED | KILLED | ENTRY: 13 cases **RETIRED 2026-12-11** — the code is gone: the selector parser (`--entrypoint=`) was removed when the shim stopped answering the selector itself; nothing is left to mutate. |
 | P02 | P | `return (paramStr(2), 2)` ⇒ `return ("", 2)` | SURVIVED | KILLED | ENTRY: `entry_list_accepts_the_two_argument_selector` **RETIRED 2026-12-11** — the code is gone: the selector parser (`--entrypoint <name>`) was removed when the shim stopped answering the selector itself; nothing is left to mutate. |
 | P03 | P | `return ("", 1)` ⇒ `return ("", 0)` | SURVIVED | KILLED | ENTRY: `entrypoint_without_a_name_exits_64` **RETIRED 2026-12-11** — the code is gone: the selector parser (bare `--entrypoint`) was removed when the shim stopped answering the selector itself; nothing is left to mutate. |

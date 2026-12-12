@@ -14,7 +14,8 @@
 ## (``--exec-protocol=<id>``, https://github.com/metacraft-labs/nim-exec-protocols)
 ## or nim-entrypoints' run-time selector (``--entrypoint=<name>``,
 ## https://github.com/metacraft-labs/nim-entrypoints). It then claims no
-## stream, and keeps none.
+## stream, and keeps none; in a classic program without nim-entrypoints it
+## refuses such a command line (``refuseNotAddressed``).
 
 import std/[os, strutils]
 
@@ -43,6 +44,47 @@ when declared(stdout):
       let first = paramStr(1)
       return first.startsWith("--exec-protocol=") or
         first.startsWith("--entrypoint=") or first == "--entrypoint"
+
+  proc exitNow(code: cint) {.noreturn.} =
+    ## Ends the process at once, without running exit procedures: one that
+    ## a ``std/unittest`` of the program queued must not report a run that
+    ## did not happen, or change the exit code.
+    flushFile(stdout)
+    flushFile(stderr)
+    when defined(windows):
+      proc cExit(code: cint) {.importc: "_exit", header: "<stdlib.h>",
+        noreturn.}
+    else:
+      proc cExit(code: cint) {.importc: "_exit", header: "<unistd.h>",
+        noreturn.}
+    cExit(code)
+
+  const NotAddressedExitCode* = 64
+    ## ``EX_USAGE`` (``sysexits.h``): the exit code of a classic program
+    ## given a command line that is not addressed to it.
+
+  proc refuseNotAddressed*() =
+    ## In a classic program without nim-entrypoints: when the first argument
+    ## is another's (``firstArgumentIsForAnother``), say on standard error
+    ## that the program is not a test-only build, naming the define
+    ## ``-d:entrypoint=tests`` and the adapter import
+    ## ``--import:unittest_entry`` a test-only build needs, and end the
+    ## process with ``NotAddressedExitCode``, having run no test and written
+    ## no answer. Otherwise do nothing. A caller reads that exit as no
+    ## answer, never as a pass.
+    if not firstArgumentIsForAnother():
+      return
+    var program = "program"
+    try:
+      program = getAppFilename().extractFilename
+    except OSError:
+      discard
+    stderr.writeLine(program & ": " & paramStr(1) & ": this binary is " &
+      "not a test-only build, so it answers no protocol and has no entry " &
+      "selector; it ran no test and wrote no answer. A test-only build of " &
+      "its tests needs both -d:entrypoint=tests and " &
+      "--import:unittest_entry (the std/unittest adapter)")
+    exitNow(NotAddressedExitCode)
 
   proc shimClaimsStdout(): bool =
     ## Match the shim's first-protocol-flag-wins parser.  Keeping the duplicate
@@ -94,6 +136,10 @@ else:
   proc firstArgumentIsForAnother*(): bool =
     ## No argument vector on this backend: no argument is another's.
     false
+
+  proc refuseNotAddressed*() =
+    ## No argument vector on this backend: nothing to refuse.
+    discard
 
   proc writeShimProtocolLine*(line: string) =
     echo line

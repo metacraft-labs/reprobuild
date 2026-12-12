@@ -289,13 +289,14 @@ package reprobuild:
 
     # THE SIBLING NIM LIBRARIES THIS REPOSITORY IMPORTS, DECLARED.
     #
-    # Each of the five names a workspace PROJECT whose ``repro.nim``
+    # Each of the six names a workspace PROJECT whose ``repro.nim``
     # declares a ``library`` and NO ``executable``:
     #
     #   reprobuild-test-adapters -> ``library repro_test_adapters`` (src/)
     #   nim-stackable-hooks      -> ``library stackable_hooks``     (src/)
     #   nim-cli-spec             -> ``library clispec``             (src/)
     #   nim-entrypoints          -> ``library entrypoints``         (src/)
+    #   nim-exec-protocols       -> ``library exec_protocols``      (src/)
     #   test-certificates-tools  -> ``library test_certificates``   (src/)
     #
     # That is Cross-Repo-Source-Consumption §4.2a (SC-11), the Nim
@@ -354,6 +355,14 @@ package reprobuild:
     # shims are not part of the exported path. Same SC-11 channel and the same
     # one-change rule: this line and its ``repro.lock`` entry.
     "nim-entrypoints"
+    # exec_protocols: the Executable Protocol Note's writer, registry, reader
+    # and protocol ids (``library exec_protocols``, ``src/``). A leaf
+    # library. nim-entrypoints and nim-cli-spec import it, and so does
+    # ``ct_test_nim_unittest``: ``runPerTest``'s producer reads a test
+    # binary's note with its reader to learn whether the binary answers the
+    # test protocol. Same SC-11 channel and the same one-change rule: this
+    # line and its ``repro.lock`` entry.
+    "nim-exec-protocols"
     # NOT LISTED: nim-confutils, which the engine imports for its own command
     # line (``confutils/clispec_config``, through ``CONFUTILS_SRC`` in
     # ``config.nims``). The fork has no ``repro.nim`` declaring a
@@ -361,14 +370,6 @@ package reprobuild:
     # a ``uses:`` line for it would buy a lock entry and no ``--path:``, the
     # half-truth the io-mon note below describes. It is pinned by
     # ``flake.lock`` and ``.github/sibling-repos`` until it declares one.
-    # NOT LISTED either: nim-exec-protocols (``library exec_protocols``),
-    # which nothing this repository builds imports at its pinned
-    # nim-entrypoints and nim-cli-spec. Their later revisions import it, so
-    # ``config.nims`` puts it on the path (``EXEC_PROTOCOLS_SRC``) for a
-    # develop-mode sibling of either, and two tests read notes with its
-    # reader. It is pinned by ``flake.lock`` and ``.github/sibling-repos``;
-    # it joins this list, with its ``repro.lock`` entry, when the pins of
-    # nim-entrypoints and nim-cli-spec move past those revisions.
     # The test-certificate standard's store, note framing and two-note merge
     # (``import test_certificates`` in repro_cli_support). Same SC-11 channel
     # and the same one-change rule: this line and its ``repro.lock`` entry.

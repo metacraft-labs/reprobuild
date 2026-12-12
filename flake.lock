@@ -1316,17 +1316,17 @@
     "nim-cli-spec-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795709356,
-        "narHash": "sha256-H8275yFYko6rMzlYYHu042GWCHqZK1nqdrwGuh9sOq4=",
+        "lastModified": 1796848612,
+        "narHash": "sha256-L6rUKEpYGfWDrmyLgUNrxMrVJd6LLo91mxe/w9W1IbA=",
         "owner": "metacraft-labs",
         "repo": "nim-cli-spec",
-        "rev": "4b25b3fda304a567be036dfadbe4ef42b0c93924",
+        "rev": "f84589d39e613ad168cd466cf2638ff01b9da733",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "nim-cli-spec",
-        "rev": "4b25b3fda304a567be036dfadbe4ef42b0c93924",
+        "rev": "f84589d39e613ad168cd466cf2638ff01b9da733",
         "type": "github"
       }
     },
@@ -1367,34 +1367,34 @@
     "nim-entrypoints-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1795243834,
-        "narHash": "sha256-yYOvfH+g94Fr7APdF0oYVlQiX38AWcEYXOiiqYJ+K2U=",
+        "lastModified": 1797019322,
+        "narHash": "sha256-wVQ8GYhnE02m8HthlOQpfwfFr7S5w+p2HM4DrEpVuos=",
         "owner": "metacraft-labs",
         "repo": "nim-entrypoints",
-        "rev": "d7edafaa9df1c7ae77d469754a463d4a512ec928",
+        "rev": "c661eba44f34146ae7c878c904a4c611191c355d",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "nim-entrypoints",
-        "rev": "d7edafaa9df1c7ae77d469754a463d4a512ec928",
+        "rev": "c661eba44f34146ae7c878c904a4c611191c355d",
         "type": "github"
       }
     },
     "nim-exec-protocols-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796839004,
-        "narHash": "sha256-VRvLx7TrnYDciMtYo8GQfzy8Y7ltVSzhO5lN2JlKSYo=",
+        "lastModified": 1797017942,
+        "narHash": "sha256-Qi595p7wAOTl7avINEaZlHJe0A5IuN6LMf9rLWaX8Fs=",
         "owner": "metacraft-labs",
         "repo": "nim-exec-protocols",
-        "rev": "48f0ebdb90c9a723fc33df15d1198bfad37045f1",
+        "rev": "ad6901b8f6d17e4d394d009b18bde41c4a7faa3c",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "nim-exec-protocols",
-        "rev": "48f0ebdb90c9a723fc33df15d1198bfad37045f1",
+        "rev": "ad6901b8f6d17e4d394d009b18bde41c4a7faa3c",
         "type": "github"
       }
     },

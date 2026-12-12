@@ -1,51 +1,52 @@
 ## A package build writes the shell completion files of every executable whose
 ## `repro.nim` declaration has a `cli:` section, from the description and the
-## entry list its compile writes, without running the executable.
+## built binary's Executable Protocol Note, without running the executable.
 ##
 ## The fixture package (`tests/fixtures/cs_m14_completion_files`, copied to a
 ## scratch directory so it is a project outside this tree) builds three
 ## programs with `nim.c`, each instantiating its `cli:` section through the
 ## `<name>CliDescription` template of the thin `repro.nim`:
 ##
-## * `csm14-describe`, with nim-entrypoints' `describeProgram`;
+## * `csm14-describe`, with nim-entrypoints' `describeProgram`, built with
+##   `main` and the self-description entries enabled
+##   (`-d:entrypoint=main,complete,completion,help-json,config-schema`);
 ## * `csm14-entries`, with nim-entrypoints' `main:` but no `describeProgram`;
 ## * `csm14-plain`, without nim-entrypoints.
 ##
 ## Each case runs the real `repro build` on it and reads the build report and
 ## the tree:
 ##
-##   1. each program's compile wrote its entry list when the program uses
-##      nim-entrypoints (`build/entrypoints/<program>.entrypoints.json`, so
-##      the compile was given `-d:entrypointsManifest`) and none otherwise;
-##      its completion edge (`<compile id>.completion-files`) wrote
+##   1. `csm14-describe`'s note lists `complete-request/1` and the other two
+##      list no completion protocol (read here with nim-exec-protocols' own
+##      reader); each program's completion edge
+##      (`<compile id>.completion-files`) wrote
 ##      `build/completions/<program>/{<program>.bash,_<program>,
 ##      <program>.fish,<program>.ps1}`; `csm14-describe`'s call
-##      `--entrypoint=complete`, the others' clispec's `__complete`; each
-##      file is byte-equal to what the binary itself prints for that shell
-##      (`--entrypoint=completion <shell>` for `csm14-describe`, the
-##      program's own `completionScript` for the others), on this host; the
-##      edge's evidence names no binary, neither declared nor read, and does
-##      name the entry list (read when present, probed when absent); a second
-##      build serves every completion edge from the cache;
-##   2. with `csm14-describe`'s link replaced by a script that writes a text
-##      file (not executable, not a program) where the binary goes, the way a
-##      binary for another machine cannot run on the build host, the build
+##      `--exec-protocol=complete-request/1`, the others' clispec's
+##      `__complete`; each file is byte-equal to what the binary itself
+##      prints for that shell (`--exec-protocol=completion-script/1 <shell>`
+##      for `csm14-describe`, the program's own `completionScript` for the
+##      others), on this host; the edge declares the binary as its input; a
+##      second build serves every completion edge from the cache;
+##   2. with `csm14-describe`'s link replaced by a script that links the
+##      compile's objects into one relocatable object where the binary goes
+##      (it carries the program's note, but nothing can run it, the way a
+##      binary for another machine cannot run on the build host), the build
 ##      still writes its four files, byte-equal to those of a project whose
 ##      `csm14-describe` is a real program; then, with `describeProgram`
-##      removed from the program, its compile writes a list without
-##      `complete` and the edge reruns: its files now call `__complete`.
+##      removed from the program and its build back to `main` alone, its
+##      note lists no `complete-request/1` and the edge reruns: its files now
+##      call `__complete`.
 ##
-## Case 1's evidence check catches the edge READING the binary, and RUNNING it
-## by absolute path through `posix_spawn` (what Nim's `osproc` uses): such a
-## child is an input of the edge too. It cannot catch a child started by a
-## bare name (`posix_spawnp`, `execvp`), recorded unresolved. Case 2 is what
-## catches that: the binary there cannot be run, so an edge that ran it would
-## fail.
+## Case 2 is what shows the edge never RUNS the binary: the binary there
+## cannot be run, so an edge that ran it would fail or write other files.
+## Reading it is the edge's job (case 1 checks that the binary is its
+## declared input).
 ##
 ## Negative control (case 3): the same package with `csm14-describe`'s `cli:`
 ## section removed (its program then has no description, but still uses
-## nim-entrypoints' `main:`) has no completion edge for it, writes no
-## completion files and no entry list for it; the other two keep theirs.
+## nim-entrypoints' `main:`) has no completion edge for it and writes no
+## completion files for it; the other two keep theirs.
 ##
 ## Case 4: a second Nim compile writing a file named `csm14-plain` (in
 ## another directory) makes the build fail before anything runs, naming both
@@ -55,19 +56,23 @@
 ## executable stands behind it for a compile that registers no implicit
 ## target.
 ##
-## clispec and nim-entrypoints are found as this repository's `config.nims`
-## finds them (the `../nim-cli-spec` and `../nim-entrypoints` checkouts, else
-## `$CLI_SPEC_SRC` and `$ENTRYPOINTS_SRC`; `REPRO_SIBLING_POLICY=pin` takes
-## the variables even when the checkouts exist).
+## clispec, nim-entrypoints and nim-exec-protocols (which nim-entrypoints
+## imports) are found as this repository's `config.nims` finds them (the
+## `../nim-cli-spec`, `../nim-entrypoints` and `../nim-exec-protocols`
+## checkouts, else `$CLI_SPEC_SRC`, `$ENTRYPOINTS_SRC` and
+## `$EXEC_PROTOCOLS_SRC`; `REPRO_SIBLING_POLICY=pin` takes the variables even
+## when the checkouts exist).
 ##
 ## MOCKS: none. The real `repro` of this build compiles the fixture's recipe
 ## and the programs with the real Nim, and runs the real
 ## `repro-completion-files` under the io monitor. Case 2's linker is a
-## shell script (`tools/link-text.sh`) that writes a text file: the binary
-## the build host cannot run is what that case varies, and no cross
-## toolchain is assumed on the host.
+## shell script (`tools/link-text.sh`) that links a relocatable object with
+## the host's C compiler: the binary the build host cannot run is what that
+## case varies, and no cross toolchain is assumed on the host.
 
 import std/[json, os, strtabs, strutils, tempfiles, unittest]
+
+import exec_protocols/reader
 
 import repro_test_support
 import repro_test_support/process_fixtures
@@ -78,7 +83,10 @@ const
   Programs = ["csm14-describe", "csm14-entries", "csm14-plain"]
   Describe = "csm14-describe"
   Shells = ["bash", "zsh", "fish", "powershell"]
-  DescribeEntry = "--entrypoint=complete"
+  DescribeEntry = "--exec-protocol=complete-request/1"
+  DescribeEntries = "main,complete,completion,help-json,config-schema"
+    ## The entries `csm14-describe`'s build enables: nim-entrypoints builds
+    ## `main` alone by default.
   ClispecEntry = "__complete"
   DescribeCli = """    cli:
       help "The fixture's program that describes itself"
@@ -87,12 +95,11 @@ const
         pos who is string, help = "Whom to greet"
 """
   DescribeProgramLine = "  describeProgram(Csm14Describe)\n"
-  NotABinary = "not a program: the completion edge must not need one\n"
   BuildLoopEnd = "        actionId = \"csm14.compile.\" & program)\n"
   DuplicateCompile = """    discard nim.c(
       source = "src/csm14_plain.nim",
       binary = "build/other/csm14-plain",
-      paths = @[ClispecSrc, EntrypointsSrc, ReproDslSrc],
+      paths = @[ClispecSrc, EntrypointsSrc, ExecProtocolsSrc, ReproDslSrc],
       nimcache = "build/nimcache/csm14-plain-other",
       skipUserCfg = true,
       actionId = "csm14.compile.csm14-plain-other")
@@ -127,9 +134,6 @@ type Project = object
 proc completionDir(p: Project; program: string): string =
   p.root / "build" / "completions" / program
 
-proc entryList(p: Project; program: string): string =
-  p.root / "build" / "entrypoints" / (program & ".entrypoints.json")
-
 proc binary(p: Project; program: string): string =
   p.root / "build" / "bin" / addFileExt(program, ExeExt)
 
@@ -139,9 +143,10 @@ proc completionId(program: string): string =
 proc projectWith(describeCli = true; textLink = false;
                  duplicate = false): Project =
   ## A scratch copy of the fixture with its placeholders filled in; without
-  ## `describeCli`, `csm14-describe`'s `cli:` section is removed; with
-  ## `textLink`, `csm14-describe`'s link writes a text file; with
-  ## `duplicate`, a second compile writes `build/other/csm14-plain`.
+  ## `describeCli`, `csm14-describe`'s `cli:` section is removed and its
+  ## build enables `main` alone; with `textLink`, `csm14-describe`'s link
+  ## writes a relocatable object; with `duplicate`, a second compile writes
+  ## `build/other/csm14-plain`.
   let clispec = siblingSrc("nim-cli-spec", "CLI_SPEC_SRC", "clispec.nim")
   let entrypoints = siblingSrc("nim-entrypoints", "ENTRYPOINTS_SRC",
     "entrypoints.nim")
@@ -150,6 +155,11 @@ proc projectWith(describeCli = true; textLink = false;
   doAssert fileExists(entrypoints / "entrypoints" / "describe.nim"),
     "nim-entrypoints not found: no ../nim-entrypoints beside this checkout " &
     "and no $ENTRYPOINTS_SRC"
+  let execProtocols = siblingSrc("nim-exec-protocols", "EXEC_PROTOCOLS_SRC",
+    "exec_protocols" / "ids.nim")
+  doAssert fileExists(execProtocols / "exec_protocols" / "ids.nim"),
+    "nim-exec-protocols not found: no ../nim-exec-protocols beside this " &
+    "checkout and no $EXEC_PROTOCOLS_SRC"
   result.scratch = expandFilename(createTempDir("cs-m14-completion-", ""))
   releaseDirAtProcessExit(result.scratch)
   result.root = result.scratch / "project"
@@ -160,11 +170,13 @@ proc projectWith(describeCli = true; textLink = false;
   var recipe = readFile(FixtureDir / "repro.nim")
     .replace("__CLISPEC_SRC__", clispec)
     .replace("__ENTRYPOINTS_SRC__", entrypoints)
+    .replace("__EXEC_PROTOCOLS_SRC__", execProtocols)
     .replace("__REPRO_DSL_SRC__",
       ReprobuildRepoRoot / "libs" / "repro_project_dsl" / "src")
     .replace("__NATIVE_BACKEND__", backend)
     .replace("__DESCRIBE_LINKER__",
       if textLink: result.root / "tools" / "link-text.sh" else: "")
+    .replace("__DESCRIBE_ENTRIES__", if describeCli: DescribeEntries else: "")
   doAssert DescribeCli in recipe
   if not describeCli:
     recipe = recipe.replace(DescribeCli, "")
@@ -233,10 +245,15 @@ proc names(paths: openArray[string]; tail: string): bool =
       return true
   false
 
+proc listsCompleteRequest(p: Project; program: string): bool =
+  ## Whether `program`'s built binary's note lists `complete-request/1`.
+  readExecProtocols(p.binary(program)).answers("complete-request/1")
+
 proc printedScript(p: Project; program, shell: string): string =
   ## What `program`'s binary prints as its completion script for `shell`.
   let args =
-    if program == Describe: @["--entrypoint=completion", shell]
+    if program == Describe:
+      @["--exec-protocol=completion-script/1", shell]
     else: @["--printCompletion=" & shell]
   let run = runProgramSplit(p.binary(program), args, p.root,
     newStringTable(modeCaseSensitive))
@@ -266,13 +283,11 @@ suite "test_cs_m14_package_build_generates_completion_files":
     let first = p.reproBuild("first")
     check first.code == 0
 
-    # The compile wrote an entry list exactly when the program uses
-    # nim-entrypoints: it was given the define.
-    check fileExists(p.entryList(Describe))
-    check fileExists(p.entryList("csm14-entries"))
-    check not fileExists(p.entryList("csm14-plain"))
-    check "\"complete\"" in readFile(p.entryList(Describe))
-    check "\"complete\"" notin readFile(p.entryList("csm14-entries"))
+    # The notes the edges read: only `csm14-describe`, built with its
+    # `complete` entry, lists the completion request.
+    check p.listsCompleteRequest(Describe)
+    check not p.listsCompleteRequest("csm14-entries")
+    check not p.listsCompleteRequest("csm14-plain")
 
     p.checkFiles(Describe, DescribeEntry)
     p.checkFiles("csm14-entries", ClispecEntry)
@@ -289,20 +304,11 @@ suite "test_cs_m14_package_build_generates_completion_files":
       checkpoint(program & " edge: " & $edge)
       check edge{"status"}.getStr() == "asSucceeded"
       check edge{"launched"}.getBool()
-      # The edge never names the binary: not as a declared input and not as
-      # anything the monitor saw it read or probe.
+      # The binary is the edge's declared input: its note is what the edge
+      # reads (case 2 shows that it never runs it).
       let binaryTail = "build/bin/" & addFileExt(program, ExeExt)
-      for channel in ["declaredInputs", "monitorReads", "monitorProbes"]:
-        checkpoint(channel & ": " & $edge.evidencePaths(channel))
-        check not edge.evidencePaths(channel).names(binaryTail)
-      # It does name the entry list: read when the compile wrote one,
-      # found absent otherwise, so either way the list is in its key.
-      let listTail = "build/entrypoints/" & program & ".entrypoints.json"
-      if program == "csm14-plain":
-        check edge.evidencePaths("monitorProbes").names(listTail) or
-          edge.evidencePaths("monitorReads").names(listTail)
-      else:
-        check edge.evidencePaths("monitorReads").names(listTail)
+      checkpoint("declaredInputs: " & $edge.evidencePaths("declaredInputs"))
+      check edge.evidencePaths("declaredInputs").names(binaryTail)
 
     # Nothing changed: every completion edge is served from the cache.
     let second = p.reproBuild("second")
@@ -313,7 +319,7 @@ suite "test_cs_m14_package_build_generates_completion_files":
       check edge{"status"}.getStr() in ["asUpToDate", "asCacheHit"]
       check not edge{"launched"}.getBool(true)
 
-  test "the edge needs no binary, and follows the entry list":
+  test "the edge runs no binary, and follows the binary's note":
     # A project whose `csm14-describe` is a real program: the files it
     # should get.
     let real = projectWith()
@@ -321,12 +327,18 @@ suite "test_cs_m14_package_build_generates_completion_files":
     var expected: seq[string]
     for shell in Shells:
       expected.add(real.printedScript(Describe, shell))
-    # The same project, with a binary that cannot run.
+    # The same project, with a binary that cannot run: a relocatable
+    # object, which carries the program's note but no loader runs.
     let p = projectWith(textLink = true)
     let built = p.reproBuild("text-binary")
     check built.code == 0
-    check readFile(p.binary(Describe)) == NotABinary
     check fpUserExec notin getFilePermissions(p.binary(Describe))
+    when defined(linux):
+      let image = readFile(p.binary(Describe))
+      # ELF, of type ET_REL (1): an object, not an executable.
+      check image.startsWith("\x7fELF") and image.len > 17 and
+        uint8(image[16]) == 1'u8
+    check p.listsCompleteRequest(Describe)
     let edge = built.report.action(completionId(Describe))
     checkpoint("text-binary edge: " & $edge)
     check edge{"status"}.getStr() == "asSucceeded"
@@ -336,15 +348,22 @@ suite "test_cs_m14_package_build_generates_completion_files":
       checkpoint(path)
       check fileExists(path) and readFile(path) == expected[i]
 
-    # Without `describeProgram` the compile lists no `complete` entry, and
-    # the edge, keyed on what it read, writes `__complete` files.
+    # Without `describeProgram`, and built with `main` alone, the binary's
+    # note lists no `complete-request/1`, and the edge, keyed on the binary,
+    # writes `__complete` files.
     let source = real.root / "src" / "csm14_describe.nim"
     let program = readFile(source)
     doAssert DescribeProgramLine in program
     writeFile(source, program.replace(DescribeProgramLine, ""))
+    let recipePath = real.root / "repro.nim"
+    let recipe = readFile(recipePath)
+    let entriesConst = "DescribeEntries = \"" & DescribeEntries & "\""
+    doAssert entriesConst in recipe
+    writeFile(recipePath, recipe.replace(entriesConst,
+      "DescribeEntries = \"\""))
     let edited = real.reproBuild("no-describe")
     check edited.code == 0
-    check "\"complete\"" notin readFile(real.entryList(Describe))
+    check not real.listsCompleteRequest(Describe)
     let rerun = edited.report.action(completionId(Describe))
     checkpoint("no-describe edge: " & $rerun)
     check rerun{"launched"}.getBool()
@@ -358,11 +377,9 @@ suite "test_cs_m14_package_build_generates_completion_files":
       "asSucceeded"
     check built.report.action(completionId(Describe)).kind == JNull
     check not dirExists(p.completionDir(Describe))
-    check not fileExists(p.entryList(Describe))
     # Control: the other two still get theirs.
     p.checkFiles("csm14-entries", ClispecEntry)
     p.checkFiles("csm14-plain", ClispecEntry)
-    check fileExists(p.entryList("csm14-entries"))
 
   test "two compiles of one cli: executable are refused, naming both":
     let p = projectWith(duplicate = true)

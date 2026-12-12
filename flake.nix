@@ -576,7 +576,11 @@
       # compile reads, so a pin behind f1abde5 left no recipe compiling in a
       # workspace synced to `agents`. The confutils pin below moves with it:
       # its clispec bridge calls the same generators.
-      url = "github:metacraft-labs/nim-cli-spec/4b25b3fda304a567be036dfadbe4ef42b0c93924";
+      #
+      # Bumped 2026-12-11 from 4b25b3f to f84589d, the revision the
+      # nim-entrypoints pin below (c661eba) pins, with nim-exec-protocols
+      # ad6901b: both moved to the test/2 protocol together.
+      url = "github:metacraft-labs/nim-cli-spec/f84589d39e613ad168cd466cf2638ff01b9da733";
       flake = false;
     };
     nim-entrypoints-src = {
@@ -589,24 +593,29 @@
       # package build + override-free CI jobs have no sibling, so seed it from
       # here, exactly like nim-cli-spec-src. Keep this URL, flake.lock,
       # repro.lock and .github/sibling-repos aligned.
-      url = "github:metacraft-labs/nim-entrypoints/d7edafaa9df1c7ae77d469754a463d4a512ec928";
+      #
+      # Bumped 2026-12-11 from d7edafa to c661eba: its tests entry answers
+      # test/2 and its note lists it, which runPerTest reads; a binary built
+      # with it has the entries its -d:entrypoint names (main alone by
+      # default).
+      url = "github:metacraft-labs/nim-entrypoints/c661eba44f34146ae7c878c904a4c611191c355d";
       flake = false;
     };
     nim-exec-protocols-src = {
       # nim-exec-protocols ships the ``exec_protocols`` package: the
       # Executable Protocol Note's writer, registry, reader and protocol ids
       # (the plain-text list of protocols a program answers, carried in its
-      # own file). nim-entrypoints and nim-cli-spec import it from
-      # nim-entrypoints e81d1b4 and nim-cli-spec 55c9244 on, which a
-      # ``../nim-entrypoints`` or ``../nim-cli-spec`` sibling develop mode
-      # substitutes may be; two tests also read notes with its reader. A
-      # leaf library needing only the standard library. config.nims reads
-      # EXEC_PROTOCOLS_SRC (after a ``../nim-exec-protocols`` sibling); seeded
-      # from here like nim-entrypoints-src. Pinned to the revision the Nim
-      # fork (nim-fork-src) vendors under its ``dist/nim-exec-protocols``
-      # (its VENDORED.md); move them together. Keep this URL, flake.lock and
-      # .github/sibling-repos aligned.
-      url = "github:metacraft-labs/nim-exec-protocols/48f0ebdb90c9a723fc33df15d1198bfad37045f1";
+      # own file). nim-entrypoints and nim-cli-spec import it, and so does
+      # ct_test_nim_unittest: runPerTest's producer reads a test binary's
+      # note with its reader and speaks the test protocol its ``ids`` names
+      # (``test/2`` from ad6901b on). A leaf library needing only the
+      # standard library. config.nims reads EXEC_PROTOCOLS_SRC (after a
+      # ``../nim-exec-protocols`` sibling); seeded from here like
+      # nim-entrypoints-src. The Nim fork (nim-fork-src) vendors an older
+      # copy under its ``dist/nim-exec-protocols`` for its own
+      # ``std/unittest``, which this pin no longer follows. Keep this URL,
+      # flake.lock, repro.lock and .github/sibling-repos aligned.
+      url = "github:metacraft-labs/nim-exec-protocols/ad6901b8f6d17e4d394d009b18bde41c4a7faa3c";
       flake = false;
     };
     nim-confutils-src = {

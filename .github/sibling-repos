@@ -481,15 +481,18 @@ nim-confutils=7ac80e942f9d63fd58097c356ef5c64fa2987109
 nim-shm-lease
 
 # nim-exec-protocols: the Executable Protocol Note's writer, registry, reader
-# and ids (EXEC_PROTOCOLS_SRC). nim-entrypoints and nim-cli-spec import it, and
-# two tests build its reader to read the note a test-only `std/unittest` or
-# `ct_test_unittest_parallel` binary carries:
+# and ids (EXEC_PROTOCOLS_SRC). nim-entrypoints and nim-cli-spec import it, so
+# does ct_test_nim_unittest (runPerTest reads a test binary's note with its
+# reader), and two tests build its reader to read the note a test-only
+# `std/unittest` or `ct_test_unittest_parallel` binary carries:
 # libs/ct_test_unittest_parallel/tests/t_shim_answers_test_protocol.nim and
-# tests/integration/test_unittest_binaries_answer_test_protocol.nim. Pinned to
-# the revision the pinned Nim fork vendors (its dist/nim-exec-protocols/
-# VENDORED.md), which flake.nix's nim-exec-protocols-src names too; move them
-# together.
-nim-exec-protocols=48f0ebdb90c9a723fc33df15d1198bfad37045f1
+# tests/integration/test_unittest_binaries_answer_test_protocol.nim. The
+# completion-files producer reads a built binary's note with it too. Cloned
+# at repro.lock's revision (ad6901b, whose test protocol is test/2, which
+# runPerTest speaks and the nim-entrypoints pin c661eba requires), like
+# nim-entrypoints; flake.nix's nim-exec-protocols-src names the same
+# revision. It no longer follows the copy the pinned Nim fork vendors.
+nim-exec-protocols
 
 # The shared-actions repo, declared here as an ordinary sibling (GitHub
 # materialises a `uses: metacraft-labs/metacraft-github-actions/...@dev`

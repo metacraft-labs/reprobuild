@@ -3,8 +3,9 @@
 ## One test binary, built with nim-entrypoints from
 ## `src/per_entry_suite.nim` (the `testCase`s `alpha`, `beta` and `gamma`,
 ## and a `main:`), whose tests reach the `test` collection through
-## `runPerTest`: `repro test` lists them through the binary's `tests` entry
-## and runs each as an action of its own.
+## `runPerTest`: `repro test` reads the binary's Executable Protocol Note,
+## lists the tests through the `test/2` protocol it names, and runs each as
+## an action of its own.
 ##
 ## The test copies this package to a scratch directory and fills in the
 ## three placeholders before building it:
@@ -43,6 +44,8 @@ package cs_m14_tests_per_entry:
     let suite = buildNimUnittest.build(
       source = "src/per_entry_suite.nim",
       binary = "build/test-bin/per_entry_suite",
+      # Both entries: nim-entrypoints builds `main` alone by default.
+      defines = @["entrypoint=main,tests"],
       paths = @[EntrypointsSrc, ExecProtocolsSrc],
       actionId = "cs_m14.compile")
     let perTest = suite.testBinary.runPerTest(

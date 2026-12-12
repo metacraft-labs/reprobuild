@@ -1238,9 +1238,8 @@ addSiblingFirstPackagePath(".." / "nim-entrypoints" / "src", "ENTRYPOINTS_SRC",
 # exec_protocols: the Executable Protocol Note's writer, registry, reader and
 # protocol ids (https://github.com/metacraft-labs/nim-exec-protocols). A leaf
 # library (standard library only), rooted at its ``src/``. entrypoints and
-# clispec import it from their revisions after this repository's pins (a
-# develop-mode sibling of either may be one), and two tests read notes with its
-# reader. Same
+# clispec import it, ``ct_test_nim_unittest`` reads a test binary's note with
+# its reader (``runPerTest``), and two tests read notes with it too. Same
 # sibling-first policy: the ``../nim-exec-protocols`` checkout, else the
 # ``$EXEC_PROTOCOLS_SRC`` pin.
 addSiblingFirstPackagePath(".." / "nim-exec-protocols" / "src",
