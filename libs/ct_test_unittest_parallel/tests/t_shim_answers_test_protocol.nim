@@ -45,6 +45,19 @@
 ##   stand;
 ## * the reason a skip gives, which the shim's ``skip`` passes on.
 ##
+## The fork's test-only ``std/unittest`` answers ``test/1``
+## (``ForkTestProtocol``), the protocol ``test/2`` replaced; this test
+## measures the fork as it is. nim-exec-protocols' reader does not know
+## ``test/1`` any more and drops it, so a tool reading the note the ordinary
+## way finds no test protocol in such a binary, which is checked too
+## (``speaksTestProtocol``); the ids the note lists are read with
+## ``acceptUnknownIds``.
+##
+## In a classic build without nim-entrypoints a command line addressed to
+## a protocol or an entry selector is refused: no test runs, no answer is
+## written, the message names ``-d:entrypoint=tests`` and
+## ``--import:unittest_entry``, and the exit code is 64.
+##
 ## The notes are read back with nim-exec-protocols' own reader, built here
 ## from its checkout beside this repository (``../nim-exec-protocols``, else
 ## ``$EXEC_PROTOCOLS_SRC``; ``.github/sibling-repos`` clones it for CI), and
@@ -66,6 +79,7 @@
 import std/[algorithm, json, os, osproc, sequtils, streams, strtabs, strutils,
   tempfiles]
 import std/unittest
+from exec_protocols/ids import testProtocol
 from repro_test_support import ReprobuildRepoRoot
 from repro_core/process_streams import drainStream
 import repro_test_support/reasoned_skip
@@ -73,6 +87,12 @@ import repro_test_support/reasoned_skip
 type Run = tuple[outp, errp: string, exitCode: int]
 
 const
+  ForkTestProtocol = "test/1"
+    ## The protocol the pinned Nim fork's test-only ``std/unittest`` answers
+    ## (see the module header); its documents are ``test-list/1`` and
+    ## ``test-result/1``.
+  ForkListSchema = "test-list/" & ForkTestProtocol.split('/')[1]
+  ForkResultSchema = "test-result/" & ForkTestProtocol.split('/')[1]
   ShimSrc = ReprobuildRepoRoot / "libs" / "ct_test_unittest_parallel" / "src"
   FixtureDir = ReprobuildRepoRoot / "libs" / "ct_test_unittest_parallel" /
     "tests" / "fixtures"
@@ -186,20 +206,22 @@ proc describe(r: Run): string =
   "exit " & $r.exitCode & "\n--- stdout\n" & r.outp & "\n--- stderr\n" & r.errp
 
 proc answerPath(b: var Build): string =
-  ## A path that does not exist yet, one per process, as `test/1` requires.
+  ## A path that does not exist yet, one per process, as the protocol
+  ## requires.
   inc b.answers
   b.dir / ("answer-" & $b.answers & ".json")
 
 proc protocol(b: var Build; binary: string; args: openArray[string];
               env: openArray[(string, string)] = []):
     tuple[ran: Run, answer: string, wrote: bool] =
-  ## Runs `binary --exec-protocol=test/1 --out=<new path> args...`.
+  ## Runs `binary --exec-protocol=<ForkTestProtocol> --out=<new path>
+  ## args...`.
   let path = b.answerPath()
-  result.ran = b.run(binary, @["--exec-protocol=test/1", "--out=" & path] &
+  result.ran = b.run(binary, @["--exec-protocol=" & ForkTestProtocol, "--out=" & path] &
     @args, env)
   result.wrote = fileExists(path)
   result.answer = if result.wrote: readFile(path) else: ""
-  checkpoint("test/1 " & $args & ": " & describe(result.ran) &
+  checkpoint(ForkTestProtocol & " " & $args & ": " & describe(result.ran) &
     "\n--- answer\n" & result.answer)
 
 proc markersRun(r: Run): seq[string] =
@@ -218,7 +240,7 @@ proc statuses(answer: string): seq[string] =
   ## `qualified id status` of each result, in document order.
   if answer.len == 0:
     return
-  for t in tests(answer, "test-result/1"):
+  for t in tests(answer, ForkResultSchema):
     result.add t["qualified"].getStr & " " & t["id"].getStr & " " &
       t["status"].getStr
 
@@ -226,13 +248,17 @@ proc qualifiedListed(answer: string): seq[string] =
   ## The qualified names a `test-list/1` answer lists, in order.
   if answer.len == 0:
     return
-  for t in tests(answer, "test-list/1"):
+  for t in tests(answer, ForkListSchema):
     result.add t["qualified"].getStr
 
-proc noteIds(b: Build; binary: string): tuple[documents: int; ids: seq[string]] =
-  ## The protocols `binary`'s notes list, as nim-exec-protocols' reader reads
-  ## them: how many note documents it found, and their ids (sorted). Refuses
-  ## a scan hit or a diagnostic: a well-formed note is read from its section.
+proc readNote(b: Build; binary: string):
+    tuple[documents: int; ids: seq[string]; testProtocol: bool] =
+  ## `binary`'s notes, as nim-exec-protocols' reader reads them: how many
+  ## note documents it found, every well-formed id they list (sorted, read
+  ## with `acceptUnknownIds`, so an id the reader no longer knows is seen),
+  ## and whether the ordinary reader finds the test protocol there, as a
+  ## tool does. Refuses a scan hit or a diagnostic: a well-formed note is
+  ## read from its section.
   let src = siblingSrc("nim-exec-protocols", "EXEC_PROTOCOLS_SRC",
     "exec_protocols" / "reader.nim")
   doAssert src.len > 0, "nim-exec-protocols not found: no " &
@@ -240,10 +266,13 @@ proc noteIds(b: Build; binary: string): tuple[documents: int; ids: seq[string]] 
   let readerSource = b.dir / "readnote.nim"
   let reader = b.dir / addFileExt("readnote", ExeExt)
   if not fileExists(reader):
-    writeFile(readerSource, "import std/os\nimport exec_protocols/reader\n" &
-      "let found = readExecProtocols(paramStr(1))\n" &
+    writeFile(readerSource, "import std/os\n" &
+      "import exec_protocols/[ids, reader]\n" &
+      "let found = readExecProtocols(paramStr(1), " &
+      "ReadOptions(acceptUnknownIds: true))\n" &
+      "let ordinary = readExecProtocols(paramStr(1))\n" &
       "echo found.documents.len, \" \", found.foundByScan, \" \", " &
-      "found.diagnostics.len\n" &
+      "found.diagnostics.len, \" \", ordinary.answers(testProtocol)\n" &
       "for id in found.ids: echo id\n")
     let c = b.compile(readerSource, "readnote", paths = [src])
     doAssert c.code == 0, c.output
@@ -254,8 +283,19 @@ proc noteIds(b: Build; binary: string): tuple[documents: int; ids: seq[string]] 
   doAssert head[1] == "false", "a scan hit, not a note record: " & describe(r)
   doAssert head[2] == "0", "diagnostics: " & describe(r)
   result.documents = parseInt(head[0])
+  result.testProtocol = head[3] == "true"
   result.ids = lines[1 .. ^1].filterIt(it.len > 0)
   result.ids.sort()
+
+proc noteIds(b: Build; binary: string): tuple[documents: int; ids: seq[string]] =
+  ## `readNote`'s documents and ids.
+  let read = b.readNote(binary)
+  (documents: read.documents, ids: read.ids)
+
+proc speaksTestProtocol(b: Build; binary: string): bool =
+  ## Whether a tool reading `binary`'s note finds the test protocol
+  ## (`testProtocol`, which is `test/2`).
+  b.readNote(binary).testProtocol
 
 suite "t_shim_answers_test_protocol":
 
@@ -263,7 +303,10 @@ suite "t_shim_answers_test_protocol":
     var b = newBuild()
     defer: removeDir(b.dir)
     let testOnly = b.build("test_only", ["-d:entrypoint=tests"])
-    check b.noteIds(testOnly) == (documents: 1, ids: @["test/1"])
+    check b.noteIds(testOnly) == (documents: 1, ids: @[ForkTestProtocol])
+    # A tool reading the note finds no test protocol there: the fork's id is
+    # one the reader no longer knows.
+    check not b.speaksTestProtocol(testOnly)
     # Negative controls: classic builds, without the define and with an
     # entry list that is not `tests` alone, carry none.
     for (name, define) in [("classic", ""),
@@ -300,7 +343,7 @@ suite "t_shim_answers_test_protocol":
     check "suite body noise" in listed.ran.outp
     check "math::add" notin listed.ran.outp
     if listed.wrote:
-      let list = tests(listed.answer, "test-list/1")
+      let list = tests(listed.answer, ForkListSchema)
       check list.len == listedNames.len
       if list.len == listedNames.len:
         for i, t in list.getElems:
@@ -312,10 +355,10 @@ suite "t_shim_answers_test_protocol":
       check "inner" notin listed.answer
     # `--out` last and the operation first: the same listing.
     let path = b.answerPath()
-    let r = b.run(binary, ["--exec-protocol=test/1", "--list", "--out=" & path])
+    let r = b.run(binary, ["--exec-protocol=" & ForkTestProtocol, "--list", "--out=" & path])
     check r.exitCode == 0
     check fileExists(path) and
-      tests(readFile(path), "test-list/1").len == listedNames.len
+      tests(readFile(path), ForkListSchema).len == listedNames.len
 
   test "a run, batches and refused names are std/unittest's":
     var b = newBuild()
@@ -331,7 +374,7 @@ suite "t_shim_answers_test_protocol":
       pkg & "::other::twin #7 pass", pkg & "::other::twin #8 pass",
       pkg & "::other::run values #9 pass", pkg & "::other::outer #10 fail"]
     if all.wrote:
-      let docTests = tests(all.answer, "test-result/1")
+      let docTests = tests(all.answer, ForkResultSchema)
       check mulMessage in docTests[2]["message"].getStr
       check "2 * 3 was 6" in docTests[2]["message"].getStr
       # The reason the shim's `skip` passes on to std/unittest.
@@ -422,18 +465,18 @@ suite "t_shim_answers_test_protocol":
     let paths = @[b.answerPath(), b.answerPath(), b.answerPath(),
       b.answerPath(), b.answerPath(), b.answerPath(), b.answerPath()]
     let cases = [
-      @["--exec-protocol=test/1", "--list"],                      # no --out
-      @["--exec-protocol=test/1", "--out=" & paths[0], "--bogus"],
-      @["--exec-protocol=test/1", "--out=" & paths[1], "add"],
-      @["--exec-protocol=test/1", "--out=" & paths[2], "--list",
+      @["--exec-protocol=" & ForkTestProtocol, "--list"],                      # no --out
+      @["--exec-protocol=" & ForkTestProtocol, "--out=" & paths[0], "--bogus"],
+      @["--exec-protocol=" & ForkTestProtocol, "--out=" & paths[1], "add"],
+      @["--exec-protocol=" & ForkTestProtocol, "--out=" & paths[2], "--list",
         "--run-exact=add"],
-      @["--exec-protocol=test/1", "--out=" & paths[3], "--run-exact="],
-      @["--exec-protocol=test/1", "--out=", "--list"],
+      @["--exec-protocol=" & ForkTestProtocol, "--out=" & paths[3], "--run-exact="],
+      @["--exec-protocol=" & ForkTestProtocol, "--out=", "--list"],
       @["--exec-protocol=help-json/1"],
       @["--exec-protocol=test/2", "--out=" & paths[4], "--list"],
       # The shim's own flags after the protocol form are not the shim's.
-      @["--exec-protocol=test/1", "--out=" & paths[5], "--list-json"],
-      @["--exec-protocol=test/1", "--out=" & paths[6], "--run",
+      @["--exec-protocol=" & ForkTestProtocol, "--out=" & paths[5], "--list-json"],
+      @["--exec-protocol=" & ForkTestProtocol, "--out=" & paths[6], "--run",
         "math::add"],
       # A test-only program has no entry selector, in any spelling.
       @["--entrypoint=tests"],
@@ -452,7 +495,7 @@ suite "t_shim_answers_test_protocol":
       check not fileExists(path)
 
     let unwritable = b.dir / "no-such-dir" / "answer.json"
-    let r = b.run(binary, ["--exec-protocol=test/1", "--out=" & unwritable,
+    let r = b.run(binary, ["--exec-protocol=" & ForkTestProtocol, "--out=" & unwritable,
       "--list"])
     check r.exitCode == 70
     check unwritable in r.errp
@@ -528,7 +571,7 @@ suite "t_shim_answers_test_protocol":
       pkg & "::ends::quits #11 fail"]
     if q.wrote:
       check "the test ended the process before it finished" in
-        tests(q.answer, "test-result/1")[1]["message"].getStr
+        tests(q.answer, ForkResultSchema)[1]["message"].getStr
     # A test that ends the process with exit code 0 behind the exit
     # procedures' back: no answer file, which a runner reads as a failure,
     # never as a pass.
@@ -566,7 +609,7 @@ suite "t_shim_answers_test_protocol":
     var b = newBuild()
     defer: removeDir(b.dir)
     let shapes = b.build("shapes", ["-d:entrypoint=tests"], shapes = true)
-    check b.noteIds(shapes) == (documents: 1, ids: @["test/1"])
+    check b.noteIds(shapes) == (documents: 1, ids: @[ForkTestProtocol])
     let listed = b.protocol(shapes, ["--list"])
     check listed.ran.exitCode == 0
     check qualifiedListed(listed.answer) == @shapesQualified
@@ -615,7 +658,7 @@ suite "t_shim_answers_test_protocol":
     check plain.exitCode == 0
     check plain.markersRun == @shapesAll
 
-  test "a classic build keeps the shim's flags and no protocol":
+  test "a classic build keeps the shim's flags and refuses a protocol":
     var b = newBuild()
     defer: removeDir(b.dir)
     let classic = b.build("classic", [])
@@ -623,27 +666,59 @@ suite "t_shim_answers_test_protocol":
     checkpoint(describe(plain))
     check plain.exitCode == 1
     check plain.markersRun.len == 11
-    # No protocol: no answer, no test run.
+    proc refused(r: Run): bool =
+      ## The refusal of a command line not addressed to a classic program:
+      ## exit 64, no test run, and a message naming both things a test-only
+      ## build needs.
+      r.exitCode == 64 and r.markersRun.len == 0 and
+        "not a test-only build" in r.errp and
+        "-d:entrypoint=tests" in r.errp and
+        "--import:unittest_entry" in r.errp
+    # The test protocol a tool asks for: refused, no answer, no test run.
+    for args in [@["--list"], @["--run-exact=math::add"], @[]]:
+      let path = b.answerPath()
+      let asked = b.run(classic, @["--exec-protocol=" & testProtocol,
+        "--out=" & path] & args)
+      checkpoint($args & ": " & describe(asked))
+      check asked.refused
+      check not fileExists(path)
+    # A program whose tests are all outside any suite refuses too: there the
+    # refusal is its first test's, before that test runs.
+    let looseSource = b.srcDir / "loose_only.nim"
+    writeFile(looseSource, "import ct_test_unittest_parallel\n\n" &
+      "test \"only\":\n  echo \"marker: only\"\n  check true\n")
+    let loose = b.compile(looseSource, "loose_only")
+    check loose.code == 0
+    if loose.code == 0:
+      let path = b.answerPath()
+      let asked = b.run(loose.exe, ["--exec-protocol=" & testProtocol,
+        "--out=" & path, "--list"])
+      checkpoint(describe(asked))
+      check asked.refused
+      check not fileExists(path)
+      # Control: without such an argument its test runs.
+      check b.run(loose.exe, []).markersRun == @["only"]
+    # The fork's own id is refused the same way.
     let p = b.protocol(classic, [])
     check not p.wrote
-    check p.ran.markersRun.len == 0
-    # The run-time selector the shim used to answer is gone: no test runs.
+    check p.ran.refused
+    # The run-time selector the shim used to answer is gone: refused too.
     let entry = b.run(classic, ["--entrypoint=tests", "--run-exact=math::add"])
     checkpoint(describe(entry))
-    check entry.markersRun.len == 0
+    check entry.refused
     # The selector in both of nim-entrypoints' spellings is another's first
     # argument: the shim does not print its catalog (a pretty-printed
-    # document whose rows name the fixture; what std/unittest itself does
-    # with such a command line is its own). An argument that only begins
-    # like the selector is not it, and the shim answers.
+    # document whose rows name the fixture), and the program refuses the
+    # command line. An argument that only begins like the selector is not
+    # it, and the shim answers.
     const ShimCatalogStart = "{\n  \"tests\": ["
     for args in [@["--entrypoint=tests", "--list-json"],
                  @["--entrypoint", "tests", "--list-json"],
-                 @["--exec-protocol=test/1", "--list-json"]]:
+                 @["--exec-protocol=" & testProtocol, "--list-json"]]:
       let other = b.run(classic, args)
       checkpoint($args & ": " & describe(other))
       check ShimCatalogStart notin other.outp
-      check other.markersRun.len == 0
+      check other.refused
     let lookalike = b.run(classic, ["--entrypointx", "--list-json"])
     checkpoint(describe(lookalike))
     check lookalike.exitCode == 0

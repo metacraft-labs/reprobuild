@@ -10,6 +10,13 @@
 ##   ``name``, ``suite``, ``file``, ``line``), exit 0
 ## * ``--run "<suite>::<test>"`` — run a single test, exit 0/1/2
 ##   (pass/fail/skip)
+##
+##   A test's name carries every suite it is declared in, outermost first:
+##   ``outer::inner::t`` for a test in suite ``inner`` inside suite
+##   ``outer``, as the ``test/2`` protocol's qualified names do; in the
+##   catalog, ``suite`` is that whole path (``outer::inner``). A test
+##   outside every suite is ``::<test>``. ``std/unittest`` has no way to
+##   declare a test expected to fail, so nothing here reports one.
 ## * ``$NIMTEST_RESULT_FILE`` — if set, write JSON results
 ##   (``status``, ``duration_ms``, ``checkpoints``, ``exception``, and
 ##   ``skipReason`` when a case used the reason-carrying ``skip``)
@@ -79,19 +86,37 @@
 ## The flags above are read only when the first argument is not another's:
 ## an Executable Protocol Note invocation (``--exec-protocol=<id>``,
 ## https://github.com/metacraft-labs/nim-exec-protocols) or nim-entrypoints'
-## run-time selector (``--entrypoint=<name>``,
-## https://github.com/metacraft-labs/nim-entrypoints). The shim then reads no
-## argument, queues no exit hook and leaves standard output alone, and its
-## ``suite`` / ``test`` behave exactly as ``std/unittest``'s, whose own rules
-## for such a command line apply. In a program built with nim-entrypoints,
-## put the shim's ``suite`` / ``test`` in a ``tests:`` block: nim-entrypoints
-## lists them and guards each for ``--run-exact``, and ``std/unittest`` takes
-## the filters it hands a test framework.
+## run-time selector (``--entrypoint=<name>``, a bare ``--entrypoint``, or
+## ``--entrypoint <name>``; https://github.com/metacraft-labs/nim-entrypoints).
+## The shim then reads none of its flags, queues no exit hook and leaves
+## standard output alone.
+##
+## * In a program built with nim-entrypoints such a command line is
+##   nim-entrypoints'. Put the shim's ``suite`` / ``test`` in a ``tests:``
+##   block: nim-entrypoints lists them, answers the ``test/2`` protocol for
+##   them and guards each for ``--run-exact``, and the shim's ``suite`` /
+##   ``test`` behave exactly as ``std/unittest``'s, which takes the filters
+##   nim-entrypoints hands a test framework.
+## * In a classic program without nim-entrypoints such a command line is
+##   not addressed to the program: it has no entry selector and answers no
+##   protocol. The shim's first ``suite`` or ``test`` to run, before any
+##   test runs, then says so on standard error, naming the two things a
+##   test-only build needs (the define ``-d:entrypoint=tests`` and the
+##   adapter import ``--import:unittest_entry``), writes no answer file,
+##   and ends the process with exit code 64 (a usage error), which a caller
+##   reads as no answer, never as a pass. Module code ahead of that point
+##   has run by then.
+##
+## Whether nim-entrypoints is in the program is decided where each
+## ``suite`` / ``test`` is written: nim-entrypoints' ``tests:`` block needs
+## its module imported there.
 ##
 ## A test-only build
 ## -----------------
 ##
-## With the codetracer Nim fork's ``std/unittest``
+## The shim answers no protocol itself, in any build. In a test-only build
+## the one that answers is ``std/unittest``'s tests entry, which writes the
+## note naming its protocol. With the codetracer Nim fork's ``std/unittest``
 ## (https://github.com/metacraft-labs/nim, branch ``codetracer``,
 ## ``lib/pure/unittest.nim``, "The ``test/1`` protocol"), a program built
 ## ``-d:entrypoint=tests`` is a *test-only* build: the program is a test
@@ -122,11 +147,16 @@
 ## binary carries no note and answers no protocol, so a tool runs it whole.
 ## ``registeredTests`` and ``currentProtocolMode`` belong to the classic
 ## build.
+##
+## The fork's tests entry answers the earlier ``test/1``, not ``test/2``,
+## which is now the only test protocol; a tool that reads its note
+## (reprobuild's ``runPerTest``, for one) finds no test protocol there and
+## runs the binary whole, which runs every test.
 
 # Import this leaf before ``std/unittest``: its module initialiser preserves the
 # real stdout before the protocol-carrying fork redirects descriptor 1.
 from ct_test_unittest_parallel/protocol_output import writeShimProtocolLine,
-  firstArgumentIsForAnother
+  firstArgumentIsForAnother, refuseNotAddressed
 
 import std/[exitprocs, json, os, strutils, times]
 import std/unittest as stdUnittest
@@ -189,8 +219,8 @@ when StdUnittestTestOnly:
     stdUnittest.suite(suiteName, body)
 
   template test*(testName, body: untyped) =
-    ## ``std/unittest``'s ``test``: it runs where it is declared, unless a
-    ## ``test/1`` invocation does not select it.
+    ## ``std/unittest``'s ``test``: it runs where it is declared, unless the
+    ## invocation of its test protocol does not select it.
     stdUnittest.test(testName, body)
 
 else:
@@ -552,8 +582,23 @@ else:
     ## inject our own copy at the OUTER block scope so the registry
     ## records the suite even in list mode (where the inner
     ## ``std/unittest.suite`` body never runs).
-    bind requeueProtocolExitHook
+    ##
+    ## It also keeps the path of the enclosing suites, outermost first, in
+    ## ``ctpSuitePath``, which the nested ``test`` names its test after
+    ## (``std/unittest``'s own ``suite`` injects a ``testSuiteName`` of the
+    ## innermost suite alone, which shadows ours inside its body).
+    bind requeueProtocolExitHook, refuseNotAddressed
     block:
+      # A classic program without nim-entrypoints refuses a command line
+      # that is not addressed to it, before any test runs (see "The
+      # program's arguments belong to another" in the module header).
+      when not (declared(selectedEntry) or declared(frameworkArgs)):
+        refuseNotAddressed()
+      let ctpParentSuitePath = when declared(ctpSuitePath): ctpSuitePath
+                               else: ""
+      let ctpSuitePath {.inject, used.} =
+        if ctpParentSuitePath.len > 0: ctpParentSuitePath & "::" & suiteName
+        else: suiteName
       let testSuiteName {.inject, used.} = suiteName
       stdUnittest.suite(suiteName):
         # After std/unittest's ``suite`` queued its exit hook; see
@@ -566,14 +611,18 @@ else:
     ## then delegates to ``std/unittest.test`` in the modes where the
     ## body should actually run.
     bind gRegistry, gProtocolMode, gRunFilter, TestEntry,
-      queueProtocolExitHook
+      queueProtocolExitHook, refuseNotAddressed
     block:
+      when not (declared(selectedEntry) or declared(frameworkArgs)):
+        # As in ``suite``: before this test runs.
+        refuseNotAddressed()
       # Must run before anything else in the expansion: it is the
       # relative registration order against std/unittest's own exit hook
       # that decides which implementation gets to emit.
       queueProtocolExitHook()
       let ctpInfo = instantiationInfo()
-      let ctpSuite = when declared(testSuiteName): testSuiteName else: ""
+      # Every enclosing suite, outermost first (see ``suite``).
+      let ctpSuite = when declared(ctpSuitePath): ctpSuitePath else: ""
       gRegistry.add(TestEntry(
         suite: ctpSuite,
         name: testName,
@@ -588,6 +637,14 @@ else:
         if want == fq or want == testName or
             want == ctpSuite & "::" or
             (want == "" and testName != ""):
-          stdUnittest.test(testName, body)
+          # The protocol-carrying ``std/unittest`` reads the same ``--run``
+          # and runs only the case whose ``<suite>::<test>`` is exactly the
+          # one named, taking ``<suite>`` from the ``testSuiteName`` in
+          # scope, which its own ``suite`` sets to the innermost suite. So
+          # the whole path is put in scope here, and a nested case named as
+          # ``--list`` names it runs under that ``std/unittest`` too.
+          block:
+            let testSuiteName {.inject, used.} = ctpSuite
+            stdUnittest.test(testName, body)
       of pmDefault:
         stdUnittest.test(testName, body)

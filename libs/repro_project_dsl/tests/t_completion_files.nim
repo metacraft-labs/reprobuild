@@ -1,39 +1,51 @@
 ## The completion files ``repro-completion-files`` writes
-## (``repro_project_dsl/completion_files``): their names, the entry word read
-## from an ``entrypoints/1`` entry list, and the scripts themselves.
+## (``repro_project_dsl/completion_files``): their names, the entry word taken
+## from the built binary's Executable Protocol Note, and the scripts
+## themselves.
 ##
-## * a list naming a ``complete`` entry selectable at run time gives
-##   ``--entrypoint=complete``; one whose ``complete`` is compile-time only,
-##   one without it, and no list at all give clispec's ``__complete``;
-## * a list that is not JSON, not ``entrypoints/1``, or malformed fails
-##   instead of silently giving ``__complete``;
+## * a binary whose note lists ``complete-request/1`` gives
+##   ``--exec-protocol=complete-request/1``; one whose note lists other
+##   protocols, or that carries no note, gives clispec's ``__complete``;
+## * a binary that cannot be read fails instead of silently giving
+##   ``__complete``;
 ## * each script is clispec's ``cliCompletionScript`` for that shell, program
 ##   and word, byte for byte, written under the release's file names;
 ## * the producer's command line: its usage errors exit 2, a bad program
-##   name or list exits 1 and writes nothing.
+##   name or an unreadable binary exits 1 and writes nothing.
 ##
-## No mocks: the module is called directly, against a scratch directory.
+## The notes are read with nim-exec-protocols' own reader, the one the
+## producer program passes ``runProducer``. The "binaries" are small files
+## holding a note as text, which the reader finds by its scan (an image
+## format the reader parses is not what this module decides); the
+## integration test `test_cs_m14_package_build_generates_completion_files`
+## reads the notes of real built programs. No mocks otherwise: the module is
+## called directly, against a scratch directory.
 
 import std/[os, strutils, tempfiles, unittest]
 
 import clispec/[completion, completion_scripts, parser]
+import exec_protocols/reader
 import repro_project_dsl/completion_files
 
 const
-  DescribeList = """{"schema":"entrypoints/1","program":"tool",""" &
-    """"default":"main","entries":[{"name":"main","doc":"run the program",""" &
-    """"select":["compiletime","runtime"]},{"name":"complete",""" &
-    """"doc":"answer a shell's completion request",""" &
-    """"select":["compiletime","runtime"],"args":"<shell> <words...>"}]}"""
-  MainOnlyList = """{"schema":"entrypoints/1","program":"tool",""" &
-    """"default":"main","entries":[{"name":"main","doc":"run the program",""" &
-    """"select":["compiletime","runtime"]}]}"""
-  CompileTimeCompleteList = """{"schema":"entrypoints/1",""" &
-    """"program":"tool","default":"complete","entries":[{"name":"complete",""" &
-    """"doc":"x","select":["compiletime"]}]}"""
+  DescribedNote = "exec-protocols/1\ncomplete-request/1\n" &
+    "completion-script/1\nhelp-json/1\nconfig-schema/1\n\n"
+    ## The note of a program whose build enables nim-entrypoints'
+    ## self-description entries.
+  OtherNote = "exec-protocols/1\nhelp-json/1\n\n"
+    ## A note that lists protocols, but not a completion request.
+
+proc listsCompleteRequest(binary: string): bool =
+  ## What the producer program passes ``runProducer``.
+  readExecProtocols(binary).answers(CompleteRequestProtocol)
 
 proc scratchDir(): string =
   createTempDir("t-completion-files-", "")
+
+proc fakeBinary(dir, name, note: string): string =
+  ## A file holding ``note`` between other bytes, as an image carries it.
+  result = dir / name
+  writeFile(result, "\x7fnot-an-image\0" & note & "\0trailing bytes\n")
 
 suite "t_completion_files":
 
@@ -42,24 +54,18 @@ suite "t_completion_files":
       @["tool.bash", "_tool", "tool.fish", "tool.ps1"]
     check completionFileName(cshZsh, "my-prog") == "_my-prog"
 
-  test "the entry word follows the list's complete entry":
-    check completionEntryOfList(DescribeList) == "--entrypoint=complete"
-    check completionEntryOfList(MainOnlyList) == DefaultCompletionEntry
-    check completionEntryOfList(CompileTimeCompleteList) ==
-      DefaultCompletionEntry
+  test "the entry word follows the note's complete-request/1":
+    check completionEntryOf(true) == "--exec-protocol=complete-request/1"
+    check completionEntryOf(false) == DefaultCompletionEntry
     check DefaultCompletionEntry == "__complete"
-
-  test "a malformed list is refused, never read as __complete":
-    for text in ["", "not json", "[]", """{"schema":"other/1","entries":[]}""",
-                 """{"schema":"entrypoints/1"}""",
-                 """{"schema":"entrypoints/1","entries":[3]}""",
-                 """{"schema":"entrypoints/1","entries":[{"name":"complete"}]}"""]:
-      checkpoint(text)
-      expect ValueError:
-        discard completionEntryOfList(text)
+    let dir = scratchDir()
+    defer: removeDir(dir)
+    check listsCompleteRequest(fakeBinary(dir, "described", DescribedNote))
+    check not listsCompleteRequest(fakeBinary(dir, "other", OtherNote))
+    check not listsCompleteRequest(fakeBinary(dir, "none", ""))
 
   test "each script is clispec's, byte for byte":
-    for entry in ["--entrypoint=complete", "__complete"]:
+    for entry in [ProtocolCompletionEntry, DefaultCompletionEntry]:
       let scripts = completionScripts("tool", entry)
       check scripts.len == 4
       for i, shell in CompletionShells:
@@ -68,34 +74,42 @@ suite "t_completion_files":
           options = CliOptions(completionEntry: entry))
         check entry in scripts[i].text
 
-  test "the producer writes the four files, with or without a list":
+  test "the producer writes the four files, by the binary's note":
     let dir = scratchDir()
     defer: removeDir(dir)
-    writeFile(dir / "described.json", DescribeList)
-    check runProducer(["--program=tool", "--entry-list=" & dir /
-      "described.json", "--out-dir=" & dir / "a"]) == 0
-    for (name, text) in completionScripts("tool", "--entrypoint=complete"):
+    let described = fakeBinary(dir, "described", DescribedNote)
+    check runProducer(["--program=tool", "--binary=" & described,
+      "--out-dir=" & dir / "a"], listsCompleteRequest) == 0
+    for (name, text) in completionScripts("tool", ProtocolCompletionEntry):
       check readFile(dir / "a" / name) == text
-    # No list: the program does not use nim-entrypoints.
-    check runProducer(["--program=tool", "--entry-list=" & dir /
-      "absent.json", "--out-dir=" & dir / "b"]) == 0
-    for (name, text) in completionScripts("tool", "__complete"):
-      check readFile(dir / "b" / name) == text
+    # A note without the protocol, and no note at all: clispec's word.
+    for (label, note) in [("b", OtherNote), ("c", "")]:
+      let binary = fakeBinary(dir, "bin-" & label, note)
+      check runProducer(["--program=tool", "--binary=" & binary,
+        "--out-dir=" & dir / label], listsCompleteRequest) == 0
+      for (name, text) in completionScripts("tool", DefaultCompletionEntry):
+        check readFile(dir / label / name) == text
 
-  test "usage errors exit 2; a bad name or list exits 1 and writes nothing":
+  test "usage errors exit 2; a bad name or binary exits 1 and writes nothing":
     let dir = scratchDir()
     defer: removeDir(dir)
-    check runProducer([]) == 2
-    check runProducer(["--program=tool"]) == 2
-    check runProducer(["--program=tool", "--out-dir=" & dir, "--bogus=1"]) == 2
+    let binary = fakeBinary(dir, "described", DescribedNote)
+    check runProducer([], listsCompleteRequest) == 2
+    check runProducer(["--program=tool"], listsCompleteRequest) == 2
+    check runProducer(["--program=tool", "--out-dir=" & dir],
+      listsCompleteRequest) == 2
+    check runProducer(["--program=tool", "--binary=" & binary,
+      "--out-dir=" & dir, "--bogus=1"], listsCompleteRequest) == 2
     check runProducer(["--program=tool", "--program=again",
-      "--out-dir=" & dir]) == 2
-    check runProducer(["--program", "--out-dir=" & dir]) == 2
-    check runProducer(["--program=a/b", "--out-dir=" & dir / "c"]) == 1
+      "--binary=" & binary, "--out-dir=" & dir], listsCompleteRequest) == 2
+    check runProducer(["--program", "--binary=" & binary,
+      "--out-dir=" & dir], listsCompleteRequest) == 2
+    check runProducer(["--program=a/b", "--binary=" & binary,
+      "--out-dir=" & dir / "c"], listsCompleteRequest) == 1
     check not dirExists(dir / "c")
-    writeFile(dir / "bad.json", "{")
-    check runProducer(["--program=tool", "--entry-list=" & dir / "bad.json",
-      "--out-dir=" & dir / "d"]) == 1
+    # A binary that cannot be read is no note: refused, not `__complete`.
+    check runProducer(["--program=tool", "--binary=" & dir / "absent",
+      "--out-dir=" & dir / "d"], listsCompleteRequest) == 1
     check not dirExists(dir / "d")
     check not validCompletionProgram("")
     check not validCompletionProgram("..")
@@ -108,8 +122,9 @@ suite "t_completion_files: program names and required arguments":
     check not validCompletionProgram(".")
     check not validCompletionProgram("tool\0x")
 
-  test "an empty --program is a usage error even when --out-dir is given":
+  test "an empty --program is a usage error even when the rest is given":
     let dir = scratchDir()
     defer: removeDir(dir)
-    check runProducer(["--program=", "--out-dir=" & dir / "e"]) == 2
+    check runProducer(["--program=", "--binary=" & dir / "x",
+      "--out-dir=" & dir / "e"], listsCompleteRequest) == 2
     check not dirExists(dir / "e")

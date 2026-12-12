@@ -951,8 +951,8 @@ suite "test_cs_m8d_generated_packages_add_completion":
       let elf = readFile(keyed / "bin" / Program)
       check elf.startsWith("\x7fELF") and elf.len > 20 and
         uint8(elf[18]) == 40'u8
-      # Target-keyed: the completion files and the entry-list location are
-      # under `build@<triple>/`, and the cross build wrote no native ones.
+      # Target-keyed: the completion files are under `build@<triple>/`, and
+      # the cross build wrote no native ones.
       check dirExists(keyed / "completions" / Program)
       check not dirExists(p.root / "build" / "completions")
       for format in CrossFormats:

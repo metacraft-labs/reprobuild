@@ -159,8 +159,8 @@
   cliSpecSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-cli-spec";
-    rev = "4b25b3fda304a567be036dfadbe4ef42b0c93924";
-    hash = "sha256-H8275yFYko6rMzlYYHu042GWCHqZK1nqdrwGuh9sOq4=";
+    rev = "f84589d39e613ad168cd466cf2638ff01b9da733";
+    hash = "sha256-L6rUKEpYGfWDrmyLgUNrxMrVJd6LLo91mxe/w9W1IbA=";
   },
   # Added after the `src` commit too: nim-entrypoints, the `entrypoints`
   # package (the declarative description of a program's entry points); the
@@ -168,17 +168,18 @@
   entrypointsSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-entrypoints";
-    rev = "d7edafaa9df1c7ae77d469754a463d4a512ec928";
-    hash = "sha256-yYOvfH+g94Fr7APdF0oYVlQiX38AWcEYXOiiqYJ+K2U=";
+    rev = "c661eba44f34146ae7c878c904a4c611191c355d";
+    hash = "sha256-wVQ8GYhnE02m8HthlOQpfwfFr7S5w+p2HM4DrEpVuos=";
   },
   # Added after the `src` commit too: nim-exec-protocols, the
   # `exec_protocols` package (the Executable Protocol Note's library), which
-  # later nim-entrypoints and nim-cli-spec revisions import.
+  # nim-entrypoints, nim-cli-spec, runPerTest's producer and the
+  # completion-files producer import.
   execProtocolsSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-exec-protocols";
-    rev = "48f0ebdb90c9a723fc33df15d1198bfad37045f1";
-    hash = "sha256-VRvLx7TrnYDciMtYo8GQfzy8Y7ltVSzhO5lN2JlKSYo=";
+    rev = "ad6901b8f6d17e4d394d009b18bde41c4a7faa3c";
+    hash = "sha256-Qi595p7wAOTl7avINEaZlHJe0A5IuN6LMf9rLWaX8Fs=";
   },
   # Added after the `src` commit too: confutils over a clispec description,
   # which repro's own command line is.

@@ -4144,13 +4144,12 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
   # per-test producer below is run, and never the program it describes:
   #
   #   subcommand "write" -> [producer, --program=<name>,
-  #                          --entry-list=<file>, --out-dir=<dir>]
+  #                          --binary=<built binary>, --out-dir=<dir>]
   #
   # The producer is run by absolute path, so the edge makes no ``PATH``
-  # decision. Its inputs are what the record declares (none: the program's
-  # name is on the argv, so it is in the key) and what the monitor sees it
-  # read, which is the entry list or, when the compile wrote none, the probe
-  # that found it absent.
+  # decision. Its inputs are what the record declares (the built binary,
+  # whose Executable Protocol Note it reads; the program's name is on the
+  # argv, so it is in the key) and what the monitor sees it read.
   if payload.call.packageName == "reprobuild.builtin" and
       payload.call.executableName == "completionFiles":
     if payload.call.subcommand != "write":
@@ -4158,15 +4157,16 @@ proc lowerGraphAction(node: GraphNode; profiles: Table[string, PathOnlyToolProfi
         "unknown built-in completion-files operation: " &
           payload.call.subcommand)
     let program = argValue("program")
+    let binary = argValue("binary")
     let outDir = argValue("outDir")
-    if program.len == 0 or outDir.len == 0:
+    if program.len == 0 or binary.len == 0 or outDir.len == 0:
       raise newException(ValueError,
         "tool-resolution failed: action " & payload.id &
-          " (completion files) needs the ``program`` and ``outDir`` slots")
+          " (completion files) needs the ``program``, ``binary`` and " &
+          "``outDir`` slots")
     let producer = engineCompanionDir(publicCliImagePath()) /
       addFileExt(CompletionFilesProducerName, ExeExt)
-    let argv = producerArgv(producer, program, argValue("entryList"),
-      outDir)
+    let argv = producerArgv(producer, program, binary, outDir)
     let fingerprintText = [
       "reprobuild.localBuiltinCompletionFilesAction.v1",
       payload.id,

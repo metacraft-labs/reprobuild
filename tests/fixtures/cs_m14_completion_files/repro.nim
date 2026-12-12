@@ -6,12 +6,13 @@
 ## mode) and instantiates its description:
 ##
 ## * `csm14-describe` with nim-entrypoints' `cliProgramWithEntryPoint` and
-##   `describeProgram`, so it registers the `complete` and `completion`
-##   entries;
+##   `describeProgram`, built with the entries the test names
+##   (`__DESCRIBE_ENTRIES__`: `main` and the self-description entries), so
+##   its Executable Protocol Note lists `complete-request/1`;
 ## * `csm14-entries` with clispec's `cliProgram` and nim-entrypoints'
-##   `main:`, so its compile writes an entry list without `complete`;
-## * `csm14-plain` with clispec's `cliProgram` alone, so its compile writes
-##   no entry list.
+##   `main:`, so its note lists no completion protocol;
+## * `csm14-plain` with clispec's `cliProgram` alone, so it carries no
+##   note.
 ##
 ## The last two print their own completion script for
 ## `--printCompletion=<shell>`, which the test compares the generated files
@@ -19,14 +20,18 @@
 ##
 ## The test copies this package to a scratch directory and fills in:
 ##
-## * `__CLISPEC_SRC__`, `__ENTRYPOINTS_SRC__`: nim-cli-spec's and
-##   nim-entrypoints' `src/` directories;
+## * `__CLISPEC_SRC__`, `__ENTRYPOINTS_SRC__`, `__EXEC_PROTOCOLS_SRC__`:
+##   nim-cli-spec's, nim-entrypoints' and nim-exec-protocols' `src/`
+##   directories (nim-entrypoints imports nim-exec-protocols);
 ## * `__REPRO_DSL_SRC__`: this repository's `libs/repro_project_dsl/src`,
 ##   which the programs' thin import of this file needs;
 ## * `__NATIVE_BACKEND__`: the C compiler Nim calls (`gcc`, or `clang` on
 ##   macOS);
 ## * `__DESCRIBE_LINKER__`: empty, or `tools/link-text.sh` (absolute) to make
-##   `csm14-describe`'s link write a text file instead of a program.
+##   `csm14-describe`'s link write a relocatable object instead of a
+##   program;
+## * `__DESCRIBE_ENTRIES__`: the entries `csm14-describe`'s build enables
+##   (`-d:entrypoint=<entries>`), or empty for none (`main` alone).
 
 import repro_project_dsl
 
@@ -37,8 +42,10 @@ when reproDslMode != rdmThin:
 const
   ClispecSrc = "__CLISPEC_SRC__"
   EntrypointsSrc = "__ENTRYPOINTS_SRC__"
+  ExecProtocolsSrc = "__EXEC_PROTOCOLS_SRC__"
   ReproDslSrc = "__REPRO_DSL_SRC__"
   DescribeLinker = "__DESCRIBE_LINKER__"
+  DescribeEntries = "__DESCRIBE_ENTRIES__"
 
 package cs_m14_completion_files:
   defaultToolProvisioning "path"
@@ -76,9 +83,13 @@ package cs_m14_completion_files:
       discard nim.c(
         source = "src/" & source & ".nim",
         binary = "build/bin/" & program,
-        paths = @[ClispecSrc, EntrypointsSrc, ReproDslSrc],
+        paths = @[ClispecSrc, EntrypointsSrc, ExecProtocolsSrc, ReproDslSrc],
         nimcache = "build/nimcache/" & program,
         skipUserCfg = true,
+        defines = (if program == "csm14-describe" and
+                      DescribeEntries.len > 0:
+                     @["entrypoint=" & DescribeEntries]
+                   else: @[]),
         gccLinkerExe = (if program == "csm14-describe": DescribeLinker
                         else: ""),
         actionId = "csm14.compile." & program)

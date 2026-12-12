@@ -605,39 +605,41 @@ proc runPerTest*(self: NimUnittestBinary;
                  after: openArray[BuildActionDef] = []): BuildActionDef
     {.discardable.} =
   ## The per-test form of ``run``: the build graph lists the binary's tests
-  ## through its ``tests`` entry and runs, caches and reports each of them
-  ## as an action of its own.
+  ## through the ``test/2`` protocol and runs, caches and reports each of
+  ## them as an action of its own.
   ##
-  ## The binary must answer nim-entrypoints' ``tests`` entry
-  ## (https://github.com/metacraft-labs/nim-entrypoints). Either build it
-  ## with nim-entrypoints: ``import entrypoints/tests``, ``testCase`` (or a
-  ## ``tests:`` block), and a ``main:``, built with both entries
-  ## (``-d:entrypoint=main,tests``; nim-entrypoints builds ``main`` alone by
-  ## default), so that the binary has the run-time selector and listing runs
-  ## no test: in a tests-only build (``-d:entrypoint=tests``) the binary has
-  ## no selector and the ``tests:`` blocks run when the process starts.
-  ## ``ct_test_unittest_parallel``'s ``suite`` / ``test`` in such a program
-  ## go in a ``tests:`` block. A binary of ``std/unittest`` or
-  ## ``ct_test_unittest_parallel`` alone does not answer the entry with the
-  ## Nim fork reprobuild pins (its test-only build answers the ``test/1``
-  ## protocol instead, which this does not read yet), so it is run as a
-  ## whole, as described below.
+  ## Whether the binary answers ``test/2`` is read from its Executable
+  ## Protocol Note (https://github.com/metacraft-labs/nim-exec-protocols),
+  ## never by running it. nim-entrypoints' tests entry answers it
+  ## (https://github.com/metacraft-labs/nim-entrypoints): ``import
+  ## entrypoints/tests``, ``testCase`` (or a ``tests:`` block), built with
+  ## the tests entry, either beside ``main`` (``-d:entrypoint=main,tests``;
+  ## nim-entrypoints builds ``main`` alone by default) or alone
+  ## (``-d:entrypoint=tests``). ``ct_test_unittest_parallel``'s ``suite`` /
+  ## ``test`` in such a program go in a ``tests:`` block. A binary whose
+  ## note does not list ``test/2`` is run as a whole, as described below.
   ##
   ## Two edges are recorded:
   ##
   ## * a LISTING edge, ``<actionId>.list``. It runs ``repro-tests-fragment``,
-  ##   which asks ``<binary> --entrypoint=list`` whether the binary has the
-  ##   ``tests`` entry, runs ``<binary> --entrypoint=tests --list`` and
-  ##   writes, to
+  ##   which reads the binary's note, runs ``<binary>
+  ##   --exec-protocol=test/2 --out=<file> --list`` and writes, to
   ##   ``fragment``, a dynamic graph fragment with one ``create-action``
-  ##   record per listed test: argv ``[<binary>, "--entrypoint=tests",
-  ##   "--run-exact=<name>"]``, the binary as its input, the monitor as its
-  ##   dependency policy, cacheable, and ``<binary>::<name>`` as its
+  ##   record per listed test. Each runs ``repro-tests-fragment``'s run mode,
+  ##   which runs ``<binary> --exec-protocol=test/2 --out=<file>
+  ##   --run-exact=<test>`` (the test's qualified name, or its id when the
+  ##   qualified name repeats) and judges the test by its answer file, never
+  ##   by the exit code alone: a missing or unreadable answer, or a status
+  ##   the exit code contradicts, fails it. The answer file is in the run's
+  ##   own scratch directory, ``<fragment stem>.runs/<key>``, which the
+  ##   engine empties before each run and never counts as evidence. The
+  ##   record takes the binary as its input, the monitor as its dependency
+  ##   policy, is cacheable, and has ``<binary>::<qualified name>`` as its
   ##   ``commandStatsId``. The created action's id is
-  ##   ``<actionId>.test.<name>`` (see ``ct_test_nim_unittest/tests_fragment``
-  ##   for how a name is spelled in an id). The edge is monitored and keyed
-  ##   on the binary, so an unchanged binary replays its fragment from the
-  ##   cache.
+  ##   ``<actionId>.test.<name>``, after the test's short name (see
+  ##   ``ct_test_nim_unittest/tests_fragment`` for how a name is spelled in
+  ##   an id). The edge is monitored and keyed on the binary, so an
+  ##   unchanged binary replays its fragment from the cache.
   ## * a COLLECTOR edge, ``actionId``, which is returned. Its
   ##   ``dynamicDepsFile`` is the fragment, so the engine creates the
   ##   per-test actions when the collector is about to run, and the
@@ -651,17 +653,18 @@ proc runPerTest*(self: NimUnittestBinary;
   ## saw it read. Every test of one binary shares that binary, so a change
   ## to any of them reruns all of them.
   ##
-  ## The listing edge fails, and nothing runs, when the binary has entries
-  ## but no ``tests`` entry, lists no tests, or lists a name twice (two tests
-  ## with one name cannot be run one at a time). A binary with no entries at
-  ## all (``--entrypoint=list`` exits 0 without an ``entrypoints/1``
-  ## document: a ``std/unittest`` or ``ct_test_unittest_parallel`` binary,
-  ## say) is not listed: the
-  ## fragment creates one run of the whole binary,
-  ## ``<actionId>.whole-binary``, because its answer to ``--entrypoint=tests
-  ## --list`` cannot be trusted to mean the entry (see
-  ## ``ct_test_nim_unittest/tests_fragment``). One binary per test refuses
-  ## such a binary.
+  ## The listing edge fails, and nothing runs, when the listing exits
+  ## non-zero, writes no answer, or lists no tests. A binary whose note
+  ## does not list ``test/2`` (a classic ``std/unittest`` or
+  ## ``ct_test_unittest_parallel`` binary, a test-only ``std/unittest``
+  ## binary of a Nim whose note lists another test protocol, a
+  ## nim-entrypoints binary built ``-d:testutils_test_build``) is not
+  ## listed: the fragment creates one run of the whole binary,
+  ## ``<actionId>.whole-binary``, whose bare run runs every test and fails
+  ## when one does (see ``ct_test_nim_unittest/tests_fragment`` for why
+  ## that is sound for each, and for the one known exception, a
+  ## ``main,tests`` binary built against a nim-entrypoints from before
+  ## ``test/2``). One binary per test refuses such a binary.
   ##
   ## ONE BINARY PER TEST (``perTestBinaries = true``, an opt-in). The
   ## listing still comes from this binary, but every test is then compiled
@@ -669,7 +672,7 @@ proc runPerTest*(self: NimUnittestBinary;
   ## compile per test, ``<actionId>.compile.<name>``, which is this
   ## binary's compile (the recorded ``buildNimUnittest.build`` edge that
   ## declares it, as the engine lowers it) with nim-entrypoints'
-  ## ``-d:entrypointsTest=<name>``, its own output
+  ## ``-d:entrypointsTest=<qualified name>``, its own output
   ## (``<dir>/<stem>.per-test/<name>/<file>``) and its own nimcache. That
   ## define compiles the one ``testCase`` and expands every other to
   ## nothing, so the binary of a test whose code did not change comes out
@@ -677,8 +680,8 @@ proc runPerTest*(self: NimUnittestBinary;
   ## their metadata moved (the ``hybrid`` input-check policy), is a cache
   ## hit: changing one test reruns only that test. It costs a compile per
   ## test, and it covers ``testCase`` tests only: the listing edge fails,
-  ## naming every listed test of a ``tests:`` block, before any compile is
-  ## created.
+  ## naming every listed test of a ``tests:`` block, and every qualified
+  ## name listed twice, before any compile is created.
   ## A test still reruns when an edit moves its lines, since its line
   ## numbers are in its binary. Record the compile before calling this.
   ##

@@ -24,7 +24,7 @@ libs/ct_test_nim_unittest/tests/t_nim_unittest_execute_edge_launches_declared_ou
 libs/ct_test_nim_unittest/tests/t_nimcache_is_removed_before_the_compile_runs.nim	nim	2
 libs/ct_test_nim_unittest/tests/t_smoke_ct_test_nim_unittest.nim	nim	1
 libs/ct_test_nim_unittest/tests/t_test_binary_grouping_plan.nim	nim	37
-libs/ct_test_nim_unittest/tests/t_tests_fragment_records.nim	nim	22
+libs/ct_test_nim_unittest/tests/t_tests_fragment_records.nim	nim	34
 libs/ct_test_surface/tests/t_ct_test_surface_locator.nim	nim	9
 libs/ct_test_unittest_parallel/tests/t_backward_compat_std_unittest_test_runs_unchanged.nim	nim	1
 libs/ct_test_unittest_parallel/tests/t_ct_test_runner_full_suite_parity.nim	nim	1
@@ -33,7 +33,7 @@ libs/ct_test_unittest_parallel/tests/t_every_test_binary_speaks_list_json_protoc
 libs/ct_test_unittest_parallel/tests/t_shim_answers_test_protocol.nim	nim	9
 libs/ct_test_unittest_parallel/tests/t_smoke_ct_test_unittest_parallel.nim	nim	2
 libs/ct_test_unittest_parallel/tests/t_test_binary_run_one_writes_result_file.nim	nim	11
-libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim	nim	13
+libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim	nim	15
 libs/repro_addon/tests/t_addon_agent_applies_through_the_switch.nim	nim	12
 libs/repro_addon/tests/t_addon_agent_cannot_weaken_the_floor.nim	nim	15
 libs/repro_addon/tests/t_addon_agent_install_staged_outputs.nim	nim	4
@@ -1219,7 +1219,7 @@ libs/repro_project_dsl/tests/dsl_port/t_l9_supervision_surface_refuses_near_miss
 libs/repro_project_dsl/tests/t_activity_params_reach_the_services_they_declare.nim	nim	17
 libs/repro_project_dsl/tests/t_canonical_work_key.nim	nim	7
 libs/repro_project_dsl/tests/t_certificate_export_table_resolution.nim	nim	8
-libs/repro_project_dsl/tests/t_completion_files.nim	nim	8
+libs/repro_project_dsl/tests/t_completion_files.nim	nim	7
 libs/repro_project_dsl/tests/t_dependency_lists_are_not_merged_at_serialization.nim	nim	5
 libs/repro_project_dsl/tests/t_dsl_bare_executable_no_body.nim	nim	7
 libs/repro_project_dsl/tests/t_dsl_cross_project_binding_guard.nim	nim	5

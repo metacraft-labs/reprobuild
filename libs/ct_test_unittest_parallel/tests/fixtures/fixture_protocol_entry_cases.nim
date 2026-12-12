@@ -1,5 +1,6 @@
 ## Fixture test binary for the shim's classic listing and selection, its
-## stand-down under an entry selector (``--entrypoint=tests``), and the
+## refusal of a command line addressed to an entry selector
+## (``--entrypoint=tests``) or a protocol, and the
 ## result-file details the three-tests fixture does not reach, driven by
 ## ``t_tests_entry_lists_and_selects_exactly`` and
 ## ``t_test_binary_run_one_writes_result_file``.
@@ -11,6 +12,9 @@
 ## * ``entry::bare_skip`` — skips with no reason
 ## * ``failures::fails_a_check`` — fails a ``check``
 ## * ``failures::raises`` — raises an exception out of its body
+## * ``outer::inner::deep`` — passes, printing ``body-ran:
+##   outer::inner::deep``; a test in a suite inside another, named after
+##   both
 ##
 ## The ``entry`` suite body also writes a line to standard output before its
 ## tests; a listing must not carry it. Every name and outcome is fixed: the
@@ -43,3 +47,9 @@ suite "failures":
 
   test "raises":
     raise newException(ValueError, "fixture-raised-value-error")
+
+suite "outer":
+  suite "inner":
+    test "deep":
+      echo "body-ran: outer::inner::deep"
+      check 2 * 2 == 4

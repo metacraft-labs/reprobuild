@@ -1,20 +1,30 @@
-## `repro test` lists a package's tests through its test binary's `tests`
-## entry and runs, caches and reports them one by one.
+## `repro test` reads a package's test binary's Executable Protocol Note,
+## lists its tests through the `test/2` protocol the note names, and runs,
+## caches and reports them one by one.
 ##
 ## The fixture package (`tests/fixtures/cs_m14_tests_per_entry`, copied to a
 ## scratch directory so it is a project outside this tree) builds one test
-## binary with nim-entrypoints, holding the `testCase`s `alpha`, `beta` and
-## `gamma` and a `main:`, and puts `runPerTest`'s collector into its `test`
-## collection. Each case runs the real `repro test` on it and reads the
-## build report:
+## binary with nim-entrypoints and both of its entries
+## (`-d:entrypoint=main,tests`), holding the `testCase`s `alpha`, `beta` and
+## `gamma` and a `main:` that prints a marker of its own, and puts
+## `runPerTest`'s collector into its `test` collection. Each case runs the
+## real `repro test` on it and reads the build report:
 ##
 ##   1. the listing edge runs, and the fragment it writes creates three
-##      actions whose argv is `<binary> --entrypoint=tests
-##      --run-exact=<name>`, one per test, each running only its test (its
-##      stdout carries its own marker and no other); a second `repro test`
-##      serves all three from the cache without launching them;
+##      actions, one per test, each `repro-tests-fragment`'s run mode
+##      (`--run-test=<qualified name> --binary=<binary> --answer=<file>`),
+##      which runs `<binary> --exec-protocol=test/2 --out=<file>
+##      --run-exact=<qualified name>` and judges the test by its answer;
+##      each runs only its test (its stdout carries its own marker and no
+##      other, and never `main`'s); a second `repro test` serves all three
+##      from the cache without launching them;
 ##   2. with `beta` made to fail, `beta`'s action fails, `alpha`'s and
-##      `gamma`'s succeed, and the command fails.
+##      `gamma`'s succeed, and the command fails. This is the false pass a
+##      `main,tests` binary used to give: run whole, its bare run runs
+##      `main` alone and passes without running a test. Negative control,
+##      run by hand: with the note reading removed from
+##      `ct_test_nim_unittest/tests_fragment` (every binary run whole) this
+##      case goes red.
 ##
 ## The per-test actions are found in the report by the `action-create`
 ## trace events whose producer is the collector, and their argv by the
@@ -95,6 +105,8 @@ const
     ## revisions read arguments differently again). nim-entrypoints finds a
     ## block's tests by their `suite`/`test` syntax, so any framework of that
     ## shape is listed and guarded the same way.
+  MainMarker = "main"
+    ## What `main:` prints after `Marker`.
   ReuseStatuses = ["asUpToDate", "asCacheHit"]
   ReuseDecisions = ["cdHit", "cdHybridCutoff"]
 
@@ -268,19 +280,29 @@ proc reran(run: PerTestRun): bool =
   ## Whether the run was executed rather than served from the cache.
   run.launched and run.decision notin ReuseDecisions
 
+proc selects(run: PerTestRun; name: string): bool =
+  ## Whether `run` is `repro-tests-fragment`'s run mode selecting the test
+  ## whose qualified name ends in `::<name>` (its `<suite>::<name>`, or its
+  ## short name), and nothing else.
+  run.argv.len == 4 and
+    run.argv[0].endsWith(addFileExt("repro-tests-fragment", ExeExt)) and
+    run.argv[1].startsWith("--run-test=") and
+    run.argv[1].endsWith("::" & name) and
+    run.argv[2].startsWith("--binary=") and
+    run.argv[3].startsWith("--answer=")
+
 proc runFor(runs: seq[PerTestRun]; name: string): PerTestRun =
   ## The run whose argv selects exactly the test `name`.
   for run in runs:
-    if run.argv.len == 3 and run.argv[1 .. 2] ==
-        @["--entrypoint=tests", "--run-exact=" & name]:
+    if run.selects(name):
       return run
   PerTestRun()
 
 proc isPerTestCollection(runs: seq[PerTestRun]; names: openArray[string];
                          perTestBinaries = false): bool =
-  ## One run per test, each running the tests entry of the test binary (or,
-  ## with `perTestBinaries`, of that test's own binary) with exactly that
-  ## test selected, and nothing else.
+  ## One run per test, each the run mode on the test binary (or, with
+  ## `perTestBinaries`, on that test's own binary) with exactly that test
+  ## selected, and nothing else.
   if runs.len != names.len:
     return false
   for name in names:
@@ -288,7 +310,7 @@ proc isPerTestCollection(runs: seq[PerTestRun]; names: openArray[string];
     let binary =
       if perTestBinaries: perTestBinary(name)
       else: addFileExt(BinaryTail, ExeExt)
-    if run.id.len == 0 or not run.argv[0].endsWith(binary):
+    if run.id.len == 0 or not run.argv[2].endsWith(binary):
       return false
   true
 
@@ -323,7 +345,8 @@ suite "test_cs_m14_repro_collects_tests_per_entry":
       check run.id == CollectorId & ".test." & name
       check run.status == "asSucceeded"
       check run.launched
-      # Out of band: the run printed its own test's marker and no other.
+      # Out of band: the run printed its own test's marker and no other,
+      # and `main` did not run.
       check run.stdout.markers == @[name]
     check first.report.action(CollectorId){"status"}.getStr() ==
       "asSucceeded"
@@ -355,6 +378,13 @@ suite "test_cs_m14_repro_collects_tests_per_entry":
     check runs.runFor("alpha").status == "asSucceeded"
     check runs.runFor("gamma").status == "asSucceeded"
     check runs.runFor("beta").status == "asFailed"
+    # Every run ran its test, beta's included (its failure carries its
+    # marker), and none ran `main`.
+    for name in TestNames:
+      check runs.runFor(name).stdout.markers ==
+        @[if name == "beta": "beta fails" else: name]
+    for run in runs:
+      check MainMarker notin run.stdout.markers
     var failed = 0
     for run in runs:
       if run.status == "asFailed":
@@ -419,7 +449,11 @@ printf 'repro-dynamic-graph-v1\ncreate-action\t{"id":"%s.test.whole","argv":["%s
         if c.id == CollectorId & ".compile." & name:
           compile = c
       check compile.status == "asSucceeded"
-      check ("-d:entrypointsTest=" & name) in compile.argv
+      var selected: seq[string] = @[]
+      for arg in compile.argv:
+        if arg.startsWith("-d:entrypointsTest="):
+          selected.add(arg)
+      check selected.len == 1 and selected[0].endsWith("::" & name)
       var outputs: seq[string] = @[]
       for arg in compile.argv:
         if arg.startsWith("--out:"):

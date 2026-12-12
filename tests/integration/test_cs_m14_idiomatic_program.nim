@@ -23,26 +23,31 @@
 ##      nothing on stdout, and writes no fragment;
 ##   3. `--help` prints the description's help on stdout and exits 0; the
 ##      internal `--entrypoint` parameter is not in it;
-##   4. `--entrypoint=list` prints an `entrypoints/1` document naming `main`
-##      and the four self-description entries (`complete`, `completion`,
-##      `help-json`, `config-schema`);
-##   5. a package build gives it round 7's completion files: a scratch
-##      package whose `repro.nim` carries this executable's declaration
-##      copied verbatim from the root `repro.nim`, built by the real `repro
-##      build` from the program's own source, gets the four files under
-##      `build/completions/repro-cmake-dyndep-fragment/`, each calling
-##      `--entrypoint=complete` and byte-equal to what the built binary
-##      prints for `--entrypoint=completion <shell>`.
+##   4. the program's build enables `main` and the four self-description
+##      entries (`complete`, `completion`, `help-json`, `config-schema`):
+##      its Executable Protocol Note lists their protocols (read with
+##      nim-exec-protocols' own reader), and `--entrypoint=list` names the
+##      five for a person;
+##   5. a package build gives it its completion files: a scratch package
+##      whose `repro.nim` carries this executable's declaration copied
+##      verbatim from the root `repro.nim`, built by the real `repro build`
+##      from the program's own source (and its `.nims`), gets the four files
+##      under `build/completions/repro-cmake-dyndep-fragment/`, each calling
+##      `--exec-protocol=complete-request/1` and byte-equal to what the
+##      built binary prints for `--exec-protocol=completion-script/1
+##      <shell>`.
 ##
 ## Negative control (case 6): the same compile with `-d:reproEvalMode` fails
 ## on the program's own `static` check that `repro.nim` compiles in the thin
 ## mode, naming the mode, before the root `repro.nim` (and with it the
 ## engine) is compiled.
 ##
-## clispec and nim-entrypoints are found as this repository's `config.nims`
-## finds them (the `../nim-cli-spec` and `../nim-entrypoints` checkouts, else
-## `$CLI_SPEC_SRC` and `$ENTRYPOINTS_SRC`; `REPRO_SIBLING_POLICY=pin` takes
-## the variables even when the checkouts exist).
+## clispec, nim-entrypoints and nim-exec-protocols (which nim-entrypoints
+## imports) are found as this repository's `config.nims` finds them (the
+## `../nim-cli-spec`, `../nim-entrypoints` and `../nim-exec-protocols`
+## checkouts, else `$CLI_SPEC_SRC`, `$ENTRYPOINTS_SRC` and
+## `$EXEC_PROTOCOLS_SRC`; `REPRO_SIBLING_POLICY=pin` takes the variables even
+## when the checkouts exist).
 ##
 ## MOCKS: none. The real Nim compiles the real program; case 5 runs this
 ## build's `repro` and `repro-completion-files` under the io monitor. The
@@ -51,6 +56,8 @@
 ## the host.
 
 import std/[json, os, osproc, strtabs, strutils, tempfiles, unittest]
+
+import exec_protocols/reader
 
 import repro_test_support
 import repro_test_support/process_fixtures
@@ -65,6 +72,9 @@ const
   UsageExitCode = 2
   Shells = ["bash", "zsh", "fish", "powershell"]
   DescribeEntries = ["complete", "completion", "help-json", "config-schema"]
+  DescribeProtocols = ["complete-request/1", "completion-script/1",
+    "config-schema/1", "help-json/1"]
+    ## Their protocols, as the note's reader returns them (sorted).
   ThinCheckMessage = "must import reprobuild's repro.nim in the DSL's thin mode"
   ExecutableLine = "  executable reproCmakeDyndepFragment:"
   CompileId = "csm14.idiomatic.compile"
@@ -237,19 +247,21 @@ suite "test_cs_m14_idiomatic_program":
       check word in r.stdout
     check "entrypoint" notin r.stdout
 
-  test "--entrypoint=list names main and the describe entries":
+  test "its note lists the describe protocols, and its entries are listed":
     let scratch = scratchDir("list")
     let binary = builtProgram(scratch)
+    # What a tool reads: the note, never a run of the binary.
+    check readExecProtocols(binary).ids == @DescribeProtocols
+    # What a person reads: `--entrypoint=list`, one `<name>:` line each.
     let r = run(binary, ["--entrypoint=list"], scratch)
     check r.code == 0
     check r.stderr == ""
-    let doc = parseJson(r.stdout)
-    check doc{"schema"}.getStr() == "entrypoints/1"
-    check doc{"default"}.getStr() == "main"
-    var names: seq[string]
-    for entry in doc{"entries"}:
-      names.add(entry{"name"}.getStr())
-    check names == @["main"] & @DescribeEntries
+    var listed: seq[string]
+    for line in r.stdout.splitLines():
+      let colon = line.find(':')
+      if colon > 0 and line[0 ..< colon] in @["main"] & @DescribeEntries:
+        listed.add(line[0 ..< colon])
+    check listed == @["main"] & @DescribeEntries
 
   test "a package build writes its completion files":
     let clispec = siblingSrc("nim-cli-spec", "CLI_SPEC_SRC", "clispec.nim")
@@ -258,6 +270,10 @@ suite "test_cs_m14_idiomatic_program":
     doAssert fileExists(clispec / "clispec.nim"), "nim-cli-spec not found"
     doAssert fileExists(entrypoints / "entrypoints" / "describe.nim"),
       "nim-entrypoints not found"
+    let execProtocols = siblingSrc("nim-exec-protocols",
+      "EXEC_PROTOCOLS_SRC", "exec_protocols" / "ids.nim")
+    doAssert fileExists(execProtocols / "exec_protocols" / "ids.nim"),
+      "nim-exec-protocols not found"
     let scratch = scratchDir("completion")
     let root = scratch / "project"
     let appDir = root / "apps" / Program
@@ -268,7 +284,7 @@ suite "test_cs_m14_idiomatic_program":
     copyFile(Source, appDir / Source.extractFilename)
     copyFile(ProgramCfg, appDir / ProgramCfg.extractFilename)
     let backend = when defined(macosx): "clang" else: "gcc"
-    let paths = [clispec, entrypoints,
+    let paths = [clispec, entrypoints, execProtocols,
       ReprobuildRepoRoot / "libs" / "repro_project_dsl" / "src",
       ReprobuildRepoRoot / "libs" / "repro_core" / "src"]
     var pathList: seq[string]
@@ -328,10 +344,9 @@ suite "test_cs_m14_idiomatic_program":
     checkpoint("completion edge: " & $edge)
     check edge{"status"}.getStr() == "asSucceeded"
 
-    let entryList = root / "build" / "entrypoints" /
-      (Program & ".entrypoints.json")
-    check fileExists(entryList) and "\"complete\"" in readFile(entryList)
     let binary = root / "build" / "bin" / addFileExt(Program, ExeExt)
+    check fileExists(binary) and
+      readExecProtocols(binary).answers("complete-request/1")
     let dir = root / "build" / "completions" / Program
     for shell in Shells:
       let file = case shell
@@ -343,9 +358,10 @@ suite "test_cs_m14_idiomatic_program":
       check fileExists(dir / file)
       if fileExists(dir / file) and fileExists(binary):
         let text = readFile(dir / file)
-        check "--entrypoint=complete" in text
+        check "--exec-protocol=complete-request/1" in text
         check "__complete" notin text
-        let printed = run(binary, ["--entrypoint=completion", shell], root)
+        let printed = run(binary,
+          ["--exec-protocol=completion-script/1", shell], root)
         check printed.code == 0
         check text == printed.stdout
 

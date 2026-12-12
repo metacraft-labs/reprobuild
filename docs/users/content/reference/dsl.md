@@ -667,17 +667,21 @@ build also writes the program's Bash, Zsh, Fish and PowerShell completion
 scripts to `build/completions/<binary>/`: `<program>.bash`, `_<program>`,
 `<program>.fish` and `<program>.ps1`. The package declares nothing for it.
 
-The scripts are generated from the description and from the entry list the
-compile writes (`build/entrypoints/<binary>.entrypoints.json`, through
-nim-entrypoints' `-d:entrypointsManifest`); the program is never run, so a
-binary built for another machine gets its scripts too. A program that
-registers nim-entrypoints' `describeProgram` is asked for candidates through
-`--entrypoint=complete`, and any other program through clispec's
-`__complete`. The compile is the one whose `--out:` file is named after the
-executable's binary; two such compiles in one package are refused. An
-executable no Nim compile builds gets no scripts. Under
-`repro build --target=<triple>` both paths are under `build@<triple>/`
-instead of `build/` (`build@<triple>/completions/<binary>/`), as the
+The scripts are generated from the description and from the built binary's
+[Executable Protocol Note](https://github.com/metacraft-labs/nim-exec-protocols),
+a short list of the protocols the binary answers, carried in its own file.
+The note is read, and the program is never run, so a binary built for
+another machine gets its scripts too. A program whose note lists
+`complete-request/1` is asked for candidates through
+`--exec-protocol=complete-request/1`, and any other program through
+clispec's `__complete`. A program that registers nim-entrypoints'
+`describeProgram` lists it when its build enables the `complete` entry
+(nim-entrypoints builds `main` alone unless the build names more, for
+example `-d:entrypoint=main,complete,completion,help-json,config-schema`).
+The compile is the one whose `--out:` file is named after the executable's
+binary; two such compiles in one package are refused. An executable no Nim
+compile builds gets no scripts. Under `repro build --target=<triple>` the
+scripts are under `build@<triple>/completions/<binary>/` instead, as the
 target's compile outputs are, so a cross build and a native build never
 write each other's files.
 

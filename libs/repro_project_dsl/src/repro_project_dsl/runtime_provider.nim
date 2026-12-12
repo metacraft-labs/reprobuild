@@ -117,33 +117,31 @@ when defined(reproProviderMode):
   # Completion files of the executables a ``cli:`` section describes.
   #
   # When a package builds an executable whose declaration has a ``cli:``
-  # section with ``nim c``, the compile also writes nim-entrypoints' entry
-  # list (``-d:entrypointsManifest=<file>``, an optional output: a program
-  # that does not use nim-entrypoints writes none), and a completion edge
-  # writes the program's Bash, Zsh, Fish and PowerShell completion files
-  # from the program's name and that list (``completion_files``). The edge
-  # depends on the compile only for the list; it never reads or runs the
-  # binary, so a binary the build host cannot run gets its files too.
+  # section with ``nim c``, a completion edge writes the program's Bash,
+  # Zsh, Fish and PowerShell completion files from the program's name and
+  # the built binary's Executable Protocol Note (``completion_files``): the
+  # binary is the edge's declared input, and the edge reads its note but
+  # never runs it, so a binary the build host cannot run gets its files
+  # too. The compile itself is left as the recipe wrote it.
   #
   # Which compile builds the executable: the ``nim c`` (or ``cpp`` /
   # ``objc``) call whose ``--out:`` names a file called the executable's
   # binary name (with ``.exe`` on Windows), in any directory. That is how a
   # recipe spells it whatever constructor it uses (``nim.c``,
   # ``nim_executable``, the typed ``nim.c(output = ...)``). An executable no
-  # Nim compile of this fragment builds gets no edge: its program cannot
-  # write the list, and whether it answers clispec's completion protocol is
-  # not something the description says. Two compiles of one executable are
-  # refused, naming both: they would write one set of files.
+  # Nim compile of this fragment builds gets no edge: nothing says which
+  # file holds its note, and whether it answers clispec's completion
+  # protocol is not something the description says. Two compiles of one
+  # executable are refused, naming both: they would write one set of files.
   #
   # Executables without a ``cli:`` section are left exactly as they were, so
   # neither their compiles' keys nor the graph around them move.
   #
-  # The files go to ``build/completions/<binary>/``, the list to
-  # ``build/entrypoints/<binary>.entrypoints.json``, both under the recipe
-  # root, and under ``build@<triple>/`` instead of ``build/`` for a
-  # ``--target`` build (``targetKeyedOutputName``, the rule the target's
-  # compile outputs follow), so a cross build and a native build of one
-  # recipe never write or read each other's; the edge's id is
+  # The files go to ``build/completions/<binary>/`` under the recipe root,
+  # and under ``build@<triple>/`` instead of ``build/`` for a ``--target``
+  # build (``targetKeyedOutputName``, the rule the target's compile outputs
+  # follow), so a cross build and a native build of one recipe never write
+  # each other's; the edge's id is
   # ``<compile id>.completion-files``, and it joins every collection and
   # aggregate that lists the compile, so a build of those collections makes
   # the files with the binary.
@@ -158,16 +156,10 @@ when defined(reproProviderMode):
 
   const
     CompletionFilesBuiltin = "completionFiles"
-    EntryListDefine = "entrypointsManifest"
 
   proc completionBuildDir(): string =
     ## ``build``, or ``build@<triple>`` under ``--target``.
     targetKeyedOutputName("build")
-
-  proc completionEntryListPath(binaryName: string): string =
-    ## Where the compile of ``binaryName`` writes its entry list, relative
-    ## to the recipe root.
-    completionBuildDir() & "/entrypoints/" & binaryName & ".entrypoints.json"
 
   proc completionFilesDir(binaryName: string): string =
     ## Where the completion files of ``binaryName`` are written, relative to
@@ -197,40 +189,29 @@ when defined(reproProviderMode):
     if result.toLowerAscii.endsWith(".exe"):
       result.setLen(result.len - 4)
 
-  proc respelledFromCwd(action: BuildActionDef; rootRelative,
-                        projectRoot: string): string =
-    ## ``rootRelative`` (relative to the recipe root) spelled as ``action``
-    ## must spell it: relative to the directory the action runs in, which is
-    ## where Nim resolves a relative define value and the engine a relative
-    ## output.
+  proc rootRelativeFromCwd(action: BuildActionDef; spelled,
+                           projectRoot: string): string =
+    ## ``spelled``, a path as ``action`` spells it (relative to the
+    ## directory the action runs in, where Nim resolves a relative
+    ## ``--out:``), spelled relative to the recipe root, as the completion
+    ## edge, which runs there, takes it. An absolute path outside the root
+    ## stays absolute.
     let cwd =
       if action.cwdKind == acwdRecipeRoot: ""
       else: action.cwdCustomPath
-    if cwd.len == 0 or cwd == ".":
-      rootRelative
+    let path = spelled.replace('\\', '/')
+    if path.isAbsolute:
+      if projectRoot.len > 0 and
+          path.startsWith(projectRoot.replace('\\', '/') & "/"):
+        relativePath(path, projectRoot, '/')
+      else:
+        path
+    elif cwd.len == 0 or cwd == ".":
+      path
     elif cwd.isAbsolute:
-      relativePath(projectRoot / rootRelative, cwd, '/')
+      relativePath(cwd / path, projectRoot, '/')
     else:
-      relativePath(rootRelative, cwd, '/')
-
-  proc addEntryListDefine(action: var BuildActionDef; value: string) =
-    ## Appends ``-d:<EntryListDefine>=<value>`` to a Nim compile's defines,
-    ## once: a second call with the same value changes nothing.
-    let define = EntryListDefine & "=" & value
-    for arg in action.call.arguments.mitems:
-      if arg.name == "defines":
-        if define in arg.encodedValue.split('\x1f'):
-          return
-        arg.encodedValue =
-          if arg.encodedValue.len == 0: define
-          else: arg.encodedValue & "\x1f" & define
-        return
-    # The call recorded no defines at all: add the argument with the
-    # spelling the ``nim`` tool declares for it (``-d:``, concatenated).
-    action.call.arguments.add(PublicCliArg(name: "defines",
-      nimType: "seq[string]", kind: cpkFlag, alias: "-d:",
-      format: cafConcat, placement: capAfterSubcommand, repeated: true,
-      encodedValue: define))
+      normalizedPath(cwd / path).replace('\\', '/')
 
   proc cliProgramOf(pkg: PackageDef; exe: ExecutableDef): string =
     ## The program name of ``exe``'s ``cli:`` section, or "" when it has
@@ -278,21 +259,16 @@ when defined(reproProviderMode):
                             program, idProgram, projectRoot: string):
       CliCompletionFileSet =
     ## The completion edge writing ``program``'s files for the compile at
-    ## registry index ``at`` (and the entry-list define on that compile),
-    ## created on the first call and returned as it is on later ones.
+    ## registry index ``at``, created on the first call and returned as it
+    ## is on later ones.
     if not validCompletionProgram(program):
       raise newException(ValueError, "executable " & exe.exportName &
         ": its program name `" & program & "` cannot name completion " &
         "files")
     let compileId = buildActionRegistry[at].id
-    let entryList = completionEntryListPath(binaryName)
-    block compile:
-      var action = buildActionRegistry[at]
-      let fromCwd = action.respelledFromCwd(entryList, projectRoot)
-      action.addEntryListDefine(fromCwd)
-      if fromCwd notin action.optionalOutputs:
-        action.optionalOutputs.add(fromCwd)
-      buildActionRegistry[at] = action
+    let compile = buildActionRegistry[at]
+    let binary = compile.rootRelativeFromCwd(compile.nimCompileOutput,
+      projectRoot)
     let outDir = completionFilesDir(binaryName)
     result.program = program
     var outputs: seq[string]
@@ -308,10 +284,10 @@ when defined(reproProviderMode):
       return
     let call = publicCliCall(BuiltinPackageName, CompletionFilesBuiltin,
       "write", BuiltinPackageName & "." & CompletionFilesBuiltin & ".write",
-      [cliArg("program", program), cliArg("entryList", entryList),
+      [cliArg("program", program), cliArg("binary", binary),
        cliArg("outDir", outDir)])
     result.edge = buildAction(completionId, call, deps = [compileId],
-      outputs = outputs, cacheable = true,
+      inputs = [binary], outputs = outputs, cacheable = true,
       dependencyPolicy = automaticMonitorPolicy())
 
   proc joinCompileTargets(compileId, completionId: string) =
@@ -364,7 +340,7 @@ when defined(reproProviderMode):
 
   proc addCompletionEdges(pkg: PackageDef; projectRoot: string) =
     ## Gives each ``cli:`` executable that a Nim compile of this fragment
-    ## builds its entry-list define and its completion edge (see above), and
+    ## builds its completion edge (see above), and
     ## puts every completion edge of a compile, including those a producer
     ## asked for, into the compile's collections and aggregates. Mutates the
     ## action and target registries; runs after the ``build:`` body, while
