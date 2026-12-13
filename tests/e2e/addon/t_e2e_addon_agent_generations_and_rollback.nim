@@ -58,6 +58,14 @@
 ## the switch refused the timer kind, and the plan and the migration both
 ## failed.
 ##
+## The launcher link leaves with the last tool (§4.1, §13 decision 204):
+## that rollback removes /etc/repro/bin with the link in it (red under
+## ``launcher-link-blocks-tool-dir``, which lets the link keep the
+## directory and its ledger record), and a second one, made after going
+## back to a generation with the tool and putting an operator's file in
+## the directory, keeps the directory and still removes the link after the
+## commit (red under ``launcher-link-kept-without-tools``).
+##
 ## rpi2 was upgraded from apt closure realiser 2 (§9 "Migration"): its
 ## closure units and its tools' launcher manifests bind that realiser's
 ## prefixes (unreceipted directories with v2's markers, laid out here by
@@ -726,6 +734,31 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.accountEntry("group:" & FxGroup).path == "group:" & FxGroup,
          gcAfter.stdout & gcAfter.stderr &
          g.exec("ls -la " & AddOnToolDir).stdout & ledgerNow)
+    # 6. The link leaves with the last tool even when its directory stays
+    # (§4.1, §13 decision 204). Back to a generation that declares the tool,
+    # then an operator's file in /etc/repro/bin, then generation 0 again:
+    # the directory keeps the file, so the switch cannot remove it, and the
+    # link goes only because the switch unlinks it after the commit
+    # (``launcherLinkAfterCommit``). Red under
+    # ``launcher-link-kept-without-tools``.
+    r = g.exec(repro & " system rollback " & gen2, timeoutSec = 1200)
+    step("a rollback to a generation with the tool puts the launcher link back",
+         r.exitCode == 0 and
+         g.exec("test -L " & AddOnToolLauncherLink & " && test -e " &
+                wrapper).exitCode == 0,
+         r.stdout & r.stderr & g.exec("ls -la " & AddOnToolDir).stdout)
+    const OperatorNote = AddOnToolDir & "/README.operator"
+    writeFile(g.runDir / "operator-note", "kept by the operator\n")
+    g.copyTo(g.runDir / "operator-note", OperatorNote)
+    r = g.exec(repro & " system rollback " & gen0, timeoutSec = 1200)
+    step("with an operator's file in the tool directory, the link still goes after the commit",
+         r.exitCode == 0 and
+         g.exec("test ! -L " & AddOnToolLauncherLink & " && test ! -e " &
+                AddOnToolLauncherLink).exitCode == 0 and
+         g.run("cat " & OperatorNote) == "kept by the operator\n" and
+         g.exec("test ! -e " & wrapper & " && test ! -e " &
+                manifest).exitCode == 0,
+         r.stdout & r.stderr & g.exec("ls -la " & AddOnToolDir).stdout)
   except CatchableError as e:
     fails.add(b.name & ": raised: " & e.msg)
   finally:

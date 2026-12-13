@@ -118,7 +118,7 @@ libs/repro_addon/tests/t_addon_late_recipient_key_pair.nim	nim	4
 libs/repro_addon/tests/t_addon_ledger_and_plan.nim	nim	46
 libs/repro_addon/tests/t_addon_legacy_apt_closure_adoption.nim	nim	9
 libs/repro_addon/tests/t_addon_legacy_move_round27.nim	nim	7
-libs/repro_addon/tests/t_addon_migration_prebootstrap_handback.nim	nim	18
+libs/repro_addon/tests/t_addon_migration_prebootstrap_handback.nim	nim	20
 libs/repro_addon/tests/t_addon_network_class.nim	nim	49
 libs/repro_addon/tests/t_addon_omarchy_base_layer.nim	nim	38
 libs/repro_addon/tests/t_addon_operator_reviews_and_applies_an_agent_manifest.nim	nim	7
@@ -152,7 +152,7 @@ libs/repro_addon/tests/t_addon_switch_exclusive_retention.nim	nim	35
 libs/repro_addon/tests/t_addon_switch_planning.nim	nim	29
 libs/repro_addon/tests/t_addon_system_file_with_mode_or_group_is_a_private_copy.nim	nim	13
 libs/repro_addon/tests/t_addon_tmpfiles_scope.nim	nim	7
-libs/repro_addon/tests/t_addon_tool_launcher_unlink_on_empty.nim	nim	15
+libs/repro_addon/tests/t_addon_tool_launcher_unlink_on_empty.nim	nim	16
 libs/repro_addon/tests/t_addon_trace_attribution.nim	nim	6
 libs/repro_addon/tests/t_addon_uninstall_keeps_pre_bootstrap_inputs.nim	nim	73
 libs/repro_addon/tests/t_addon_uninstall_refuses_pending_switch.nim	nim	5

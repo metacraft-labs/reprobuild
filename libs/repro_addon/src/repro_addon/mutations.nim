@@ -1928,6 +1928,10 @@
 ## ``agent-enrol-accepts-downgrade``          agent-enrol inherits a floor
 ##                                            below a committed sequence
 ##                                            (decision 210)
+## ``handback-keeps-legacy-sysctl``           a migration's adopted kernel
+##                                            parameter keeps the legacy
+##                                            agent's value as its first
+##                                            touch (decision 203)
 ## ``launcher-link-blocks-tool-dir``          the launcher link keeps the
 ##                                            addOnTool directory, and its
 ##                                            ledger record, after the last
@@ -3328,6 +3332,11 @@ const
                           # record after the last tool left (decision 204;
                           # t_addon_tool_launcher_unlink_on_empty).
                           "launcher-link-blocks-tool-dir",
+                          # A migration's adopted kernel parameter keeps the
+                          # legacy agent's value as its first touch, so a
+                          # hand-back writes that value back (decision 203;
+                          # t_addon_migration_prebootstrap_handback).
+                          "handback-keeps-legacy-sysctl",
                           # A local rollback pauses its agents only after
                           # it committed (spec §9.3; A18,
                           # t_addon_rollback_pauses_before_commit and

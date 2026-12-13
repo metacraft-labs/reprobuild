@@ -19,6 +19,11 @@
 ##   fingerprint's enablement and activity (``active-units``) as its base
 ##   state. A unit-state requirement is not an object (§4.1: a removed one
 ##   changes nothing) and is not annotated;
+## * a kernel parameter (``lcSysctl``) the fingerprint's ``sysctl``
+##   component records takes that value as its first touch, the value a
+##   hand-back writes back; one the fingerprint does not record, or records
+##   only partly (fields the kernel sizes from memory), keeps the
+##   migration's, and is listed;
 ## * the install links the legacy agent made for an absent unit, and the
 ##   directories it created under ``/etc`` for absent objects, are added to
 ##   the ledger: the switch never recorded them, because they were already
@@ -31,6 +36,8 @@
 ## (``handback_reannotate``).
 
 import std/[algorithm, os, sets, strutils, tables]
+
+import repro_infra/host_exec
 
 import ./fingerprint
 import ./ledger
@@ -90,6 +97,14 @@ proc verdictOf(idx: BaseIndex; e: LedgerEntry): PreBootstrapVerdict =
     else: pbvAbsent
   of lcAccount:
     if (fcAccounts, e.path) in idx: pbvPresent else: pbvAbsent
+  of lcSysctl:
+    # The fingerprint leaves out the volatile keys and the ones the kernel
+    # sizes wholly from memory: it says nothing about them.
+    let fk = sysctlFingerprintKey(e.path)
+    if isVolatileSysctl(fk) or not withoutMemoryDerived(fk, "-").keep:
+      pbvNotCovered
+    elif (fcSysctl, fk) in idx: pbvPresent
+    else: pbvAbsent
   else: pbvNotCovered
 
 proc preBootstrapVerdict*(base: Fingerprint; e: LedgerEntry):
@@ -131,6 +146,35 @@ proc annotatePreBootstrap*(l: Ledger; candidates: HashSet[string];
           result.keptPresent.add(e.path & ": present before bootstrap as " &
             baseV & "; the migration found " & e.replaced & ", which a " &
             "hand-back restores (the fingerprint holds no bytes)")
+    # A kernel parameter's first touch: the value the fingerprint recorded
+    # before bootstrap, not the one the legacy agent had set by then.
+    if e.class == lcSysctl:
+      let fk = sysctlFingerprintKey(e.path)
+      let was = e.replaced.splitWhitespace().join(" ")
+      case v
+      of pbvPresent:
+        let base = idx[(fcSysctl, fk)]
+        let masked = withoutMemoryDerived(fk, was).value
+        if isMemoryDerivedSysctl(fk) and masked != was:
+          # The fingerprint holds only the fields the kernel does not size
+          # from memory: the full value cannot be read back from it.
+          if masked != base:
+            result.keptPresent.add("sysctl " & e.path & ": before " &
+              "bootstrap " & base & " (fields sized from memory not " &
+              "recorded); the migration found " & was & ", which a " &
+              "hand-back restores")
+        elif was != base:
+          when not mutated("handback-keeps-legacy-sysctl"):
+            # (The falsifying build lets the legacy agent's value stand as
+            # the first touch, so a hand-back writes it back.)
+            e.replaced = base
+            what.add("first touch " & base & " from the fingerprint, was " &
+                     was)
+      of pbvAbsent:
+        result.keptPresent.add("sysctl " & e.path & ": not in the " &
+          "pre-bootstrap fingerprint (unreadable then); the migration's " &
+          was & " is what a hand-back restores")
+      of pbvNotCovered: discard
     # A unit's base state, by whether systemd knew the unit before
     # bootstrap (``unit-files``) -- not by its path: a copy in
     # /etc/systemd/system may shadow a package's unit that was enabled and

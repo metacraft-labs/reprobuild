@@ -119,6 +119,18 @@ suite "the launcher link is removed only as a link":
     check not symlinkExists(link)
     check readFile(d / "target/keep") == "kept\n"
 
+  test "a stale file at the aside name is left as it is":
+    # A run that died between the rename and the unlink leaves its aside
+    # name behind; the next removal takes another name, never that file.
+    let d = fresh("stale-aside")
+    let link = d / ".reprobuild-sandbox-launcher"
+    createSymlink("/nonexistent/launcher", link)
+    let stale = d / (".repro-launcher-unlink." & $getCurrentProcessId())
+    writeFile(stale, "operator's\n")
+    check unlinkAddOnToolLauncherLink(link) == llrUnlinked
+    check not symlinkExists(link)
+    check readFile(stale) == "operator's\n"
+
   test "a regular file at the path is refused and left in place":
     let d = fresh("regular")
     let p = d / ".reprobuild-sandbox-launcher"

@@ -106,13 +106,13 @@ proc runHandbackReannotate*(stateDir, fingerprintPath: string;
   ## which the generation attestations name (a rewrite would read as
   ## tampering, DET-AO-9); the next switch commits the annotated entries.
   result.dryRun = dryRun
-  if not isAddonHost(stateDir):
-    raise newException(HandbackError, stateDir & " is not an add-on state " &
-      "directory (no ownership ledger)")
   # Every read below is under the lock, so no switch commits between the
   # checks and the write.
   var lock = acquireHostApplyLock("repro system addon handback-reannotate")
   defer: lock.release()
+  if not isAddonHost(stateDir):
+    raise newException(HandbackError, stateDir & " is not an add-on state " &
+      "directory (no ownership ledger)")
   if hasPendingMarker(stateDir):
     raise newException(HandbackError, "a switch is pending in " & stateDir &
       "; finish or revert it first")

@@ -4969,6 +4969,10 @@ proc releaseLauncherLinkIn*(dir: string; toolDir = AddOnToolDir;
     of llrUnlinked: "removed " & linkPath & " with " & dir
   except LauncherLinkRefused as e:
     "refused: " & e.msg
+  except OSError as e:
+    # The removal phase goes on: the directory then stays (its record
+    # with it), and the link is checked again after the commit.
+    "refused: the launcher link was not removed: " & e.msg
 
 proc removeEmptyDirs*(entries: seq[LedgerEntry]; toolDir = AddOnToolDir;
                       linkPath = AddOnToolLauncherLink) =

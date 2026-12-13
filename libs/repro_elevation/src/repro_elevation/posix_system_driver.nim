@@ -327,8 +327,21 @@ proc unlinkAddOnToolLauncherLink*(path = AddOnToolLauncherLink):
       let err = osLastError()
       if err.int32 == posix.ENOENT: return llrAbsent
       raise newException(OSError, "lstat " & path & ": " & osErrorMsg(err))
-    let aside = parentDir(path) / (".repro-launcher-unlink." &
-                                   $getCurrentProcessId())
+    # rename(2) would replace whatever is at the aside name: take one
+    # nothing occupies (a stale one, from a run that died between the
+    # rename and the unlink, is left for the operator).
+    var aside = ""
+    for n in 0 .. 99:
+      let candidate = parentDir(path) / (".repro-launcher-unlink." &
+        $getCurrentProcessId() & (if n == 0: "" else: "." & $n))
+      var ast: posix.Stat
+      if posix.lstat(candidate.cstring, ast) != 0 and
+          osLastError().int32 == posix.ENOENT:
+        aside = candidate
+        break
+    if aside.len == 0:
+      raise newException(OSError, "no free name beside " & path &
+        " to move the launcher link aside to")
     if cRename(path.cstring, aside.cstring) != 0:
       let err = osLastError()
       if err.int32 == posix.ENOENT: return llrAbsent

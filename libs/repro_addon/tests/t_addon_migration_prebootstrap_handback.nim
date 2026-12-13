@@ -238,6 +238,74 @@ suite "the migration's adoptions, checked against the pre-bootstrap fingerprint"
     check render(twice.ledger) == render(once.ledger)
     check twice.changed.len == 0
 
+suite "the migration's adopted kernel parameters":
+  # The legacy agent set net.ipv4.ip_forward to 1 after bootstrap; before
+  # bootstrap it was 0, and the fingerprint's sysctl component says so.
+  proc sysctlFingerprint(): Fingerprint =
+    result = preBootstrap()
+    result.add(fcSysctl, "net.ipv4.ip_forward", "0")
+    result.add(fcSysctl, "vm.swappiness", "60")
+    # Field 3 is sized from memory: the fingerprint records it as "-".
+    result.add(fcSysctl, "net.ipv4.tcp_rmem", "4096 131072 -")
+    result.normalise()
+  proc sysctlLedger(): Ledger =
+    result = gen0()
+    result.generation = "genA"
+    for (key, applied, found) in [
+        ("net/ipv4/ip_forward", "1", "1"),            # changed by the agent
+        ("vm.swappiness", "10", "60"),                # as before bootstrap
+        ("net.ipv4.tcp_rmem", "4096 87380 6291456",
+         "4096 131072 6291456"),                      # unrecorded field only
+        ("net.ipv4.tcp_wmem", "4096 16384 4194304",
+         "4096 16384 4194304"),                       # not in the fingerprint
+        ("net.core.somaxconn", "4096", "4096")]:      # not in the fingerprint
+      result.entries.add(LedgerEntry(class: lcSysctl, path: key,
+        value: applied, replaced: found, resource: "sysctl:" & key))
+  proc changedTcpRmem(): Ledger =
+    result = sysctlLedger()
+    for e in result.entries.mitems:
+      if e.path == "net.ipv4.tcp_rmem": e.replaced = "4096 87380 6291456"
+
+  test "a parameter takes the fingerprint's value as its first touch":
+    let l = sysctlLedger()
+    let a = annotatePreBootstrap(l, migrationCandidates(l, gen0()),
+                                 sysctlFingerprint(), probe())
+    # The key in the profile's slash form is matched in the dotted one.
+    check a.ledger.find(lcSysctl, "net/ipv4/ip_forward").replaced == "0"
+    check a.ledger.find(lcSysctl, "net/ipv4/ip_forward").value == "1"
+    check a.ledger.find(lcSysctl, "vm.swappiness").replaced == "60"
+    # Only the fields the fingerprint records are compared, and they agree.
+    check a.ledger.find(lcSysctl, "net.ipv4.tcp_rmem").replaced ==
+      "4096 131072 6291456"
+    # One the fingerprint does not record keeps the migration's value, and
+    # is listed.
+    check a.ledger.find(lcSysctl, "net.core.somaxconn").replaced == "4096"
+    var listed = 0
+    for k in a.keptPresent:
+      if "net.core.somaxconn" in k or "net.ipv4.tcp_wmem" in k: inc listed
+    check listed == 2
+    var changed = 0
+    for c in a.changed:
+      if "sysctl" in c and "net/ipv4/ip_forward" in c: inc changed
+    check changed == 1
+    check a.changed.len == 1
+    # Annotating twice changes nothing.
+    let b = annotatePreBootstrap(a.ledger, migrationCandidates(l, gen0()),
+                                 sysctlFingerprint(), probe())
+    check render(b.ledger) == render(a.ledger)
+    check b.changed.len == 0
+
+  test "a recorded field the agent changed keeps the migration's value, listed":
+    let l = changedTcpRmem()
+    let a = annotatePreBootstrap(l, migrationCandidates(l, gen0()),
+                                 sysctlFingerprint(), probe())
+    check a.ledger.find(lcSysctl, "net.ipv4.tcp_rmem").replaced ==
+      "4096 87380 6291456"
+    var listed = false
+    for k in a.keptPresent:
+      if "net.ipv4.tcp_rmem" in k and "4096 131072 -" in k: listed = true
+    check listed
+
 suite "a hand-back after the annotation":
   test "removal deletes the legacy writes and restores what was there before":
     let a = annotatePreBootstrap(migrated("genA"), candidates, preBootstrap(),
