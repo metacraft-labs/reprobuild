@@ -567,6 +567,7 @@ proc isProviderModePath(path: string): bool =
     # support module, which imports the Rust convention.
     "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+    "tests/integration/test_rqe_cg5_plan_edge_builds_behind_the_cargo_shim.nim",
     # Lower the plan edge from the Rust convention's real fragment
     # (`rqe_cg5_plan_edge_support.planEdges`).
     "tests/integration/" &

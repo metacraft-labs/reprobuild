@@ -55,6 +55,7 @@ import std/[os, strutils]
 
 import repro_provider_runtime
 import repro_cargo_fetch
+import repro_cargo_gc/real_cargo
 import repro_cargo_edge/[plan_edge, plan_run, plan_units_edge, wrapper_env]
 import repro_local_store/store
 from repro_core/source_root import publicCliImagePath
@@ -112,8 +113,11 @@ proc toolchainPath*(t: PlanToolchain): string =
 proc toolchainEvaluationInputs*(t: PlanToolchain): seq[GraphEvaluationInput] =
   ## What the toolchain was resolved from and what it is: the `PATH` it was
   ## found on, and the content of each tool. A change of either re-evaluates
-  ## the workspace.
+  ## the workspace. `REPRO_CARGO_REAL` too: when the first `cargo` on `PATH`
+  ## is the cargo shim, the caller takes the cargo the shim would run, which
+  ## that variable names when it is set (`real_cargo.cargoBehindShim`).
   result.add environmentInput("PATH")
+  result.add environmentInput(RealVar)
   for exe in [t.cargo, t.rustc, t.cc]:
     if exe.len > 0: result.add fileReadInput(exe)
 

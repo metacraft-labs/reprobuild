@@ -45,7 +45,10 @@
 import std/[json, os, strutils, times]
 when defined(posix):
   import std/posix
-import ./[config, record, stream, store, types]
+import ./[config, real_cargo, record, stream, store, types]
+# `findRealCargo` and `RealVar` live in `real_cargo`, so a tool that resolves
+# the toolchain's cargo can look past the shim without importing the recorder.
+export real_cargo
 
 const
   ShimActiveVar* = "REPRO_CARGO_SHIM_ACTIVE"
@@ -54,11 +57,9 @@ const
   RecordVar* = "REPRO_CARGO_RECORD"
     ## `0` (also `off`, `false`, `no`) turns recording off: the shim execs
     ## the real cargo.
-  RealVar* = "REPRO_CARGO_REAL"
-    ## The real cargo, when it is not simply the next one on `PATH`.
   TriedVar* = "REPRO_CARGO_SHIM_TRIED"
     ## The candidates this chain of shim entries has already handed the call
-    ## to, `:`-separated (see "LOOPS" at `findRealCargo`).
+    ## to, `:`-separated (see "LOOPS" at `real_cargo.findCargoBehind`).
   DepthVar* = "REPRO_CARGO_SHIM_DEPTH"
     ## How many times the shim has been entered in this process's ancestry.
   ChainPidVar* = "REPRO_CARGO_SHIM_CHAIN_PID"
@@ -248,76 +249,6 @@ proc logShim*(targetDir, message: string) =
       $getCurrentProcessId() & ": " & message
   except CatchableError, IOError, OSError:
     discard
-
-proc findRealCargo*(pathVar, explicit: string;
-                    tried: openArray[string] = []): string =
-  ## `explicit` (`REPRO_CARGO_REAL`) when it names an executable file, else
-  ## the first `cargo` on `pathVar` AFTER this program's own entry: not the
-  ## same file (by identity, so a symlink or hard link to the shim is skipped),
-  ## not in the directory the shim was found in, and not one of `tried`. A
-  ## `cargo` that sits BEFORE the shim on the path is another wrapper that put
-  ## itself in front (a repository's dev-bin/cargo); handing it the call would
-  ## send it back here, because such a wrapper takes the first `cargo` that is
-  ## not itself, which is the shim. So the search starts after the shim's
-  ## entry. When the shim is not on `pathVar` at all (it was run by an
-  ## absolute path), the whole path is searched. Not resolved through
-  ## symlinks, so a rustup proxy still sees the name it dispatches on. ""
-  ## when there is none.
-  ##
-  ## LOOPS. Starting after the shim's entry does not cover every
-  ## arrangement: a wrapper AFTER the shim on the path, a wrapper that
-  ## re-runs `cargo` through a `PATH` it rewrote (putting the shim back in
-  ## front), or the shim run by an absolute path. In each, the candidate the
-  ## shim picks calls `cargo`, reaches the shim again, and without more
-  ## information the shim would pick the same candidate for ever. `tried` is
-  ## that information: the candidates this chain already handed the call to
-  ## (`chainState`), compared by identity (device and inode, so another
-  ## spelling of the same file is still recognised) and by spelling when a
-  ## recorded path no longer exists. A candidate that has been handed the call
-  ## and brought it back here is not the real cargo, so the search passes over
-  ## it to the next `cargo`.
-  when defined(posix):
-    proc executableFile(path: string): bool =
-      var st: Stat
-      stat(path.cstring, st) == 0 and S_ISREG(st.st_mode) and
-        access(path.cstring, X_OK) == 0
-    if explicit.len > 0 and executableFile(explicit): return explicit
-    var self: Stat
-    let haveSelf = stat(getAppFilename().cstring, self) == 0
-    proc isSelf(candidate: string): bool =
-      var st: Stat
-      haveSelf and stat(candidate.cstring, st) == 0 and
-        st.st_dev == self.st_dev and st.st_ino == self.st_ino
-    let triedPaths = @tried
-    var triedIds: seq[(Dev, Ino)]
-    for path in triedPaths:
-      var st: Stat
-      if stat(path.cstring, st) == 0: triedIds.add (st.st_dev, st.st_ino)
-    proc wasTried(candidate: string): bool =
-      if candidate in triedPaths: return true
-      var st: Stat
-      stat(candidate.cstring, st) == 0 and (st.st_dev, st.st_ino) in triedIds
-    let dirs = pathVar.split(':')
-    # The first entry that is this program; every entry up to it is skipped.
-    var start = 0
-    for i, dir in dirs:
-      let candidate = (if dir.len == 0: "." else: dir) / "cargo"
-      if executableFile(candidate) and isSelf(candidate):
-        start = i + 1
-        break
-    var shimDirs: seq[string]
-    for i in start ..< dirs.len:
-      let dir = dirs[i]
-      let candidate = (if dir.len == 0: "." else: dir) / "cargo"
-      if not executableFile(candidate): continue
-      if isSelf(candidate):
-        shimDirs.add (try: expandFilename(parentDir(candidate)) except OSError: dir)
-        continue
-      let real = try: expandFilename(parentDir(candidate)) except OSError: ""
-      if real.len > 0 and real in shimDirs: continue
-      if wasTried(candidate): continue
-      return candidate
-  ""
 
 type
   ShimChain* = object

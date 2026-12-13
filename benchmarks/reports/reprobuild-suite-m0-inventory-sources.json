@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3639,
+    "nimTestBinaries": 3641,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 932,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3704
+    "testEntries": 3706
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2121,10 +2121,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2071,
+      "integration": 2072,
       "platform/destructive": 227,
       "pure unit": 932,
-      "unclassified": 440
+      "unclassified": 441
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2356,9 +2356,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3639,
+    "nimTestBinaryCount": 3641,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3704
+    "testEntryCount": 3706
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -36637,6 +36637,26 @@
       "requiresReproBinary": false,
       "source": "libs/repro_standard_provider/tests/test_rust_convention_build_script_members.nim",
       "sourceSuiteCount": 2,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_rust_convention_cargo_behind_the_cargo_shim",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cargo_gc",
+        "repro_standard_provider"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_rust_convention_cargo_behind_the_cargo_shim.nim",
+      "sourceSuiteCount": 1,
       "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
@@ -71536,6 +71556,25 @@
       "source": "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_rqe_cg5_plan_edge_builds_behind_the_cargo_shim",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_rqe_cg5_plan_edge_builds_behind_the_cargo_shim.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

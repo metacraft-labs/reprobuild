@@ -2558,11 +2558,11 @@
     "reprobuild-test-adapters-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1796708429,
-        "narHash": "sha256-KfQU0D7DxSGto9vwtmlIWhhWbjHHWTMHltFZoE64mpo=",
+        "lastModified": 1796965731,
+        "narHash": "sha256-tzAzpkKoRb6OJhts8Aa1A+GnyUxoFh75ttKEu7mSRF4=",
         "owner": "metacraft-labs",
         "repo": "reprobuild-test-adapters",
-        "rev": "623455de87af523585bf958eea50b36bd6012ebb",
+        "rev": "684cea193d474392d4942d5d6b740847a35e8b64",
         "type": "github"
       },
       "original": {

@@ -172,6 +172,19 @@ in the shim's directory). The path is not resolved through symlinks, so a rustup
 proxy still sees the name `cargo`. A copy of the shim binary (a different file)
 under the name `cargo` is not recognised as itself: install a link.
 
+**The shim is not the toolchain's cargo.** Reprobuild's Rust convention
+resolves cargo from `PATH`. When the first `cargo` there is a link to
+`repro-cargo-shim`, the convention takes the cargo the shim would end up
+running, found by the same rule (`REPRO_CARGO_REAL`, else the next `cargo` on
+`PATH` that is not the shim). Another shim further down `PATH` (two `repro`
+installations, each prepending its own) is passed over too. Builds from
+cargo's plan run cargo with a `PATH` that holds only the toolchain's own
+directories. Had the convention taken the shim, that `PATH` would have held
+no cargo for the shim to run. When the shim would find no cargo, the
+convention finds none either. The check is in
+`repro_cargo_gc/real_cargo.nim` (`isCargoShim`, `cargoBehindShim`), which
+depends on nothing else in the library.
+
 **A repository's own `cargo` wrapper.** A wrapper such as a `dev-bin/cargo`
 that takes the first `cargo` on `PATH` that is not itself would, placed after
 the shim (or re-running `cargo` through a `PATH` it rewrote, or with the shim

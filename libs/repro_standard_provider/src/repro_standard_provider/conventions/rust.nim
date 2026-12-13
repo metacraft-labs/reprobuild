@@ -183,6 +183,7 @@ import repro_standard_provider/conventions/rust_plan_mode
 import repro_core/cargo_lock
 import repro_cargo_edge/[mode_b, plan_edge, plan_units_edge, wrapper_env]
 import repro_cargo_fetch
+import repro_cargo_gc/real_cargo
 import repro_build_engine
 
 export rust_plan_mode.ModeARegistrySwitch
@@ -718,8 +719,23 @@ proc planToolchain(cargo, rustc: string): PlanToolchain =
   ## (``toolchainEvaluationInputs``).
   PlanToolchain(cargo: cargo, rustc: rustc, cc: findExe("cc"))
 
-proc cargoExecutable(): string =
-  findExe("cargo")
+proc cargoExecutable*(): string =
+  ## The toolchain's ``cargo``: the first ``cargo`` on ``PATH``, through its
+  ## symbolic links. When that ``cargo`` is the cargo shim (the recording
+  ## wrapper a dev shell puts first on ``PATH``, docs/cargo-gc.md), the cargo
+  ## the shim would end up running instead (``REPRO_CARGO_REAL``, else the
+  ## next ``cargo`` on ``PATH`` after it, passing over any other shim:
+  ## ``cargoBehindShim``). The shim is no part of the toolchain: taken for
+  ## cargo, its directory would stand for cargo's in the plan edge's closed
+  ## ``PATH`` (``toolchainPath``), and nothing on that ``PATH`` would be a
+  ## cargo for the shim to run. "" when there is no cargo, or when the shim
+  ## would find none.
+  let onPath = findExe("cargo", followSymlinks = false)
+  if onPath.len == 0 or not isCargoShim(onPath):
+    return findExe("cargo")
+  let real = cargoBehindShim(onPath, getEnv("PATH"), getEnv(RealVar))
+  if real.len == 0: ""
+  else: (try: expandFilename(real) except OSError: real)
 
 proc normaliseCrateName(packageName: string): string =
   ## Rustc's crate names use ``_`` where Cargo packages use ``-``. The
