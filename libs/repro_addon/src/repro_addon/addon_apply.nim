@@ -73,6 +73,8 @@ import repro_core/host_apply_lock
 from repro_core import ReprobuildVersion
 import repro_core/system_file_holding
 import repro_dsl_stdlib/packages/apt_closure
+import repro_dsl_stdlib/packages/apt_deb_copy
+import repro_binary_cache_client/caches_config
 import repro_elevation
 import repro_elevation/posix_system_driver
 import repro_infra
@@ -7085,6 +7087,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   custody.noWrites = opts.planOnly
   let custodyFetch = if opts.aptFetch != nil: opts.aptFetch
                      else: httpDebFetcher()
+  let fleetCache = if opts.aptFetch == nil: resolveTrustedCacheConfig()
+                   else: TrustedCacheConfig()
   var allResources = own.resources
   allResources.add(user.resources)
   # A files prefix is recovered from ALL of generation 0's bodies, those a
@@ -8496,9 +8500,16 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       else: ""
     if lockText.len > 0:
       let lock = parseAptClosureLock(lockText)
+      # An apply that fetches from the network (an operator's) reads the
+      # fleet's copy of each `.deb` first (spec §8.3 item 1); an agent apply
+      # reads what its fetch unit staged, which read the copy already.
+      let fetch =
+        if opts.aptFetch == nil and fleetCache.configured:
+          fleetCopyFirst(lock, fleetCache.endpoints, custodyFetch)
+        else: custodyFetch
       try:
         discard realiseAptClosure(lock, AddOnSystemStoreRoot,
-          AddOnAptDebCacheDir, custodyFetch, log = closureLog)
+          AddOnAptDebCacheDir, fetch, log = closureLog)
       except IOError as e:
         if "is not reused" notin e.msg: raise
       closureLocks.add(lock)

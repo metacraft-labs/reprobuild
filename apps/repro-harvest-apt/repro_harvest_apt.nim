@@ -44,6 +44,13 @@
 ##                                   catalogs; see apt_closure.nim)
 ##     --no-essential               (with --emit-lock: leave out the
 ##                                   archive's Essential set)
+##     --publish-lock <path>        (copy every .deb a committed closure
+##                                   lock names into the fleet's binary
+##                                   cache; takes no --source. The cache is
+##                                   REPRO_BINARY_CACHE_URL, signed with
+##                                   REPRO_BINARY_CACHE_KEY_PATH and
+##                                   _CERT_PATH; ReproOS-Add-On-Mode.md §8.3
+##                                   item 1)
 ##
 ## ## Exit codes
 ##
@@ -69,6 +76,9 @@ import blake3
 import repro_dsl_stdlib/packages/foreign_apt
 import repro_dsl_stdlib/packages/apt_index
 import repro_dsl_stdlib/packages/apt_closure
+import repro_dsl_stdlib/packages/apt_deb_copy
+import repro_binary_cache_client/engine_publisher
+from repro_peer_cache/auth import loadOrGenerateKeypair
 import repro_system_apply/types as sysTypes
 import repro_binary_cache_server/types as bcsTypes
 
@@ -97,6 +107,7 @@ type
     components: seq[string] ## --components a,b (default: --component)
     emitLock: string       ## --emit-lock: write a closure lock here
     noEssential: bool      ## --no-essential: omit the Essential set
+    publishLock: string    ## --publish-lock: copy this lock's .debs
 
   CliError = object of CatchableError
 
@@ -163,6 +174,8 @@ proc parseArgs(argv: seq[string] = commandLineParams()):
     of "emit-lock":
       result.emitLock = if hasInline: val else: nextValue(flag)
     of "no-essential": result.noEssential = true
+    of "publish-lock":
+      result.publishLock = if hasInline: val else: nextValue(flag)
     of "arch":
       result.arch = if hasInline: val else: nextValue(flag)
     of "rate-ms":
@@ -187,6 +200,12 @@ proc parseArgs(argv: seq[string] = commandLineParams()):
       raise newException(CliError, "unknown option: --" & flag)
     inc i
 
+  if result.publishLock.len > 0:
+    if result.source.len > 0 or result.outputDir.len > 0 or
+        result.emitLock.len > 0:
+      raise newException(CliError, "--publish-lock takes a committed lock " &
+        "and no --source, --output-dir or --emit-lock")
+    return
   if result.source.len == 0:
     raise newException(CliError, "--source is required")
   if result.outputDir.len == 0 and result.emitLock.len == 0:
@@ -438,6 +457,32 @@ proc runEmitLock(args: HarvesterArgs; spec: AptSourceSpec;
     " members, ", total, " bytes of .deb, closure ",
     aptClosurePrefixPath(AddOnSystemStoreRoot, lock)
 
+proc runPublishLock(args: HarvesterArgs): int =
+  ## ``--publish-lock``: copy every ``.deb`` the committed lock names into
+  ## the fleet's binary cache (``apt_deb_copy.publishAptDebCopies``), so the
+  ## lock stays obtainable after a live mirror drops a file. The publisher
+  ## key is the operator's (``REPRO_BINARY_CACHE_KEY_PATH`` /
+  ## ``_CERT_PATH``); none is ever generated. Exit 0 when the cache holds a
+  ## matching copy of every member, 3 when one could not be copied.
+  let env = readPublisherEnv()
+  if env.keyPath.len == 0 or env.certPath.len == 0 or
+      not fileExists(env.keyPath) or not fileExists(env.certPath):
+    raise newException(CliError, "--publish-lock needs the publisher's " &
+      "key: REPRO_BINARY_CACHE_KEY_PATH and REPRO_BINARY_CACHE_CERT_PATH " &
+      "naming existing files")
+  let lock = parseAptClosureLock(readFile(args.publishLock))
+  let keypair = loadOrGenerateKeypair(env.certPath, env.keyPath)
+  let reps = publishAptDebCopies(lock, env.endpoint, keypair,
+    args.cacheDir / "publish-lock")
+  var failed = 0
+  for r in reps:
+    stderr.writeLine r.name, " ", r.version, " (", r.sha256, "): ", $r.status,
+      (if r.detail.len > 0: ": " & r.detail else: "")
+    if r.status == adcFailed: inc failed
+  stderr.writeLine args.publishLock, ": ", reps.len - failed, " of ",
+    reps.len, " .deb copies in ", env.endpoint
+  if failed > 0: 3 else: 0
+
 proc runHarvest*(args: HarvesterArgs) =
   var spec = parseAptSourceSpec(args.source)
   spec.archive = args.archive
@@ -553,6 +598,10 @@ Usage:
     [--components <a,b>]       components to read (default --component)
     [--emit-lock <path>]       write a package(apt) closure lock
     [--no-essential]           with --emit-lock: omit the Essential set
+  repro-harvest-apt --publish-lock <path>
+                               copy every .deb of a committed lock into the
+                               fleet's binary cache (REPRO_BINARY_CACHE_URL,
+                               _KEY_PATH, _CERT_PATH)
 
 Examples:
   repro-harvest-apt --source apt:git@debian/bookworm:20260601T000000Z \
@@ -585,6 +634,16 @@ when isMainModule:
     stderr.writeLine "error: ", ex.msg
     printHelp()
     quit(1)
+
+  if args.publishLock.len > 0:
+    try:
+      quit(runPublishLock(args))
+    except CliError as ex:
+      stderr.writeLine "error: ", ex.msg
+      quit(1)
+    except CatchableError as ex:
+      stderr.writeLine "error: ", ex.msg
+      quit(3)
 
   try:
     runHarvest(args)

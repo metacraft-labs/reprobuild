@@ -30,7 +30,7 @@
 ## system emulator. A missing one is refused by name before anything runs.
 
 from repro_core/process_streams import drainStream
-import std/[algorithm, json, os, osproc, posix, sequtils, sets, streams,
+import std/[algorithm, json, options, os, osproc, posix, sequtils, sets, streams,
             strutils, tables, times]
 
 import nimcrypto/[hash, sha2]
@@ -41,6 +41,9 @@ import repro_profile/types
 import repro_profile/base_os
 import repro_infra
 import repro_dsl_stdlib/packages/apt_closure
+import repro_dsl_stdlib/packages/apt_deb_copy
+import repro_binary_cache_client/caches_config
+import repro_binary_cache_client/types as bccTypes
 import repro_addon/host_exec
 from repro_addon/fingerprint import sha256Hex
 import repro_addon/image_assemble
@@ -429,14 +432,34 @@ proc lockArchiveOf(profileText: string; d: AptLockedDeb): string =
 
 proc stageDebs(o: InfraImageOptions; work: string): seq[tuple[sha, path: string]] =
   ## Every `.deb` the profile's closures need, checked against its lock on
-  ## the build host: from `--deb-cache` first, else from the lock's archive.
+  ## the build host: from `--deb-cache` first, then from the fleet's copy in
+  ## a binary cache (spec §8.3 item 1: the cache the image's bootstrap names,
+  ## then those the build host's `caches.conf` lists), else from the lock's
+  ## archive. Whatever the source, the bytes are checked against the lock.
+  var fleet: seq[SubstituteEndpoint]
+  if o.baseOs.bootstrap.cacheUrl.len > 0:
+    fleet.add SubstituteEndpoint(baseUrl: o.baseOs.bootstrap.cacheUrl)
+  let trusted = resolveTrustedCacheConfig()
+  if trusted.configured: fleet.add trusted.endpoints
   for d in debsOf(o.profileText):
     let local = work / "debs" / (d.sha256 & ".deb")
     createDir(work / "debs")
     var src = ""
+    var fromCopy = false
     if o.debCache.len > 0 and fileExists(o.debCache / (d.sha256 & ".deb")):
       src = o.debCache / (d.sha256 & ".deb")
       copyFile(src, local)
+    else:
+      for ep in fleet:
+        let miss = fetchAptDebCopy(ep, d, local)
+        if miss.isNone:
+          o.say("fetched " & d.name & " " & d.version & " from the fleet's " &
+            "copy at " & ep.baseUrl)
+          fromCopy = true
+          break
+        o.say(d.name & ": no usable copy at " & ep.baseUrl & ": " & miss.get)
+    if src.len > 0 or fromCopy:
+      discard
     else:
       let url = lockArchiveOf(o.profileText, d) & "/" & d.filename
       o.say("fetching " & url)

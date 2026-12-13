@@ -39,6 +39,7 @@ import repro_infra/profile
 from repro_infra/host_base import observeHostBase
 import repro_profile
 import repro_profile_compile/binary_cache_build_actions
+import repro_dsl_stdlib/packages/apt_deb_copy
 import repro_dsl_stdlib/packages/apt_closure
 import repro_peer_cache/auth as peerAuth
 
@@ -337,7 +338,12 @@ proc stageDebs(canonical: string; dir: string; notes: var seq[string];
   var prof: SystemProfile
   try: prof = parseSystemProfile(canonical)
   except CatchableError: return
-  let fetch = httpDebFetcher()
+  let archive = httpDebFetcher()
+  # The fleet's copy of each `.deb` first (spec §8.3 item 1): a live mirror
+  # drops superseded files, and the copy is what keeps a lock against it
+  # obtainable. Read from the binary caches this host trusts; checked
+  # against the lock like a download (and again by the apply unit).
+  let cache = resolveBuildActionCacheConfig()
   for r in prof.resources:
     # A unit's closure and an operator tool's (`linux.addOnTool`): the
     # apply unit realises both from these copies.
@@ -347,6 +353,9 @@ proc stageDebs(canonical: string; dir: string; notes: var seq[string];
       else: ""
     if lockText.len == 0: continue
     let lock = parseAptClosureLock(lockText)
+    let fetch = if cache.configured: fleetCopyFirst(lock, cache.endpoints,
+                                                    archive)
+                else: archive
     for d in lock.debs:
       if not debNeedsStaging(lock, d, storeRoot): continue
       let url = debUrl(lock, d)

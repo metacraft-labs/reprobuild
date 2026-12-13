@@ -1948,6 +1948,12 @@
 ##                                            which converges an unowned
 ##                                            account instead of adopting it
 ##                                            (spec §11.2, A18)
+## ``deb-copy-skips-lock-check``              a ``.deb`` copy read from the
+##                                            fleet's binary cache is used
+##                                            without checking its size and
+##                                            SHA-256 against the lock
+##                                            (``apt_deb_copy``, spec §8.3
+##                                            item 1, A18)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3338,7 +3344,11 @@ const
                           # (spec §11.2, A18;
                           # t_addon_adopt_refuses_the_drift_flags,
                           # e2e_addon_adopt_refuses_the_drift_flags).
-                          "adopt-accepts-drift-flags"]
+                          "adopt-accepts-drift-flags",
+                          # A fleet cache copy of a `.deb` is used unchecked
+                          # (spec §8.3 item 1, A18;
+                          # t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb).
+                          "deb-copy-skips-lock-check"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

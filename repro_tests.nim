@@ -7309,6 +7309,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "per-file config libs/repro_dsl_stdlib/tests/t_addon_apt_closure_trixie_armhf.nim.cfg"),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb.nim",
+    binary: "build/test-bin/t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let root = createTempDir(\"a18-deb-copy-\", \"\")"),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_apt_deb_reader_streams.nim",
     binary: "build/test-bin/t_apt_deb_reader_streams",
     defines: @[],
