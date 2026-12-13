@@ -104,7 +104,7 @@ libs/repro_addon/tests/t_addon_floor_round3.nim	nim	16
 libs/repro_addon/tests/t_addon_floor_round4.nim	nim	17
 libs/repro_addon/tests/t_addon_floor_round5.nim	nim	17
 libs/repro_addon/tests/t_addon_floor_round6.nim	nim	23
-libs/repro_addon/tests/t_addon_floor_round7.nim	nim	38
+libs/repro_addon/tests/t_addon_floor_round7.nim	nim	44
 libs/repro_addon/tests/t_addon_floor_round8.nim	nim	9
 libs/repro_addon/tests/t_addon_floor_round9.nim	nim	20
 libs/repro_addon/tests/t_addon_generation_attestation.nim	nim	6

@@ -1435,18 +1435,60 @@ proc withoutFloorBlock*(rendered: string): string =
     if not inBlock: lines.add(raw)
   lines.join("\n")
 
+proc heldFileProblem(path, digest: string; adopted: bool): string =
+  ## Why the regular file at ``path`` -- adopted by the generation
+  ## (``adopted``), or installed by it as a copy -- may not be read as root
+  ## for an ``EnvironmentFile=``, or "": a regular file, not a link,
+  ## root-owned and closed to group and others under root-owned directories
+  ## closed likewise, whose current bytes are exactly ``digest`` (§13
+  ## decision 50, amended).
+  let noun = if adopted: "the adopted file" else: "the installed copy"
+  var st: Stat
+  if lstat(path.cstring, st) != 0: return "it does not exist (or cannot be read)"
+  if S_ISLNK(st.st_mode) or not S_ISREG(st.st_mode):
+    return noun & " is not a regular file"
+  if st.st_uid != 0: return noun & " is not owned by root"
+  if (st.st_mode.cint and 0o022) != 0:
+    return noun & " is writable by its group or others"
+  let (chain, _) = ownedTraversal(path)
+  if chain.len > 0: return chain
+  if adopted:
+    when mutated("adopted-files-unverified"): return ""
+  else:
+    when mutated("installed-copies-unverified"): return ""
+  var now = ""
+  try: now = sha256OfFile(path)
+  except IOError, OSError: return noun & " cannot be read"
+  if now == digest: return ""
+  if adopted:
+    "the adopted file has changed since it was adopted (sha256 " &
+      "now " & now & ", the ledger records " & digest & "): the " &
+      "manager would hand the service bytes no generation reviewed; " &
+      "review the file and adopt it again with `repro system adopt " &
+      "<its address> --profile <file>`"
+  else:
+    "the installed copy has changed since the generation installed it " &
+      "(sha256 now " & now & ", the generation declares " & digest & "): " &
+      "the manager would hand the service bytes no generation reviewed; " &
+      "review the change, then put it in the profile or apply the " &
+      "generation again"
+
 proc environmentFileProblem*(path: string; service = "";
                              owned: openArray[string] = [];
                              adopted = initTable[string, string]();
-                             hostRoot = HostRootPrefix): string =
+                             hostRoot = HostRootPrefix;
+                             copies = initTable[string, string]()): string =
   ## Why the manager may not read ``path`` as root for a floored service's
   ## ``EnvironmentFile=``, or "" (§13 decision 50; A9 review rounds 5-7).
   ## The whole path is resolved, every link in it followed; the file it
   ## resolves to must lie in one of the store objects ``owned`` (the
   ## generation's own, with a recorded digest), or under the service's own
-  ## ``/run/repro/secrets/<service>/``. Anything else is refused whatever
-  ## its owner or mode: with neither given, every path is. The link (the
-  ## add-on materialises an /etc file as a link into the read-only store)
+  ## ``/run/repro/secrets/<service>/``, unless the path is a file the
+  ## generation adopts or installs as a copy (below). Anything else is
+  ## refused whatever
+  ## its owner or mode: with neither given, every path is. The link (on a
+  ## link-form base the add-on materialises an /etc file as a link into
+  ## the read-only store)
   ## and its directories, and the file and its directories, must also be
   ## root-owned and closed to group and others, so nothing could swap them.
   ## An error reading any of that refuses (default-deny).
@@ -1458,6 +1500,15 @@ proc environmentFileProblem*(path: string; service = "";
   ## whose current bytes are exactly the ones adopted. An operator's edit
   ## since the adoption changes them, and the check refuses until the file
   ## is adopted again.
+  ##
+  ## *A file the generation installs as a copy* (decision 50's "a file the
+  ## generation installs"; a regular file wherever the base takes the copy
+  ## form, §13 decisions 189 and 206, so no link resolves into the store):
+  ## ``copies`` maps each such path to the sha256 the generation declares
+  ## for its bytes, and the file is judged exactly as an adopted one: a
+  ## regular file, root-owned and closed to group and others under such
+  ## directories, holding exactly the declared bytes. A copy outside
+  ## ``copies``, or with other bytes, is refused like any other file.
   var st: Stat
   # The service's own secrets live on a ramfs in PID 1's mount namespace,
   # which the switch reaches through /proc/1/root (``addon_secrets``): it
@@ -1475,24 +1526,9 @@ proc environmentFileProblem*(path: string; service = "";
   if lstat(path.cstring, st) != 0: return "it does not exist (or cannot be read)"
   let np0 = normalisedPath(path)
   if np0 in adopted:
-    if S_ISLNK(st.st_mode) or not S_ISREG(st.st_mode):
-      return "the adopted file is not a regular file"
-    if st.st_uid != 0: return "the adopted file is not owned by root"
-    if (st.st_mode.cint and 0o022) != 0:
-      return "the adopted file is writable by its group or others"
-    let (chain, _) = ownedTraversal(path)
-    if chain.len > 0: return chain
-    when not mutated("adopted-files-unverified"):
-      var now = ""
-      try: now = sha256OfFile(path)
-      except IOError, OSError: return "the adopted file cannot be read"
-      if now != adopted[np0]:
-        return "the adopted file has changed since it was adopted (sha256 " &
-          "now " & now & ", the ledger records " & adopted[np0] & "): the " &
-          "manager would hand the service bytes no generation reviewed; " &
-          "review the file and adopt it again with `repro system adopt " &
-          "<its address> --profile <file>`"
-    return ""
+    return heldFileProblem(path, adopted[np0], adopted = true)
+  if np0 in copies and not mutated("installed-copies-refused"):
+    return heldFileProblem(path, copies[np0], adopted = false)
   var target = path
   when mutated("environment-file-links-refused"):
     # Falsifying build: round 5's lstat, which refused the add-on's own
@@ -1811,10 +1847,14 @@ type
       ## (``referencedStoreObjects`` of its rendering)
     ownFiles*: seq[string]
       ## the ``fs.systemFile`` paths the generation installs (as links into
-      ## its store)
+      ## its store, or as copies: ``installedCopies``)
     adoptedFiles*: Table[string, string]
       ## the ``fs.systemFile`` paths the generation adopts (``collision =
       ## adopt``), each with the sha256 its ledger records
+    installedCopies*: Table[string, string]
+      ## the ``fs.systemFile`` paths the generation installs as copies (a
+      ## regular file, not a link into its store: §13 decisions 189 and
+      ## 206), each with the sha256 the generation declares for its bytes
     createdDirs*: Table[string, CreatedDir]
       ## the directories the add-on recorded as created for a unit by its
       ## own start, with their identity (``floor-created-dirs``, §13
@@ -2371,7 +2411,8 @@ proc effectiveFloorProblems*(e: EffectiveInput): seq[string] =
       # And by where it resolves, every link followed.
       let why = (if e.inspectFile != nil: e.inspectFile(np)
                  else: environmentFileProblem(np, credentialServiceOf(unit), owned,
-                                              e.adoptedFiles))
+                                              e.adoptedFiles,
+                                              copies = e.installedCopies))
       if why.len > 0: problem2("environment-file", "EnvironmentFile", "EnvironmentFile " & np & ": " & why & remedy)
     # Sockets= names only profile sockets (round 5, finding 2), read from
     # the loaded files: systemctl show never prints it (round 6, finding 4).

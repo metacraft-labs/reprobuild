@@ -27,7 +27,9 @@
 ## ``activator-show-unjudged``, ``effective-skips-parse-rules``,
 ## ``bind-sources-by-prefix``, ``profile-memberships-ignored``,
 ## ``printed-file-settings-trusted``, ``adopted-files-unverified``, ``getent-errors-as-absent``,
-## ``conflicts-unchecked`` (§13 decision 55). Finding 7 is the tick helper's, a VM
+## ``conflicts-unchecked`` (§13 decision 55), ``installed-copies-refused`` and
+## ``installed-copies-unverified`` (§13 decisions 50 and 206: a file the
+## generation installs as a copy, on a copy-form base). Finding 7 is the tick helper's, a VM
 ## gate (``e2e_addon_tick_observes_a_fresh_cycle``).
 ##
 ## Mocks: as in ``t_addon_floor_round6``, ``systemctl show`` text and stubs
@@ -36,6 +38,7 @@
 
 import std/[os, sets, strutils, tables, tempfiles, unittest]
 
+from std/posix import getuid
 import repro_infra/profile
 import repro_infra/errors
 import repro_infra/service_floor
@@ -196,6 +199,63 @@ suite "round 7, finding 1: an adopted EnvironmentFile= (§13 decision 50, amende
       check problemsOf(e) == ""
       e.adoptedFiles = {"/etc/passwd": sha256Hex("x")}.toTable
       check "has changed since it was adopted" in problemsOf(e)
+
+suite "§13 decisions 50 and 206: an EnvironmentFile= the generation installs as a copy":
+  # On a copy-form base (Debian, Ubuntu, Raspberry Pi OS, Omarchy) the file
+  # a generation installs is a private regular file, not a link into its
+  # store: decision 50's "a file the generation installs" is judged by its
+  # bytes against the generation's declared digest, like an adopted file.
+  # Falsifiers: installed-copies-refused (the A14 sweep's F1: every such
+  # file refused) and installed-copies-unverified (accepted whatever its
+  # bytes now).
+  const Real = "/etc/passwd"
+  test "a copy holding the declared bytes is accepted":
+    require fileExists(Real)
+    check environmentFileProblem(Real, "a",
+      copies = {Real: sha256OfFile(Real)}.toTable) == ""
+  test "a copy whose bytes changed since it was installed is refused":
+    require fileExists(Real)
+    let why = environmentFileProblem(Real, "a",
+      copies = {Real: sha256Hex("the bytes the generation declared")}.toTable)
+    check "has changed since the generation installed it" in why
+    check "the generation declares" in why
+  test "a path the generation does not install is refused as before":
+    require fileExists(Real)
+    check "neither in a store object" in environmentFileProblem(Real, "a")
+  test "a copy that is a link, or not owned by root, is refused":
+    require fileExists(Real)
+    let dir = createTempDir("a14f1-", "-copy")
+    defer: removeDir(dir)
+    createSymlink(Real, dir / "l")
+    check "not a regular file" in environmentFileProblem(dir / "l", "a",
+      copies = {dir / "l": sha256OfFile(Real)}.toTable)
+    writeFile(dir / "f", readFile(Real))
+    if getuid() != 0:
+      check "not owned by root" in environmentFileProblem(dir / "f", "a",
+        copies = {dir / "f": sha256OfFile(dir / "f")}.toTable)
+    else:
+      setFilePermissions(dir / "f", {fpUserRead, fpUserWrite, fpGroupRead,
+        fpGroupWrite, fpOthersRead})
+      check "writable by its group or others" in environmentFileProblem(
+        dir / "f", "a", copies = {dir / "f": sha256OfFile(dir / "f")}.toTable)
+  test "through the effective check":
+    require fileExists(Real)
+    var e = goodInput()
+    e.inspectFile = nil
+    e.ownFiles = @[Real]
+    e.installedCopies = {Real: sha256OfFile(Real)}.toTable
+    e.show["EnvironmentFiles"] = Real & " (ignore_errors=no)"
+    check problemsOf(e) == ""
+    e.installedCopies = {Real: sha256Hex("x")}.toTable
+    check "has changed since the generation installed it" in problemsOf(e)
+    e.installedCopies = initTable[string, string]()
+    check "neither in a store object" in problemsOf(e)
+  test "the switch passes every copy it installs, with its declared digest":
+    # The apply's floor check is handed the plan's copies (not a VM gate's
+    # concern alone: without them every copy-form EnvironmentFile= is
+    # refused, as the A14 sweep found).
+    check "installedCopies[np] = sha256Hex(p.content)" in ApplySource
+    check "adoptedFiles: adopted, installedCopies: copies," in ApplySource
 
 suite "round 7, finding 2: the start hold and the paths the manager creates":
   test "the hold asserts that / does not exist":

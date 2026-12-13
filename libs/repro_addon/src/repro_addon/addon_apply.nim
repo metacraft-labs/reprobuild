@@ -3756,11 +3756,15 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
                           pending: ptr seq[tuple[path, unit: string]] = nil;
                           ledgerDirs = initHashSet[string]();
                           recreated: ptr seq[tuple[path, unit: string; v: SystemdView]] = nil;
-                          acceptRecreatedLogged: proc (path, unit: string; v: SystemdView): bool = nil):
+                          acceptRecreatedLogged: proc (path, unit: string; v: SystemdView): bool = nil;
+                          copies = initTable[string, string]()):
                           seq[string] =
   ## ``owned``: the store objects the generation owns with a recorded
   ## digest; an ``EnvironmentFile=`` or a read-only bind source must lie in
-  ## one (A9 review round 7, findings 1 and 5).
+  ## one (A9 review round 7, findings 1 and 5), or be a file the generation
+  ## adopts (``adopted``) or installs as a copy (``copies``: path -> the
+  ## sha256 the generation declares for its bytes; §13 decisions 50 and
+  ## 206).
   ## Every floored unit of the generation as systemd now reads it, against
   ## the floor it is rendered under (``effective_floor``; spec §10.1, A9
   ## review rounds 3 and 4): one problem line per difference. For a
@@ -3868,7 +3872,8 @@ proc effectiveFloorCheck*(resources: openArray[SystemResource];
         fragment: unitPath(r.suName), denied: denied, uidOf: systemUid,
         groupsOf: systemGroups, gidOf: systemGid, ownUnits: ownUnits,
         limitCeilings: limits, storeObjects: owned, ownFiles: ownFiles,
-        adoptedFiles: adopted, startsOf: startsOf, conflictsOf: conflictsOf,
+        adoptedFiles: adopted, installedCopies: copies,
+        startsOf: startsOf, conflictsOf: conflictsOf,
         orderedBeforeOf: orderedBeforeOf, createdDirs: created, ledgerDirs: ledgerDirs,
         systemdView: proc (p, u: string; s: ShowProps): SystemdView =
           hostSystemdView(p, u, s),
@@ -9572,6 +9577,18 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                 if e.class == lcEtcFile and e.path == p.targetPath: digest = e.sha256
             if digest.len == 64:
               adoptedFiles[normalisedPath(p.targetPath)] = digest
+          # The files the generation installs as copies, with the sha256 of
+          # the bytes it declares for them (§13 decision 50, "a file the
+          # generation installs"): wherever the base takes the copy form
+          # (decisions 189 and 206) such a file is a private regular file,
+          # not a link into the store, and the floor judges it like an
+          # adopted one -- by its bytes against the generation's.
+          var installedCopies = initTable[string, string]()
+          for p in plans:
+            if p.r.kind != srkFsSystemFile or p.form != "copy": continue
+            let np = normalisedPath(p.targetPath)
+            if np in adoptedFiles: continue
+            installedCopies[np] = sha256Hex(p.content)
           # The directories the ledger records as the add-on's (§13 decision
           # 67): created for the profile, so for its units.
           var ledgerDirs = initHashSet[string]()
@@ -9603,7 +9620,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
                   recordClass: AuditClassLiveState))
                 acceptRecreated(stateDir, path, unit, v.invocationId)
                 true
-              except CatchableError: false)
+              except CatchableError: false,
+            installedCopies)
           # The carried-state reach, cross-checked against the units as
           # systemd loaded them (A13 review round 5, finding 1): wherever
           # carried state is on this host, a unit the static analysis took

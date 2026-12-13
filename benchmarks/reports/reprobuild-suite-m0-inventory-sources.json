@@ -11837,8 +11837,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_floor_round7.nim",
-      "sourceSuiteCount": 12,
-      "staticCaseCount": 38,
+      "sourceSuiteCount": 13,
+      "staticCaseCount": 44,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
