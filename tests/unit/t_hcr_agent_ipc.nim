@@ -77,6 +77,14 @@ proc openSocketPair(): tuple[
   result.coordinator = connectHcrAgentUnixSocket(socketPath)
   result.agent = result.listener.acceptHcrAgentConnection()
 
+when defined(posix):
+  proc lowestFreeDescriptor(): cint =
+    ## The descriptor the next `open` is handed. POSIX hands out the lowest
+    ## unused one, so a descriptor that a call leaves open moves this number.
+    result = posix.open("/dev/null", O_RDONLY)
+    doAssert result >= 0, "cannot open /dev/null"
+    discard posix.close(result)
+
 suite "HCR agent IPC":
   test "launch environment names the agent socket path":
     let entry = hcrAgentSocketEnv("/tmp/repro-hcr-agent.sock")
@@ -221,6 +229,29 @@ suite "HCR agent IPC":
       check not fileExists(socketPath)
     else:
       skip("Windows HCR agents use named pipes, which have no sun_path limit; the bound is POSIX-only")
+
+  test "a listen or connect that fails raises and closes the socket it created":
+    # The socket exists before the bind or connect that fails, and the caller
+    # never receives it, so only the library can close it. A directory that
+    # does not exist fails the bind and the connect alike.
+    when defined(posix):
+      let socketPath = getTempDir() /
+        ("repro-hcr-agent-nodir-" & $getCurrentProcessId()) / "agent.sock"
+      require not dirExists(socketPath.parentDir)
+      for side in ["listen", "connect"]:
+        let before = lowestFreeDescriptor()
+        expect OSError:
+          if side == "listen":
+            var listener = listenHcrAgentUnixSocket(socketPath)
+            listener.close()
+          else:
+            var connection = connectHcrAgentUnixSocket(socketPath)
+            connection.close()
+        checkpoint(side & ": the lowest free descriptor was " & $before &
+          " before the call")
+        check lowestFreeDescriptor() == before
+    else:
+      skip("Windows HCR agents use named pipes; the Unix-socket listen and connect are POSIX-only")
 
 # ---------------------------------------------------------------------------
 # Socket-path derivation, listener lifecycle and raw-frame fidelity.

@@ -116,6 +116,7 @@ when defined(posix):
 
 proc listenHcrAgentUnixSocket*(path: string;
                                removeExisting = true): HcrAgentUnixListener =
+  ## On failure, raises and closes the socket it created.
   when defined(posix):
     requireHcrAgentSocketPathFits(path, "listen on")
     if removeExisting:
@@ -126,8 +127,12 @@ proc listenHcrAgentUnixSocket*(path: string;
     result = HcrAgentUnixListener(
       path: path,
       socket: newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_NONE))
-    result.socket.bindUnix(path)
-    result.socket.listen()
+    try:
+      result.socket.bindUnix(path)
+      result.socket.listen()
+    except CatchableError:
+      result.socket.close()
+      raise
   else:
     raise newException(OSError,
       "HCR agent Unix socket IPC is only supported on POSIX hosts")
@@ -144,11 +149,16 @@ proc acceptHcrAgentConnection*(listener: HcrAgentUnixListener):
   HcrAgentSocketConnection(socket: client)
 
 proc connectHcrAgentUnixSocket*(path: string): HcrAgentSocketConnection =
+  ## On failure, raises and closes the socket it created.
   when defined(posix):
     requireHcrAgentSocketPathFits(path, "connect to")
     result = HcrAgentSocketConnection(
       socket: newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_NONE))
-    result.socket.connectUnix(path)
+    try:
+      result.socket.connectUnix(path)
+    except CatchableError:
+      result.socket.close()
+      raise
     requireSameUserPeer(result.socket, "coordinator listening on " & path)
   else:
     raise newException(OSError,

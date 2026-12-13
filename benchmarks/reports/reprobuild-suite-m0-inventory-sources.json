@@ -73431,7 +73431,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_hcr_agent_ipc.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 10,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

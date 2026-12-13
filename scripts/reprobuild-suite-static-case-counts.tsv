@@ -3448,7 +3448,7 @@ tests/unit/t_hackage_vendor_manifest.nim	nim	10
 tests/unit/t_hash_policy_frame_bytes.nim	nim	7
 tests/unit/t_hcr_agent_coordinator.nim	nim	7
 tests/unit/t_hcr_agent_endpoint.nim	nim	20
-tests/unit/t_hcr_agent_ipc.nim	nim	10
+tests/unit/t_hcr_agent_ipc.nim	nim	11
 tests/unit/t_hcr_agent_process_target.nim	nim	2
 tests/unit/t_hcr_agent_protocol.nim	nim	58
 tests/unit/t_hcr_agent_runtime.nim	nim	14
