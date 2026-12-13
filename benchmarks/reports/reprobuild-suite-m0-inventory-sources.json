@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3655,
+    "nimTestBinaries": 3656,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 934,
+    "pureUnitTests": 935,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3720
+    "testEntries": 3721
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2124,7 +2124,7 @@
       "graph-fixture": 34,
       "integration": 2079,
       "platform/destructive": 229,
-      "pure unit": 934,
+      "pure unit": 935,
       "unclassified": 444
     },
     "graphOwnedTestArtifacts": [
@@ -2357,9 +2357,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3655,
+    "nimTestBinaryCount": 3656,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3720
+    "testEntryCount": 3721
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -37494,6 +37494,24 @@
       "source": "libs/repro_tool_profiles/tests/t_a_tool_probe_writes_no_state_outside_its_scratch.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_appimage_payload_is_verified_before_it_is_read",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_appimage_payload_is_verified_before_it_is_read.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

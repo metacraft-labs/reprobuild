@@ -49,19 +49,19 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 
 | Measure | Value |
 |---|---|
-| Surface | `ct-test`, resolved by `PATH:ct-test`, sha256 `d0026ccf11f4…` |
-| Surface provenance | not declared ($CT_TEST_PROVENANCE was empty when this was measured) |
+| Surface | `ct-test`, resolved by `environment`, sha256 `69efae5be3c9…` |
+| Surface provenance | codetracer a7cddd8bce554f5d73a7636e2bad15605b71963c (the metacraft-github-actions pin at 6b8f9707), src/ct_test/ct_test.nim built as flake.nix ctTestTools builds it but with nixpkgs Nim 2.2.12, not the dev shell's Nim fork |
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 30,087 — 24,356 cases, 5,731 suites |
+| Items returned | 30,093 — 24,361 cases, 5,732 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,655 |
-| …addressable through the surface | **3,647 (99.78%)** |
-| Tracked static case count | 23,448 |
-| …addressable through the surface | **23,026 (98.2%)** |
-| Per-source case-count agreement | 3,637 of 3,647 agree with the independent scanner |
-| Distinct case identities vs case items | 24,321 distinct for 24,356 items — **32** colliding identities |
+| Tracked Nim suite sources | 3,656 |
+| …addressable through the surface | **3,648 (99.78%)** |
+| Tracked static case count | 23,453 |
+| …addressable through the surface | **23,031 (98.2%)** |
+| Per-source case-count agreement | 3,638 of 3,648 agree with the independent scanner |
+| Distinct case identities vs case items | 24,326 distinct for 24,361 items — **32** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 

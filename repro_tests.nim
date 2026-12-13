@@ -17461,6 +17461,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: var root, home, binDir, savedHome, savedNimbleDir: string"),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_appimage_payload_is_verified_before_it_is_read.nim",
+    binary: "build/test-bin/t_appimage_payload_is_verified_before_it_is_read",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_tool_profiles_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_bootstrap_cc_override_is_honoured_and_scoped.nim",
     binary: "build/test-bin/t_bootstrap_cc_override_is_honoured_and_scoped",
     defines: @[],

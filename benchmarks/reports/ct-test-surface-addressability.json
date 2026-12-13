@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24356,
-      "suite": 5731
+      "case": 24361,
+      "suite": 5732
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29051,
+      "nim-unittest": 29057,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30087,
+    "itemsTotal": 30093,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -568,28 +568,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.2,
-    "caseItemsInCatalog": 24356,
-    "casesAddressableThroughTheSurface": 23026,
+    "caseItemsInCatalog": 24361,
+    "casesAddressableThroughTheSurface": 23031,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 24321,
+    "distinctCaseIdentities": 24326,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3637,
-      "compared": 3647,
+      "agree": 3638,
+      "compared": 3648,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3647,
+    "sourcesAddressableThroughTheSurface": 3648,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3655,
-    "trackedStaticCaseCount": 23448
+    "trackedNimSuiteSources": 3656,
+    "trackedStaticCaseCount": 23453
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
-    "provenance": "",
-    "resolvedBy": "PATH:ct-test",
-    "sha256": "d0026ccf11f49116565f222228409d0ccd034a2368944f8396eb3b2461a49142"
+    "provenance": "codetracer a7cddd8bce554f5d73a7636e2bad15605b71963c (the metacraft-github-actions pin at 6b8f9707), src/ct_test/ct_test.nim built as flake.nix ctTestTools builds it but with nixpkgs Nim 2.2.12, not the dev shell's Nim fork",
+    "resolvedBy": "environment",
+    "sha256": "69efae5be3c9cd4e745ddc9a7b04218b66d00c4609d7ea8104e544f526d5c14c"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -2040,6 +2040,7 @@
     "libs/repro_tool_profiles/tests/t_a_relocated_prefix_keeps_its_runtime_prefix_through_store_gc.nim",
     "libs/repro_tool_profiles/tests/t_a_symlinked_declared_executable_is_not_reported_missing.nim",
     "libs/repro_tool_profiles/tests/t_a_tool_probe_writes_no_state_outside_its_scratch.nim",
+    "libs/repro_tool_profiles/tests/t_appimage_payload_is_verified_before_it_is_read.nim",
     "libs/repro_tool_profiles/tests/t_bootstrap_cc_override_is_honoured_and_scoped.nim",
     "libs/repro_tool_profiles/tests/t_bootstrap_provisioning_failure_is_a_hard_failure.nim",
     "libs/repro_tool_profiles/tests/t_bootstrap_toolchain_provisioned_in_every_mode.nim",
