@@ -37,7 +37,8 @@ const
     "lifecycle,status,logs,shutdown,sessions,build-routing,build-events," &
     "watch-routing,watch-events,watch-sessions,dev-self-restart," &
     "substitute-routing,lease-registry,service-instance-registry," &
-    "lease-reap-providers"
+    "lease-reap-providers,project-event-subscribe,hcr-events," &
+    "hcr-watch-routing,structured-diagnostics,runnables-discovery"
     ## ``lease-reap-providers`` is advertised separately from
     ## ``lease-registry``, which only promises the renew half. A new CLI
     ## against an OLD daemon must fail the feature gate in
@@ -100,6 +101,16 @@ proc userDaemonFeatureDescription*(name: string): string =
   of "lease-reap-providers":
     "registering the provider that owns a resource type, so the daemon can " &
     "reap that type's state over a provider session"
+  of "project-event-subscribe":
+    "subscribing passively to build, watch, and HCR events for a project root"
+  of "hcr-events":
+    "streaming structured hot-code-reload lifecycle events"
+  of "hcr-watch-routing":
+    "hosting a daemon-managed HCR watch session for an IDE-launched target"
+  of "structured-diagnostics":
+    "streaming structured compiler and build diagnostics with file and span metadata"
+  of "runnables-discovery":
+    "querying a project's declared build, run, test, watch, and HCR targets"
   else: unknownUserDaemonFeatureDescription(name)
 
 proc sanitizeUserDaemonRequestEnvironment*(
@@ -230,6 +241,31 @@ type
     udkLeaseReapProvidersAck = 27
       ## Reply for ``udkLeaseReapProviders``: whether the registration was
       ## accepted and how many entries were registered.
+    udkProjectSubscribe = 28
+      ## Passive project-scoped event subscription (`project-event-subscribe`):
+      ## carries canonical ``projectRoot`` and optional ``afterEventId``.
+      ## Answered by an immediate snapshot ``udkBuildEvent`` followed by
+      ## replayed and live ``udkBuildEvent`` frames until disconnect or
+      ## ``udkProjectUnsubscribe``.
+    udkProjectUnsubscribe = 29
+      ## Explicit unsubscribe for a passive project-scoped subscription.
+    udkHcrWatchStartRequest = 30
+      ## Start a daemon-managed HCR watch session for an IDE-launched target
+      ## (`hcr-watch-routing`). Answered with ``udkHcrWatchStartAck``.
+    udkHcrWatchStartAck = 31
+      ## Reply for ``udkHcrWatchStartRequest``.
+    udkHcrWatchStopRequest = 32
+      ## Stop a daemon-managed HCR watch session by ``sessionId``
+      ## (`hcr-watch-routing`). Answered with ``udkHcrWatchStopAck``.
+    udkHcrWatchStopAck = 33
+      ## Reply for ``udkHcrWatchStopRequest``.
+    udkRunnablesRequest = 34
+      ## Query declared build, run, test, watch, and HCR runnables for a
+      ## canonical ``projectRoot`` (`runnables-discovery`). Answered with
+      ## ``udkRunnablesResponse``.
+    udkRunnablesResponse = 35
+      ## Reply for ``udkRunnablesRequest`` carrying the JSON document
+      ## (``reprobuild.daemon.runnables.v1``).
     udkError = 255
 
   UserDaemonBuildEventKind* = enum
@@ -270,6 +306,8 @@ type
     stagedGenerationDir*: string
     previousStagedGenerationDir*: string
     reconnectLimitations*: string
+    httpTokenPath*: string
+    httpReadTokenPath*: string
 
   UserDaemonSession* = object
     sessionId*: string
@@ -574,6 +612,44 @@ proc statusFileForEndpoint*(stateDir, endpoint: string): string =
   stateDir / "status" / (endpointInstanceKey(endpoint, "repro-daemon") &
     ".status")
 
+proc httpTokenDirForEndpoint*(stateDir, endpoint: string): string =
+  ## Per-endpoint private directory holding the daemon's local HTTP control
+  ## and read bearer tokens (``http-token`` and ``http-token-read``).
+  stateDir / "http" / endpointInstanceKey(endpoint, "repro-daemon")
+
+proc httpControlTokenPathForEndpoint*(stateDir, endpoint: string): string =
+  httpTokenDirForEndpoint(stateDir, endpoint) / "http-token"
+
+proc httpReadTokenPathForEndpoint*(stateDir, endpoint: string): string =
+  httpTokenDirForEndpoint(stateDir, endpoint) / "http-token-read"
+
+proc canonicalizeProjectRoot*(projectRoot: string): string =
+  ## Validate and canonicalize ``projectRoot``: must be non-empty and absolute;
+  ## resolves symlinks when the path exists on disk, normalizes separators, and
+  ## strips trailing path separators (preserving root ``/`` or drive root).
+  ## Raises ``ValueError`` when empty or relative.
+  let trimmed = projectRoot.strip()
+  if trimmed.len == 0:
+    raise newException(ValueError, "projectRoot is required")
+  if not trimmed.isAbsolute:
+    raise newException(ValueError,
+      "projectRoot must be an absolute path: " & trimmed)
+  var resolved =
+    try:
+      if dirExists(trimmed) or fileExists(trimmed) or symlinkExists(trimmed):
+        expandFilename(trimmed)
+      else:
+        os.normalizedPath(trimmed)
+    except OSError:
+      os.normalizedPath(trimmed)
+  resolved = os.normalizedPath(resolved)
+  while resolved.len > 1 and resolved[^1] in {'/', '\\'}:
+    when defined(windows):
+      if resolved.len == 3 and resolved[1] == ':':
+        break
+    resolved.setLen(resolved.len - 1)
+  resolved
+
 proc binaryIdentity*(name, path, version: string): BinaryIdentity =
   result = BinaryIdentity(name: name, path: path, version: version)
   if path.len > 0 and fileExists(path):
@@ -654,6 +730,24 @@ proc writeFrame*(conn: IpcConn; kind: UserDaemonMessageKind;
   frame.writeU32Le(uint32(body.len))
   frame.add(body)
   conn.sendByteString(frame.textOf(), timeoutMs)
+
+proc readFrameAfterMagic*(conn: IpcConn; magic: openArray[byte];
+                          timeoutMs = 0):
+    tuple[kind: UserDaemonMessageKind; body: seq[byte]] =
+  ## Finish reading a binary user-daemon frame after the caller has already
+  ## read the first 4 bytes to distinguish binary IPC (``RBUD``) from local
+  ## HTTP/1.1 requests on the same socket.
+  if magic.len != 4:
+    raise newException(ValueError, "bad user-daemon frame magic length")
+  for i in 0 ..< 4:
+    if magic[i] != byte(ord(FrameMagic[i])):
+      raise newException(ValueError, "bad user-daemon frame magic")
+  let tail = conn.recvBytesExact(6, timeoutMs)
+  var pos = 0
+  let kindRaw = int(tail.readU16Le(pos))
+  let bodyLen = int(tail.readU32Le(pos))
+  result.kind = UserDaemonMessageKind(kindRaw)
+  result.body = conn.recvBytesExact(bodyLen, timeoutMs)
 
 proc readFrame*(conn: IpcConn; timeoutMs = 0): tuple[kind: UserDaemonMessageKind;
                                       body: seq[byte]] =
@@ -737,6 +831,8 @@ proc statusBody*(status: UserDaemonStatus): seq[byte] =
   result.writeString(status.stagedGenerationDir)
   result.writeString(status.previousStagedGenerationDir)
   result.writeString(status.reconnectLimitations)
+  result.writeString(status.httpTokenPath)
+  result.writeString(status.httpReadTokenPath)
 
 proc parseStatusBody*(body: openArray[byte]): UserDaemonStatus =
   var pos = 0
@@ -764,6 +860,9 @@ proc parseStatusBody*(body: openArray[byte]): UserDaemonStatus =
     result.stagedGenerationDir = body.readString(pos)
     result.previousStagedGenerationDir = body.readString(pos)
     result.reconnectLimitations = body.readString(pos)
+  if pos < body.len:
+    result.httpTokenPath = body.readString(pos)
+    result.httpReadTokenPath = body.readString(pos)
 
 proc sessionsBody*(sessions: openArray[UserDaemonSession]): seq[byte] =
   result.writeU32Le(uint32(sessions.len))
@@ -1488,3 +1587,171 @@ proc parseLeaseReapProvidersResponseBody*(body: openArray[byte]):
   result.ok = body.readBool(pos)
   result.reason = body.readString(pos)
   result.registered = int(body.readU32Le(pos))
+
+# ---------------------------------------------------------------------------
+# IDE-facing protocol 1.2 additive frames (feature-flag gated):
+#   * project-event-subscribe (udkProjectSubscribe / udkProjectUnsubscribe)
+#   * hcr-watch-routing       (udkHcrWatchStartRequest/Ack, udkHcrWatchStopRequest/Ack)
+#   * runnables-discovery     (udkRunnablesRequest / udkRunnablesResponse)
+# ---------------------------------------------------------------------------
+
+type
+  DaemonProjectSubscribeRequest* = object
+    projectRoot*: string
+    afterEventId*: uint64
+
+  DaemonHcrWatchStartRequest* = object
+    projectRoot*: string
+    target*: string
+    hcrSocketPath*: string
+    targetPid*: int64
+    debounceMs*: int
+    detachOnDisconnect*: bool
+    hcrMode*: string
+    hcrDebug*: string
+    engineDigest*: string
+
+  DaemonHcrWatchStartResponse* = object
+    ok*: bool
+    reason*: string
+    sessionId*: string
+    runId*: string
+    projectRoot*: string
+    target*: string
+    hcrSocketPath*: string
+    listening*: bool
+    detachOnDisconnect*: bool
+    state*: string
+
+  DaemonHcrWatchStopRequest* = object
+    sessionId*: string
+
+  DaemonHcrWatchStopResponse* = object
+    ok*: bool
+    found*: bool
+    sessionId*: string
+    state*: string
+    message*: string
+
+  DaemonRunnablesRequest* = object
+    projectRoot*: string
+
+  DaemonRunnablesResponse* = object
+    ok*: bool
+    reason*: string
+    projectRoot*: string
+    runnablesJson*: string
+
+proc projectSubscribeRequestBody*(request: DaemonProjectSubscribeRequest):
+    seq[byte] =
+  result.writeString(request.projectRoot)
+  result.writeU64Le(request.afterEventId)
+
+proc parseProjectSubscribeRequestBody*(body: openArray[byte]):
+    DaemonProjectSubscribeRequest =
+  var pos = 0
+  result.projectRoot = body.readString(pos)
+  if pos < body.len:
+    result.afterEventId = body.readU64Le(pos)
+
+proc hcrWatchStartRequestBody*(request: DaemonHcrWatchStartRequest):
+    seq[byte] =
+  result.writeString(request.projectRoot)
+  result.writeString(request.target)
+  result.writeString(request.hcrSocketPath)
+  result.writeI64(request.targetPid)
+  result.writeI64(int64(request.debounceMs))
+  result.writeBool(request.detachOnDisconnect)
+  result.writeString(request.hcrMode)
+  result.writeString(request.hcrDebug)
+  result.writeString(request.engineDigest)
+
+proc parseHcrWatchStartRequestBody*(body: openArray[byte]):
+    DaemonHcrWatchStartRequest =
+  var pos = 0
+  result.projectRoot = body.readString(pos)
+  result.target = body.readString(pos)
+  result.hcrSocketPath = body.readString(pos)
+  result.targetPid = body.readI64(pos)
+  result.debounceMs = int(body.readI64(pos))
+  result.detachOnDisconnect = body.readBool(pos)
+  if pos < body.len:
+    result.hcrMode = body.readString(pos)
+  if pos < body.len:
+    result.hcrDebug = body.readString(pos)
+  if pos < body.len:
+    result.engineDigest = body.readString(pos)
+
+proc hcrWatchStartResponseBody*(response: DaemonHcrWatchStartResponse):
+    seq[byte] =
+  result.writeBool(response.ok)
+  result.writeString(response.reason)
+  result.writeString(response.sessionId)
+  result.writeString(response.runId)
+  result.writeString(response.projectRoot)
+  result.writeString(response.target)
+  result.writeString(response.hcrSocketPath)
+  result.writeBool(response.listening)
+  result.writeBool(response.detachOnDisconnect)
+  result.writeString(response.state)
+
+proc parseHcrWatchStartResponseBody*(body: openArray[byte]):
+    DaemonHcrWatchStartResponse =
+  var pos = 0
+  result.ok = body.readBool(pos)
+  result.reason = body.readString(pos)
+  result.sessionId = body.readString(pos)
+  result.runId = body.readString(pos)
+  result.projectRoot = body.readString(pos)
+  result.target = body.readString(pos)
+  result.hcrSocketPath = body.readString(pos)
+  result.listening = body.readBool(pos)
+  result.detachOnDisconnect = body.readBool(pos)
+  result.state = body.readString(pos)
+
+proc hcrWatchStopRequestBody*(request: DaemonHcrWatchStopRequest): seq[byte] =
+  result.writeString(request.sessionId)
+
+proc parseHcrWatchStopRequestBody*(body: openArray[byte]):
+    DaemonHcrWatchStopRequest =
+  var pos = 0
+  result.sessionId = body.readString(pos)
+
+proc hcrWatchStopResponseBody*(response: DaemonHcrWatchStopResponse):
+    seq[byte] =
+  result.writeBool(response.ok)
+  result.writeBool(response.found)
+  result.writeString(response.sessionId)
+  result.writeString(response.state)
+  result.writeString(response.message)
+
+proc parseHcrWatchStopResponseBody*(body: openArray[byte]):
+    DaemonHcrWatchStopResponse =
+  var pos = 0
+  result.ok = body.readBool(pos)
+  result.found = body.readBool(pos)
+  result.sessionId = body.readString(pos)
+  result.state = body.readString(pos)
+  result.message = body.readString(pos)
+
+proc runnablesRequestBody*(request: DaemonRunnablesRequest): seq[byte] =
+  result.writeString(request.projectRoot)
+
+proc parseRunnablesRequestBody*(body: openArray[byte]):
+    DaemonRunnablesRequest =
+  var pos = 0
+  result.projectRoot = body.readString(pos)
+
+proc runnablesResponseBody*(response: DaemonRunnablesResponse): seq[byte] =
+  result.writeBool(response.ok)
+  result.writeString(response.reason)
+  result.writeString(response.projectRoot)
+  result.writeString(response.runnablesJson)
+
+proc parseRunnablesResponseBody*(body: openArray[byte]):
+    DaemonRunnablesResponse =
+  var pos = 0
+  result.ok = body.readBool(pos)
+  result.reason = body.readString(pos)
+  result.projectRoot = body.readString(pos)
+  result.runnablesJson = body.readString(pos)

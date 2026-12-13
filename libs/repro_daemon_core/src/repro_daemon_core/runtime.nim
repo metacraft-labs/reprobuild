@@ -1,4 +1,4 @@
-import std/[algorithm, net, options, os, osproc, sets, strtabs, strutils,
+import std/[algorithm, json, net, options, os, osproc, sets, strtabs, strutils,
   tables, times]
 
 import repro_core
@@ -15,6 +15,8 @@ import ./detached_working_directory
 from repro_cli_support/cli_description import reproLongFlags
 import ./writer_identity
 import ./protocol
+import ./ide_events
+import ./ide_http
 import ./stats_store
 import ./lease_registry
 import ./lease_reap_worker
@@ -207,6 +209,25 @@ type
     ## long-lived ``DaemonSubstituteService`` and dispatches the IPC
     ## request through it. The runtime stays cache-client-agnostic.
 
+  UserDaemonRunnablesResolver* = proc(projectRoot: string):
+      DaemonRunnablesDocument
+    ## Graph-native runnable/target discovery hook (`runnables-discovery`).
+    ## Registered by the full `repro` CLI image so `repro_daemon_core` stays
+    ## engine-free.
+
+  UserDaemonHcrWatchReady* = proc(listening: bool; watchedPaths: seq[string])
+    ## Called by an HCR watch executor once its coordinator socket is bound
+    ## and listening so `POST /v1/sessions/hcr-watch` can answer `201 Created`
+    ## with `listening: true` before the IDE spawns the target process.
+
+  UserDaemonHcrWatchExecutor* = proc(request: DaemonHcrWatchStartRequest;
+                                     sessionId: string;
+                                     emit: UserDaemonWatchEmit;
+                                     cancelCheck: UserDaemonWatchCancelCheck;
+                                     ready: UserDaemonHcrWatchReady): int
+    ## Daemon-hosted HCR watch coordinator hook (`hcr-watch-routing`).
+    ## Registered by the full `repro` CLI image.
+
   UserDaemonLock = object
     held: bool
     lockPath: string
@@ -293,6 +314,8 @@ var userDaemonParentPrewarmer: UserDaemonParentPrewarmer
 var userDaemonProjectRootResolver: UserDaemonProjectRootResolver
 var userDaemonWatchExecutor: UserDaemonWatchExecutor
 var userDaemonSubstituteExecutor: UserDaemonSubstituteExecutor
+var userDaemonRunnablesResolver: UserDaemonRunnablesResolver
+var userDaemonHcrWatchExecutor: UserDaemonHcrWatchExecutor
 
 proc setUserDaemonBuildExecutor*(executor: UserDaemonBuildExecutor) =
   userDaemonBuildExecutor = executor
@@ -303,6 +326,12 @@ proc setUserDaemonParentPrewarmer*(prewarmer: UserDaemonParentPrewarmer) =
 proc setUserDaemonProjectRootResolver*(
     resolver: UserDaemonProjectRootResolver) =
   userDaemonProjectRootResolver = resolver
+
+proc setUserDaemonRunnablesResolver*(resolver: UserDaemonRunnablesResolver) =
+  userDaemonRunnablesResolver = resolver
+
+proc setUserDaemonHcrWatchExecutor*(executor: UserDaemonHcrWatchExecutor) =
+  userDaemonHcrWatchExecutor = executor
 
 type
   BuildRequestProjectRootSource* = enum
@@ -877,6 +906,10 @@ when defined(posix):
     ## Recorded so a forked build worker can close its inherited copy: the
     ## worker is not the daemon and must not keep the daemon's lock alive
     ## after the daemon is gone.
+  var heldDaemonListenerFd: cint = -1
+    ## The daemon's listening AF_UNIX socket fd, closed in forked workers so
+    ## stopping the daemon closes the endpoint immediately even while passive
+    ## observers or workers are draining.
 
 proc acquireUserDaemonLock(config: UserDaemonConfig): UserDaemonLock =
   when defined(posix):
@@ -1821,7 +1854,8 @@ proc generationFor(startedAt: Time): string =
 
 proc statusFor(config: UserDaemonConfig; startedAt: Time;
                generation: string; activeSessionCount = 0;
-               devRestart: DevRestartState = DevRestartState()):
+               devRestart: DevRestartState = DevRestartState();
+               httpAccess: DaemonHttpAccess = DaemonHttpAccess()):
     UserDaemonStatus =
   UserDaemonStatus(
     running: true,
@@ -1858,7 +1892,9 @@ proc statusFor(config: UserDaemonConfig; startedAt: Time;
     stagedGenerationDir: devRestart.stagedGenerationDir,
     previousStagedGenerationDir: devRestart.previousStagedGenerationDir,
     reconnectLimitations:
-      if config.devMode: reconnectLimitationsText() else: "")
+      if config.devMode: reconnectLimitationsText() else: "",
+    httpTokenPath: httpAccess.controlTokenPath,
+    httpReadTokenPath: httpAccess.readTokenPath)
 
 proc writeStatusFile(config: UserDaemonConfig; status: UserDaemonStatus) =
   let path = statusPath(config)
@@ -1882,7 +1918,9 @@ proc writeStatusFile(config: UserDaemonConfig; status: UserDaemonStatus) =
     "stagedGenerationDir=" & status.stagedGenerationDir & "\n" &
     "previousStagedGenerationDir=" &
       status.previousStagedGenerationDir & "\n" &
-    "featureFlags=" & status.featureFlags & "\n")
+    "featureFlags=" & status.featureFlags & "\n" &
+    "httpTokenPath=" & status.httpTokenPath & "\n" &
+    "httpReadTokenPath=" & status.httpReadTokenPath & "\n")
 
 proc daemonLeaseScope(config: UserDaemonConfig): DaemonLeaseScope =
   ## L4 (§4.1): a ``--system`` daemon serves the system lease scope; every
@@ -2270,6 +2308,9 @@ when defined(posix):
         if heldDaemonLockFd >= 0:
           discard posix.close(heldDaemonLockFd)
           heldDaemonLockFd = -1
+        if heldDaemonListenerFd >= 0:
+          discard posix.close(heldDaemonListenerFd)
+          heldDaemonListenerFd = -1
         logLine(config.logPath,
           label & " started session=" & sessionId & " pid=" &
             $getCurrentProcessId())
@@ -2285,10 +2326,35 @@ when defined(posix):
     while waitpid(firstPid, workerStatus, 0) < 0 and errno == EINTR:
       discard
 
+proc publishDaemonProjectEvent(config: UserDaemonConfig; generation: string;
+                               event: UserDaemonBuildEvent;
+                               targetHint = "") =
+  ## Best-effort fan-out of a build/watch/HCR event into the canonical
+  ## per-project ring buffer for passive IDE subscribers, plus automatic
+  ## extraction of structured compiler diagnostics when raw diagnostic lines
+  ## are present. Never raises.
+  try:
+    discard publishProjectEvent(config.stateDir, generation, event)
+    if event.kind == bekDiagnostic and event.message.len > 0 and
+        not event.payloadJson.contains("\"diagnostic\":") and
+        not event.payloadJson.contains("\"hcrPhase\":"):
+      let diags = parseCompilerDiagnostics(event.message, event.projectRoot,
+        targetHint)
+      for d in diags:
+        var diagEv = event
+        diagEv.severity = d.severity
+        diagEv.message = d.message
+        diagEv.terminal = false
+        diagEv.payloadJson = structuredDiagnosticPayloadJson(d)
+        discard publishProjectEvent(config.stateDir, generation, diagEv)
+  except CatchableError:
+    discard
+
 proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
                            request: UserDaemonBuildRequest;
                            session: var UserDaemonSession;
-                           callerCgroup: string) =
+                           callerCgroup: string;
+                           generation = "") =
   var eventId = 1'u64
   var terminalSent = false
   # The first terminal event, when it was a decline (`unsupported`): the
@@ -2310,10 +2376,12 @@ proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       if executorRecord[].sessionId.len > 0:
         updateSessionState(config, executorRecord[], "unsupported", exitCode,
           message)
-    socket.writeFrame(udkBuildEvent, buildEventBody(nextBuildEvent(
+    let ev = nextBuildEvent(
       request.runId, sessionId, projectRoot, eventId, kind,
       message, terminal = terminal, exitCode = exitCode,
-      severity = severity, payloadJson = payloadJson)))
+      severity = severity, payloadJson = payloadJson)
+    publishDaemonProjectEvent(config, generation, ev, request.target)
+    socket.writeFrame(udkBuildEvent, buildEventBody(ev))
     terminalSent = terminalSent or terminal
 
   proc cancelCheck(): bool =
@@ -2435,7 +2503,8 @@ proc runBuildRequestWorker(socket: IpcConn; config: UserDaemonConfig;
 proc handleBuildRequest(socket: IpcConn; config: UserDaemonConfig;
                         request: UserDaemonBuildRequest;
                         sessions: var seq[UserDaemonSession];
-                        callerCgroup = "") =
+                        callerCgroup = "";
+                        generation = "") =
   ## ``callerCgroup`` is the cgroup v2 path of the process that sent
   ## ``request`` (``callerCgroupOf``); the worker runs the build under it.
   var workerRequest = request
@@ -2461,9 +2530,11 @@ proc handleBuildRequest(socket: IpcConn; config: UserDaemonConfig;
     " attached=" & $request.attached &
     " cancelOnDisconnect=" & $request.cancelOnDisconnect)
   try:
-    socket.writeFrame(udkBuildEvent, buildEventBody(nextBuildEvent(
+    let accepted = nextBuildEvent(
       request.runId, sessionId, projectRoot, 1'u64, bekAccepted,
-      "build request accepted by repro-daemon")))
+      "build request accepted by repro-daemon")
+    publishDaemonProjectEvent(config, generation, accepted, request.target)
+    socket.writeFrame(udkBuildEvent, buildEventBody(accepted))
     let delayMs = buildResponseDelayMs()
     if delayMs > 0 and request.attached and request.cancelOnDisconnect:
       if waitForBuildUnsupportedOrDisconnect(socket, delayMs):
@@ -2515,10 +2586,10 @@ proc handleBuildRequest(socket: IpcConn; config: UserDaemonConfig;
         logLine(config.logPath, prewarmLine & " session=" & sessionId)
       spawnDetachedDaemonWorker(config, "build worker", sessionId, socket):
         runBuildRequestWorker(socket, config, workerRequest, session,
-          callerCgroup)
+          callerCgroup, generation)
     else:
       runBuildRequestWorker(socket, config, workerRequest, session,
-        callerCgroup)
+        callerCgroup, generation)
   finally:
     sessions.removeSession(sessionId)
 
@@ -2546,7 +2617,8 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
                            request: UserDaemonWatchRequest;
                            session: var UserDaemonSession;
                            streamToSocket: bool;
-                           callerCgroup: string) =
+                           callerCgroup: string;
+                           generation = "") =
   var eventId = 1'u64
   var terminalSent = false
   # The first terminal event, when it was a decline (`unsupported`): the
@@ -2600,6 +2672,7 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
     else:
       writeSessionRecord(config, sessionRef[])
       appendWatchEventRecord(config, sessionId, event)
+    publishDaemonProjectEvent(config, generation, event, request.target)
     if streamToSocket:
       socket.writeFrame(udkWatchEvent, buildEventBody(event))
     elif answerPending and terminal:
@@ -2620,6 +2693,7 @@ proc runWatchRequestWorker(socket: IpcConn; config: UserDaemonConfig;
       bekAccepted, "detached watch admitted by the repro-daemon worker",
       payloadJson = "{\"detached\":true,\"admitted\":true}")
     appendWatchEventRecord(config, sessionId, event)
+    publishDaemonProjectEvent(config, generation, event, request.target)
     try:
       socket.writeFrame(udkWatchEvent, buildEventBody(event))
     except CatchableError:
@@ -2748,7 +2822,8 @@ proc streamWatchSession(socket: IpcConn; config: UserDaemonConfig;
 proc handleWatchStart(socket: IpcConn; config: UserDaemonConfig;
                       request: UserDaemonWatchRequest;
                       sessions: var seq[UserDaemonSession];
-                      callerCgroup = "") =
+                      callerCgroup = "";
+                      generation = "") =
   var workerRequest = request
   # Keep the build/watch spawn boundaries identical. Detached watch workers
   # must not receive a private launch marker through an in-process request.
@@ -2778,16 +2853,19 @@ proc handleWatchStart(socket: IpcConn; config: UserDaemonConfig;
     bekAccepted, "watch request accepted by repro-daemon",
     payloadJson = "{\"detached\":" & $request.detached & "}")
   appendWatchEventRecord(config, sessionId, accepted)
+  publishDaemonProjectEvent(config, generation, accepted, request.target)
   socket.writeFrame(udkWatchEvent, buildEventBody(accepted))
   when defined(posix):
     spawnDetachedDaemonWorker(config, "watch worker", sessionId, socket):
       runWatchRequestWorker(socket, config, workerRequest, session,
         streamToSocket = request.attached and not request.detached,
-        callerCgroup = callerCgroup)
+        callerCgroup = callerCgroup,
+        generation = generation)
   else:
     runWatchRequestWorker(socket, config, workerRequest, session,
       streamToSocket = request.attached and not request.detached,
-      callerCgroup = callerCgroup)
+      callerCgroup = callerCgroup,
+      generation = generation)
   sessions.removeSession(sessionId)
 
 proc handleWatchAttach(socket: IpcConn; config: UserDaemonConfig;
@@ -2825,7 +2903,8 @@ proc handleWatchAttach(socket: IpcConn; config: UserDaemonConfig;
       request.cancelOnDisconnect)
 
 proc handleWatchStop(socket: IpcConn; config: UserDaemonConfig;
-                     request: UserDaemonWatchSessionRequest) =
+                     request: UserDaemonWatchSessionRequest;
+                     generation = "") =
   if request.sessionId.len == 0:
     socket.writeFrame(udkError, errorBody("watch stop requires a session id"))
     return
@@ -2840,6 +2919,7 @@ proc handleWatchStop(socket: IpcConn; config: UserDaemonConfig;
     "watch stop requested", terminal = false,
     payloadJson = "{\"stopRequested\":true}")
   appendWatchEventRecord(config, request.sessionId, event)
+  publishDaemonProjectEvent(config, generation, event)
   socket.writeFrame(udkWatchEvent, buildEventBody(event))
 
 proc handleWatchDetach(socket: IpcConn; config: UserDaemonConfig;
@@ -2866,16 +2946,770 @@ proc callerCgroupOf(socket: IpcConn): string =
   ## writes. "" where there is none to read (see ``caller_cgroup``).
   cgroupV2PathOfPid(ipcPeerPid(socket))
 
+# ---------------------------------------------------------------------------
+# IDE-facing protocol 1.2 handlers (IPC + local HTTP/SSE parity):
+#   * project-event-subscribe (udkProjectSubscribe / GET /v1/events)
+#   * hcr-events              (reprobuild.daemon.build-event.v1 fan-out)
+#   * hcr-watch-routing       (udkHcrWatchStart/Stop, POST /v1/sessions/hcr-watch,
+#                              DELETE /v1/sessions/{id})
+#   * structured-diagnostics  (automatic compiler diagnostic extraction)
+#   * runnables-discovery     (udkRunnablesRequest / GET /v1/projects/runnables)
+# ---------------------------------------------------------------------------
+
+proc sseHeartbeatIntervalMs(): int64 =
+  try:
+    max(100, parseInt(getEnv("REPRO_DAEMON_SSE_HEARTBEAT_MS", "15000")))
+  except ValueError:
+    15_000
+
+proc nextHcrEvent(runId, sessionId, projectRoot: string;
+                  eventId: uint64;
+                  kind: UserDaemonBuildEventKind;
+                  message: string;
+                  terminal = false;
+                  exitCode = 0;
+                  severity = "info";
+                  payloadJson = ""): UserDaemonBuildEvent =
+  result = nextBuildEvent(runId, sessionId, projectRoot, eventId, kind,
+    message, terminal = terminal, exitCode = exitCode, severity = severity,
+    payloadJson = payloadJson)
+  result.command = "hcr"
+
+proc hcrWatchSessionAccepted(sessionId, projectRoot: string; started: Time;
+                             request: DaemonHcrWatchStartRequest):
+    UserDaemonSession =
+  UserDaemonSession(
+    sessionId: sessionId,
+    projectRoot: projectRoot,
+    mode: "hcr-watch",
+    state: "watching",
+    writer: encodeWriterIdentity(currentWriterIdentity()),
+    startedAtUnix: started.toUnix,
+    exitCode: -1,
+    message: "HCR watch session watching target " & request.target,
+    selectedRoots: @[request.target],
+    debounceMs: if request.debounceMs > 0: request.debounceMs else: 150,
+    tierState: "hcr",
+    lastResult: "listening")
+
+proc streamProjectEventsIpc(socket: IpcConn; config: UserDaemonConfig;
+                            generation, canonicalRoot: string;
+                            afterEventId: uint64) =
+  ## Passive IPC observer loop: emits an initial snapshot event, any bounded
+  ## replay events, and live fan-out events until the observer disconnects or
+  ## sends `udkProjectUnsubscribe`. Never cancels or mutates any session.
+  let snap = readProjectEventSnapshot(config.stateDir, generation,
+    canonicalRoot, afterEventId, loadSessionRecords(config))
+  let snapshotEvent = UserDaemonBuildEvent(
+    schemaId: BuildEventSchemaId,
+    schemaVersion: BuildEventSchemaVersion,
+    eventId: snap.latestEventId,
+    occurredAtUnixMs: nowUnixMs(),
+    runId: "",
+    sessionId: "",
+    projectRoot: canonicalRoot,
+    command: "watch",
+    kind: bekAccepted,
+    severity: "info",
+    message: "project event subscription snapshot",
+    terminal: false,
+    exitCode: 0,
+    payloadJson: $snap.snapshotJson)
+  try:
+    socket.writeFrame(udkBuildEvent, buildEventBody(snapshotEvent))
+  except CatchableError:
+    return
+
+  var lastSentId = snap.latestEventId
+  if not snap.replayGap and snap.replayEvents.len > 0:
+    for ev in snap.replayEvents:
+      try:
+        socket.writeFrame(udkBuildEvent, buildEventBody(ev))
+      except CatchableError:
+        return
+      if ev.eventId > lastSentId:
+        lastSentId = ev.eventId
+
+  var lastStamp = projectEventLogStamp(config.stateDir, canonicalRoot)
+  while true:
+    if socket.clientDisconnected():
+      return
+    if not endpointExistsLocal(config.endpoint):
+      return
+    let stamp = projectEventLogStamp(config.stateDir, canonicalRoot)
+    if stamp != lastStamp:
+      lastStamp = stamp
+      for ev in readProjectEventsAfter(config.stateDir, generation,
+          canonicalRoot, lastSentId):
+        try:
+          socket.writeFrame(udkBuildEvent, buildEventBody(ev))
+        except CatchableError:
+          return
+        if ev.eventId > lastSentId:
+          lastSentId = ev.eventId
+    sleep(25)
+
+proc streamProjectEventsSse(socket: IpcConn; config: UserDaemonConfig;
+                            generation, canonicalRoot: string;
+                            afterEventId: uint64) =
+  ## Passive HTTP SSE observer loop (`GET /v1/events?projectRoot=<canonical>`).
+  ## Disconnecting NEVER cancels or mutates any daemon-hosted session.
+  try:
+    sendDaemonSseHeaders(socket)
+  except CatchableError:
+    return
+
+  let snap = readProjectEventSnapshot(config.stateDir, generation,
+    canonicalRoot, afterEventId, loadSessionRecords(config))
+  try:
+    socket.sendByteString(
+      formatSseFrame(snap.latestEventId, "snapshot", $snap.snapshotJson),
+      timeoutMs = DaemonHttpWriteTimeoutMs)
+  except CatchableError:
+    return
+
+  var lastSentId = snap.latestEventId
+  if not snap.replayGap and snap.replayEvents.len > 0:
+    for ev in snap.replayEvents:
+      try:
+        socket.sendByteString(
+          formatSseFrame(ev.eventId, sseEventNameFor(ev), $buildEventToJson(ev)),
+          timeoutMs = DaemonHttpWriteTimeoutMs)
+      except CatchableError:
+        return
+      if ev.eventId > lastSentId:
+        lastSentId = ev.eventId
+
+  var lastStamp = projectEventLogStamp(config.stateDir, canonicalRoot)
+  var lastActivityMs = nowUnixMs()
+  let heartbeatMs = sseHeartbeatIntervalMs()
+  while true:
+    if socket.clientDisconnected():
+      return
+    if not endpointExistsLocal(config.endpoint):
+      return
+    let stamp = projectEventLogStamp(config.stateDir, canonicalRoot)
+    if stamp != lastStamp:
+      lastStamp = stamp
+      for ev in readProjectEventsAfter(config.stateDir, generation,
+          canonicalRoot, lastSentId):
+        try:
+          socket.sendByteString(
+            formatSseFrame(ev.eventId, sseEventNameFor(ev),
+              $buildEventToJson(ev)),
+            timeoutMs = DaemonHttpWriteTimeoutMs)
+        except CatchableError:
+          return
+        if ev.eventId > lastSentId:
+          lastSentId = ev.eventId
+        lastActivityMs = nowUnixMs()
+    let nowMs = nowUnixMs()
+    if nowMs - lastActivityMs >= heartbeatMs:
+      try:
+        sendDaemonSseHeartbeat(socket)
+      except CatchableError:
+        return
+      lastActivityMs = nowMs
+    sleep(25)
+
+proc runHcrWatchWorker(config: UserDaemonConfig; generation: string;
+                       request: DaemonHcrWatchStartRequest;
+                       session: var UserDaemonSession;
+                       onReadySignal: proc(ok: bool; detail: string) {.closure.}) =
+  var eventId = 1'u64
+  var terminalSent = false
+  var readySignalled = false
+  let sessionId = session.sessionId
+  let projectRoot = session.projectRoot
+  let sessionRef = new(UserDaemonSession)
+  sessionRef[] = session
+
+  proc signalReady(ok: bool; detail: string) =
+    if readySignalled:
+      return
+    readySignalled = true
+    if onReadySignal != nil:
+      onReadySignal(ok, detail)
+
+  proc emitHcrEvent(kind: UserDaemonBuildEventKind; message: string;
+                    terminal: bool; exitCode: int; severity: string;
+                    payloadJson: string; watchedPaths: seq[string];
+                    lastResult: string) =
+    inc eventId
+    if watchedPaths.len > 0:
+      sessionRef[].watchedPaths = watchedPaths
+    if lastResult.len > 0:
+      sessionRef[].lastResult = lastResult
+    if message.len > 0:
+      sessionRef[].message = message
+    if terminal:
+      terminalSent = true
+    elif sessionRef[].state in ["accepted", "running"]:
+      sessionRef[].state = "watching"
+    let ev = nextHcrEvent(sessionId, sessionId, projectRoot, eventId, kind,
+      message, terminal = terminal, exitCode = exitCode, severity = severity,
+      payloadJson = payloadJson)
+    if terminal:
+      appendWatchEventRecord(config, sessionId, ev)
+      writeSessionRecord(config, sessionRef[])
+    else:
+      writeSessionRecord(config, sessionRef[])
+      appendWatchEventRecord(config, sessionId, ev)
+    publishDaemonProjectEvent(config, generation, ev, request.target)
+
+  proc cancelCheck(): bool =
+    watchStopRequested(config, sessionId)
+
+  proc readyHook(listening: bool; watchedPaths: seq[string]) =
+    if watchedPaths.len > 0:
+      sessionRef[].watchedPaths = watchedPaths
+    sessionRef[].state = "watching"
+    sessionRef[].lastResult = if listening: "listening" else: "watching"
+    writeSessionRecord(config, sessionRef[])
+    signalReady(listening, if listening: "" else: "HCR coordinator not listening")
+
+  try:
+    sessionRef[].writer = encodeWriterIdentity(currentWriterIdentity())
+    writeSessionRecord(config, sessionRef[])
+    if userDaemonHcrWatchExecutor != nil:
+      let exitCode = userDaemonHcrWatchExecutor(request, sessionId,
+        emitHcrEvent, cancelCheck, readyHook)
+      if not readySignalled:
+        signalReady(false, "HCR watch executor exited before listening")
+      let stopped = cancelCheck()
+      let finalState =
+        if stopped: "stopped"
+        elif exitCode == 0: "succeeded"
+        else: "failed"
+      let finalMsg =
+        if stopped: "HCR watch session stopped"
+        elif exitCode == 0: "HCR watch session finished"
+        else: "HCR watch session failed"
+      if not terminalSent:
+        setSessionState(sessionRef[], finalState, exitCode, finalMsg)
+        emitHcrEvent(if stopped: bekCancelled else: bekFinished, finalMsg,
+          true, exitCode, if exitCode == 0: "info" else: "error",
+          "{\"target\":" & $(%request.target) & "}",
+          sessionRef[].watchedPaths, finalState)
+      else:
+        updateSessionState(config, sessionRef[], finalState, exitCode, finalMsg)
+    else:
+      # Built-in fallback when no engine executor is registered (e.g.
+      # lightweight daemon tests): bind the HCR agent socket on POSIX so
+      # `listening: true` is genuine, publish accepted/watching, and wait
+      # cleanly for stop.
+      when defined(posix):
+        var hcrSock: Socket = nil
+        if request.hcrSocketPath.len > 0:
+          createDir(parentDir(request.hcrSocketPath))
+          try: removeFile(request.hcrSocketPath) except OSError: discard
+          hcrSock = newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_NONE)
+          hcrSock.bindUnix(request.hcrSocketPath)
+          hcrSock.listen()
+        defer:
+          if hcrSock != nil:
+            try: hcrSock.close() except CatchableError: discard
+          if request.hcrSocketPath.len > 0:
+            try: removeFile(request.hcrSocketPath) except OSError: discard
+      readyHook(true, @[projectRoot])
+      while not cancelCheck() and endpointExistsLocal(config.endpoint):
+        sleep(25)
+      setSessionState(sessionRef[], "stopped", 0, "HCR watch session stopped")
+      emitHcrEvent(bekCancelled, "HCR watch session stopped", true, 0, "info",
+        "{\"target\":" & $(%request.target) & ",\"stopped\":true}",
+        sessionRef[].watchedPaths, "stopped")
+  except CatchableError as err:
+    signalReady(false, err.msg)
+    let stopped = cancelCheck()
+    let state = if stopped: "stopped" else: "failed"
+    let code = if stopped: 0 else: 1
+    let msg =
+      if stopped: "HCR watch session stopped"
+      else: "HCR watch session failed: " & err.msg
+    setSessionState(sessionRef[], state, code, msg)
+    if not terminalSent:
+      try:
+        emitHcrEvent(if stopped: bekCancelled else: bekFinished, msg, true,
+          code, if stopped: "info" else: "error",
+          "{\"target\":" & $(%request.target) & "}",
+          sessionRef[].watchedPaths, state)
+      except CatchableError:
+        writeSessionRecord(config, sessionRef[])
+
+proc handleHcrWatchStartCore(config: UserDaemonConfig; generation: string;
+                             devRestart: DevRestartState;
+                             request: DaemonHcrWatchStartRequest):
+    tuple[status: int; response: DaemonHcrWatchStartResponse] =
+  if devRestart.restartPending:
+    return (503, DaemonHcrWatchStartResponse(
+      ok: false,
+      reason: "repro-daemon development restart is in progress"))
+  let canonicalRoot =
+    try:
+      canonicalizeProjectRoot(request.projectRoot)
+    except ValueError as err:
+      return (400, DaemonHcrWatchStartResponse(ok: false, reason: err.msg))
+  if not dirExists(canonicalRoot):
+    return (400, DaemonHcrWatchStartResponse(
+      ok: false,
+      reason: "projectRoot directory does not exist: " & canonicalRoot))
+  let target = request.target.strip()
+  if target.len == 0:
+    return (400, DaemonHcrWatchStartResponse(
+      ok: false, reason: "target is required"))
+  when defined(posix):
+    if request.hcrSocketPath.len == 0 or not request.hcrSocketPath.isAbsolute:
+      return (400, DaemonHcrWatchStartResponse(
+        ok: false,
+        reason: "hcrSocketPath must be an absolute path on POSIX"))
+    if not unixSocketPathFits(request.hcrSocketPath):
+      return (400, DaemonHcrWatchStartResponse(
+        ok: false,
+        reason: "hcrSocketPath exceeds platform Unix socket path limit"))
+  else:
+    if request.hcrSocketPath.len == 0 and request.targetPid <= 0:
+      return (400, DaemonHcrWatchStartResponse(
+        ok: false,
+        reason: "targetPid (positive integer) or hcrSocketPath is required"))
+  if request.hcrMode.len > 0 and request.hcrMode notin ["direct", "shlib"]:
+    return (400, DaemonHcrWatchStartResponse(
+      ok: false,
+      reason: "hcrMode must be 'direct' or 'shlib'"))
+  if request.hcrDebug.len > 0 and
+      request.hcrDebug notin ["embedded", "external", "none"]:
+    return (400, DaemonHcrWatchStartResponse(
+      ok: false,
+      reason: "hcrDebug must be 'embedded', 'external', or 'none'"))
+  if request.engineDigest.len > 0:
+    let verdict = foreignEngineVerdict(request.engineDigest,
+      devRestart.runningHash)
+    if verdict.decline:
+      return (409, DaemonHcrWatchStartResponse(
+        ok: false,
+        reason: "engine digest mismatch (" & verdict.reason & ")"))
+
+  var workerReq = request
+  workerReq.projectRoot = canonicalRoot
+  workerReq.target = target
+  if workerReq.debounceMs <= 0:
+    workerReq.debounceMs = 150
+  if workerReq.hcrMode.len == 0:
+    workerReq.hcrMode = "direct"
+  if workerReq.hcrDebug.len == 0:
+    workerReq.hcrDebug = "embedded"
+
+  let started = getTime()
+  let sessionId = "hcr-" & $getCurrentProcessId() & "-" & $started.toUnix &
+    "-" & $started.nanosecond
+  var session = hcrWatchSessionAccepted(sessionId, canonicalRoot, started,
+    workerReq)
+  writeSessionRecord(config, session)
+  try: removeFile(sessionStopRequestPath(config, sessionId))
+  except OSError: discard
+
+  let acceptedEv = nextHcrEvent(sessionId, sessionId, canonicalRoot, 1'u64,
+    bekAccepted, "HCR watch session accepted for target " & target,
+    payloadJson = $(%*{
+      "target": target,
+      "hcrSocketPath": workerReq.hcrSocketPath,
+      "targetPid": workerReq.targetPid,
+      "debounceMs": workerReq.debounceMs,
+      "detachOnDisconnect": workerReq.detachOnDisconnect
+    }))
+  appendWatchEventRecord(config, sessionId, acceptedEv)
+  publishDaemonProjectEvent(config, generation, acceptedEv, target)
+  logLine(config.logPath, "hcr-watch accepted session=" & sessionId &
+    " projectRoot=" & canonicalRoot & " target=" & target &
+    " socket=" & workerReq.hcrSocketPath)
+
+  var listening = false
+  var startupError = ""
+  when defined(posix):
+    var readyPipe: array[2, cint]
+    if posix.pipe(readyPipe) != 0:
+      return (500, DaemonHcrWatchStartResponse(
+        ok: false, reason: "failed to create HCR watch readiness pipe"))
+    let dummyConn = IpcConn(socket: nil)
+    spawnDetachedDaemonWorker(config, "hcr-watch worker", sessionId, dummyConn):
+      discard posix.close(readyPipe[0])
+      let writeFd = readyPipe[1]
+      proc notifyParent(ok: bool; detail: string) =
+        let msg = if ok: "OK\n" else: "ERR:" & detail.replace("\n", " ") & "\n"
+        var written = 0
+        while written < msg.len:
+          let n = posix.write(writeFd, unsafeAddr msg[written],
+            msg.len - written)
+          if n <= 0:
+            break
+          written += n
+        discard posix.close(writeFd)
+      runHcrWatchWorker(config, generation, workerReq, session, notifyParent)
+    discard posix.close(readyPipe[1])
+    var fds = TPollfd(fd: readyPipe[0], events: POLLIN, revents: 0)
+    var line = ""
+    let deadline = epochTime() + 10.0
+    while epochTime() < deadline:
+      let remMs = max(1, int((deadline - epochTime()) * 1000.0))
+      let rc = poll(addr(fds), Tnfds(1), cint(remMs))
+      if rc <= 0:
+        if rc < 0 and osLastError().cint == EINTR:
+          continue
+        break
+      var buf: array[256, char]
+      let n = posix.read(readyPipe[0], addr buf[0], buf.len)
+      if n <= 0:
+        break
+      for i in 0 ..< n:
+        line.add(buf[i])
+      if '\n' in line:
+        break
+    discard posix.close(readyPipe[0])
+    let trimmed = line.strip()
+    if trimmed == "OK":
+      listening = true
+    elif trimmed.startsWith("ERR:"):
+      startupError = trimmed["ERR:".len .. ^1]
+    else:
+      startupError = "HCR watch worker failed to signal readiness"
+  else:
+    listening = true
+
+  if not listening:
+    updateSessionState(config, session, "failed", 1, startupError)
+    return (400, DaemonHcrWatchStartResponse(
+      ok: false,
+      reason: if startupError.len > 0: startupError
+              else: "failed to start HCR watch session"))
+
+  (201, DaemonHcrWatchStartResponse(
+    ok: true,
+    sessionId: sessionId,
+    runId: sessionId,
+    projectRoot: canonicalRoot,
+    target: target,
+    hcrSocketPath: workerReq.hcrSocketPath,
+    listening: true,
+    detachOnDisconnect: workerReq.detachOnDisconnect,
+    state: "watching"))
+
+proc handleHcrWatchStopCore(config: UserDaemonConfig; generation: string;
+                            sessionId: string): DaemonHcrWatchStopResponse =
+  let cleanId = sessionId.strip()
+  if cleanId.len == 0:
+    return DaemonHcrWatchStopResponse(ok: false, found: false,
+      sessionId: cleanId, state: "missing",
+      message: "session id is required")
+  var session = latestSessionRecord(config, cleanId)
+  if session.sessionId.len == 0 or session.state == "missing":
+    return DaemonHcrWatchStopResponse(ok: false, found: false,
+      sessionId: cleanId, state: "missing",
+      message: "session not found: " & cleanId)
+  if session.state in ["accepted", "running", "watching", "idle", "cancelling"]:
+    writeWatchStopRequest(config, cleanId, "stop requested")
+    let deadline = epochTime() + 1.5
+    while epochTime() < deadline:
+      let cur = latestSessionRecord(config, cleanId)
+      if cur.state notin ["accepted", "running", "watching", "idle",
+          "cancelling"]:
+        session = cur
+        break
+      sleep(20)
+    if session.state in ["accepted", "running", "watching", "idle",
+        "cancelling"]:
+      updateSessionState(config, session, "stopped", 0,
+        "session stopped by control request")
+      let stopEv = nextHcrEvent(cleanId, cleanId, session.projectRoot, 1'u64,
+        bekCancelled, "session stopped by control request", terminal = true,
+        exitCode = 0, severity = "info",
+        payloadJson = "{\"stopped\":true}")
+      publishDaemonProjectEvent(config, generation, stopEv)
+  DaemonHcrWatchStopResponse(
+    ok: true,
+    found: true,
+    sessionId: session.sessionId,
+    state: session.state,
+    message: session.message)
+
+proc handleRunnablesQueryCore(projectRoot: string):
+    tuple[status: int; response: DaemonRunnablesResponse] =
+  let canonicalRoot =
+    try:
+      canonicalizeProjectRoot(projectRoot)
+    except ValueError as err:
+      return (400, DaemonRunnablesResponse(ok: false, reason: err.msg))
+  if not dirExists(canonicalRoot):
+    return (400, DaemonRunnablesResponse(
+      ok: false,
+      reason: "projectRoot directory does not exist: " & canonicalRoot))
+  let doc =
+    if userDaemonRunnablesResolver != nil:
+      try:
+        userDaemonRunnablesResolver(canonicalRoot)
+      except CatchableError as err:
+        return (500, DaemonRunnablesResponse(
+          ok: false,
+          reason: "runnables discovery failed: " & err.msg,
+          projectRoot: canonicalRoot))
+    else:
+      DaemonRunnablesDocument(projectRoot: canonicalRoot, runnables: @[])
+  var normalizedDoc = doc
+  normalizedDoc.projectRoot = canonicalRoot
+  (200, DaemonRunnablesResponse(
+    ok: true,
+    projectRoot: canonicalRoot,
+    runnablesJson: $runnablesDocumentToJson(normalizedDoc)))
+
+proc capabilitiesJson(config: UserDaemonConfig; startedAt: Time;
+                      generation: string; devRestart: DevRestartState): string =
+  var features = newJArray()
+  for raw in UserDaemonFeatureFlags.split(','):
+    let name = raw.strip()
+    if name.len > 0:
+      features.add(%name)
+  $(%*{
+    "schemaId": CapabilitiesSchemaId,
+    "schemaVersion": CapabilitiesSchemaVersion,
+    "role": UserDaemonRole,
+    "protocolMajor": int(UserDaemonProtocolMajor),
+    "protocolMinor": int(UserDaemonProtocolMinor),
+    "daemonGeneration": generation,
+    "pid": int64(getCurrentProcessId()),
+    "uptimeSeconds": getTime().toUnix - startedAt.toUnix,
+    "activeSessionCount": activeSessionTallyFor(config),
+    "devMode": config.devMode,
+    "runningHash": devRestart.runningHash,
+    "featureFlags": UserDaemonFeatureFlags,
+    "features": features
+  })
+
+proc handleIdeHttpClient(socket: IpcConn; prefix: openArray[byte];
+                         config: UserDaemonConfig; startedAt: Time;
+                         generation: string;
+                         devRestart: DevRestartState;
+                         httpAccess: DaemonHttpAccess) =
+  ## Serve one local HTTP/1.1 IDE control/SSE request on the per-user daemon
+  ## socket under Control API Access Control. Never lets an uncaught exception
+  ## leak into the binary IPC error path.
+  try:
+    let req = readDaemonHttpRequest(socket, prefix)
+    if not req.valid:
+      let status = if req.errorStatus > 0: req.errorStatus else: 400
+      sendDaemonHttpJson(socket, status,
+        $(%*{"error": req.errorMessage}))
+      return
+
+    let isSessionItemPath = req.path.startsWith("/v1/sessions/") and
+      req.path != "/v1/sessions/hcr-watch"
+    let isMutating =
+      req.path == "/v1/sessions/hcr-watch" or
+      (isSessionItemPath and req.httpMethod != "GET") or
+      req.httpMethod in ["POST", "PUT", "PATCH", "DELETE"]
+
+    let accessVerdict = checkDaemonHttpAccess(req, httpAccess, isMutating)
+    if not accessVerdict.allowed:
+      sendDaemonHttpJson(socket, accessVerdict.status, accessVerdict.body,
+        extraHeaders = accessVerdict.extraHeaders)
+      return
+
+    case req.path
+    of "/health":
+      if req.httpMethod != "GET":
+        sendDaemonHttpJson(socket, 405, "{\"error\":\"GET required\"}",
+          extraHeaders = "Allow: GET\r\n")
+        return
+      sendDaemonHttpResponse(socket, 200, "text/plain", "ok\n")
+    of "/v1/capabilities", "/v1/status":
+      if req.httpMethod != "GET":
+        sendDaemonHttpJson(socket, 405, "{\"error\":\"GET required\"}",
+          extraHeaders = "Allow: GET\r\n")
+        return
+      sendDaemonHttpJson(socket, 200,
+        capabilitiesJson(config, startedAt, generation, devRestart))
+    of "/v1/events":
+      if req.httpMethod != "GET":
+        sendDaemonHttpJson(socket, 405, "{\"error\":\"GET required\"}",
+          extraHeaders = "Allow: GET\r\n")
+        return
+      let rootParam = queryParam(req.query, "projectRoot")
+      if not rootParam.found or rootParam.value.len == 0:
+        sendDaemonHttpJson(socket, 400,
+          "{\"error\":\"projectRoot query parameter is required\"}")
+        return
+      let canonicalRoot =
+        try:
+          canonicalizeProjectRoot(rootParam.value)
+        except ValueError as err:
+          sendDaemonHttpJson(socket, 400, $(%*{"error": err.msg}))
+          return
+      # `Last-Event-ID` header takes precedence over `afterEventId` query param.
+      var afterEventId = 0'u64
+      let lastEventHeader = req.headers.firstHeaderValue("Last-Event-ID").strip()
+      if lastEventHeader.len > 0:
+        try:
+          let parsed = parseBiggestUInt(lastEventHeader)
+          afterEventId = uint64(parsed)
+        except ValueError:
+          sendDaemonHttpJson(socket, 400,
+            "{\"error\":\"invalid Last-Event-ID header\"}")
+          return
+      else:
+        let afterParam = queryParam(req.query, "afterEventId")
+        if afterParam.found and afterParam.value.strip().len > 0:
+          try:
+            let parsed = parseBiggestUInt(afterParam.value.strip())
+            afterEventId = uint64(parsed)
+          except ValueError:
+            sendDaemonHttpJson(socket, 400,
+              "{\"error\":\"invalid afterEventId query parameter\"}")
+            return
+      when defined(posix):
+        spawnDetachedDaemonWorker(config, "sse subscriber",
+            projectEventKey(canonicalRoot), socket):
+          streamProjectEventsSse(socket, config, generation, canonicalRoot,
+            afterEventId)
+      else:
+        streamProjectEventsSse(socket, config, generation, canonicalRoot,
+          afterEventId)
+    of "/v1/sessions/hcr-watch":
+      if req.httpMethod != "POST":
+        sendDaemonHttpJson(socket, 405, "{\"error\":\"POST required\"}",
+          extraHeaders = "Allow: POST\r\n")
+        return
+      if not daemonHttpIsJsonMediaType(req.headers.headerValues("Content-Type")):
+        sendDaemonHttpJson(socket, 415,
+          "{\"error\":\"Content-Type: application/json required\"}")
+        return
+      let bodyNode =
+        try:
+          parseJson(req.body)
+        except CatchableError as err:
+          sendDaemonHttpJson(socket, 400,
+            $(%*{"error": "invalid JSON body: " & err.msg}))
+          return
+      if bodyNode.kind != JObject:
+        sendDaemonHttpJson(socket, 400,
+          "{\"error\":\"JSON object body required\"}")
+        return
+      let startReq = DaemonHcrWatchStartRequest(
+        projectRoot: bodyNode{"projectRoot"}.getStr(),
+        target: bodyNode{"target"}.getStr(),
+        hcrSocketPath: bodyNode{"hcrSocketPath"}.getStr(),
+        targetPid: bodyNode{"targetPid"}.getBiggestInt(0),
+        debounceMs: bodyNode{"debounceMs"}.getInt(150),
+        detachOnDisconnect: bodyNode{"detachOnDisconnect"}.getBool(false),
+        hcrMode: bodyNode{"hcrMode"}.getStr("direct"),
+        hcrDebug: bodyNode{"hcrDebug"}.getStr("embedded"),
+        engineDigest: bodyNode{"engineDigest"}.getStr())
+      let (status, resp) = handleHcrWatchStartCore(config, generation,
+        devRestart, startReq)
+      if not resp.ok:
+        sendDaemonHttpJson(socket, status, $(%*{"error": resp.reason}))
+        return
+      sendDaemonHttpJson(socket, status, $(%*{
+        "sessionId": resp.sessionId,
+        "runId": resp.runId,
+        "projectRoot": resp.projectRoot,
+        "target": resp.target,
+        "hcrSocketPath": resp.hcrSocketPath,
+        "listening": resp.listening,
+        "detachOnDisconnect": resp.detachOnDisconnect,
+        "state": resp.state
+      }))
+    of "/v1/sessions":
+      if req.httpMethod != "GET":
+        sendDaemonHttpJson(socket, 405, "{\"error\":\"GET required\"}",
+          extraHeaders = "Allow: GET\r\n")
+        return
+      var filterRoot = ""
+      let rootParam = queryParam(req.query, "projectRoot")
+      if rootParam.found and rootParam.value.len > 0:
+        try:
+          filterRoot = canonicalizeProjectRoot(rootParam.value)
+        except ValueError as err:
+          sendDaemonHttpJson(socket, 400, $(%*{"error": err.msg}))
+          return
+      var arr = newJArray()
+      for s in loadSessionRecords(config):
+        if filterRoot.len > 0:
+          let sRoot =
+            try: canonicalizeProjectRoot(s.projectRoot)
+            except ValueError: ""
+          if sRoot != filterRoot:
+            continue
+        arr.add(activeSessionToSnapshotJson(s))
+      sendDaemonHttpJson(socket, 200, $(%*{"sessions": arr}))
+    of "/v1/projects/runnables":
+      if req.httpMethod != "GET":
+        sendDaemonHttpJson(socket, 405, "{\"error\":\"GET required\"}",
+          extraHeaders = "Allow: GET\r\n")
+        return
+      let rootParam = queryParam(req.query, "projectRoot")
+      if not rootParam.found or rootParam.value.len == 0:
+        sendDaemonHttpJson(socket, 400,
+          "{\"error\":\"projectRoot query parameter is required\"}")
+        return
+      let (status, resp) = handleRunnablesQueryCore(rootParam.value)
+      if not resp.ok:
+        sendDaemonHttpJson(socket, status, $(%*{"error": resp.reason}))
+        return
+      sendDaemonHttpJson(socket, status, resp.runnablesJson)
+    else:
+      if isSessionItemPath:
+        let sessionId = decodePercent(req.path["/v1/sessions/".len .. ^1])
+        if sessionId.len == 0 or '/' in sessionId:
+          sendDaemonHttpJson(socket, 404, "{\"error\":\"not found\"}")
+          return
+        case req.httpMethod
+        of "GET":
+          let session = latestSessionRecord(config, sessionId)
+          if session.sessionId.len == 0 or session.state == "missing":
+            sendDaemonHttpJson(socket, 404,
+              $(%*{"error": "session not found", "sessionId": sessionId}))
+            return
+          sendDaemonHttpJson(socket, 200,
+            $activeSessionToSnapshotJson(session))
+        of "DELETE":
+          let resp = handleHcrWatchStopCore(config, generation, sessionId)
+          if not resp.found:
+            sendDaemonHttpJson(socket, 404,
+              $(%*{"error": "session not found", "sessionId": sessionId}))
+            return
+          sendDaemonHttpJson(socket, 200, $(%*{
+            "sessionId": resp.sessionId,
+            "runId": resp.sessionId,
+            "state": resp.state,
+            "stopped": true,
+            "message": resp.message
+          }))
+        else:
+          sendDaemonHttpJson(socket, 405,
+            "{\"error\":\"GET or DELETE required\"}",
+            extraHeaders = "Allow: GET, DELETE\r\n")
+      else:
+        sendDaemonHttpJson(socket, 404, "{\"error\":\"not found\"}")
+  except CatchableError as err:
+    logLine(config.logPath, "http client error: " & err.msg)
+    try:
+      sendDaemonHttpJson(socket, 500, $(%*{"error": err.msg}))
+    except CatchableError:
+      discard
+
 proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
                   generation: string; shuttingDown: var bool;
                   sessions: var seq[UserDaemonSession];
                   instances: var ServiceInstanceRegistry;
                   instancesGuard: ServiceInstanceRegistryGuard;
-                  devRestart: DevRestartState) =
+                  devRestart: DevRestartState;
+                  httpAccess: DaemonHttpAccess = DaemonHttpAccess()) =
   # Both request-side reads are bounded: the accept loop is single-threaded,
   # so a client that connects and then goes quiet must not be able to starve
   # every other client. See ``ServerRequestReadTimeoutMs``.
-  let helloFrame = socket.readFrame(ServerRequestReadTimeoutMs)
+  let prefix = socket.recvBytesExact(4, ServerRequestReadTimeoutMs)
+  if isHttpRequestPrefix(prefix):
+    handleIdeHttpClient(socket, prefix, config, startedAt, generation,
+      devRestart, httpAccess)
+    return
+  let helloFrame = socket.readFrameAfterMagic(prefix, ServerRequestReadTimeoutMs)
   if helloFrame.kind != udkHello:
     socket.writeFrame(udkError, errorBody(
       "first user-daemon message must be hello, got " & $helloFrame.kind))
@@ -2888,11 +3722,11 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
   of udkStatus:
     socket.writeFrame(udkStatusResponse,
       statusBody(statusFor(config, startedAt, generation,
-        activeSessionTallyFor(config), devRestart)))
+        activeSessionTallyFor(config), devRestart, httpAccess)))
   of udkShutdown:
     for session in loadSessionRecords(config):
-      if session.mode == "watch" and session.state in ["accepted", "running",
-          "watching", "idle", "cancelling"]:
+      if session.mode in ["watch", "hcr-watch"] and session.state in ["accepted",
+          "running", "watching", "idle", "cancelling"]:
         writeWatchStopRequest(config, session.sessionId,
           "daemon shutdown requested")
     shuttingDown = true
@@ -2904,7 +3738,7 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
   of udkWatchListRequest:
     var watchSessions: seq[UserDaemonSession] = @[]
     for session in loadSessionRecords(config):
-      if session.mode == "watch":
+      if session.mode in ["watch", "hcr-watch"]:
         watchSessions.add(session)
     socket.writeFrame(udkSessionsResponse, sessionsBody(watchSessions))
   of udkBuildRequest:
@@ -2931,7 +3765,7 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
           request.publicCliPath, devRestart.runningImagePath, verdict)))
       return
     handleBuildRequest(socket, config, request, sessions,
-      callerCgroupOf(socket))
+      callerCgroupOf(socket), generation)
   of udkWatchStartRequest:
     if devRestart.restartPending:
       socket.writeFrame(udkError, errorBody(
@@ -2953,11 +3787,12 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
           request.publicCliPath, devRestart.runningImagePath, verdict)))
       return
     handleWatchStart(socket, config, request, sessions,
-      callerCgroupOf(socket))
+      callerCgroupOf(socket), generation)
   of udkWatchAttachRequest:
     handleWatchAttach(socket, config, parseWatchSessionRequestBody(frame.body))
   of udkWatchStopRequest:
-    handleWatchStop(socket, config, parseWatchSessionRequestBody(frame.body))
+    handleWatchStop(socket, config, parseWatchSessionRequestBody(frame.body),
+      generation)
   of udkWatchDetachRequest:
     handleWatchDetach(socket, config, parseWatchSessionRequestBody(frame.body))
   of udkSubstituteRequest:
@@ -3022,6 +3857,59 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
           "malformed udkLeaseReapProviders body: " & err.msg))
         return
     handleLeaseReapProviders(socket, config, request)
+  of udkProjectSubscribe:
+    let request =
+      try:
+        parseProjectSubscribeRequestBody(frame.body)
+      except CatchableError as err:
+        socket.writeFrame(udkError, errorBody(
+          "malformed udkProjectSubscribe body: " & err.msg))
+        return
+    let canonicalRoot =
+      try:
+        canonicalizeProjectRoot(request.projectRoot)
+      except ValueError as err:
+        socket.writeFrame(udkError, errorBody(err.msg))
+        return
+    when defined(posix):
+      spawnDetachedDaemonWorker(config, "ipc subscriber",
+          projectEventKey(canonicalRoot), socket):
+        streamProjectEventsIpc(socket, config, generation, canonicalRoot,
+          request.afterEventId)
+    else:
+      streamProjectEventsIpc(socket, config, generation, canonicalRoot,
+        request.afterEventId)
+  of udkHcrWatchStartRequest:
+    let request =
+      try:
+        parseHcrWatchStartRequestBody(frame.body)
+      except CatchableError as err:
+        socket.writeFrame(udkError, errorBody(
+          "malformed udkHcrWatchStartRequest body: " & err.msg))
+        return
+    let (_, resp) = handleHcrWatchStartCore(config, generation, devRestart,
+      request)
+    socket.writeFrame(udkHcrWatchStartAck, hcrWatchStartResponseBody(resp))
+  of udkHcrWatchStopRequest:
+    let request =
+      try:
+        parseHcrWatchStopRequestBody(frame.body)
+      except CatchableError as err:
+        socket.writeFrame(udkError, errorBody(
+          "malformed udkHcrWatchStopRequest body: " & err.msg))
+        return
+    let resp = handleHcrWatchStopCore(config, generation, request.sessionId)
+    socket.writeFrame(udkHcrWatchStopAck, hcrWatchStopResponseBody(resp))
+  of udkRunnablesRequest:
+    let request =
+      try:
+        parseRunnablesRequestBody(frame.body)
+      except CatchableError as err:
+        socket.writeFrame(udkError, errorBody(
+          "malformed udkRunnablesRequest body: " & err.msg))
+        return
+    let (_, resp) = handleRunnablesQueryCore(request.projectRoot)
+    socket.writeFrame(udkRunnablesResponse, runnablesResponseBody(resp))
   else:
     socket.writeFrame(udkError, errorBody(
       "unsupported user-daemon message in lifecycle server: " &
@@ -3369,7 +4257,12 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
   if not restartChild:
     discard cleanupStaleUserDaemonDiscovery(config)
   removeEndpointFiles(config)
+  # Mint owner-only HTTP control and read tokens BEFORE binding/publishing the
+  # endpoint so any client that observes the endpoint can immediately read them.
+  let httpAccess = initDaemonHttpAccess(config.stateDir, config.endpoint)
   var listener = bindIpcListener(config.endpoint)
+  when defined(posix):
+    heldDaemonListenerFd = cast[cint](listener.socket.getFd())
   var selfRestarting = false
   defer:
     # The listener-defer runs BEFORE the daemonLock-defer (LIFO).
@@ -3377,8 +4270,11 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
     # false — the visible signal ``requestUserDaemonShutdown``
     # polls on. The daemonLock-defer then releases the lockfile
     # handle and unlinks ``.repro-daemon.lock``.
+    when defined(posix):
+      heldDaemonListenerFd = -1
     closeIpcListener(listener)
     if not selfRestarting:
+      cleanupDaemonHttpAccess(httpAccess)
       removeEndpointFiles(config)
       logLine(config.logPath, "stopped")
 
@@ -3415,7 +4311,7 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
       " holderRecovery=" & $event.holderRecovery &
       " detail=" & event.detail)
   writeStatusFile(config, statusFor(config, startedAt, generation,
-    sessions.len, devRestart))
+    sessions.len, devRestart, httpAccess))
   logLine(config.logPath, "started role=" & UserDaemonRole &
     " endpoint=" & config.endpoint & " generation=" & generation &
     " devMode=" & $config.devMode & " source=" &
@@ -3553,7 +4449,7 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
   while not shuttingDown:
     if restartCandidateReady(config, devRestart):
       writeStatusFile(config, statusFor(config, startedAt, generation,
-        activeSessionTallyFor(config), devRestart))
+        activeSessionTallyFor(config), devRestart, httpAccess))
       # The successor binds the service's listen port; free it first.
       stopBackgroundService()
       if performDevSelfRestart(config, listener, daemonLock, devRestart,
@@ -3590,7 +4486,7 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
     var client = listener.acceptIpc()
     try:
       handleClient(client, config, startedAt, generation, shuttingDown,
-        sessions, instances, instancesGuard, devRestart)
+        sessions, instances, instancesGuard, devRestart, httpAccess)
     except CatchableError as err:
       logLine(config.logPath, "client error: " & err.msg)
       try:

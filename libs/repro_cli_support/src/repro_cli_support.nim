@@ -43061,20 +43061,33 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
       session.metadata.targetSymbol))
   # Named-Targets M4 §3.4: emit ``hcr/patchCompiling`` for the SSE
   # consumer before the patch is sent to the agent. ``target`` is the
-  # per-target label set on the config.
+  # per-target label set on the config. Also carries canonical `hcr-events`
+  # fields (`hcrPhase: "hcr_compiling"`) for passive IDE subscribers.
+  let hcrTargetLabel = hcrEventTargetLabel(session.config)
+  let hcrGen = cycle - 1
   emit.emitHcrEvent(session.config, "hcr/patchCompiling",
     "repro watch: hcr patch compiling patchId=" & request.patchId,
     %*{
+      "hcrPhase": "hcr_compiling",
+      "target": hcrTargetLabel,
       "patchId": request.patchId,
-      "files": %*[session.metadata.sourcePath]
+      "files": %*[session.metadata.sourcePath],
+      "changedFiles": %*[session.metadata.sourcePath],
+      "cycleId": cycle,
+      "generation": hcrGen
     })
   var compiledFuncs = newJArray()
   compiledFuncs.add(%session.metadata.functionName)
   emit.emitHcrEvent(session.config, "hcr/patchCompiled",
     "repro watch: hcr patch compiled patchId=" & request.patchId,
     %*{
+      "hcrPhase": "hcr_patch_planned",
+      "target": hcrTargetLabel,
       "patchId": request.patchId,
-      "functions": compiledFuncs
+      "generation": hcrGen,
+      "functions": compiledFuncs,
+      "changedSymbols": compiledFuncs,
+      "objectDigest": request.debugObjectPayload.digest
     })
   emit.emitHcrEvent(session.config, "hcr/patchDelivering",
     "repro watch: hcr patch delivering patchId=" & request.patchId &
@@ -43145,11 +43158,27 @@ proc deliverHcrWatchPatch(session: var HcrWatchSession;
   flushStdout()
   # Named-Targets M4 §3.4: ``hcr/patchApplied`` carries ``target`` so
   # SSE consumers can route per-target events.
+  var reloadedTargetPid = 0'i64
+  for entry in session.client.transcript:
+    if entry.message.kind == hmkHello and entry.message.hello.agentPid > 0:
+      reloadedTargetPid = int64(entry.message.hello.agentPid)
+  let reloadedAtMs = getTime().toUnix * 1000 +
+    int64(getTime().nanosecond div 1_000_000)
   var functions = newJArray()
   functions.add(%session.metadata.functionName)
   var appliedPayload = %*{
+    "hcrPhase": "hcr_reloaded",
+    "target": hcrTargetLabel,
     "patchId": request.patchId,
-    "functions": functions
+    "generation": hcrGen,
+    "functions": functions,
+    "changedFiles": %*[session.metadata.sourcePath],
+    "changedSymbols": functions,
+    "targetPid": reloadedTargetPid,
+    "occurredAtUnixMs": reloadedAtMs,
+    "objectDigest": request.debugObjectPayload.digest,
+    "sourceDigest": sourceGeneration.snapshotDigest,
+    "debugInfoMode": "embedded"
   }
   if applied.registrationDegradedReported:
     appliedPayload["registrationDegraded"] = %applied.registrationDegraded
@@ -43177,7 +43206,8 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
                      forceDirect = false;
                      daemonHosted = false;
                      eventSink: WatchCommandEventSink = nil;
-                     cancelCheck: BuildCancelCallback = nil): int =
+                     cancelCheck: BuildCancelCallback = nil;
+                     onHcrListening: proc(watchedPaths: seq[string]) = nil): int =
   let originalArgs = @args
   var target = ""
   var positionalSelectors: seq[string] = @[]
@@ -43610,6 +43640,8 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
       hcrSessions.add(initHcrWatchSession(hcrConfig, ctProjectRoot))
     for cfg in hcrTargetConfigs:
       hcrSessions.add(initHcrWatchSession(cfg, ctProjectRoot))
+    if onHcrListening != nil and hcrSessions.len > 0:
+      onHcrListening(@[ctProjectRoot])
     defer:
       for i in 0 ..< hcrSessions.len:
         hcrSessions[i].closeHcrWatchSession()
@@ -43734,10 +43766,24 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
             lastResult = "cycle=" & $cycle & " exitCode=" & $outcome.exitCode)
           for i in 0 ..< hcrSessions.len:
             if hcrSessions[i].enabled and not hcrSessions[i].fallbackOnly:
+              let failTarget = hcrEventTargetLabel(hcrSessions[i].config)
+              var diagArr = newJArray()
+              for d in parseCompilerDiagnostics(errMsg, ctProjectRoot, failTarget):
+                diagArr.add(structuredDiagnosticToJson(d))
               hcrEmit.emitHcrEvent(hcrSessions[i].config, "hcr/compilationFailed",
                 "repro watch: hcr compilation failed target=" &
-                  hcrEventTargetLabel(hcrSessions[i].config) & " error=" & errMsg,
-                %*{"errors": [errMsg], "error": errMsg, "exitCode": outcome.exitCode})
+                  failTarget & " error=" & errMsg,
+                %*{
+                  "hcrPhase": "hcr_failed",
+                  "target": failTarget,
+                  "patchId": "",
+                  "generation": cycle - 1,
+                  "reason": stripAnsi(errMsg),
+                  "diagnostics": diagArr,
+                  "errors": [errMsg],
+                  "error": errMsg,
+                  "exitCode": outcome.exitCode
+                })
           if maxCycles > 0 and cycle >= maxCycles:
             emitWatchLine("repro watch: max cycles reached",
               payloadJson = "{\"watchEvent\":\"max-cycles\"}", terminal = true,
@@ -43830,9 +43876,18 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
           hcrSessions[i].fallbackOnly = true
           let errMsg = err.msg
           let targetLabel = hcrEventTargetLabel(hcrSessions[i].config)
+          var failDiagArr = newJArray()
+          for d in parseCompilerDiagnostics(errMsg, ctProjectRoot, targetLabel):
+            failDiagArr.add(structuredDiagnosticToJson(d))
           emitWatchLine("repro watch: hcr patch failed target=" &
               targetLabel & " error=" & errMsg & " (falling back to rebuilds)",
             payloadJson = hcrEventPayload(hcrSessions[i].config, %*{
+              "hcrPhase": "hcr_failed",
+              "target": targetLabel,
+              "patchId": "",
+              "generation": max(0, cycle - 1),
+              "reason": stripAnsi(errMsg),
+              "diagnostics": failDiagArr,
               "error": errMsg,
               "fallback": "rebuild"
             }))
@@ -48002,6 +48057,8 @@ proc runCasCommand*(conf: ReproCommandLineCas): int =
 proc installUserDaemonParentPrewarmer()
 proc installUserDaemonBuildExecutor()
 proc installUserDaemonWatchExecutor()
+proc installUserDaemonRunnablesResolver()
+proc installUserDaemonHcrWatchExecutor()
 proc installUserDaemonPeerCacheService*()
 
 proc runUserDaemonCliCommand(conf: ReproCommandLineDaemon): int =
@@ -48018,6 +48075,8 @@ proc runUserDaemonCliCommand(conf: ReproCommandLineDaemon): int =
     installUserDaemonParentPrewarmer()
     installUserDaemonBuildExecutor()
     installUserDaemonWatchExecutor()
+    installUserDaemonRunnablesResolver()
+    installUserDaemonHcrWatchExecutor()
     installUserDaemonPeerCacheService()
     try:
       return runUserDaemonForeground(config)
@@ -48997,6 +49056,212 @@ proc installUserDaemonWatchExecutor() =
       except CatchableError:
         discard
       restoreDaemonRequestEnvironment(previousEnv))
+
+proc actionLooksHcrCapable(action: BuildAction): bool =
+  if action.id.toLowerAscii().contains("hcr"):
+    return true
+  for arg in action.argv:
+    let lower = arg.toLowerAscii()
+    if lower.contains("hcr") or lower.contains("fpatchable-function-entry") or
+        lower.contains("repro_hcr_agent"):
+      return true
+  for output in action.outputs:
+    if output.toLowerAscii().contains("hcr"):
+      return true
+  false
+
+proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
+    DaemonRunnablesDocument =
+  ## Graph-native runnable and target discovery (`runnables-discovery`).
+  ## Reads declared targets, run-edges, and dev-env tasks directly through the
+  ## build engine's graph inspection rather than a parallel IDE-side DSL parser.
+  let canonicalRoot = canonicalizeProjectRoot(projectRoot)
+  result.projectRoot = canonicalRoot
+  var byName = initTable[string, DaemonRunnableEntry]()
+
+  let previousCwd =
+    try: getCurrentDir()
+    except CatchableError: ""
+  try:
+    if dirExists(canonicalRoot):
+      setCurrentDir(canonicalRoot)
+    let info =
+      try:
+        prepareBuildGraphInspection(canonicalRoot, tpmPathOnly, publicCliPath,
+          selectDefaultAction = false, includeDevEnvOnlyProvider = true,
+          lowerGraph = false)
+      except CatchableError:
+        BuildGraphInspection()
+
+    # Mark HCR-capable action ids (direct + transitive inputs).
+    var hcrActionIds = initHashSet[string]()
+    var hcrOutputs = initHashSet[string]()
+    for action in info.actions:
+      if actionLooksHcrCapable(action):
+        hcrActionIds.incl(action.id)
+        for output in action.outputs:
+          hcrOutputs.incl(output)
+    var changed = true
+    while changed:
+      changed = false
+      for action in info.actions:
+        if action.id in hcrActionIds:
+          continue
+        for dep in action.deps:
+          if dep in hcrActionIds:
+            hcrActionIds.incl(action.id)
+            for output in action.outputs:
+              hcrOutputs.incl(output)
+            changed = true
+            break
+        if action.id in hcrActionIds:
+          continue
+        for inp in action.inputs:
+          if inp in hcrOutputs:
+            hcrActionIds.incl(action.id)
+            for output in action.outputs:
+              hcrOutputs.incl(output)
+            changed = true
+            break
+
+    for entry in info.targetExportTable.entries:
+      if entry.name.len == 0:
+        continue
+      let isHcr = entry.actionId in hcrActionIds or
+        entry.name.toLowerAscii().contains("hcr")
+      let lowerName = entry.name.toLowerAscii()
+      let kind =
+        if isHcr: "hcr"
+        elif entry.kind == tekRunEdge: "run"
+        elif lowerName == "test" or lowerName.startsWith("test-") or
+            lowerName.endsWith("-test") or lowerName.endsWith("tests"): "test"
+        elif lowerName == "watch" or lowerName.startsWith("watch-"): "watch"
+        else: "build"
+      if not byName.hasKey(entry.name):
+        byName[entry.name] = DaemonRunnableEntry(
+          name: entry.name,
+          kind: kind,
+          description: "",
+          isDefault: false,
+          hcrCapable: isHcr,
+          activities: @["default"])
+      elif isHcr:
+        byName[entry.name].hcrCapable = true
+        byName[entry.name].kind = "hcr"
+
+    let devEnvTasks =
+      try:
+        inspectDevEnvTasks(DevEnvCliSelection(selector: canonicalRoot),
+          publicCliPath)
+      except CatchableError:
+        @[]
+    for task in devEnvTasks:
+      if task.name.len == 0:
+        continue
+      let lowerName = task.name.toLowerAscii()
+      let lowerCmd = task.command.join(" ").toLowerAscii()
+      let isHcr = lowerName.contains("hcr") or lowerCmd.contains("--hcr")
+      let acts =
+        if task.activityRequirements.len > 0: task.activityRequirements
+        else: @["default"]
+      let kind =
+        if isHcr: "hcr"
+        elif lowerName == "test" or lowerName.startsWith("test") or
+            "testing" in acts: "test"
+        elif lowerName == "watch" or lowerCmd.contains("repro watch"): "watch"
+        elif lowerName == "build" or lowerCmd.contains("repro build"): "build"
+        else: "run"
+      if byName.hasKey(task.name):
+        if task.description.len > 0:
+          byName[task.name].description = task.description
+        if task.activityRequirements.len > 0:
+          byName[task.name].activities = task.activityRequirements
+        if isHcr:
+          byName[task.name].hcrCapable = true
+          byName[task.name].kind = "hcr"
+      else:
+        byName[task.name] = DaemonRunnableEntry(
+          name: task.name,
+          kind: kind,
+          description: task.description,
+          isDefault: false,
+          hcrCapable: isHcr,
+          activities: acts)
+  finally:
+    if previousCwd.len > 0:
+      try: setCurrentDir(previousCwd)
+      except CatchableError: discard
+
+  var entries: seq[DaemonRunnableEntry] = @[]
+  for entry in byName.values:
+    entries.add(entry)
+  entries.sort(proc(a, b: DaemonRunnableEntry): int =
+    if a.hcrCapable != b.hcrCapable:
+      return (if a.hcrCapable: -1 else: 1)
+    cmp(a.name, b.name))
+  var defaultKindSeen = initHashSet[string]()
+  for i in 0 ..< entries.len:
+    if entries[i].kind notin defaultKindSeen:
+      entries[i].isDefault = true
+      defaultKindSeen.incl(entries[i].kind)
+  result.runnables = entries
+
+proc installUserDaemonRunnablesResolver() =
+  setUserDaemonRunnablesResolver(proc(projectRoot: string):
+      DaemonRunnablesDocument =
+    discoverProjectRunnables(projectRoot, stablePublicCliPath()))
+
+proc installUserDaemonHcrWatchExecutor() =
+  setUserDaemonHcrWatchExecutor(proc(request: DaemonHcrWatchStartRequest;
+      sessionId: string;
+      emit: UserDaemonWatchEmit;
+      cancelCheck: UserDaemonWatchCancelCheck;
+      ready: UserDaemonHcrWatchReady): int =
+    releaseInheritedDaemonPeerCacheHost()
+    let previousCwd = enterDaemonRequestDirectory(request.projectRoot)
+    try:
+      ensureBuiltSourcePackageEnvironment()
+      let cliPath = stablePublicCliPath()
+      let artifactsDir = request.projectRoot / ".repro" / "hcr-sessions" /
+        safePathSegment(sessionId, "hcr")
+      createDir(extendedPath(artifactsDir))
+      var args = @[
+        request.target,
+        "--debounce-ms=" & $(if request.debounceMs > 0: request.debounceMs else: 150),
+        "--hcr-target=" & request.target & ":" & request.hcrSocketPath & ":" &
+          artifactsDir
+      ]
+      proc emitWatchCommandEvent(kind, message, payloadJson: string;
+                                 terminal: bool; exitCode: int;
+                                 watchedPaths: seq[string];
+                                 lastResult: string) =
+        if cancelCheck != nil and cancelCheck():
+          raise newException(IOError, "hcr watch cancelled")
+        let eventKind =
+          if kind == "accepted": bekAccepted
+          else: bekDiagnostic
+        let sev =
+          if payloadJson.contains("\"hcrPhase\":\"hcr_failed\"") or
+              payloadJson.contains("\"hcr/compilationFailed\"") or
+              payloadJson.contains("\"hcr/patchFailed\""): "error"
+          else: "info"
+        emit(eventKind, message, false, exitCode, sev, payloadJson,
+          watchedPaths, lastResult)
+      proc watchCancelRequested(): bool =
+        cancelCheck != nil and cancelCheck()
+      proc onListening(watchedPaths: seq[string]) =
+        if ready != nil:
+          ready(true, watchedPaths)
+      result = runWatchCommand(args, cliPath,
+        forceDirect = true,
+        daemonHosted = true,
+        eventSink = emitWatchCommandEvent,
+        cancelCheck = watchCancelRequested,
+        onHcrListening = onListening)
+    finally:
+      if previousCwd.len > 0:
+        try: setCurrentDir(previousCwd)
+        except CatchableError: discard)
 
 proc parseCloneObjects(raw: string): string =
   ## Validate before any workspace mutation and capture the invocation cwd for

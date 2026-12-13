@@ -710,3 +710,95 @@ proc requestUserDaemonWatchDetach*(sessionId: string;
     raise newException(UserDaemonClientError, parseErrorBody(frame.body))
   raise newException(UserDaemonClientError,
     "unexpected user-daemon watch detach frame: " & $frame.kind)
+
+proc requestUserDaemonProjectSubscribe*(
+    projectRoot: string;
+    afterEventId: uint64 = 0;
+    endpoint = defaultUserDaemonEndpoint();
+    onEvent: proc(event: UserDaemonBuildEvent): bool = nil):
+    seq[UserDaemonBuildEvent] =
+  ## Subscribe passively to build, watch, and HCR events for canonical
+  ## ``projectRoot`` over AF_UNIX IPC (gated by ``project-event-subscribe``).
+  ## ``onEvent`` receives the initial snapshot frame followed by replayed and
+  ## live events; returning ``false`` from ``onEvent`` ends the subscription
+  ## cleanly without mutating any daemon session.
+  var socket = connectUserDaemon(endpoint, commandMode = "project-subscribe",
+    projectRoot = projectRoot,
+    requiredFeatures = ["project-event-subscribe"])
+  defer: socket.closeIpcConn()
+  socket.writeFrame(udkProjectSubscribe, projectSubscribeRequestBody(
+    DaemonProjectSubscribeRequest(
+      projectRoot: projectRoot,
+      afterEventId: afterEventId)))
+  while true:
+    let frame = socket.readFrame()
+    if frame.kind == udkBuildEvent:
+      let event = parseBuildEventBody(frame.body)
+      result.add(event)
+      if onEvent != nil and not onEvent(event):
+        try:
+          socket.writeFrame(udkProjectUnsubscribe,
+            timeoutMs = UserDaemonHandshakeTimeoutMs)
+        except CatchableError:
+          discard
+        return
+    elif frame.kind == udkError:
+      raise newException(UserDaemonClientError, parseErrorBody(frame.body))
+    else:
+      raise newException(UserDaemonClientError,
+        "unexpected user-daemon project-subscribe frame: " & $frame.kind)
+
+proc requestUserDaemonHcrWatchStart*(
+    request: DaemonHcrWatchStartRequest;
+    endpoint = defaultUserDaemonEndpoint()): DaemonHcrWatchStartResponse =
+  ## Start a daemon-hosted HCR watch session for an IDE-launched target over
+  ## AF_UNIX IPC (gated by ``hcr-watch-routing``).
+  var socket = connectUserDaemon(endpoint, commandMode = "hcr-watch-start",
+    projectRoot = request.projectRoot,
+    requiredFeatures = ["hcr-watch-routing"])
+  defer: socket.closeIpcConn()
+  socket.writeFrame(udkHcrWatchStartRequest, hcrWatchStartRequestBody(request))
+  let frame = socket.readFrame()
+  if frame.kind == udkHcrWatchStartAck:
+    return parseHcrWatchStartResponseBody(frame.body)
+  if frame.kind == udkError:
+    raise newException(UserDaemonClientError, parseErrorBody(frame.body))
+  raise newException(UserDaemonClientError,
+    "unexpected user-daemon hcr-watch-start frame: " & $frame.kind)
+
+proc requestUserDaemonHcrWatchStop*(
+    sessionId: string;
+    endpoint = defaultUserDaemonEndpoint()): DaemonHcrWatchStopResponse =
+  ## Stop a daemon-hosted HCR watch session by ``sessionId`` over AF_UNIX IPC
+  ## (gated by ``hcr-watch-routing``).
+  var socket = connectUserDaemon(endpoint, commandMode = "hcr-watch-stop",
+    requiredFeatures = ["hcr-watch-routing"])
+  defer: socket.closeIpcConn()
+  socket.writeFrame(udkHcrWatchStopRequest,
+    hcrWatchStopRequestBody(DaemonHcrWatchStopRequest(sessionId: sessionId)))
+  let frame = socket.readFrame()
+  if frame.kind == udkHcrWatchStopAck:
+    return parseHcrWatchStopResponseBody(frame.body)
+  if frame.kind == udkError:
+    raise newException(UserDaemonClientError, parseErrorBody(frame.body))
+  raise newException(UserDaemonClientError,
+    "unexpected user-daemon hcr-watch-stop frame: " & $frame.kind)
+
+proc requestUserDaemonRunnables*(
+    projectRoot: string;
+    endpoint = defaultUserDaemonEndpoint()): DaemonRunnablesResponse =
+  ## Query declared build, run, test, watch, and HCR targets for
+  ## ``projectRoot`` over AF_UNIX IPC (gated by ``runnables-discovery``).
+  var socket = connectUserDaemon(endpoint, commandMode = "runnables",
+    projectRoot = projectRoot,
+    requiredFeatures = ["runnables-discovery"])
+  defer: socket.closeIpcConn()
+  socket.writeFrame(udkRunnablesRequest,
+    runnablesRequestBody(DaemonRunnablesRequest(projectRoot: projectRoot)))
+  let frame = socket.readFrame()
+  if frame.kind == udkRunnablesResponse:
+    return parseRunnablesResponseBody(frame.body)
+  if frame.kind == udkError:
+    raise newException(UserDaemonClientError, parseErrorBody(frame.body))
+  raise newException(UserDaemonClientError,
+    "unexpected user-daemon runnables frame: " & $frame.kind)

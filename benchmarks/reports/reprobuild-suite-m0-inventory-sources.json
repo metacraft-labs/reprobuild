@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3599,
+    "nimTestBinaries": 3601,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 931,
+    "pureUnitTests": 932,
     "staticallyDetectedRuntimeCompilerFlowTests": 172,
-    "testEntries": 3664
+    "testEntries": 3666
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -320,7 +320,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 3,
+      "count": 4,
       "defines": [],
       "dependencyShape": [
         "repro_daemon_core"
@@ -328,6 +328,7 @@
       "owner": "libs/repro_daemon_core",
       "sources": [
         "libs/repro_daemon_core/tests/t_daemon_deferral_log_is_bounded.nim",
+        "libs/repro_daemon_core/tests/t_daemon_ide_protocol_and_events.nim",
         "libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim",
         "libs/repro_daemon_core/tests/t_daemon_status_binary_identity.nim"
       ],
@@ -2122,8 +2123,8 @@
       "graph-fixture": 33,
       "integration": 2045,
       "platform/destructive": 218,
-      "pure unit": 931,
-      "unclassified": 437
+      "pure unit": 932,
+      "unclassified": 438
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2355,9 +2356,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3599,
+    "nimTestBinaryCount": 3601,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3664
+    "testEntryCount": 3666
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20414,6 +20415,41 @@
       "source": "libs/repro_daemon_core/tests/t_daemon_dev_bin_retention.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_daemon_ide_live_unix_socket",
+      "class": "unclassified",
+      "classificationReason": "re-enters its own executable",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_daemon_core"
+      ],
+      "owner": "libs/repro_daemon_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_daemon_core/tests/t_daemon_ide_live_unix_socket.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_daemon_ide_protocol_and_events",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_daemon_core"
+      ],
+      "owner": "libs/repro_daemon_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_daemon_core/tests/t_daemon_ide_protocol_and_events.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

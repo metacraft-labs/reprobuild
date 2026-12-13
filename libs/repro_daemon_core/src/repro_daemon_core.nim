@@ -2,6 +2,8 @@ import ./repro_daemon_core/client
 import ./repro_daemon_core/daemon_lock_probe
 import ./repro_daemon_core/daemon_log
 import ./repro_daemon_core/detached_working_directory
+import ./repro_daemon_core/ide_events
+import ./repro_daemon_core/ide_http
 import ./repro_daemon_core/protocol
 import ./repro_daemon_core/runtime
 import ./repro_daemon_core/stats_store
@@ -11,6 +13,8 @@ export client
 export daemon_lock_probe
 export daemon_log
 export detached_working_directory
+export ide_events
+export ide_http
 export protocol
 export runtime
 export stats_store
