@@ -68,6 +68,16 @@
 ## declares the installed original it stands in for. The shim beside that
 ## original is the answer; before this arm existed it was empty.
 ##
+## THE SIXTH CASE is the fifth through a SYMBOLIC LINK: the declared
+## image is ``<root>/install/bin/reprobuild``, a link to the original at
+## ``<root>/pkg/bin/reprobuild``, and only ``<root>/pkg/lib`` holds the shim.
+## A direct run of the link finds that shim, because the kernel reports the
+## link's target as the running image, so the staged copy must find it too.
+## Before ``declareRunningImageSource`` resolved its argument the declared
+## arm looked in ``<root>/install/lib``, which does not exist, and the
+## resolver answered empty, and a daemon-hosted build from that layout
+## failed with "cannot find librepro_monitor_shim".
+##
 ## MOCK POLICY — NO MOCKS ARE USED IN THIS FILE, AND NONE MAY BE ADDED.
 ## The resolver under test is the production
 ## ``repro_build_engine.resolveMonitorShimLibForInstall``; the shim
@@ -348,3 +358,53 @@ suite "monitor shim resolver memoisation":
     check declared.len > 0
     if declared.len > 0:
       check sameFile(declared, pkgLib / shimLeaf())
+
+  when defined(posix):
+    test "a staged copy declared through a symlinked image finds the target's shim":
+      ## The thin client's install layout: ``<install>/bin/reprobuild`` is a
+      ## LINK to the engine of another tree, and ``<install>/lib`` does not
+      ## exist. Run directly, that engine finds the shim beside the link's
+      ## target, so a daemon staged from it must as well. POSIX only:
+      ## creating a symlink on Windows needs a privilege a test host may
+      ## lack, and the case is about the kernel's resolution of a linked
+      ## image, which is the POSIX behaviour.
+      let pkgBin = root / "pkg" / "bin"
+      let pkgLib = root / "pkg" / "lib"
+      let installBin = root / "install" / "bin"
+      let generationDir = root / "dev-bin" / "dev-start-1-abc"
+      let workDir = root / "work"
+      for dir in [pkgBin, pkgLib, installBin, generationDir, workDir]:
+        createDir(dir)
+      let originalImage = pkgBin / "reprobuild"
+      writeFile(originalImage, "the original image; only its location is read")
+      writeFile(pkgLib / shimLeaf(), "the package's shim")
+      let linkedImage = installBin / "reprobuild"
+      createSymlink(originalImage, linkedImage)
+      # The precondition the issue is about: nothing beside the LINK.
+      check not dirExists(root / "install" / "lib")
+      check not dirExists(root / "dev-bin" / "lib")
+
+      let childExe = generationDir / extractFilename(getAppFilename())
+      copyFileWithPermissions(getAppFilename(), childExe)
+
+      var childEnv = newStringTable(modeCaseSensitive)
+      for key, value in envPairs():
+        childEnv[key] = value
+      childEnv.del(ShimLibOverrideEnv)
+      childEnv.del(RuntimeLibraryPathEnv)
+
+      let child = startProcess(childExe, workingDir = workDir,
+        args = [StagedImageProbeFlag, linkedImage], env = childEnv,
+        options = {poStdErrToStdOut})
+      let output = drainStream(child.outputStream)
+      let status = child.waitForExit()
+      child.close()
+
+      checkpoint("child output:\n" & output)
+      check status == 0
+
+      check probeField(output, "undeclared") == ""
+      let declared = probeField(output, "declared")
+      check declared.len > 0
+      if declared.len > 0:
+        check sameFile(declared, pkgLib / shimLeaf())

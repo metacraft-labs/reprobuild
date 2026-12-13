@@ -271,9 +271,32 @@ proc declareRunningImageSource*(path: string) =
   ## daemon-hosted compile of a project outside the checkout then lost
   ## reprobuild's libs and `config.nims`.
   ##
+  ## The declaration is stored as the image's RESOLVED path: symbolic links
+  ## are followed, as the kernel follows them for the image a process runs
+  ## (`getAppFilename()` reads `/proc/self/exe` on Linux and `realpath`s
+  ## `_NSGetExecutablePath` on macOS). Every lookup anchored on the
+  ## declaration -- the source root, the graph helper and the other images
+  ## beside the engine, the monitor shim in the sibling `lib/` -- must find
+  ## what a direct run of that image finds. An engine reached through a link
+  ## (`~/bin/reprobuild -> <install>/bin/reprobuild`, or an install layout
+  ## whose `bin/reprobuild` links into a build tree) finds those files beside
+  ## the link's TARGET when run directly. Declared by the link's own
+  ## spelling, a staged copy looked beside the link instead, where there is
+  ## no `lib/`, and every monitored action of a daemon-hosted build failed
+  ## with "cannot find librepro_monitor_shim". A path that cannot be
+  ## resolved (it does not exist, or the platform refuses) is kept as given:
+  ## the lookups then miss exactly as they would have, and the declaration
+  ## still names the image.
+  ##
   ## Call it before any thread that resolves a source root is started.
+  var resolved = path
+  if path.len > 0:
+    try:
+      resolved = expandFilename(path)
+    except CatchableError:
+      resolved = path
   {.cast(gcsafe).}:
-    declaredImageSource = path
+    declaredImageSource = resolved
 
 proc declaredRunningImageSource*(): string =
   ## The image declared with `declareRunningImageSource`, or "" when this
