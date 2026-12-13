@@ -1958,6 +1958,14 @@
 ##                                            SHA-256 against the lock
 ##                                            (``apt_deb_copy``, spec §8.3
 ##                                            item 1, A18)
+## ``deb-copy-skips-hash-check``              a ``.deb`` copy whose size
+##                                            matches the lock is used
+##                                            without comparing its SHA-256
+##                                            (``apt_deb_copy``, A18)
+## ``deb-copy-predictable-scratch``           a ``.deb`` copy is extracted
+##                                            into ``<dest>.copy-extract``,
+##                                            removing what is there first
+##                                            (``apt_deb_copy``, A18)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3357,7 +3365,13 @@ const
                           # A fleet cache copy of a `.deb` is used unchecked
                           # (spec §8.3 item 1, A18;
                           # t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb).
-                          "deb-copy-skips-lock-check"]
+                          "deb-copy-skips-lock-check",
+                          # The copy's SHA-256 is not compared, only its
+                          # size, and its scratch directory is a name any
+                          # local user can predict and plant (A18;
+                          # t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb).
+                          "deb-copy-skips-hash-check",
+                          "deb-copy-predictable-scratch"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

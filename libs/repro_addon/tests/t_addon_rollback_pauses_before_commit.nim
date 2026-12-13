@@ -26,20 +26,28 @@
 ## * the full engine's deploy agent (``tick_evidence.engineAgentTick``)
 ##   decides whether it is paused under the host apply lock the rollback
 ##   holds, as the add-on's own agent does: while another holder has the
-##   lock its tick neither reads its marker nor applies.
+##   lock its tick neither reads its marker nor applies, and the tick that
+##   gave up waiting is recorded like any failed tick.
 ##
 ## Falsifying mutations (``scripts/run_addon_unit_mutation.sh
 ## t_addon_rollback_pauses_before_commit <mutation> [case...]``):
 ## ``rollback-pauses-after-commit`` -- the markers follow the commit, as they
-## did before A18; the first three cases go red.
-## ``engine-tick-pause-check-unlocked`` -- the engine's tick takes the lock
-## only at its apply, as it did before A18; the last case goes red.
+## did before A18; eight of the twelve cases go red, the first three among
+## them.
+## ``engine-tick-pause-check-unlocked`` -- the engine's tick takes no host
+## apply lock of its own, only its apply hook's; the last case goes red.
+## ``engine-tick-unrecorded`` -- a tick records nothing; the last case goes
+## red on its record of the tick that could not take the lock.
 ##
 ## At reprobuild 0181fa1b94 (before this change) ``pauseAroundCommit`` did
 ## not exist -- ``runAddonRollback`` paused the agents after its switch had
 ## returned, and ``repro system rollback`` paused the A8 agent after that --
 ## so this file does not compile there. The engine's tick took no host
-## apply lock before its apply hook.
+## apply lock before its apply hook there either. Reprobuild 855844643 (A19)
+## put the engine's whole tick under the host apply lock, for its sequence
+## floor, and that hold also covers the pause check. A18 keeps it and adds
+## the falsifying mutation, and makes a tick that cannot take the lock a
+## raised, recorded tick.
 ##
 ## MOCK JUSTIFICATION. The rollback's switch (``runAddonApply``) is replaced
 ## by a closure that moves `current` (the commit point, as the real switch's
@@ -344,7 +352,7 @@ suite "a local rollback pauses its agents before it commits":
       delEnv(HostApplyLockEnvVar)
       delEnv(HostApplyLockWaitEnvVar)
     let site = EvidenceSite(stateDir: b.stateDir, dir: b.root / "evidence",
-      outbox: b.root / "evidence" / "outbox", confPath: b.root / "no-conf",
+      outbox: b.root / "evidence" / "outbox", confPath: b.root / "sink.conf",
       attestationKey: b.root / "no-key", host: "addon-tb", journal: false)
     let applied = new int
     let (cfg, deps) = nextSequenceAgent(b.agents[0], applied)
@@ -355,9 +363,18 @@ suite "a local rollback pauses its agents before it commits":
     # The rollback's hold: another open file description, as another
     # process's would be (``flock`` excludes per description).
     var rollbackHold = acquireExclusiveLockWithin(lockPath, 0)
+    # A host with an Evidence sink, so the tick's heartbeat is shipped
+    # (an off-host-only record) and the outbox shows it.
+    writeFile(site.confPath, "")
+    proc recorded(): int =
+      if dirExists(site.outbox):
+        for _ in walkDirRec(site.outbox): inc result
+    let before = recorded()
     let held = engineAgentTick(cfg, deps, site)
     check held.raised             # it waited for the lock, then gave up
     check applied[] == 0
+    # A tick that could not take the lock is recorded like any failed tick.
+    check recorded() > before
     # The rollback paused the agent before it let go of the lock.
     writePauseMarker(b.agents[0], ToGen, Operator)
     releaseExclusiveFileLock(rollbackHold)

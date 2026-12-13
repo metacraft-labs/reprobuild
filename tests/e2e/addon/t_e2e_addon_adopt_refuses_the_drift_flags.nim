@@ -19,8 +19,13 @@
 ##    passwd line unchanged with the ledger owning it.
 ##
 ## Falsifying mutation ``REPRO_ADDON_MUTATION=adopt-accepts-drift-flags``
-## (adopt declares the flags again and they reach the apply): the first
-## adopt converges the account (its shell becomes the declared one); red.
+## (adopt declares the flags again and they reach the apply): red, 7 of 14
+## steps on debian-13 at 6bb50ceefc. Each flagged adopt is no longer a usage
+## error. The file's adopt with ``--reconcile-drift`` exits 0 and commits a
+## generation, so "no generation was committed" and "the ledger is
+## unchanged" are red. The account's flagged adopts exit 2 on the adopt-time
+## collision check ("would be reconcile, not adopted as it is"), so its
+## passwd line is not rewritten even under the mutation.
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``
 ## (``just e2e_addon_adopt_refuses_the_drift_flags``).

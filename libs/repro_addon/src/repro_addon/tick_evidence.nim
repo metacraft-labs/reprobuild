@@ -260,7 +260,13 @@ proc engineAgentTick*(cfg: AgentConfig; deps: AgentDeps;
       hostLock = acquireHostApplyLock("repro deploy-agent (target " &
                                       cfg.target & ")")
     except ELockTimeout as e:
-      return RecordedTick(exitCode: 1, raised: true, error: e.msg)
+      # Recorded like any other failed tick, so the off-host check sees a
+      # tick that could not run rather than silence.
+      result = RecordedTick(exitCode: 1, raised: true, error: e.msg)
+      when not mutated("engine-tick-unrecorded"):
+        recordTickEvidence(result, TickRefusal(), site, cfg.anchors,
+                           floor = floorText(cfg))
+      return
   defer: hostLock.release()
   result = runAgentTickRecorded(cfg, deps)
   when not mutated("engine-tick-unrecorded"):

@@ -12,12 +12,17 @@
 ## Positive control: the same lock against the full archive realises with
 ## no cache at all. Negative control: with the cache copy removed,
 ## realisation fails with the archive's ``404`` (``EAptDebUnserved``) and
-## the error names the missing SHA-256. Integrity: a copy whose bytes do not
-## match the lock is never used, and a copy of the wrong size is refused.
+## the error names the missing SHA-256. Integrity: a copy of the wrong size
+## is refused, and so is a copy of the right size whose bytes are not the
+## lock's (the cache holds a forged copy under the lock's own key, so the
+## SHA-256 comparison is what refuses it). A scratch path a local user could
+## predict and plant is never used: a link planted at ``<dest>.copy-extract``
+## leaves its target's contents in place.
 ##
-## Falsifying mutation: none in the product; the negative control is the
-## same run without the copy, and the integrity case replaces the copy's
-## bytes in the cache's own store.
+## Falsifying mutations (``-d:reproAddonMutation``):
+## ``deb-copy-skips-lock-check`` and ``deb-copy-skips-hash-check`` turn the
+## integrity case red; ``deb-copy-predictable-scratch`` turns the planted-link
+## case red.
 ##
 ## *Mocking.* The archive is a directory served by a fetcher that answers
 ## ``EAptDebUnserved`` (the archive's 404) for a missing file, as
@@ -25,10 +30,12 @@
 
 import std/[asyncdispatch, options, os, strutils, tables, tempfiles, unittest]
 
+import repro_binary_cache_client/cache_key
+import repro_binary_cache_client/in_process
 import repro_binary_cache_client/types
 import repro_dsl_stdlib/packages/apt_closure
 import repro_dsl_stdlib/packages/apt_deb_copy
-from repro_dsl_stdlib/packages/apt_jammy import sha256OfFile
+from repro_dsl_stdlib/packages/apt_jammy import sha256OfFile, sha256OfString
 import repro_peer_cache/auth as peerAuth
 
 import ../../repro_binary_cache_server/src/repro_binary_cache_server/index
@@ -109,15 +116,13 @@ suite "a live-mirror closure stays obtainable from the fleet's cache":
     check fileExists(p / "usr/share/fx/svc.txt")
 
   test "committing the lock copies every .deb into the cache":
-    let reps = publishAptDebCopies(a.lock, cacheUrl, keypair,
-                                   root / "publish", a.fetcher)
+    let reps = publishAptDebCopies(a.lock, cacheUrl, keypair, a.fetcher)
     check reps.len == 2
     for r in reps:
       checkpoint r.name & ": " & r.detail
       check r.status == adcPublished
     # Committing it again downloads nothing: the copies are there.
-    let again = publishAptDebCopies(a.lock, cacheUrl, keypair,
-                                    root / "publish", a.fetcher)
+    let again = publishAptDebCopies(a.lock, cacheUrl, keypair, a.fetcher)
     for r in again: check r.status == adcPresent
 
   test "the archive drops a .deb; a fresh store realises from the copy":
@@ -153,17 +158,54 @@ suite "a live-mirror closure stays obtainable from the fleet's cache":
       checkpoint e.msg
       check "404" in e.msg and dropped.sha256 in e.msg
 
-  test "a copy that does not match the lock is never used":
-    # A lock whose member is the dropped one with another hash: the cache
-    # has nothing under that hash's key, and a copy published for other
-    # bytes is refused on size or hash.
-    var wrong = dropped
-    wrong.sha256 = "e".repeat(64)
-    check fetchAptDebCopy(endpoints[0], wrong, root / "wrong.deb").isSome
-    check not fileExists(root / "wrong.deb")
+  test "a copy of another size than the lock's is refused":
     let svc = a.lock.debs[1]
     var short = svc
     short.size = svc.size - 1
     let miss = fetchAptDebCopy(endpoints[0], short, root / "short.deb")
     check miss.isSome
     check not fileExists(root / "short.deb")
+
+  test "a copy of the lock's size whose bytes are not the lock's is refused":
+    # A forged copy under the lock's own key: the same length as the real
+    # .deb, other bytes. Only the SHA-256 comparison can refuse it.
+    let real = a.lock.debs[1]
+    let realBytes = readFile(a.paths[debUrl(a.lock, real)])
+    var forgedBytes = realBytes
+    forgedBytes[^2] = (if forgedBytes[^2] == 'x': 'y' else: 'x')
+    check forgedBytes.len == realBytes.len and forgedBytes != realBytes
+    var forged = real
+    forged.name = "fx-forged"
+    forged.sha256 = sha256OfString(forgedBytes & "-not-these-bytes")
+    # Published under the forged lock line's key, with bytes that do not
+    # hash to it.
+    let stage = createTempDir("a18-forged-", "")
+    defer: removeDir(stage)
+    writeFile(stage / (forged.sha256 & ".deb"), forgedBytes)
+    let idy = aptDebCopyIdentity(forged)
+    let pub = publishInProcess(PublishInProcessRequest(
+      entryKeyHex: deriveCacheEntryKeyHex(idy), prefixDir: stage,
+      identity: idy, endpoint: cacheUrl, keypair: keypair))
+    check pub.ok
+    let dest = root / "forged.deb"
+    let miss = fetchAptDebCopy(endpoints[0], forged, dest)
+    check miss.isSome
+    if miss.isSome:
+      checkpoint miss.get
+      check "does not match the lock's sha256" in miss.get
+    check not fileExists(dest)
+
+  test "a link planted at a predictable scratch path is never followed":
+    # Another local user can compute ``<dest>.copy-extract`` from the
+    # public SHA-256 and plant a link to a directory of theirs there.
+    let svc = a.lock.debs[1]
+    let destDir = createTempDir("a18-plant-", "")
+    defer: removeDir(destDir)
+    let victim = createTempDir("a18-victim-", "")
+    defer: removeDir(victim)
+    writeFile(victim / "keep", "keep\n")
+    let dest = destDir / "svc.deb"
+    createSymlink(victim, dest & ".copy-extract")
+    check fetchAptDebCopy(endpoints[0], svc, dest).isNone
+    check fileExists(victim / "keep")
+    check sha256OfFile(dest) == svc.sha256

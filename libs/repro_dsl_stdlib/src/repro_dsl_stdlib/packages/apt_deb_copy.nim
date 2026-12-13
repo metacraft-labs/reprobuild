@@ -24,7 +24,7 @@
 ## that fails any check is discarded and the archive is tried next. The copy
 ## supplies bytes; it never decides which bytes.
 
-import std/[options, os, strutils]
+import std/[options, os, strutils, tempfiles]
 
 import repro_binary_cache_client/cache_key
 import repro_binary_cache_client/http_pool
@@ -39,7 +39,11 @@ from ./apt_jammy import sha256OfFile
 const AptDebCopyMutation {.strdefine: "reproAddonMutation".} = ""
   ## The falsifying mutation this module carries (``-d:reproAddonMutation``
   ## builds only): ``deb-copy-skips-lock-check`` uses a copy without
-  ## checking its size and SHA-256 against the lock.
+  ## checking its size and SHA-256 against the lock;
+  ## ``deb-copy-skips-hash-check`` checks its size but not its SHA-256;
+  ## ``deb-copy-predictable-scratch`` extracts into ``<dest>.copy-extract``,
+  ## a name anyone who reads the lock can predict, removing whatever is there
+  ## first.
 
 const
   AptDebCopyPackagePrefix* = "repro-apt-deb:"
@@ -122,9 +126,18 @@ proc fetchAptDebCopy*(endpoint: SubstituteEndpoint; d: AptLockedDeb;
                         buf, maxBodyBytes = int64(payload.declaredSize))
     if r.statusCode != 200:
       return some("payload of " & key & ": HTTP " & $r.statusCode)
-    let scratch = dest & ".copy-extract"
-    removeDir(scratch)
-    createDir(scratch)
+    # A directory of our own, created exclusively under a name nobody can
+    # predict, beside ``dest`` so the copy moves into place by a rename. A
+    # name derived from ``dest`` (and so from the public SHA-256) could be
+    # planted first by another user -- a link to a directory whose contents
+    # the clean-up would then delete.
+    var scratch: string
+    when AptDebCopyMutation == "deb-copy-predictable-scratch":
+      scratch = dest & ".copy-extract"
+      removeDir(scratch)
+      createDir(scratch)
+    else:
+      scratch = createTempDir("repro-apt-deb-copy-", "", parentDir(dest))
     defer: removeDir(scratch)
     extractPrefix(archive, scratch)
     let got = scratch / (d.sha256 & ".deb")
@@ -134,7 +147,8 @@ proc fetchAptDebCopy*(endpoint: SubstituteEndpoint; d: AptLockedDeb;
       if getFileSize(got) != d.size:
         return some("the copy of " & d.name & " is " & $getFileSize(got) &
           " bytes, the lock says " & $d.size)
-      if sha256OfFile(got) != d.sha256:
+      if AptDebCopyMutation != "deb-copy-skips-hash-check" and
+          sha256OfFile(got) != d.sha256:
         return some("the copy of " & d.name & " does not match the lock's " &
           "sha256 " & d.sha256)
     moveFile(got, dest)
@@ -179,12 +193,13 @@ proc fleetCopyFirst*(lock: AptClosureLock; endpoints: seq[SubstituteEndpoint];
 
 proc copyPresent(endpoint: string; d: AptLockedDeb): bool =
   ## Whether the cache at ``endpoint`` holds a copy that matches the lock.
-  let scratch = getTempDir() / ("repro-apt-deb-check-" & d.sha256)
-  defer: removeFile(scratch)
-  fetchAptDebCopy(SubstituteEndpoint(baseUrl: endpoint), d, scratch).isNone
+  let scratch = createTempDir("repro-apt-deb-check-", "")
+  defer: removeDir(scratch)
+  fetchAptDebCopy(SubstituteEndpoint(baseUrl: endpoint), d,
+                  scratch / "copy.deb").isNone
 
 proc publishAptDebCopies*(lock: AptClosureLock; endpoint: string;
-                          keypair: peerAuth.PeerKeypair; scratchDir: string;
+                          keypair: peerAuth.PeerKeypair;
                           archive: AptDebFetcher = nil):
     seq[AptDebCopyReport] =
   ## Copy every ``.deb`` ``lock`` names into the binary cache at
@@ -192,9 +207,10 @@ proc publishAptDebCopies*(lock: AptClosureLock; endpoint: string;
   ## archive (``archive``, default ``httpDebFetcher``), checked against the
   ## lock, and published under ``aptDebCopyEntryKeyHex``. A ``.deb`` the
   ## cache already holds a matching copy of is not downloaded again. Never
-  ## raises for one member: each has its report.
+  ## raises for one member: each has its report. Each member is staged in a
+  ## private directory of its own (``createTempDir``), never at a path
+  ## derived from its public SHA-256.
   let fetch = if archive.isNil: httpDebFetcher() else: archive
-  createDir(scratchDir)
   for d in lock.debs:
     var rep = AptDebCopyReport(name: d.name, version: d.version,
                                sha256: d.sha256)
@@ -202,10 +218,9 @@ proc publishAptDebCopies*(lock: AptClosureLock; endpoint: string;
       rep.status = adcPresent
       result.add(rep)
       continue
-    let stage = scratchDir / ("stage-" & d.sha256)
+    var stage = ""
     try:
-      removeDir(stage)
-      createDir(stage)
+      stage = createTempDir("repro-apt-deb-stage-", "")
       let deb = stage / (d.sha256 & ".deb")
       fetch(debUrl(lock, d), deb, d.size)
       if getFileSize(deb) != d.size or sha256OfFile(deb) != d.sha256:
@@ -225,5 +240,6 @@ proc publishAptDebCopies*(lock: AptClosureLock; endpoint: string;
       rep.status = adcFailed
       rep.detail = e.msg
     finally:
-      try: removeDir(stage) except CatchableError: discard
+      if stage.len > 0:
+        try: removeDir(stage) except CatchableError: discard
     result.add(rep)

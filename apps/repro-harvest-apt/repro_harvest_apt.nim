@@ -472,8 +472,7 @@ proc runPublishLock(args: HarvesterArgs): int =
       "naming existing files")
   let lock = parseAptClosureLock(readFile(args.publishLock))
   let keypair = loadOrGenerateKeypair(env.certPath, env.keyPath)
-  let reps = publishAptDebCopies(lock, env.endpoint, keypair,
-    args.cacheDir / "publish-lock")
+  let reps = publishAptDebCopies(lock, env.endpoint, keypair)
   var failed = 0
   for r in reps:
     stderr.writeLine r.name, " ", r.version, " (", r.sha256, "): ", $r.status,
