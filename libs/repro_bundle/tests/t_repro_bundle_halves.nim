@@ -1677,9 +1677,9 @@ suite "a sources half restore stays inside its workspace":
   test "a checkout name reaches tar as written, backslashes included":
     if not haveTools: skip("tar and zstd are needed")
     else:
-      # GNU tar decodes `\142` in a member argument to `b` by default, so the
-      # checkout `a\142` would select `ws/ab`, which the checks never saw,
-      # and write through the link planted there.
+      # Member names reach tar exactly as written, with no escape decoding:
+      # the checkout `a\142` selects only `ws/a\142`, and nothing is
+      # written outside the workspace.
       let outside = top / "outside"
       createDir(outside)
       let (h, dir) = craftedHalf(top, "decoded", "ws", [".", "a\\142"], [],
@@ -1730,8 +1730,9 @@ suite "a sources half restore stays inside its workspace":
   test "the workspace directory reaches tar as written":
     if not haveTools: skip("tar and zstd are needed")
     else:
-      # Decoded, the workspace `q\142/ws` is `qb/ws`: tar would unpack beside
-      # the directory every check looked at, whole or members-only.
+      # The workspace directory reaches tar exactly as written, with no
+      # escape decoding, whole or members-only: the half lands in the
+      # directory the checks examined and nowhere else.
       let (h, dir) = craftedHalf(top, "workspace", "ws", [".", "lib"], [],
         addAs("ws/README", "ws/lib/a"))
       for (label, membersOnly) in [("q", false), ("r", true)]:
@@ -1748,11 +1749,9 @@ suite "a sources half restore stays inside its workspace":
   test "a declared path in a .git directory is refused in any letter case":
     if not haveTools: skip("tar and zstd are needed")
     else:
-      # A filesystem that ignores case (APFS, HFS+, a case-folded ext4
-      # directory) opens `.GIT/hooks` as the clone's own `.git/hooks`, and
-      # HFS+ also leaves out the code points it ignores, such as U+200C.
-      # Unicode normalisation (NFD) leaves `.git` itself unchanged, so these
-      # are the forms that reach it. The check runs on any filesystem.
+      # A `.git` component is matched regardless of letter case or ignorable
+      # code points, nested or not, for checkouts and state files alike.
+      # The check runs on any filesystem.
       for (label, name) in [("upper", ".GIT/hooks"), ("mixed", ".Git/x"),
           ("ignorable", ".g\u200Cit/hooks"), ("nested", "lib/.GIT/hooks"),
           ("dotless", ".g\u0131t/hooks")]:
@@ -1831,11 +1830,9 @@ suite "a sources half restore stays inside its workspace":
     else:
       let outside = top / "outside"
       createDir(outside)
-      # Members-only, `lib/a` on disk is a symlink. The half carries a file
-      # `lib/a`, which tar skips because something is there, a hard link
-      # `lib/h` to it, which tar makes a second name for that symlink, and
-      # `lib/h/hooks/post-checkout`, which tar would write through it: into
-      # the root clone's `.git`, or outside the workspace.
+      # A member below a hard link member is refused, whatever is already
+      # on disk, and the restore never writes through a link: the workspace
+      # and the directory outside it are unchanged.
       for (label, target) in [("dotgit", "../.git"), ("outside", outside)]:
         let (h, dir) = craftedHalf(top, "alias-" & label, "ws", [".", "lib"],
           [], "mkdir -p d/lib/h/hooks; cp f d/lib/a; ln d/lib/a d/lib/hh; " &
@@ -1852,10 +1849,9 @@ suite "a sources half restore stays inside its workspace":
         check "below the hard link member" in refusal(h, dir, ws)
         check treeOf(ws) == before
         check treeOf(outside).len == 0
-      # Where names are compared without letter case (APFS and HFS+ by
-      # default), tar writes `D/x` through the symlink `d` it has just
-      # unpacked; HFS+ also leaves U+200C out of a name. This filesystem
-      # keeps the two names apart, so what is checked here is the refusal.
+      # A member below a link member is refused with letter case and
+      # ignorable code points set aside. This filesystem keeps the two
+      # names apart, so what is checked here is the refusal.
       for (label, link, sub) in [("ascii", "d", "D"),
           ("latin", "\u00C9", "\u00E9"), ("ignorable", "d", "d\u200C")]:
         let (h, dir) = craftedHalf(top, "case-" & label, "ws", ["."], [],

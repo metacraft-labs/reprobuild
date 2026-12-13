@@ -189,9 +189,8 @@ That `repro` restores the sources and the native store. It never overwrites
 an existing checkout: when the workspace root is already a clone (a cloud
 environment clones it first), only the member repositories are unpacked into
 it, and they are added to its `.git/info/exclude`. Tar is given the
-workspace's directory and the checkout names exactly as written
-(`--no-unquote`, so `a\142` stays `a\142`), a declared path with a `.git`
-component in any letter case is refused, so is a member below a symlink or
+workspace's directory and the checkout names exactly as written, a declared
+path with a `.git` component in any letter case is refused, so is a member below a symlink or
 hard link member with letter case ignored, and the restore writes its marker
 and the exclude lines without following a symlink.
 Like the Nix half, the sources are unpacked with no owner and no special,

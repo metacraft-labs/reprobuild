@@ -190,14 +190,11 @@ const HfsIgnorable = [0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B,
   ## as `.git` (git refuses the same list in a tree, `is_hfs_dotgit`).
 
 proc namesGitDir(component: string): bool =
-  ## Whether a filesystem that ignores letter case (APFS and HFS+ by
-  ## default, a case-folded ext4 directory) could open the path component
-  ## `component` as `.git`. Unicode normalisation (NFD, which those
-  ## filesystems compare by) and case folding map no character outside
-  ## ASCII onto `.`, `g`, `i` or `t`; only a comparison by upper case reads
-  ## the dotless i (U+0131) as `I`, so it counts as `i` here. HFS+ also
-  ## skips the code points in `HfsIgnorable`. Compatibility forms, such as
-  ## fullwidth letters, are other names on every filesystem.
+  ## Whether the path component `component` names `.git` regardless of
+  ## letter case or ignorable code points: letters compared in lower case
+  ## (the dotless i U+0131 counted as `i`) and the code points in
+  ## `HfsIgnorable` left out. Compatibility forms, such as fullwidth
+  ## letters, are other names.
   var folded = ""
   for r in component.runes:
     let c = int(r)
@@ -224,9 +221,8 @@ proc checkSourcesDeclarations*(h: SourcesHalf): string =
   ## relative paths beneath it. A declared path holds no control character,
   ## because a checkout path becomes a line of `.git/info/exclude`. No
   ## component of a declared path names a `.git` directory, in any letter
-  ## case (`namesGitDir`): a members-only restore writes into the root's
-  ## clone, whose own `.git` a filesystem that ignores case also opens as
-  ## `.GIT`, and a checkout's `.git` is that checkout's. The id, which names
+  ## case (`namesGitDir`), so the restore never writes into a clone's own
+  ## `.git` directory. The id, which names
   ## the marker the restore writes, is the 32 lowercase hex digits
   ## `sourcesHalfId` makes.
   result = extractFilename(h.workspaceDir)
@@ -338,19 +334,12 @@ proc folded(name: string): string =
 
 proc belowLinkProblem(members: seq[TarMember]): string =
   ## No member lies below a symlink or hard link member, with letter case
-  ## ignored. `tar_members.finish` refuses a member below a symlink member
-  ## whose name matches byte for byte, and tar can still write through a
-  ## link it made itself in two ways. A hard link member whose target tar
-  ## skips, because a symlink is already on disk there (`--skip-old-files`),
-  ## becomes a second name for that symlink. And where names are compared
-  ## without letter case (APFS and HFS+ by default), `a/D/x` is written
-  ## through the symlink member `a/d`. A regular file member redirects
-  ## nothing: a symlink already on disk at its name is refused as a
-  ## directory on the way to what lies below it (`checkNoSymlinkOnDisk`),
-  ## and below a file tar only fails. So a file and a directory whose names
-  ## differ only in letter case, as a case-sensitive tree may hold them
-  ## (loose refs `Main` and `main/x`), still restore. "" when no member
-  ## lies below a link member.
+  ## and ignorable code points set aside, so the restore never writes
+  ## through a link (`tar_members.finish` covers byte-for-byte matches). A
+  ## regular file member is not a link (`checkNoSymlinkOnDisk` covers what
+  ## is on disk), so a file and a directory whose names differ only in
+  ## letter case (loose refs `Main` and `main/x`) still restore. "" when no
+  ## member lies below a link member.
   var links = initTable[string, TarMember]()
   for m in members:
     if m.kind in {'l', 'h'}: links[m.memberPath.folded] = m
@@ -578,12 +567,9 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   if members.len > 0:
     memberArgs = " --no-wildcards --anchored --no-ignore-case --"
   for m in members: memberArgs.add(" " & quoteShell(m))
-  # GNU tar decodes a backslash sequence such as `\142` in each name it is
-  # given (`--unquote`, the default), the directory after `-C` included:
-  # the checkout `a\142` would select `ab`, a directory `unpacked` above
-  # never held, and the workspace `q\142/ws` would be unpacked into
-  # `qb/ws`, which nothing here looked at. `--no-unquote` keeps every name
-  # after it as written, so it comes first.
+  # Every name reaches tar exactly as written, with no escape decoding,
+  # the directory after `-C` included, so tar unpacks only the members
+  # and the directory the checks examined; the option comes first.
   # The member checks confine where tar writes, not the modes it applies:
   # no special bit, no group or world write, no owner (§7 step 4.4).
   let command = "set -o pipefail; " & ExtractModeShell & "(" &
