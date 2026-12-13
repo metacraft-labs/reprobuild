@@ -6862,8 +6862,10 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
   ## It raises the same error, before anything compiles, when a package and
   ## a library it builds on (`BootstrapPackageLibraries`) would come from
   ## different sides -- one the project's (a tree the caller names, a
-  ## workspace checkout), the other this engine's own copy -- and the
-  ## project's checkout of the library cannot replace the engine's copy
+  ## workspace checkout), the other this engine's own copy -- and no
+  ## acceptable project checkout can replace the engine's copy: of the
+  ## library, when the package is the project's, or of the package itself,
+  ## when the package is the engine's copy and the library the project's
   ## (Cross-Repo-Source-Consumption.md §9.2b).
   ##
   ## The candidate lists below are written relative to
@@ -7140,7 +7142,10 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
   # is the engine's copy, the project's develop-mode checkout of that library
   # -- a sibling where the RECIPE's configuration looks, which the resolver
   # above does not anchor at when the SDK is a store copy -- replaces it.
-  # Any other mix is refused before compiling, naming both.
+  # When the package is the engine's copy and a library is the project's,
+  # the project's checkout of the PACKAGE, found and judged the same way,
+  # replaces the engine's copy first (the pre-pass before the pairs). Any
+  # other mix is refused before compiling, naming both.
   proc packageIndex(envName: string): int =
     for i, pkg in resolvedPackages:
       if pkg.envName == envName: return i
@@ -7209,6 +7214,63 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
               @workspaceRoots & configRoots):
             return packageCheckoutOf(anchored)
     ""
+  proc acceptableConfigCheckout(pkg: ResolvedBootstrapPackage): string =
+    # The project's checkout of ``pkg`` where the recipe's configuration
+    # finds it (the candidates re-anchored at each configuration root, as
+    # ``noteDisplaced`` re-anchors them), when it passes the judgement every
+    # sibling the resolver takes passes (`pinCheckedSiblingRoot`); "" when
+    # there is none or it fails. A sibling stale against the pin is often
+    # exactly why the resolver took the engine's copy (`staleSiblingRoot`),
+    # and taking it here would undo that verdict and compile one member of
+    # the set at a revision older than the one the others were pinned with
+    # -- the mix the one-side rule exists to prevent. Such a set is refused
+    # instead. Shared by both directions of the one-side rule below: the
+    # project's package taking a library's checkout, and a library on the
+    # project's side taking the package's.
+    for candidate in pkg.candidates:
+      if not candidate.startsWith(reprobuildParent & DirSep): continue
+      let rest = candidate[reprobuildParent.len + 1 .. ^1]
+      for root in configRoots:
+        if root.len == 0: continue
+        let marked = markedPackageRoot(root / rest, pkg.marker)
+        if marked.len == 0 or not isWorkspaceSiblingCheckout(
+            packageCheckoutOf(marked), reprobuildRoot,
+            @workspaceRoots & configRoots):
+          continue
+        var judged = ""
+        var ignoredNotices: seq[string]
+        try:
+          judged = pinCheckedSiblingRoot(identity, reprobuildRoot,
+            pkg.envName, pkg.marker, marked, @workspaceRoots & configRoots,
+            ignoredNotices, recipeRoot, buildRoot)
+        except SiblingSourceUnavailableError:
+          judged = ""
+        # The first checkout found is the one the configuration takes:
+        # judged and rejected, it is not replaced by a later one.
+        return (if samePackageRoot(judged, marked): marked else: "")
+    ""
+  proc takeWorkspaceCheckout(flags: var seq[string];
+      pkg: var ResolvedBootstrapPackage; checkoutRoot: string) =
+    # ``pkg`` compiles from the workspace checkout ``checkoutRoot`` instead
+    # of this engine's copy: its `--path:` names the checkout, and the
+    # checkout is no longer displaced (nor its variable told the engine's
+    # root, `providerCompileSourceSelection`).
+    let flagAt = flags.find("--path:" & pkg.root)
+    if flagAt >= 0:
+      flags[flagAt] = "--path:" & checkoutRoot
+    let checkout = packageCheckoutOf(checkoutRoot)
+    var keptDisplaced: seq[string]
+    for entry in displaced:
+      if not samePackageRoot(entry, checkout): keptDisplaced.add(entry)
+    displaced = keptDisplaced
+    var keptRoots: seq[(string, string)]
+    for entry in displacedRoots:
+      if entry[0] != pkg.envName: keptRoots.add(entry)
+    displacedRoots = keptRoots
+    pkg.root = checkoutRoot
+    pkg.engineCopy = false
+    pkg.sameAsEngine = rootIsEngines(identity, pkg.envName, pkg.marker,
+      checkoutRoot)
   # A package with NO workspace checkout anywhere (absent, not rejected) can
   # only come from this engine. When the dependent or one of its libraries is
   # absent and another member is a workspace checkout the resolver found on its
@@ -7271,6 +7333,53 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
       (if absent.len == 1: "has" else: "have") & " no workspace checkout " &
       "(looked for: " & resolvedPackages[packageIndex(absent[0])].candidates.join(", ") &
       "), and a package and the libraries it builds on come from one side")
+  # The engine's package with a project library
+  # (Cross-Repo-Source-Consumption.md §9.2b): the package resolved to this
+  # engine's copy only because the resolver never looked where the recipe's
+  # configuration finds its checkout, while a library it builds on is the
+  # project's. Measured 2026-12-13 with the pinned engine 0.2.38 (reprobuild
+  # 988974bf) on the nim-stackable-hooks producer recipe, which `repro lock
+  # refresh` in reprobuild compiles: nim-stackable-hooks resolved to the
+  # recipe's own tree, io-mon -- with no candidate anchored at the workspace,
+  # the SDK being the engine's store copy and the compile running from a
+  # scratch directory -- to the engine's seeded copy, although `<ws>/io-mon`
+  # sat clean at the pin. The set was refused, and its remedy ("bring io-mon
+  # to that pin") changed nothing. So the project's checkout of the PACKAGE,
+  # judged against the pins as any sibling the resolver takes is
+  # (`acceptableConfigCheckout`), replaces the engine's copy, and the pairs
+  # below then treat its remaining engine-copy libraries as for any project
+  # package: each replaced by its own acceptable checkout, or refused. A
+  # package with no such checkout, or one stale against the pin (often why
+  # the engine's copy was taken, `staleSiblingRoot`), keeps the refusal; a
+  # tree the caller named in `$<envName>` is never the engine's copy and so
+  # is never switched. This runs BEFORE the pairs: switching inside them
+  # would leave a library already compared with the engine's package on the
+  # engine's side.
+  for (dependentName, libraryNames) in BootstrapPackageLibraries:
+    let d = packageIndex(dependentName)
+    if d < 0: continue
+    var dependent = resolvedPackages[d]
+    if not dependent.engineCopy: continue
+    var projectLibrary = ""
+    for libraryName in libraryNames:
+      let l = packageIndex(libraryName)
+      if l < 0: continue
+      let library = resolvedPackages[l]
+      if not library.engineCopy and not library.sameAsEngine:
+        projectLibrary = library.envName & " (" & library.root & ")"
+        break
+    if projectLibrary.len == 0: continue
+    let checkoutRoot = acceptableConfigCheckout(dependent)
+    if checkoutRoot.len == 0 or samePackageRoot(checkoutRoot, dependent.root):
+      continue
+    let engineRoot = dependent.root
+    takeWorkspaceCheckout(result.flags, dependent, checkoutRoot)
+    resolvedPackages[d] = dependent
+    notices.add("repro: notice: " & dependent.envName & ": compiling " &
+      "against the workspace checkout " & checkoutRoot & ", not this " &
+      "engine's own copy " & engineRoot & ", because " & projectLibrary &
+      ", a library it builds on, is not this engine's copy, and a package " &
+      "and the libraries it builds on come from one side")
   for (dependentName, libraryNames) in BootstrapPackageLibraries:
     let d = packageIndex(dependentName)
     if d < 0: continue
@@ -7287,62 +7396,18 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
           (library.engineCopy and dependent.sameAsEngine):
         continue
       if not dependent.engineCopy:
-        # The project's checkout of the library, where the recipe's
-        # configuration finds it (the candidates re-anchored at each
-        # configuration root, as ``noteDisplaced`` re-anchors them).
-        var checkoutRoot = ""
-        for candidate in library.candidates:
-          if checkoutRoot.len > 0: break
-          if not candidate.startsWith(reprobuildParent & DirSep): continue
-          let rest = candidate[reprobuildParent.len + 1 .. ^1]
-          for root in configRoots:
-            if root.len == 0: continue
-            let marked = markedPackageRoot(root / rest, library.marker)
-            if marked.len > 0 and isWorkspaceSiblingCheckout(
-                packageCheckoutOf(marked), reprobuildRoot,
-                @workspaceRoots & configRoots):
-              checkoutRoot = marked
-              break
-        # The checkout is judged against the pins as any sibling the
-        # resolver takes is (`pinCheckedSiblingRoot`). A sibling stale
-        # against the pin is often exactly why the resolver took the
-        # engine's copy (`staleSiblingRoot`), and taking it here would undo
-        # that verdict and compile the package against a library revision
-        # older than the one it was pinned with -- the mix this check
-        # exists to prevent. Such a set is refused below instead.
+        # The project's checkout of the library, judged against the pins
+        # (`acceptableConfigCheckout`), replaces the engine's copy.
+        let checkoutRoot = acceptableConfigCheckout(library)
         if checkoutRoot.len > 0:
-          var judged = ""
-          var ignoredNotices: seq[string]
-          try:
-            judged = pinCheckedSiblingRoot(identity, reprobuildRoot,
-              library.envName, library.marker, checkoutRoot,
-              @workspaceRoots & configRoots, ignoredNotices, recipeRoot,
-              buildRoot)
-          except SiblingSourceUnavailableError:
-            judged = ""
-          if not samePackageRoot(judged, checkoutRoot):
-            checkoutRoot = ""
-        if checkoutRoot.len > 0:
-          let flagAt = result.flags.find("--path:" & library.root)
-          if flagAt >= 0:
-            result.flags[flagAt] = "--path:" & checkoutRoot
-          let checkout = packageCheckoutOf(checkoutRoot)
-          var keptDisplaced: seq[string]
-          for entry in displaced:
-            if not samePackageRoot(entry, checkout): keptDisplaced.add(entry)
-          displaced = keptDisplaced
-          var keptRoots: seq[(string, string)]
-          for entry in displacedRoots:
-            if entry[0] != library.envName: keptRoots.add(entry)
-          displacedRoots = keptRoots
+          let engineRoot = library.root
+          takeWorkspaceCheckout(result.flags, library, checkoutRoot)
           notices.add("repro: notice: " & library.envName & ": compiling " &
             "against the workspace checkout " & checkoutRoot & ", not this " &
-            "engine's own copy " & library.root & ", because " &
+            "engine's own copy " & engineRoot & ", because " &
             dependent.envName & " (" & dependent.root & ") is not this " &
             "engine's copy either, and a package and the libraries it " &
             "builds on come from one side")
-          library.root = checkoutRoot
-          library.engineCopy = false
           resolvedPackages[l] = library
           continue
       refuse(mixedPackageClosureRefusal(dependent, library,
