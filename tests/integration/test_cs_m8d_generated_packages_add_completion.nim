@@ -8,8 +8,12 @@
 ## a scratch directory so it is a project outside this tree) builds one
 ## program, `csm8d-tool`, with `nim.c`, and hands its binary to each producer
 ## as an ordinary executable component. Its recipe says nothing about
-## completion. Each case runs the real `repro build` on it and reads every
-## package back with that format's own tools:
+## completion. The program names its description as its own command line
+## (clispec's `cliOwnCommandLine`), so its Executable Protocol Note lists
+## `complete-request/1`: the build writes completion files only for such a
+## program, and its scripts ask through `--exec-protocol=complete-request/1`.
+## Each case runs the real `repro build` on it and reads every package back
+## with that format's own tools:
 ##
 ##   1. **Native.** Each package holds the Bash, Zsh and Fish scripts at its
 ##      format's locations (`dpkg-deb -c` and the data tar for the .deb,
@@ -91,9 +95,11 @@
 ## `runtime-x86_64` on `PATH`). Without them a case is skipped, except in a
 ## gate run (`REPROBUILD_GATE_RUN=1`), where it fails.
 ##
-## clispec is found as this repository's `config.nims` finds it (the
-## `../nim-cli-spec` checkout, else `$CLI_SPEC_SRC`; `REPRO_SIBLING_POLICY=pin`
-## takes the variable even when the checkout exists).
+## clispec and nim-exec-protocols are found as this repository's
+## `config.nims` finds them (the `../nim-cli-spec` and `../nim-exec-protocols`
+## checkouts, else `$CLI_SPEC_SRC` and `$EXEC_PROTOCOLS_SRC`;
+## `REPRO_SIBLING_POLICY=pin` takes the variables even when the checkouts
+## exist).
 ##
 ## MOCKS: none. The real `repro` of this build compiles the fixture's recipe
 ## and the program with the real Nim, runs the real `repro-completion-files`
@@ -119,6 +125,10 @@ const
   FixtureDir = ReprobuildRepoRoot / "tests" / "fixtures" /
     "cs_m8d_generated_packages"
   Program = "csm8d-tool"
+  CompleteRequestWord = "--exec-protocol=complete-request/1"
+    ## The word the scripts of a program whose note lists
+    ## `complete-request/1` ask for candidates with, the only kind of
+    ## program the build writes completion files for.
   Shells = ["bash", "zsh", "fish"]
   CrossTriple = "armv7-unknown-linux-gnueabihf"
   AllFormats = ["deb", "rpm", "arch", "tarball", "appimage", "prefix"]
@@ -248,6 +258,11 @@ proc projectWith(formats: openArray[string]; cli = true;
   let clispec = siblingSrc("nim-cli-spec", "CLI_SPEC_SRC", "clispec.nim")
   doAssert fileExists(clispec / "clispec.nim"), "nim-cli-spec not found: " &
     "no ../nim-cli-spec beside this checkout and no $CLI_SPEC_SRC"
+  let execProtocols = siblingSrc("nim-exec-protocols", "EXEC_PROTOCOLS_SRC",
+    "exec_protocols" / "ids.nim")
+  doAssert fileExists(execProtocols / "exec_protocols" / "ids.nim"),
+    "nim-exec-protocols not found: no ../nim-exec-protocols beside this " &
+    "checkout and no $EXEC_PROTOCOLS_SRC"
   result.scratch = expandFilename(createTempDir("cs-m8d-packages-", ""))
   releaseDirAtProcessExit(result.scratch)
   result.root = result.scratch / "project"
@@ -257,6 +272,7 @@ proc projectWith(formats: openArray[string]; cli = true;
     quoted.add("\"" & f & "\"")
   var recipe = readFile(FixtureDir / "repro.nim")
     .replace("__CLISPEC_SRC__", clispec)
+    .replace("__EXEC_PROTOCOLS_SRC__", execProtocols)
     .replace("__REPRO_DSL_SRC__",
       ReprobuildRepoRoot / "libs" / "repro_project_dsl" / "src")
     .replace("__FORMATS__", quoted.join(", "))
@@ -997,7 +1013,7 @@ suite "test_cs_m8d_generated_packages_add_completion":
           "MSI case below")
       else:
         let expected = nativePowerShellScript()
-        check "__complete" in expected
+        check CompleteRequestWord in expected
         let (p, code) = builtWindowsPackages()
         require code == 0
         let exe = p.root / "build" / "bin" / (Program & ".exe")
@@ -1220,7 +1236,7 @@ suite "test_cs_m8d_generated_packages_add_completion":
         require p.reproBuild("windows-msi").code == 0
         let exe = p.root / "build" / "bin" / (Program & ".exe")
         let expected = printedScript(exe, "powershell")
-        check "__complete" in expected
+        check CompleteRequestWord in expected
         let msi = onlyFile(p.root / "build" / "dist", ".msi")
         msiChecks(msi, expected, p.scratch)
         # For an install check in a disposable machine (never this one):

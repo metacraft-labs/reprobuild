@@ -124,8 +124,9 @@ when defined(reproProviderMode):
   # never runs it, so a binary the build host cannot run gets its files
   # too. The compile itself is left as the recipe wrote it.
   #
-  # A binary whose note does not list ``complete-request/1`` gets no files
-  # (``completion_files``): what the graph cannot know before the compile
+  # Only a binary whose note lists ``complete-request/1`` gets files: one
+  # whose note does not list it, or that carries no note, gets none
+  # (``completion_files``), which the graph cannot know before the compile
   # runs. So the edge's files are optional outputs, and their absence is
   # cached like their presence. A packaging producer that installs the
   # files needs them, though, and an optional output is not for an output

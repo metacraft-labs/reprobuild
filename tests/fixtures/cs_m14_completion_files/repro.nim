@@ -14,9 +14,9 @@
 ## * `csm14-plain` with clispec's `cliProgram` alone, so it carries no
 ##   note.
 ##
-## The last two print their own completion script for
-## `--printCompletion=<shell>`, which the test compares the generated files
-## with.
+## The last two print clispec's completion script for
+## `--printCompletion=<shell>`, but the build writes no completion files for
+## them: neither note lists `complete-request/1`.
 ##
 ## The test copies this package to a scratch directory and fills in:
 ##

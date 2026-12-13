@@ -10,8 +10,9 @@
 ## It never runs the program: the scripts depend only on the program's name
 ## and on the completion entry word, which it takes from the built binary's
 ## Executable Protocol Note, read with nim-exec-protocols' reader
-## (https://github.com/metacraft-labs/nim-exec-protocols). A binary whose
-## note does not list ``complete-request/1`` gets no files. The rest is
+## (https://github.com/metacraft-labs/nim-exec-protocols). Only a binary
+## whose note lists ``complete-request/1`` gets files; one whose note does
+## not list it, or that carries no note, gets none. The rest is
 ## ``repro_project_dsl/completion_files``'s ``runProducer``; see that module
 ## for the files and the word.
 

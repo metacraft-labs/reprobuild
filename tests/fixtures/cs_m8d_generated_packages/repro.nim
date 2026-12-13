@@ -3,8 +3,10 @@
 ##
 ## One executable with a `cli:` section, `csm8d-tool`, compiled with `nim.c`
 ## from `src/csm8d_tool.nim` (which imports this file, so it compiles in the
-## DSL's thin mode, and prints its own completion script for
-## `--printCompletion=<shell>`), and the package outputs reprobuild generates:
+## DSL's thin mode, names its description as its own command line, so its
+## Executable Protocol Note lists `complete-request/1`, and prints its own
+## completion script for `--printCompletion=<shell>`), and the package
+## outputs reprobuild generates:
 ## for a Linux target a .deb, an .rpm, an Arch package, a tarball, an
 ## AppImage and an installed prefix; for a Windows target an MSI, a tarball
 ## and a Scoop manifest over it. Nothing here mentions shell completion: the
@@ -13,6 +15,8 @@
 ## The test copies this package to a scratch directory and fills in:
 ##
 ## * `__CLISPEC_SRC__`: nim-cli-spec's `src/` directory;
+## * `__EXEC_PROTOCOLS_SRC__`: nim-exec-protocols' `src/` directory, which
+##   clispec's `cliOwnCommandLine` writes the program's note with;
 ## * `__REPRO_DSL_SRC__`: this repository's `libs/repro_project_dsl/src`,
 ##   which the program's thin import of this file needs;
 ## * `__FORMATS__`: the formats to build, as Nim string literals
@@ -38,6 +42,7 @@ when reproDslMode != rdmThin:
 
 const
   ClispecSrc = "__CLISPEC_SRC__"
+  ExecProtocolsSrc = "__EXEC_PROTOCOLS_SRC__"
   ReproDslSrc = "__REPRO_DSL_SRC__"
   Formats = [__FORMATS__]
   OmitCompletion = __OMIT_COMPLETION__
@@ -127,7 +132,7 @@ package cs_m8d_generated_packages:
           nim.c(
             source = "src/csm8d_tool.nim",
             output = "build/bin/csm8d-tool.exe",
-            paths = @[ClispecSrc, ReproDslSrc],
+            paths = @[ClispecSrc, ExecProtocolsSrc, ReproDslSrc],
             nimcache = "build/nimcache/csm8d-tool-windows",
             skipUserCfg = true,
             defines = @["release"],
@@ -141,7 +146,7 @@ package cs_m8d_generated_packages:
           nim.c(
             source = "src/csm8d_tool.nim",
             binary = "build/bin/csm8d-tool.exe",
-            paths = @[ClispecSrc, ReproDslSrc],
+            paths = @[ClispecSrc, ExecProtocolsSrc, ReproDslSrc],
             nimcache = "build/nimcache/csm8d-tool",
             skipUserCfg = true,
             defines = @["release"],
@@ -178,7 +183,7 @@ package cs_m8d_generated_packages:
       let exe = nim.c(
         source = "src/csm8d_tool.nim",
         binary = "build/bin/csm8d-tool",
-        paths = @[ClispecSrc, ReproDslSrc],
+        paths = @[ClispecSrc, ExecProtocolsSrc, ReproDslSrc],
         nimcache = "build/nimcache/csm8d-tool",
         skipUserCfg = true,
         defines = @["release"],

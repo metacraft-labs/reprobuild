@@ -14,9 +14,10 @@
 ## * `csm14-entries`, with nim-entrypoints' `main:` but no `describeProgram`;
 ## * `csm14-plain`, without nim-entrypoints.
 ##
-## A script may call only a word the binary's note lists: a binary whose note
-## does not list `complete-request/1` gets no files, and one without a note
-## gets clispec's `__complete`.
+## A program states that it answers completion requests by listing
+## `complete-request/1` in its note, and only such a program gets files: a
+## binary whose note does not list it gets none, and neither does one without
+## a note.
 ##
 ## Each case runs the real `repro build` on it and reads the build report and
 ## the tree:
@@ -25,14 +26,14 @@
 ##      has a note that lists no protocol, and `csm14-plain` has no note
 ##      (read here with nim-exec-protocols' own reader); each program's
 ##      completion edge (`<compile id>.completion-files`) succeeds;
-##      `csm14-describe`'s and `csm14-plain`'s wrote
-##      `build/completions/<program>/{<program>.bash,_<program>,
-##      <program>.fish,<program>.ps1}`, `csm14-describe`'s calling
-##      `--exec-protocol=complete-request/1` and `csm14-plain`'s clispec's
-##      `__complete`, each byte-equal to what the binary itself prints for
-##      that shell (`--exec-protocol=completion-script/1 <shell>` for
-##      `csm14-describe`, the program's own `completionScript` for
-##      `csm14-plain`), on this host; `csm14-entries`' wrote none; bash
+##      `csm14-describe`'s wrote `build/completions/<program>/{<program>.bash,
+##      _<program>,<program>.fish,<program>.ps1}`, calling
+##      `--exec-protocol=complete-request/1`, each byte-equal to what the
+##      binary itself prints for that shell
+##      (`--exec-protocol=completion-script/1 <shell>`), on this host;
+##      `csm14-entries`' and `csm14-plain`'s wrote none, and the four files
+##      an earlier reprobuild wrote for `csm14-plain` (calling clispec's
+##      `__complete`, planted before the build) are gone; bash
 ##      (the first on `PATH` with the `complete` builtin; skipped loudly when
 ##      there is none), with `csm14-describe`'s bash file sourced, completes
 ##      its flag and its subcommand through the binary; the edge declares the binary as its
@@ -59,7 +60,8 @@
 ## Negative control (case 3): the same package with `csm14-describe`'s `cli:`
 ## section removed (its program then has no description, but still uses
 ## nim-entrypoints' `main:`) has no completion edge for it and writes no
-## completion files for it; the other two keep theirs.
+## completion files for it; the other two still have their edges, which
+## succeed and write none.
 ##
 ## Case 4: a second Nim compile writing a file named `csm14-plain` (in
 ## another directory) makes the build fail before anything runs, naming both
@@ -69,10 +71,11 @@
 ## executable stands behind it for a compile that registers no implicit
 ## target.
 ##
-## Negative control for the rule: with the producer's `__complete` fallback
+## Negative controls for the rule: with the producer's `__complete` fallback
 ## restored for a note without `complete-request/1`, case 2's `main`-only
 ## build gets `__complete` files and case 1's `csm14-entries` gets files, and
-## both cases fail.
+## both cases fail; with it restored for a binary without a note, case 1's
+## `csm14-plain` gets `__complete` files, and cases 1 and 3 fail.
 ##
 ## clispec, nim-entrypoints and nim-exec-protocols (which nim-entrypoints
 ## imports) are found as this repository's `config.nims` finds them (the
@@ -112,6 +115,8 @@ const
     ## self-description entries. An empty list would name none and so keep
     ## them.
   ClispecEntry = "__complete"
+    ## clispec's own completion word, which no note can list: no file the
+    ## build writes calls it.
   DescribeCli = """    cli:
       help "The fixture's program that describes itself"
       flag jobs is int, default = 2, help = "How many jobs to run"
@@ -271,15 +276,13 @@ proc listsCompleteRequest(p: Project; program: string): bool =
   ## Whether `program`'s built binary's note lists `complete-request/1`.
   readExecProtocols(p.binary(program)).answers("complete-request/1")
 
-proc printedScript(p: Project; program, shell: string): string =
-  ## What `program`'s binary prints as its completion script for `shell`.
-  let args =
-    if program == Describe:
-      @["--exec-protocol=completion-script/1", shell]
-    else: @["--printCompletion=" & shell]
-  let run = runProgramSplit(p.binary(program), args, p.root,
+proc printedScript(p: Project; shell: string): string =
+  ## What `csm14-describe`'s binary prints as its completion script for
+  ## `shell`.
+  let args = @["--exec-protocol=completion-script/1", shell]
+  let run = runProgramSplit(p.binary(Describe), args, p.root,
     newStringTable(modeCaseSensitive))
-  checkpoint(program & " " & args.join(" ") & " -> exit " & $run.code &
+  checkpoint(Describe & " " & args.join(" ") & " -> exit " & $run.code &
     " " & run.stderr)
   doAssert run.code == 0
   run.stdout
@@ -355,6 +358,12 @@ suite "test_cs_m14_package_build_generates_completion_files":
 
   test "each cli: executable gets four files from its description":
     let p = projectWith()
+    # The files an earlier reprobuild wrote for a program without a note:
+    # they call a word the build cannot know the program answers.
+    createDir(p.completionDir("csm14-plain"))
+    for shell in Shells:
+      writeFile(p.completionDir("csm14-plain") / fileName(shell,
+        "csm14-plain"), "# csm14-plain " & ClispecEntry & "\n")
     let first = p.reproBuild("first")
     check first.code == 0
 
@@ -369,7 +378,7 @@ suite "test_cs_m14_package_build_generates_completion_files":
 
     p.checkFiles(Describe, DescribeEntry)
     p.checkNoFiles("csm14-entries")
-    p.checkFiles("csm14-plain", ClispecEntry)
+    p.checkNoFiles("csm14-plain")
 
     # The files complete: bash asks the binary through the protocol word.
     let bash = interactiveBash()
@@ -384,14 +393,12 @@ suite "test_cs_m14_package_build_generates_completion_files":
         @["--jobs"]
       check p.bashCompletes(bash, Describe, Describe & " gr") == @["greet"]
 
+    # Byte-equal, on this host, to what the binary prints.
+    for shell in Shells:
+      let path = p.completionDir(Describe) / fileName(shell, Describe)
+      checkpoint(Describe & " " & shell)
+      check fileExists(path) and readFile(path) == p.printedScript(shell)
     for program in Programs:
-      # Byte-equal, on this host, to what the binary prints.
-      if program != "csm14-entries":
-        for shell in Shells:
-          let path = p.completionDir(program) / fileName(shell, program)
-          checkpoint(program & " " & shell)
-          check fileExists(path) and
-            readFile(path) == p.printedScript(program, shell)
       let edge = first.report.action(completionId(program))
       checkpoint(program & " edge: " & $edge)
       check edge{"status"}.getStr() == "asSucceeded"
@@ -418,7 +425,7 @@ suite "test_cs_m14_package_build_generates_completion_files":
     check real.reproBuild("real").code == 0
     var expected: seq[string]
     for shell in Shells:
-      expected.add(real.printedScript(Describe, shell))
+      expected.add(real.printedScript(shell))
     # The same project, with a binary that cannot run: a relocatable
     # object, which carries the program's note but no loader runs.
     let p = projectWith(textLink = true)
@@ -487,10 +494,13 @@ suite "test_cs_m14_package_build_generates_completion_files":
       "asSucceeded"
     check built.report.action(completionId(Describe)).kind == JNull
     check not dirExists(p.completionDir(Describe))
-    # Control: `csm14-plain` still gets its files, and `csm14-entries`
-    # still gets none.
-    p.checkNoFiles("csm14-entries")
-    p.checkFiles("csm14-plain", ClispecEntry)
+    # Control: the other two still have their edges, which succeed and,
+    # their notes not listing `complete-request/1`, write no files.
+    for program in ["csm14-entries", "csm14-plain"]:
+      checkpoint(program)
+      check built.report.action(completionId(program)){"status"}.getStr() ==
+        "asSucceeded"
+      p.checkNoFiles(program)
 
   test "two compiles of one cli: executable are refused, naming both":
     let p = projectWith(duplicate = true)

@@ -15,16 +15,22 @@
 ##
 ##   * a note that lists ``complete-request/1`` (a program that registers
 ##     nim-entrypoints' ``describeProgram`` and whose build enables its
-##     ``complete`` entry, or one whose clispec description is its own
-##     command line) gives ``--exec-protocol=complete-request/1``;
-##   * a note that does not list it gives **no files**: the scripts would
-##     call a word the program is not known to answer, and a program built
-##     without its ``complete`` entry does not answer clispec's
-##     ``__complete`` either (its ``main`` sees the request), so Tab would
-##     print the program's failure into the user's shell. The producer
-##     writes nothing, says so in one line, and succeeds;
-##   * a binary that carries no note at all gives clispec's ``__complete``,
-##     as before notes existed.
+##     ``complete`` entry, or one whose main module names its clispec
+##     description as its own command line with ``cliOwnCommandLine``)
+##     gives ``--exec-protocol=complete-request/1``;
+##   * a note that does not list it, and a binary that carries no note at
+##     all, give **no files**. A program states that it answers completion
+##     requests by listing ``complete-request/1`` in its note; any other
+##     word a script could call (clispec's hidden ``__complete``, say) is
+##     one the build cannot know the program answers, and a program that
+##     does not answer it prints its failure into the user's shell on Tab.
+##     The producer writes nothing, removes the program's files an earlier
+##     build wrote, says why in one line, and succeeds.
+##
+## A packaging producer that installs the files makes them ordinary outputs
+## of the edge (``runtime_provider``), so a package of a binary that gets no
+## files fails at the edge, which names them; the producer's
+## ``omitShellCompletion`` leaves them out of the package instead.
 ##
 ## The note is a short list of protocol ids the binary carries in its own
 ## file (https://github.com/metacraft-labs/nim-exec-protocols). The producer
@@ -97,12 +103,22 @@ type
 
 proc completionEntryOf*(note: NoteCompletion): string =
   ## The completion entry word of a program whose note says ``note``, or ""
-  ## when its files must not be written (``ncUnlisted``: the note does not
-  ## list the one word a script could call).
+  ## when its files must not be written: only a note that lists
+  ## ``complete-request/1`` names a word a script may call.
   case note
   of ncListed: ProtocolCompletionEntry
-  of ncUnlisted: ""
-  of ncNoNote: DefaultCompletionEntry
+  of ncUnlisted, ncNoNote: ""
+
+proc noFilesReason(note: NoteCompletion; binary: string): string =
+  ## Why a binary whose note says ``note`` gets no completion files, for
+  ## the producer's one line.
+  case note
+  of ncNoNote:
+    binary & " carries no Executable Protocol Note, so it does not list " &
+      CompleteRequestProtocol
+  of ncUnlisted, ncListed:
+    "the Executable Protocol Note of " & binary & " does not list " &
+      CompleteRequestProtocol
 
 proc completionScripts*(program, entry: string):
     seq[tuple[fileName, text: string]] =
@@ -144,10 +160,11 @@ proc runProducer*(args: openArray[string];
   ## (``--program=``, ``--binary=``, ``--out-dir=``, each once), asks
   ## ``noteCompletion`` what the binary's note says about
   ## ``complete-request/1`` (it raises ``IOError``/``OSError`` when the
-  ## binary cannot be read) and writes the files, or none when the note does
-  ## not list it (see the module's header). Returns the exit code: 0 on
-  ## success, including when it wrote no files; 2 for a usage error; 1 when
-  ## the binary cannot be read or the files cannot be written.
+  ## binary cannot be read) and writes the files, or none when the binary
+  ## has no note or its note does not list it (see the module's header).
+  ## Returns the exit code: 0 on success, including when it wrote no files;
+  ## 2 for a usage error; 1 when the binary cannot be read or the files
+  ## cannot be written.
   var program, binary, outDir: string
   var seen: seq[string]
   for arg in args:
@@ -176,7 +193,8 @@ proc runProducer*(args: openArray[string];
     if not validCompletionProgram(program):
       raise newException(ValueError, "cannot name completion files after `" &
         program & "`: a program name is not empty and has no path separator")
-    let entry = completionEntryOf(noteCompletion(binary))
+    let note = noteCompletion(binary)
+    let entry = completionEntryOf(note)
     if entry.len == 0:
       # Files an earlier build wrote would still call the old word; the
       # engine removes them before the edge runs, and so does this, for a
@@ -184,11 +202,12 @@ proc runProducer*(args: openArray[string];
       for name in completionFileNames(program):
         removeFile(outDir / name)
       stdout.writeLine(CompletionFilesProducerName & ": wrote no " &
-        "completion files for " & program & ": the Executable Protocol " &
-        "Note of " & binary & " does not list " & CompleteRequestProtocol &
-        ", and a script may call no other word (a program that registers " &
-        "nim-entrypoints' describeProgram lists it when its build enables " &
-        "the complete entry)")
+        "completion files for " & program & ": " &
+        noFilesReason(note, binary) & ", and a script may call no other " &
+        "word (a program that registers nim-entrypoints' describeProgram " &
+        "lists it when its build enables the complete entry, and one " &
+        "whose main module names its clispec command line with " &
+        "cliOwnCommandLine lists it too)")
       return 0
     writeCompletionFiles(program, entry, outDir)
     stdout.writeLine(CompletionFilesProducerName & ": wrote " &

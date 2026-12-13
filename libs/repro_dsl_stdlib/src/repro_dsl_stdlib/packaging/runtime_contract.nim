@@ -1996,7 +1996,8 @@ proc publicEntryPoints*(tree: StagedTree): seq[StagedFile] =
 # omitShellCompletion`` is the opt-out.
 #
 # A binary whose Executable Protocol Note does not list
-# ``complete-request/1`` gets no files from its edge. Asking for the files
+# ``complete-request/1``, or that carries no note, gets no files from its
+# edge. Asking for the files
 # here makes them ordinary outputs of that edge, so such a package fails at
 # the edge, naming the files, rather than shipping scripts that call a word
 # the program does not answer.

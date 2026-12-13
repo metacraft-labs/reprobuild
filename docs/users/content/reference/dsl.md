@@ -671,17 +671,25 @@ The scripts are generated from the description and from the built binary's
 [Executable Protocol Note](https://github.com/metacraft-labs/nim-exec-protocols),
 a short list of the protocols the binary answers, carried in its own file.
 The note is read, and the program is never run, so a binary built for
-another machine gets its scripts too. A program whose note lists
-`complete-request/1` is asked for candidates through
+another machine gets its scripts too. A program states that it supports
+completion by listing `complete-request/1` in its note, and only such a
+program gets scripts, which ask it for candidates through
 `--exec-protocol=complete-request/1`. A program whose note does not list
-it gets no scripts, because a script may call only a word the program is
-known to answer: the build succeeds, and the edge's log says why it wrote
-none. A program that carries no note at all is asked through clispec's
-`__complete`. A program that registers nim-entrypoints'
-`describeProgram` lists `complete-request/1` when its build holds the
-`complete` entry. A build that names no entries holds it, with the other
-self-description entries, by default; a build that names a list holds
-only what it names (`-d:entrypoint=main` builds `main` alone).
+it, or that carries no note at all, gets none, because a script may call
+only a word the program is known to answer: the build succeeds, removes
+any scripts an earlier build wrote for it, and the edge's log says why it
+wrote none. Two ways to list the protocol:
+
+- a program that registers nim-entrypoints' `describeProgram` lists it
+  when its build holds the `complete` entry. A build that names no entries
+  holds it, with the other self-description entries, by default; a build
+  that names a list holds only what it names (`-d:entrypoint=main` builds
+  `main` alone);
+- a program that parses its command line with clispec names its
+  description as its own command line in its main module,
+  `cliOwnCommandLine(<Type>)` from `clispec/program_note`, and lists it in
+  every build that holds `main`.
+
 The compile is the one whose `--out:` file is named after the executable's
 binary; two such compiles in one package are refused. An executable no Nim
 compile builds gets no scripts. Under `repro build --target=<triple>` the
@@ -695,10 +703,10 @@ The packaging producers (`debPackage`, `rpmPackage`, `archPackage`,
 `tarballPackage`, `appImagePackage`, `installedPrefix`, `msiPackage` and
 `scoopPackage`) install these scripts on their own, for every executable
 component built by such a compile; the recipe declares nothing for them.
-A package of an executable whose note does not list `complete-request/1`
-fails at that executable's completion step, which names the missing
-scripts: enable the program's `complete` entry, or set
-`omitShellCompletion = true` (below). The scripts are named after,
+A package of an executable whose note does not list `complete-request/1`,
+or that carries no note, fails at that executable's completion step, which
+names the missing scripts: make the program list the protocol (above), or
+set `omitShellCompletion = true` (below). The scripts are named after,
 and complete, the name the package installs the executable under. `<p>`
 below is that name:
 
