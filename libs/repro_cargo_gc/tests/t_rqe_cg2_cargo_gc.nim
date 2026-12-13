@@ -15,6 +15,13 @@
 ## real upgrade. (On Windows, where a shell wrapper is not available, the bump
 ## is a RUSTFLAGS change instead: different hashes, same fingerprint
 ## machinery; the toolchain-orphan rule is then exercised less precisely.)
+##
+## The cargo the fixture runs is the real one, behind the cargo shim when the
+## shim is first on PATH (reprobuild's dev shell puts it there on Linux). The
+## fixture stands in for the wrapper in front of cargo and records live sets
+## itself; run through the shim, every build would also record one of the
+## shim's, and the cases that count what was recorded (no set after
+## `record = false`, exactly one set after one build) would fail in that shell.
 
 import std/[algorithm, json, os, osproc, sequtils, strutils, tables, tempfiles,
             unittest]
@@ -32,9 +39,19 @@ type Fixture = object
   ws: string
   target: string
   lib: string  ## current library crate name
+  cargo: string ## the real cargo (`realCargo`)
+
+proc realCargo(): string =
+  ## The first `cargo` on PATH, or the cargo behind it when it is the cargo
+  ## shim (`real_cargo.cargoBehindShim`).
+  let onPath = findExe("cargo", followSymlinks = false)
+  if isCargoShim(onPath):
+    cargoBehindShim(onPath, getEnv("PATH"), getEnv(RealVar))
+  else: onPath
 
 proc newFixture(): Fixture =
-  doAssert findExe("cargo").len > 0 and findExe("rustc").len > 0,
+  result.cargo = realCargo()
+  doAssert result.cargo.len > 0 and findExe("rustc").len > 0,
     "this test needs cargo and rustc on PATH (nix develop provides them)"
   result.root = createTempDir("rqe_cg2_", "")
   result.ws = result.root / "ws"
@@ -109,7 +126,8 @@ proc cargoJson(fx: Fixture; args: seq[string]; tc = tcA;
     else:
       putEnv("RUSTC", bumpedRustc(fx.root))
   try:
-    let (output, code) = execCmdEx("cargo " & args.map(quoteShell).join(" ") &
+    let (output, code) = execCmdEx(quoteShell(fx.cargo) & " " &
+      args.map(quoteShell).join(" ") &
       " --offline --quiet --message-format=json", workingDir = fx.ws)
     doAssert code == 0, "cargo failed: " & output
     result = output.splitLines.filterIt(it.len > 0)
