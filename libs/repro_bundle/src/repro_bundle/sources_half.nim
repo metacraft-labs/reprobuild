@@ -3,7 +3,10 @@
 ## workspace nests it, `origin` set to the real remote, and the workspace's
 ## checkout state.
 
-import std/[algorithm, json, os, sets, strutils, tempfiles]
+import std/[algorithm, json, os, sets, strutils, tables, tempfiles]
+from std/posix import Mode, close, read, write, errno, EEXIST, ENOENT,
+  O_RDONLY, O_WRONLY, O_CREAT, O_TRUNC, O_CLOEXEC
+from std/unicode import runes, toLower, toUTF8
 import repro_local_store/store_bundle
 import repro_local_store/tar_members
 import ./exec
@@ -179,15 +182,49 @@ proc parentPaths(path: string): seq[string] =
     result.add(path[0 ..< i])
     i = path.find('/', i + 1)
 
+const HfsIgnorable = [0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B,
+  0x202C, 0x202D, 0x202E, 0x206A, 0x206B, 0x206C, 0x206D, 0x206E, 0x206F,
+  0xFEFF]
+  ## The code points HFS+ leaves out when it compares two names: there a
+  ## `.git` with U+200C between two of its letters is the same directory
+  ## as `.git` (git refuses the same list in a tree, `is_hfs_dotgit`).
+
+proc namesGitDir(component: string): bool =
+  ## Whether the path component `component` names `.git` regardless of
+  ## letter case or ignorable code points: letters compared in lower case
+  ## (the dotless i U+0131 counted as `i`) and the code points in
+  ## `HfsIgnorable` left out. Compatibility forms, such as fullwidth
+  ## letters, are other names.
+  var folded = ""
+  for r in component.runes:
+    let c = int(r)
+    if c in HfsIgnorable: continue
+    if c == 0x131: folded.add('i')
+    elif c < 0x80: folded.add(toLowerAscii(char(c)))
+    else: return false
+  folded == ".git"
+
+proc inGitDir(path: string): bool =
+  ## Whether any component of the relative `path` names a `.git` directory
+  ## (`namesGitDir`).
+  for component in path.split('/'):
+    if namesGitDir(component): return true
+
+proc shown(path: string): string =
+  ## `path` as a message shows it: quoted, on one line, whatever it holds.
+  result.addQuoted(path)
+
 proc checkSourcesDeclarations*(h: SourcesHalf): string =
   ## §7 step 4.1. The half's top directory name (returned), its declared
   ## checkout paths and its carried state files must be paths the member
   ## check can compare against: a single directory name, and canonical
   ## relative paths beneath it. A declared path holds no control character,
-  ## because a checkout path becomes a line of `.git/info/exclude`, and no
-  ## checkout lies in the root's `.git`, which a members-only restore
-  ## writes. The id, which names the marker the restore writes, is the 32
-  ## lowercase hex digits `sourcesHalfId` makes.
+  ## because a checkout path becomes a line of `.git/info/exclude`. No
+  ## component of a declared path names a `.git` directory, in any letter
+  ## case (`namesGitDir`), so the restore never writes into a clone's own
+  ## `.git` directory. The id, which names
+  ## the marker the restore writes, is the 32 lowercase hex digits
+  ## `sourcesHalfId` makes.
   result = extractFilename(h.workspaceDir)
   if result.len == 0 or result == "." or result == ".." or '/' in result or
       '\0' in result:
@@ -202,13 +239,17 @@ proc checkSourcesDeclarations*(h: SourcesHalf): string =
     if not isCanonicalRelative(r.relPath) or hasControlChar(r.relPath):
       bundleFail("the sources half declares the checkout path " &
         r.relPath.escape & ", which is not a canonical relative path")
-    if r.relPath.within(".git"):
+    if r.relPath.inGitDir:
       bundleFail("the sources half declares the checkout path " &
-        r.relPath.escape & ", which lies in the workspace root's .git")
+        shown(r.relPath) & ", which lies in a .git directory once letter " &
+        "case is ignored")
   for (path, _) in h.stateFiles:
     if not isCanonicalRelative(path) or hasControlChar(path):
       bundleFail("the sources half declares the state file " & path.escape &
         ", which is not a canonical relative path")
+    if path.inGitDir:
+      bundleFail("the sources half declares the state file " & shown(path) &
+        ", which lies in a .git directory once letter case is ignored")
 
 proc checkSourcesPlacement*(h: SourcesHalf; name: string;
                             members: seq[TarMember]) =
@@ -277,16 +318,55 @@ proc checkNoSymlinkOnDisk*(ws, name: string; members: seq[TarMember]) =
             "would follow it to write " & (ws / n[name.len + 1 .. ^1]) &
             ", so nothing was unpacked")
 
+proc folded(name: string): string =
+  ## `name` as a filesystem that ignores letter case compares it, as far as
+  ## bytes can show it: letters in lower case (Unicode's simple mapping),
+  ## the dotless i (U+0131) as `i` (see `namesGitDir`) and the code points
+  ## in `HfsIgnorable` left out. Normalisation is not applied, so a name in
+  ## NFC and the same name in NFD still differ here. A `/` stays a `/`, so
+  ## the folded form of an ancestor is a prefix of the folded path.
+  for r in name.runes:
+    let c = int(r)
+    if c in HfsIgnorable: continue
+    if c == 0x131: result.add('i')
+    elif c < 0x80: result.add(toLowerAscii(char(c)))
+    else: result.add(toUTF8(toLower(r)))
+
+proc belowLinkProblem(members: seq[TarMember]): string =
+  ## No member lies below a symlink or hard link member, with letter case
+  ## and ignorable code points set aside, so the restore never writes
+  ## through a link (`tar_members.finish` covers byte-for-byte matches). A
+  ## regular file member is not a link (`checkNoSymlinkOnDisk` covers what
+  ## is on disk), so a file and a directory whose names differ only in
+  ## letter case (loose refs `Main` and `main/x`) still restore. "" when no
+  ## member lies below a link member.
+  var links = initTable[string, TarMember]()
+  for m in members:
+    if m.kind in {'l', 'h'}: links[m.memberPath.folded] = m
+  for m in members:
+    let path = m.memberPath.folded
+    var slash = path.find('/')
+    while slash > 0:
+      let key = path[0 ..< slash]
+      if key in links:
+        let link = links[key]
+        return "member " & shown(m.name) & " lies below the " &
+          (if link.kind == 'l': "symlink" else: "hard link") & " member " &
+          shown(link.memberPath) & " (letter case ignored)"
+      slash = path.find('/', slash + 1)
+  ""
+
 proc listSourcesMembers*(h: SourcesHalf; partsDir: string): seq[TarMember] =
   ## §7 step 4.2, the rules every half shares: the archive in `h`'s verified
   ## parts, listed by the tar that will extract it, holds only files, hard
   ## links, symlinks and directories with canonical relative names, each
   ## once; a hard link's target is an earlier file; no member lies beneath a
-  ## symlink member (`tar_members.admit`, `finish`). The listing is written
-  ## to a fresh private directory, not beside the parts: a local bundle's
-  ## parts directory may be writable by others, who could otherwise plant a
-  ## symlink there for the redirection to follow, or swap the listing
-  ## before it is read.
+  ## symlink member (`tar_members.admit`, `finish`), nor, with letter case
+  ## ignored, beneath a symlink or hard link member (`belowLinkProblem`).
+  ## The listing is written to a fresh private directory, not beside the
+  ## parts: a local bundle's parts directory may be writable by others,
+  ## who could otherwise plant a symlink there for the redirection to
+  ## follow, or swap the listing before it is read.
   let scratch = privateScratchDir("repro-bundle-sources-")
   defer: removeScratchDir(scratch)
   let listing = scratch / "members"
@@ -304,9 +384,109 @@ proc listSourcesMembers*(h: SourcesHalf; partsDir: string): seq[TarMember] =
   except ValueError as e:
     problem = e.msg
   if problem.len == 0: problem = admitted.finish()
+  if problem.len == 0: problem = belowLinkProblem(result)
   if problem.len > 0:
     bundleFail("refusing the sources half before unpacking it: " & problem &
       "; nothing was written")
+
+# The restore's own writes, its marker and the root clone's
+# `.git/info/exclude`, open every directory below the workspace with
+# `O_NOFOLLOW`, one component at a time, and the file itself the same way.
+# A symlink there, made by anyone at any time, is refused, not followed.
+# The same walk checks both paths before tar runs (`checkBeneath`), so a
+# link that is already there is refused while the workspace is unchanged.
+const RootExclude = ".git/info/exclude"
+  ## Where a members-only restore lists the member checkouts.
+
+var
+  AtFdCwd {.importc: "AT_FDCWD", header: "<fcntl.h>".}: cint
+  ONoFollow {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  ODirectory {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+
+proc openAt(dir: cint; path: cstring; flags: cint): cint {.importc: "openat",
+  header: "<fcntl.h>", varargs, sideEffect.}
+proc mkdirAt(dir: cint; path: cstring; mode: Mode): cint {.
+  importc: "mkdirat", header: "<sys/stat.h>", sideEffect.}
+
+proc refuseOpen(path, reason: string) {.noreturn.} =
+  if symlinkExists(path):
+    bundleFail(path & " is a symlink; the sources half restore writes " &
+      "nothing through a symlink below the workspace")
+  bundleFail("cannot open " & path & ": " & reason)
+
+proc openDirBeneath(ws, rel: string; make = true): cint =
+  ## A descriptor for the directory `rel` below the workspace `ws`. `ws` is
+  ## the caller's and may be a link; each component of `rel` is opened with
+  ## `O_NOFOLLOW`, and made when it is missing. With `make` false, a missing
+  ## directory, `ws` included, ends the walk instead: the result is -1 and
+  ## nothing is made.
+  result = openAt(AtFdCwd, ws.cstring, O_RDONLY or ODirectory or O_CLOEXEC)
+  if result < 0:
+    if not make and errno == ENOENT: return -1
+    bundleFail("cannot open the workspace " & ws & ": " &
+      osErrorMsg(osLastError()))
+  var at = ws
+  for name in rel.split('/'):
+    at = at / name
+    let flags = O_RDONLY or O_CLOEXEC
+    var next = openAt(result, name.cstring, flags or ODirectory or ONoFollow)
+    if next < 0 and errno == ENOENT and not make:
+      discard close(result)
+      return -1
+    if next < 0 and errno == ENOENT and
+        (mkdirAt(result, name.cstring, Mode(0o777)) == 0 or errno == EEXIST):
+      next = openAt(result, name.cstring, flags or ODirectory or ONoFollow)
+    let reason = osErrorMsg(osLastError())
+    discard close(result)
+    if next < 0: refuseOpen(at, reason)
+    result = next
+
+proc readBeneath(ws, rel: string): string =
+  ## The file `rel` below `ws`, or "" when there is none, opened without
+  ## following a symlink (`openDirBeneath`).
+  let dir = openDirBeneath(ws, rel.parentDir)
+  defer: discard close(dir)
+  let fd = openAt(dir, rel.extractFilename.cstring,
+    O_RDONLY or ONoFollow or O_CLOEXEC)
+  if fd < 0:
+    if errno == ENOENT: return ""
+    refuseOpen(ws / rel, osErrorMsg(osLastError()))
+  defer: discard close(fd)
+  var buf: array[16384, char]
+  while true:
+    let n = read(fd, buf[0].addr, buf.len)
+    if n < 0:
+      bundleFail("cannot read " & ws / rel & ": " & osErrorMsg(osLastError()))
+    if n == 0: break
+    let start = result.len
+    result.setLen(start + n)
+    copyMem(result[start].addr, buf[0].addr, n)
+
+proc writeBeneath(ws, rel, content: string) =
+  ## Replace the file `rel` below `ws` with `content`, following no symlink
+  ## below the workspace, `rel` itself included (`openDirBeneath`).
+  let dir = openDirBeneath(ws, rel.parentDir)
+  defer: discard close(dir)
+  let fd = openAt(dir, rel.extractFilename.cstring,
+    O_WRONLY or O_CREAT or O_TRUNC or ONoFollow or O_CLOEXEC, Mode(0o666))
+  if fd < 0: refuseOpen(ws / rel, osErrorMsg(osLastError()))
+  defer: discard close(fd)
+  var off = 0
+  while off < content.len:
+    let n = write(fd, content[off].unsafeAddr, content.len - off)
+    if n <= 0:
+      bundleFail("cannot write " & ws / rel & ": " &
+        osErrorMsg(osLastError()))
+    off += n
+
+proc checkBeneath(ws, rel: string) =
+  ## Refuse now what `writeBeneath(ws, rel)` would refuse after the unpack:
+  ## a symlink at a directory on the way to `rel`, or at `rel` itself.
+  ## Nothing is made, and a directory that is missing holds no link yet.
+  let dir = openDirBeneath(ws, rel.parentDir, make = false)
+  if dir < 0: return
+  discard close(dir)
+  if symlinkExists(ws / rel): refuseOpen(ws / rel, "")
 
 proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## §7 step 4: into the workspace's parent with `--skip-old-files`, so a
@@ -319,7 +499,10 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   ## its archive and the directories already on disk that the unpacked
   ## members lie beneath are checked (steps 4.1–4.3); the part hashes
   ## cannot stand in for that, because the manifest that names them is not
-  ## signed (§9).
+  ## signed (§9). Tar is given the workspace's directory and the checkout
+  ## names exactly as those checks read them, and the restore's own writes
+  ## follow no symlink below the workspace (`checkBeneath` before the
+  ## unpack, `writeBeneath` after it).
   let ws = normalizedPath(absolutePath(workspaceDir))
   let parent = ws.parentDir
   let name = checkSourcesDeclarations(h)
@@ -358,6 +541,8 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
           " is a hard link to " & m.linkTarget.escape &
           ", which this restore does not unpack")
     checkNoSymlinkOnDisk(ws, name, unpacked)
+  checkBeneath(ws, SourcesMarker)
+  if rootIsCheckout: checkBeneath(ws, RootExclude)
   createDir(parent)
   # The archive's top directory is the creating workspace's name; a restore
   # under another name renames it on the way.
@@ -375,16 +560,23 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
       " --transform=" & quoteShell("flags=rh;s,^[^/]*," & target & ",")
     else: "")
   # After `--`, so that tar reads a member that starts with `-` as a name.
+  # The three options before it state the match `within` makes (literal,
+  # from the start, case-sensitive) whatever TAR_OPTIONS carries, so tar
+  # unpacks exactly the members checked.
   var memberArgs = ""
-  if members.len > 0: memberArgs = " --"
+  if members.len > 0:
+    memberArgs = " --no-wildcards --anchored --no-ignore-case --"
   for m in members: memberArgs.add(" " & quoteShell(m))
+  # Every name reaches tar exactly as written, with no escape decoding,
+  # the directory after `-C` included, so tar unpacks only the members
+  # and the directory the checks examined; the option comes first.
   # The member checks confine where tar writes, not the modes it applies:
   # no special bit, no group or world write, no owner (§7 step 4.4).
   let command = "set -o pipefail; " & ExtractModeShell & "(" &
     quoteShell(requireExe("zstd")) & " -q -dc --long=" & $ZstdWindowLog &
-    " - | " & quoteShell(requireExe("tar")) & " -C " & quoteShell(parent) &
-    ExtractModeOptions & " --skip-old-files" & transform & " -xf -" &
-    memberArgs & ") >" &
+    " - | " & quoteShell(requireExe("tar")) & " --no-unquote -C " &
+    quoteShell(parent) & ExtractModeOptions & " --skip-old-files" &
+    transform & " -xf -" & memberArgs & ") >" &
     quoteShell(errPath) & " 2>&1"
   if rootIsCheckout and members.len == 0:
     discard
@@ -394,9 +586,7 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
   if rootIsCheckout:
     # Local to the checkout and never pushed: hides the members from the
     # root repository's `git status`, as a repro workspace does.
-    let exclude = ws / ".git" / "info" / "exclude"
-    createDir(exclude.parentDir)
-    let have = (if fileExists(exclude): readFile(exclude) else: "")
+    let have = readBeneath(ws, RootExclude)
     var lines = have.splitLines()
     var add = ""
     for r in h.repos:
@@ -406,7 +596,6 @@ proc restoreSourcesHalf*(h: SourcesHalf; partsDir, workspaceDir: string): bool =
         add.add(line & "\n")
         lines.add(line)
     if add.len > 0:
-      writeFile(exclude, have & (if have.len > 0 and not have.endsWith("\n"):
-        "\n" else: "") & add)
-  createDir((ws / SourcesMarker).parentDir)
-  writeFile(ws / SourcesMarker, h.id & "\n")
+      writeBeneath(ws, RootExclude, have &
+        (if have.len > 0 and not have.endsWith("\n"): "\n" else: "") & add)
+  writeBeneath(ws, SourcesMarker, h.id & "\n")

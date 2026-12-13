@@ -1660,6 +1660,259 @@ suite "sources half members are checked before anything is written":
       check "does not unpack" in msg
       check treeOf(ws) == before
 
+# Every path a sources half restore writes stays inside the workspace: tar is
+# given the checkout names exactly as the checks saw them, no declared path
+# names a `.git` directory however the filesystem compares names, and the
+# restore's own writes (its marker, the root's `.git/info/exclude`) follow no
+# symlink below the workspace. Each `outside` directory is a sibling of the
+# workspace that nothing may write into.
+
+suite "a sources half restore stays inside its workspace":
+  setup:
+    let haveTools = findExe("zstd").len > 0 and findExe("tar").len > 0
+    let top = createTempDir("repro-bundle-confine-", "")
+  teardown:
+    removeDir(top)
+
+  test "a checkout name reaches tar as written, backslashes included":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      # Member names reach tar exactly as written, with no escape decoding:
+      # the checkout `a\142` selects only `ws/a\142`, and nothing is
+      # written outside the workspace.
+      let outside = top / "outside"
+      createDir(outside)
+      let (h, dir) = craftedHalf(top, "decoded", "ws", [".", "a\\142"], [],
+        addAs("ws/README", "ws/ab/f"))
+      let ws = top / "restore-decoded" / "ws"
+      createDir(ws / ".git")
+      createSymlink(outside, ws / "ab")
+      let before = treeOf(ws)
+      check refusal(h, dir, ws).len > 0
+      check treeOf(ws) == before
+      check treeOf(outside).len == 0
+      # With the literal name in the archive as well, exactly that directory
+      # is restored, and the decoded one is left alone.
+      let (literal, literalDir) = craftedHalf(top, "literal", "ws",
+        [".", "a\\142"], [],
+        "mkdir -p 'd/a\\142' d/ab; cp f d/README; cp f 'd/a\\142/g'; " &
+        "cp f d/ab/f; tar --format=posix --transform=" &
+        quoteShell("s|^d|ws|") & " -cf archive.tar d")
+      let ws2 = top / "restore-literal" / "ws"
+      createDir(ws2 / ".git")
+      createSymlink(outside, ws2 / "ab")
+      check refusal(literal, literalDir, ws2) == ""
+      check readFile(ws2 / "a\\142" / "g") == "planted\n"
+      check not fileExists(ws2 / "README")
+      check treeOf(outside).len == 0
+      # TAR_OPTIONS comes before the options the restore passes, so asking
+      # there for wildcards, unanchored or case-blind matching selects
+      # nothing more: the checkout `LIB` is `ws/LIB` alone, not the link
+      # `ws/lib`.
+      let (cased, casedDir) = craftedHalf(top, "options", "ws", [".", "LIB"],
+        [], addAs("ws/README", "ws/LIB/f", "ws/lib/f"))
+      let ws3 = top / "restore-options" / "ws"
+      createDir(ws3 / ".git")
+      createSymlink(outside, ws3 / "lib")
+      let had = existsEnv("TAR_OPTIONS")
+      let saved = getEnv("TAR_OPTIONS")
+      var msg3 = ""
+      putEnv("TAR_OPTIONS", "--wildcards --no-anchored --ignore-case")
+      try:
+        msg3 = refusal(cased, casedDir, ws3)
+      finally:
+        if had: putEnv("TAR_OPTIONS", saved)
+        else: delEnv("TAR_OPTIONS")
+      check msg3 == ""
+      check fileExists(ws3 / "LIB" / "f")
+      check treeOf(outside).len == 0
+
+  test "the workspace directory reaches tar as written":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      # The workspace directory reaches tar exactly as written, with no
+      # escape decoding, whole or members-only: the half lands in the
+      # directory the checks examined and nowhere else.
+      let (h, dir) = craftedHalf(top, "workspace", "ws", [".", "lib"], [],
+        addAs("ws/README", "ws/lib/a"))
+      for (label, membersOnly) in [("q", false), ("r", true)]:
+        let ws = top / (label & "\\142") / "ws"
+        let decoded = top / (label & "b")
+        createDir(decoded)
+        if membersOnly: createDir(ws / ".git")
+        check refusal(h, dir, ws) == ""
+        check fileExists(ws / "lib" / "a")
+        check fileExists(ws / "README") != membersOnly
+        check fileExists(ws / SourcesMarker)
+        check treeOf(decoded).len == 0
+
+  test "a declared path in a .git directory is refused in any letter case":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      # A `.git` component is matched regardless of letter case or ignorable
+      # code points, nested or not, for checkouts and state files alike.
+      # The check runs on any filesystem.
+      for (label, name) in [("upper", ".GIT/hooks"), ("mixed", ".Git/x"),
+          ("ignorable", ".g\u200Cit/hooks"), ("nested", "lib/.GIT/hooks"),
+          ("dotless", ".g\u0131t/hooks")]:
+        let (h, dir) = craftedHalf(top, label, "ws", [".", name], [],
+          addAs("ws/README", "ws/" & name & "/post-checkout"))
+        let ws = top / ("restore-" & label) / "ws"
+        createDir(ws / ".git" / "hooks")
+        let before = treeOf(ws)
+        let msg = refusal(h, dir, ws)
+        check "checkout path" in msg
+        check "lies in a .git directory" in msg
+        check treeOf(ws) == before
+      let (state, stateDir) = craftedHalf(top, "state", "ws", ["."],
+        [".GIT/x"], addAs("ws/README", "ws/.GIT/x"))
+      let ws = top / "restore-state" / "ws"
+      createDir(ws)
+      let msg = refusal(state, stateDir, ws)
+      check "state file" in msg
+      check "lies in a .git directory" in msg
+      check treeOf(ws).len == 0
+
+  test "no symlink below the workspace is followed, by tar or the restore":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      let outside = top / "outside"
+      createDir(outside)
+      # Each link is refused before tar runs, so the workspace is left as
+      # it was.
+      # The marker's directory is a link.
+      let (h1, dir1) = craftedHalf(top, "marker-dir", "ws", ["."], [],
+        addAs("ws/README"))
+      let ws1 = top / "restore-marker-dir" / "ws"
+      createDir(ws1)
+      createSymlink(outside, ws1 / ".repro")
+      let before1 = treeOf(ws1)
+      let msg1 = refusal(h1, dir1, ws1)
+      check "symlink" in msg1
+      check (ws1 / ".repro") in msg1
+      check treeOf(ws1) == before1
+      check treeOf(outside).len == 0
+      # The marker itself is a link.
+      let (h2, dir2) = craftedHalf(top, "marker", "ws", ["."], [],
+        addAs("ws/README"))
+      let ws2 = top / "restore-marker" / "ws"
+      createDir(ws2 / ".repro")
+      createSymlink(outside / "target", ws2 / SourcesMarker)
+      let before2 = treeOf(ws2)
+      check "symlink" in refusal(h2, dir2, ws2)
+      check treeOf(ws2) == before2
+      check treeOf(outside).len == 0
+      # Members-only, the root clone's `.git/info` is a link.
+      let (h3, dir3) = craftedHalf(top, "exclude", "ws", [".", "lib"], [],
+        addAs("ws/README", "ws/lib/a"))
+      let ws3 = top / "restore-exclude" / "ws"
+      createDir(ws3 / ".git")
+      createSymlink(outside, ws3 / ".git" / "info")
+      let before3 = treeOf(ws3)
+      let msg3 = refusal(h3, dir3, ws3)
+      check "symlink" in msg3
+      check (ws3 / ".git" / "info") in msg3
+      check treeOf(ws3) == before3
+      check treeOf(outside).len == 0
+      # A link two levels down, on the way to a member.
+      let (h4, dir4) = craftedHalf(top, "deep", "ws", ["lib"], [],
+        addAs("ws/lib/sub/deep/a"))
+      let ws4 = top / "restore-deep" / "ws"
+      createDir(ws4 / "lib")
+      createSymlink(outside, ws4 / "lib" / "sub")
+      let before4 = treeOf(ws4)
+      check "symlink" in refusal(h4, dir4, ws4)
+      check treeOf(ws4) == before4
+      check treeOf(outside).len == 0
+
+  test "a member below a link member is refused, in any letter case":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      let outside = top / "outside"
+      createDir(outside)
+      # A member below a hard link member is refused, whatever is already
+      # on disk, and the restore never writes through a link: the workspace
+      # and the directory outside it are unchanged.
+      for (label, target) in [("dotgit", "../.git"), ("outside", outside)]:
+        let (h, dir) = craftedHalf(top, "alias-" & label, "ws", [".", "lib"],
+          [], "mkdir -p d/lib/h/hooks; cp f d/lib/a; ln d/lib/a d/lib/hh; " &
+          "cp f d/lib/h/hooks/post-checkout; tar --format=posix " &
+          "--transform=" &
+          quoteShell("flags=r;s|^d|ws|;s|^ws/lib/hh$|ws/lib/h|") &
+          " --transform=" & quoteShell("flags=h;s|^d|ws|") &
+          " -cf archive.tar d/lib/a d/lib/hh d/lib/h/hooks/post-checkout")
+        let ws = top / ("restore-alias-" & label) / "ws"
+        createDir(ws / ".git" / "hooks")
+        createDir(ws / "lib")
+        createSymlink(target, ws / "lib" / "a")
+        let before = treeOf(ws)
+        check "below the hard link member" in refusal(h, dir, ws)
+        check treeOf(ws) == before
+        check treeOf(outside).len == 0
+      # A member below a link member is refused with letter case and
+      # ignorable code points set aside. This filesystem keeps the two
+      # names apart, so what is checked here is the refusal.
+      for (label, link, sub) in [("ascii", "d", "D"),
+          ("latin", "\u00C9", "\u00E9"), ("ignorable", "d", "d\u200C")]:
+        let (h, dir) = craftedHalf(top, "case-" & label, "ws", ["."], [],
+          "mkdir -p " & quoteShell("d/" & sub) & "; cp f d/README; " &
+          "ln -s e " & quoteShell("d/" & link) & "; cp f " &
+          quoteShell("d/" & sub & "/x") & "; tar --format=posix " &
+          "--transform=" & quoteShell("flags=rh;s|^d|ws|") &
+          " -cf archive.tar d")
+        let ws = top / ("restore-case-" & label) / "ws"
+        let msg = refusal(h, dir, ws)
+        check "below the symlink member" in msg
+        check "letter case ignored" in msg
+        check treeOf(ws).len == 0
+      # A file and a directory whose names differ only in letter case are
+      # two entries on a case-sensitive disk, and neither is a link, so the
+      # half restores.
+      let (both, bothDir) = craftedHalf(top, "file-and-dir", "ws", ["."], [],
+        addAs("ws/Main", "ws/main/x"))
+      let wsBoth = top / "restore-file-and-dir" / "ws"
+      check refusal(both, bothDir, wsBoth) == ""
+      check fileExists(wsBoth / "Main")
+      check fileExists(wsBoth / "main" / "x")
+
+  test "a well-formed half restores, whole and members-only":
+    if not haveTools: skip("tar and zstd are needed")
+    else:
+      # A checkout's own `.git`, a `.github` checkout, a symlink, a hard
+      # link and a state file are all ordinary.
+      let (h, dir) = craftedHalf(top, "control", "ws",
+        [".", "lib", "tools/x", ".github"], [".repro/workspace-state.toml"],
+        "mkdir -p d/lib/.git d/tools/x d/.github d/.repro; cp f d/README; " &
+        "cp f d/lib/a; cp f d/lib/.git/config; ln d/lib/a d/lib/hard; " &
+        "ln -s a d/lib/link; cp f d/tools/x/b; cp f d/.github/ci.yml; " &
+        "cp f d/.repro/workspace-state.toml; tar --format=posix " &
+        "--transform=" & quoteShell("flags=rh;s|^d|ws|") &
+        " -cf archive.tar d")
+      let whole = top / "restore-whole" / "ws"
+      check refusal(h, dir, whole) == ""
+      for rel in ["README", "lib/a", "lib/.git/config", "tools/x/b",
+          ".github/ci.yml", ".repro/workspace-state.toml"]:
+        check readFile(whole / rel) == "planted\n"
+      check expandSymlink(whole / "lib" / "link") == "a"
+      check getFileInfo(whole / "lib" / "hard").id ==
+        getFileInfo(whole / "lib" / "a").id
+      check readFile(whole / SourcesMarker) == h.id & "\n"
+      # Members-only, into a clone whose exclude file already has a line of
+      # its own, with no newline after it.
+      let members = top / "restore-members" / "ws"
+      createDir(members / ".git" / "info")
+      writeFile(members / ".git" / "info" / "exclude", "*.o")
+      for _ in 1 .. 2:
+        check refusal(h, dir, members) == ""
+      check not fileExists(members / "README")
+      for rel in ["lib/a", "tools/x/b", ".github/ci.yml"]:
+        check readFile(members / rel) == "planted\n"
+      let exclude = readFile(members / ".git" / "info" / "exclude")
+      check exclude.startsWith("*.o\n")
+      for line in ["/lib/", "/tools/x/", "/.github/"]:
+        check exclude.splitLines().count(line) == 1
+      check readFile(members / SourcesMarker) == h.id & "\n"
+
 suite "a hostile latest.json cannot steer a download outside the bundle":
   # reprobuild-pm issue
   # 2026-11-16-bundle-download-builds-a-curl-config-from-unvalidated-latest-json-fields.md,
