@@ -141,10 +141,9 @@ suite "repro's parser knows the mounted add-on command line":
     check parsedCommand.system.secret.put.service == "s"
     check parsed(["system", "secret", "materialise", "--boot"]) == -1
     check parsedCommand.system.secret.materialise.boot
-    check parsed(["system", "adopt", "unit:x", "--profile", "p",
-      "--accept-drift"]) == -1
+    check parsed(["system", "adopt", "unit:x", "--profile", "p"]) == -1
     check parsedCommand.system.adopt.address == "unit:x"
-    check parsedCommand.system.adopt.reconcileDrift
+    check parsedCommand.system.adopt.profile == "p"
 
   test "a command line the add-on does not declare is a usage error":
     for argv in [
@@ -156,7 +155,10 @@ suite "repro's parser knows the mounted add-on command line":
         @["system", "addon", "test-sleep", "1"],           # the static binary's
         @["system", "state", "restore", "--profile", "p"], # another verb's flag
         @["system", "addon", "retention", "--keep-days", "x"],
-        @["system", "adopt", "--profile", "p"]]:           # address missing
+        @["system", "adopt", "--profile", "p"],            # address missing
+        # adopt writes nothing to what it claims (spec §11.2)
+        @["system", "adopt", "unit:x", "--profile", "p", "--accept-drift"],
+        @["system", "adopt", "unit:x", "--profile", "p", "--reconcile-drift"]]:
       checkpoint(argv.join(" "))
       check parsed(argv) == 2
 
