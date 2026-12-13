@@ -94,7 +94,7 @@ proc sentinelsRoot*(s: BinaryCacheServerState): string =
 proc sentinelPathFor*(s: BinaryCacheServerState; entryKeyHex: string): string =
   ## Raises ``BinaryCacheKeyError`` for a key that is not 64 lowercase hex
   ## characters and ``BinaryCachePathError`` for a shard directory that is
-  ## a symlink or resolves outside ``sentinelsRoot`` (``containedKeyPath``).
+  ## a symlink (``containedKeyPath``).
   containedKeyPath(s.sentinelsRoot, entryKeyHex, SentinelExt)
 
 # ---------------------------------------------------------------------------

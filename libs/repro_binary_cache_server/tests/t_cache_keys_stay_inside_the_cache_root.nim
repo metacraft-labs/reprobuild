@@ -276,7 +276,11 @@ suite "the sentinel token file":
       expect SentinelError: discard loadSentinelTokenFile(f.base / "linked-token")
       # A file that is neither regular, a symlink nor a directory, owned by
       # this user with mode 0600, is refused too.
-      let socketPath = f.base / "token-socket"
+      # A short directory: macOS caps a unix socket path at 104 bytes.
+      let socketDir = "/tmp" / ("tk-" & $getCurrentProcessId())
+      createDir(socketDir)
+      defer: removeDir(socketDir)
+      let socketPath = socketDir / "token-socket"
       let unixSocket = newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_IP)
       defer: unixSocket.close()
       unixSocket.bindUnix(socketPath)

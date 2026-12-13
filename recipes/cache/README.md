@@ -117,8 +117,8 @@ owned by `reprocache` with mode 0600, or point `--sentinel-token-file` /
 server; give the same token to the producers, which send it as
 `Authorization: Bearer <token>`. A token file that is a symlink or a
 directory, too short, or holds other characters stops the server at start,
-and on Linux so does one readable by group or others or owned by another
-user (the Windows build checks no owner or mode). `GET /sentinel/<key>` needs
+and on POSIX (Linux, macOS) so does one readable by group or others or owned
+by another user (the Windows build checks no owner or mode). `GET /sentinel/<key>` needs
 no token. The rsync snapshot leaves the token out, so re-provision it after a
 restore. The hosted cache does not provision one yet (an infra change).
 

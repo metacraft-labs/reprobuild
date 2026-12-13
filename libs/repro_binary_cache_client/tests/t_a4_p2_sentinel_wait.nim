@@ -259,6 +259,11 @@ suite "A4 P2 — client-side sentinel policy":
     let baseUrl = "http://127.0.0.1:" & $port
     let entryKeyHex = repeat('c', 64)
 
+    # A configured server given a different token answers 401: the claim
+    # reports the sentinels unavailable rather than failing.
+    expect SentinelUnavailableError:
+      discard claimSentinel(baseUrl, entryKeyHex, "producer-stuck",
+                            ttlSeconds = 60, token = "a-different-token-0123456789abcdef")
     let claim = claimSentinel(baseUrl, entryKeyHex, "producer-stuck",
                               ttlSeconds = 60, token = SentinelToken)
     check claim.claimed

@@ -42,23 +42,29 @@ fi
 if [[ "${A2_REMOTE:-0}" != "1" ]]; then
   # Start-up checks: the daemon reads the token before it serves, refuses to
   # start on a token file that fails a check, and with no token at all starts
-  # with sentinel writes off. `--once` binds and exits.
+  # with sentinel writes off. `--once` loads the configuration (the token
+  # included) and exits without serving.
   daemon="$(a2_daemon_binary)"
+  # The harness's default daemon is the Windows build (`.exe`), which takes
+  # Windows paths and checks no owner or mode on the token file.
+  winpath() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
   once() { # once <root> [args...]: run the daemon once; prints rc, keeps stderr in <root>/once.log
     local root=$1; shift
     local rc=0
-    "$daemon" --root="$root" --listen=127.0.0.1:0 --once "$@" >/dev/null 2>"$root.once.log" || rc=$?
+    "$daemon" --root="$(winpath "$root")" --listen=127.0.0.1:0 --once "$@" >/dev/null 2>"$root.once.log" || rc=$?
     echo "$rc"
   }
   r0="$(mktemp -d -t rbc-a4p1-start-XXXXXX)"
   [[ "$(once "$r0/none")" == 0 ]] || a2_fail "a daemon with no token file should start"
   grep -q "sentinel writes DISABLED" "$r0/none.once.log" || a2_fail "a daemon with no token should report sentinel writes off"
-  [[ "$(once "$r0/missing" --sentinel-token-file="$r0/no-such-token")" == 2 ]] \
+  [[ "$(once "$r0/missing" --sentinel-token-file="$(winpath "$r0/no-such-token")")" == 2 ]] \
     || a2_fail "a daemon given a missing token file should exit 2"
   mkdir -p "$r0/loose/trust"
   printf '%s\n' "$A2_SENTINEL_TOKEN" > "$r0/loose/trust/sentinel-token"
   chmod 0640 "$r0/loose/trust/sentinel-token"
-  [[ "$(once "$r0/loose")" == 2 ]] || a2_fail "a daemon whose token file is group-readable should exit 2"
+  if [[ "$daemon" != *.exe ]]; then        # POSIX only: the Windows build checks no mode
+    [[ "$(once "$r0/loose")" == 2 ]] || a2_fail "a daemon whose token file is group-readable should exit 2"
+  fi
   mkdir -p "$r0/dir/trust/sentinel-token"
   [[ "$(once "$r0/dir")" == 2 ]] || a2_fail "a daemon whose token path is a directory should exit 2"
   mkdir -p "$r0/good/trust"

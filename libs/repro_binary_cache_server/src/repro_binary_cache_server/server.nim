@@ -705,8 +705,8 @@ proc handleRequest*(srv: BinaryCacheHttpServer;
   except BinaryCacheKeyError as e:
     refusal = (Http400, e.msg)
   except BinaryCachePathError as e:
-    # A shard directory under the root is a symlink or resolves outside
-    # it. The server never creates one, so it is refused, not followed.
+    # A shard directory under the root is a symlink. The server never
+    # creates one, so it is refused, not followed.
     stderr.writeLine("binary-cache refused a path: " & e.msg)
     refusal = (Http403, "refused: the entry's shard is not a plain directory under the cache root")
   if refusal.msg.len > 0:

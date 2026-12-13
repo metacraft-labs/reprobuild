@@ -115,7 +115,8 @@ type
       ## must present (``sentinel.loadSentinelTokenFile``). Empty means
       ## no token is configured, and the server refuses every sentinel
       ## write with 403. ``GET /sentinel/<key>`` needs no token, and the
-      ## publish path's auto-release is authorized by its signed manifest.
+      ## release a publish makes is as strong as publish authorization: with an
+      ## allowed-signers list only a listed key can make it.
 
 # ---------------------------------------------------------------------------
 # Filesystem helpers.
@@ -128,7 +129,7 @@ proc payloadStoreRoot*(s: BinaryCacheServerState): string =
   s.root / PayloadCasSubdir
 
 type BinaryCachePathError* = object of CatchableError
-  ## A path under the cache root that is a symlink or resolves outside it.
+  ## A shard directory under the cache root that is a symlink.
 
 proc containedKeyPath*(subroot, entryKeyHex, ext: string): string =
   ## ``<subroot>/<ab>/<key><ext>`` for a key that ``isEntryKeyHex`` accepts
