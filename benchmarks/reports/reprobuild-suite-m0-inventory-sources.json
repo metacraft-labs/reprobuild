@@ -29448,7 +29448,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_nimble_index/tests/t_nimble_index_codec_and_view.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 13,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

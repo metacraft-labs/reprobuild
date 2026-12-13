@@ -42,10 +42,14 @@ proc renderCondition*(nodes: seq[ConditionNode]): string =
     of cnHostOs: "hostOS == " & q(n.name)
     of cnHostCpu: "hostCPU == " & q(n.name)
     of cnNot:
+      # An `and` or `or` below the top level parenthesizes itself. Any other
+      # operand with a space is wrapped whole, even one that starts with a
+      # parenthesis, as a comparison on a tuple term does: Nim binds a unary
+      # `not` tighter than any comparison.
+      let selfWrapped = i < nodes.len and nodes[i].kind in {cnAnd, cnOr}
       let operand = walk(false)
-      "not " & (if operand.contains(' ') and not operand.startsWith("("):
-                  "(" & operand & ")"
-                else: operand)
+      if operand.contains(' ') and not selfWrapped: "not (" & operand & ")"
+      else: "not " & operand
     of cnAnd, cnOr:
       let a = walk(false)
       let b = walk(false)
@@ -98,7 +102,8 @@ proc renderRecord(lines: var seq[string]; r: VersionRecord; indent: string) =
   for e in r.requires:
     lines.add i2 & "requires " & renderRequirement(e)
   for f in r.features:
-    lines.add i2 & "feature " & q(f.name) & (if f.rootOnly: " root-only" else: "")
+    lines.add i2 & "feature " & q(f.name) & (
+        if f.rootOnly: " root-only" else: "")
     for e in f.requires:
       lines.add i2 & "  requires " & renderRequirement(e)
   let l = r.layout
@@ -136,7 +141,7 @@ proc renderShard*(s: NimbleShard): string =
     " bits=" & $s.shardBits & " bucket=" & $s.bucket &
     " packages=" & $s.packages.len & " aliases=" & $s.aliases.len &
     (if s.observations.len > 0: " observations=" & $s.observations.len
-     else: "")]
+      else: "")]
   for p in s.packages:
     lines.add "package " & p.name & " registry_origin=" & $p.registryOrigin
     for i, o in p.origins:

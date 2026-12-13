@@ -1030,7 +1030,7 @@ libs/repro_nimble_generator/tests/test_npc_m4_warm_run_rereads_only_changed.nim	
 libs/repro_nimble_generator/tests/test_npc_origin_events_never_edit_records.nim	nim	1
 libs/repro_nimble_index/tests/t_nimble_feature_active_only_for_a_chosen_requirer.nim	nim	3
 libs/repro_nimble_index/tests/t_nimble_index_builder_is_canonical_and_bounded.nim	nim	11
-libs/repro_nimble_index/tests/t_nimble_index_codec_and_view.nim	nim	13
+libs/repro_nimble_index/tests/t_nimble_index_codec_and_view.nim	nim	14
 libs/repro_nimble_index/tests/t_nimble_index_reader_refuses_what_a_source_gets_wrong.nim	nim	13
 libs/repro_nimble_index/tests/t_nimble_record_fields_and_effective_layout.nim	nim	7
 libs/repro_nimble_index/tests/t_nimble_resolution_lowering_and_diagnostics.nim	nim	7

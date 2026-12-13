@@ -3,13 +3,28 @@
 ## memory-mapped file), aliases, version shapes and the candidate
 ## exclusions the solver input reports.
 
-import std/[algorithm, json, options, os, random, sequtils, strutils, tables,
-            tempfiles, unittest]
+import std/[algorithm, json, macros, options, os, random, sequtils, strutils,
+            tables, tempfiles, unittest]
 
 import repro_nimble_reader/conditions
 import repro_nimble_index
 
 import ./index_fixtures
+
+macro notsApplyToWholes(text: static string): bool =
+  ## Whether every `not` in ``text``, as Nim's own parser reads it, applies
+  ## to a parenthesized expression or a call, never to the first operand of
+  ## a comparison: `not (NimMajor, NimMinor) < (1, 6)` is read as
+  ## `(not (NimMajor, NimMinor)) < (1, 6)`.
+  proc whole(n: NimNode): bool =
+    if n.kind == nnkPrefix and n[0].eqIdent("not") and
+        n[1].kind notin {nnkPar, nnkCall}:
+      return false
+    for child in n:
+      if not whole(child):
+        return false
+    true
+  newLit(whole(parseExpr(text)))
 
 suite "Nimble index objects":
 
@@ -102,6 +117,39 @@ suite "Nimble index objects":
     let root = renderIndexObject(syntheticIndex(40).rootBytes)
     check "\nnimble-index root schema=1\n" in root
     check "\ncounts: packages=40 versions=" in root
+
+  test "a negated Nim-version comparison renders as Nim that negates all of it":
+    proc nimTerm(term: NimVersionTerm; op: ConditionOp;
+                 ints: seq[uint64]): ConditionNode =
+      ConditionNode(kind: cnNimVersion, term: term, op: op, ints: ints)
+    let negation = ConditionNode(kind: cnNot)
+    let linux = ConditionNode(kind: cnDefinedOs, name: "linux")
+    let pair = nimTerm(nvMajorMinor, opLt, @[1'u64, 6])
+    const
+      negatedPair = "not ((NimMajor, NimMinor) < (1, 6))"
+      negatedTriple = "not ((NimMajor, NimMinor, NimPatch) >= (2, 0, 12))"
+      nested = "defined(linux) and not ((NimMajor, NimMinor) < (1, 6))"
+      negatedMajor = "not (NimMajor >= 2)"
+      negatedOr = "not ((NimMajor, NimMinor) < (1, 6) or defined(linux))"
+    # Each expected text, read by Nim's parser, negates what it should; the
+    # spelling without the outer parentheses negates the tuple instead.
+    check not notsApplyToWholes("not (NimMajor, NimMinor) < (1, 6)")
+    check notsApplyToWholes(negatedPair)
+    check notsApplyToWholes(negatedTriple)
+    check notsApplyToWholes(nested)
+    check notsApplyToWholes(negatedMajor)
+    check notsApplyToWholes(negatedOr)
+    check renderCondition(@[negation, pair]) == negatedPair
+    check renderCondition(@[negation,
+      nimTerm(nvMajorMinorPatch, opGe, @[2'u64, 0, 12])]) == negatedTriple
+    check renderCondition(@[ConditionNode(kind: cnAnd), linux, negation,
+      pair]) == nested
+    # Controls: a comparison on one field, and an `or` that parenthesizes
+    # itself, are wrapped once.
+    check renderCondition(@[negation, nimTerm(nvMajor, opGe, @[2'u64])]) ==
+      negatedMajor
+    check renderCondition(@[negation, ConditionNode(kind: cnOr), pair,
+      linux]) == negatedOr
 
   test "the JSON view is deterministic and carries the decoded fields":
     let s = NimbleShard(shardBits: 0, bucket: 0, packages: @[richPackage()])
