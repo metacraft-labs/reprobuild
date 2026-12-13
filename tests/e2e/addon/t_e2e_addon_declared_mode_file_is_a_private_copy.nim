@@ -47,7 +47,11 @@
 ## ``REPRO_ADDON_BASES`` (default here: debian-13-amd64,ubuntu-24.04-amd64).
 ## On those copy-form bases (spec §13 decision 206) an undeclared file is a
 ## copy too, so the link-to-copy toggle is exercised on a link-form base
-## (plain Arch) only; the private-copy and static-tree checks hold on all.
+## (plain Arch) only. There the static tree holds nothing, so "its bytes are
+## not in the static tree" would hold for any bytes; the gate asserts instead
+## that the tree exists and holds no file beyond the store prefix's
+## ``.repro-receipt``. Under the falsifying
+## mutation ``debian-objects-link-form`` that assertion is red.
 ##
 ## *Mocking.* None: a real guest as root, the real static add-on binary,
 ## the real switch.
@@ -102,6 +106,16 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       # The static tree is what /etc/repro/static resolves to now.
       g.exec("grep -rqF " & quoteShell(text) &
              " \"$(readlink -f /etc/repro/static)/\"").exitCode == 0
+    proc staticTreeEmpty(): bool =
+      # On a copy-form base nothing is linked into the static tree, so a
+      # search of it for any bytes finds nothing whether or not they were
+      # kept out. This is the positive claim that makes those searches
+      # mean something: the tree exists and holds no object of the
+      # add-on's -- no file of any kind but the receipt every store
+      # prefix carries at its root.
+      g.exec("d=\"$(readlink -f /etc/repro/static)\" && [ -d \"$d\" ] && " &
+             "[ -z \"$(find \"$d\" ! -type d ! -path \"$d/.repro-receipt\" " &
+             "-print -quit)\" ]").exitCode == 0
 
     # --- generation 1.
     let a1 = g.applyProfile(repro, "gen1", profileText(false))
@@ -124,6 +138,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       step("vacuity guard: the same search finds bytes where they are",
            g.exec("grep -rqF plain /etc/repro-fixture/").exitCode == 0,
            g.run("ls -la /etc/repro-fixture/ || true"))
+      step("on a copy-form base the static tree exists and holds none of " &
+           "the add-on's objects",
+           staticTreeEmpty(), g.run("ls -laR \"$(readlink -f /etc/repro/static)\" || true"))
     step("a declared-mode file is a regular file",
          kindOf("/etc/repro-fixture/secret.conf") == "file",
          kindOf("/etc/repro-fixture/secret.conf"))
@@ -135,7 +152,8 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          other.exitCode != 0 and Secret notin other.stdout,
          "exit " & $other.exitCode & "\n" & other.stdout & other.stderr)
     step("... and whose bytes are nowhere in the world-readable static tree",
-         not staticHolds(Secret), g.run("ls -laR /etc/repro/static/ || true"))
+         not staticHolds(Secret) and (linkBase or staticTreeEmpty()),
+         g.run("ls -laR \"$(readlink -f /etc/repro/static)\" || true"))
     step("a file to be toggled starts as an undeclared file does (" &
          undeclared & ")",
          kindOf("/etc/repro-fixture/toggled.conf") == undeclared,
@@ -160,7 +178,8 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.run("cat /etc/repro-fixture/toggled.conf") == "toggled\n",
          kindOf("/etc/repro-fixture/toggled.conf"))
     step("... and the new static tree does not carry it",
-         not staticHolds("toggled"), g.run("ls -laR /etc/repro/static/ || true"))
+         not staticHolds("toggled") and (linkBase or staticTreeEmpty()),
+         g.run("ls -laR \"$(readlink -f /etc/repro/static)\" || true"))
     step("the undeclared file is still a " & undeclared,
          kindOf("/etc/repro-fixture/plain.conf") == undeclared,
          kindOf("/etc/repro-fixture/plain.conf"))
