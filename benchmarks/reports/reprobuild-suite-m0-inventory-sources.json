@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3658,
+    "nimTestBinaries": 3660,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 934,
+    "pureUnitTests": 935,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3723
+    "testEntries": 3725
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -36,7 +36,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 11,
+      "count": 12,
       "defines": [],
       "dependencyShape": [
         "repro_addon",
@@ -44,6 +44,7 @@
       ],
       "owner": "libs/repro_addon",
       "sources": [
+        "libs/repro_addon/tests/t_addon_adopt_refuses_the_drift_flags.nim",
         "libs/repro_addon/tests/t_addon_agent_repin.nim",
         "libs/repro_addon/tests/t_addon_base_state_while_booting.nim",
         "libs/repro_addon/tests/t_addon_diagnostic_names_are_defined_once.nim",
@@ -2122,9 +2123,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2081,
+      "integration": 2082,
       "platform/destructive": 229,
-      "pure unit": 934,
+      "pure unit": 935,
       "unclassified": 445
     },
     "graphOwnedTestArtifacts": [
@@ -2357,9 +2358,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3658,
+    "nimTestBinaryCount": 3660,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3723
+    "testEntryCount": 3725
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10543,6 +10544,24 @@
       "source": "libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 15,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_adopt_refuses_the_drift_flags",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_infra"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_adopt_refuses_the_drift_flags.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -41784,6 +41803,24 @@
       "source": "tests/e2e/addon/t_e2e_addon_adopt_hand_configured_service.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_addon_adopt_refuses_the_drift_flags",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/addon/t_e2e_addon_adopt_refuses_the_drift_flags.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

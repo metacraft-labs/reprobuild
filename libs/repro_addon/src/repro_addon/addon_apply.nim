@@ -1869,6 +1869,11 @@ proc decideAccount*(r: SystemResource; ledgerValue: string;
   if ledgerOwns:
     result.verdict = cvUpdate
     result.reason = "owned by the ledger; converged to the declaration"
+  elif adopt and not mutated("adopt-accepts-drift-flags"):
+    # An adopt claims the account as it is, whatever else the apply was
+    # given: it writes nothing to the object it claims (spec §11.2).
+    result.verdict = cvAdopt
+    result.reason = "present, unowned, claimed by `repro system adopt` as it is"
   elif reconcileDrift:
     result.verdict = cvReconcile
     result.reason = "present, unowned, other than declared; " &
@@ -10872,6 +10877,15 @@ proc runAddonApply*(opts: AddonApplyOptions): AddonApplyResult =
   ## every apply that commits, and every operator apply that refuses or is
   ## reverted, leaves one. A plan-only run and a record-only replay change
   ## nothing and record nothing.
+  ##
+  ## An adopt (``adoptAddresses``) never takes ``reconcileDrift``: it writes
+  ## nothing to the object it claims (spec §11.2), so the pair is refused
+  ## (``ValueError``, a usage error) before anything is read or written.
+  if opts.adoptAddresses.len > 0 and opts.reconcileDrift and
+      not mutated("adopt-accepts-drift-flags"):
+    raise newException(ValueError, "`repro system adopt` takes neither " &
+      "--reconcile-drift nor --accept-drift: it claims the object as it " &
+      "is and writes nothing to it")
   inc applyDepth
   defer: dec applyDepth
   let stateDir = if opts.stateDir.len > 0: opts.stateDir else: DefaultStateDir

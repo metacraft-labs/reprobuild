@@ -434,6 +434,12 @@ e2e_addon_sequence_floor_survives_and_is_root_only:
 e2e_addon_rollback_pauses_before_commit:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_rollback_pauses_before_commit
 
+# A18 (spec §11.2): `repro system adopt` refuses --reconcile-drift and
+# --accept-drift and writes nothing. Falsifier:
+# REPRO_ADDON_MUTATION=adopt-accepts-drift-flags.
+e2e_addon_adopt_refuses_the_drift_flags:
+    bash ./scripts/run_addon_gate.sh t_e2e_addon_adopt_refuses_the_drift_flags
+
 e2e_addon_tick_observes_a_fresh_cycle:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_tick_observes_a_fresh_cycle
 

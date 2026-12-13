@@ -94,14 +94,16 @@ proc addonRetentionFlags(): NimNode {.compileTime.} =
       help = "Keep the store roots of generations this many days old " &
         "(default 30)"
 
-proc addonGenerationFlags*(): NimNode {.compileTime.} =
-  ## The command line of an add-on generation: `repro infra plan|apply` and
-  ## `repro system adopt` on an add-on host.
+const AddonMutationName {.strdefine: "reproAddonMutation".} = ""
+  ## The add-on's falsifying mutation, read here only for the one that
+  ## changes a command line (``repro_addon/mutations``).
+
+proc addonGenerationInputs(): NimNode {.compileTime.} =
+  ## The flags every add-on generation's command line takes: `repro infra
+  ## plan|apply` and `repro system adopt` on an add-on host.
   let retention = addonRetentionFlags()
   quote do:
     flag profile is string, help = "The system profile (required)"
-    boolFlag reconcileDrift is bool, alias = "--accept-drift",
-      help = "Replace drifted objects instead of refusing"
     boolFlag acceptBooting is bool,
       help = "Switch while the host is still booting, recording a unit " &
         "that is starting or queued to start as running"
@@ -113,9 +115,27 @@ proc addonGenerationFlags*(): NimNode {.compileTime.} =
       help = "Accepted for the full engine's sake; an add-on apply always " &
         "converges without a preview"
 
+proc addonGenerationFlags*(): NimNode {.compileTime.} =
+  ## The command line of an add-on generation that converges the profile:
+  ## `repro infra plan|apply` on an add-on host.
+  let inputs = addonGenerationInputs()
+  quote do:
+    boolFlag reconcileDrift is bool, alias = "--accept-drift",
+      help = "Replace drifted objects instead of refusing"
+    `inputs`
+
 proc addonAdoptParams*(): NimNode {.compileTime.} =
-  ## `repro system adopt <address> --profile <file>`.
-  let generation = addonGenerationFlags()
+  ## `repro system adopt <address> --profile <file>`. It takes neither
+  ## `--reconcile-drift` nor `--accept-drift`: adopt writes nothing to the
+  ## object it claims (spec §11.2), so the parser refuses either as a usage
+  ## error (exit 2) before anything runs.
+  let generation =
+    if AddonMutationName == "adopt-accepts-drift-flags":
+      # FALSIFYING MUTATION (``repro_addon/mutations``): adopt declares
+      # the drift flags again, so they reach the apply.
+      addonGenerationFlags()
+    else:
+      addonGenerationInputs()
   quote do:
     `generation`
     pos address is string,

@@ -34,6 +34,7 @@ libs/ct_test_unittest_parallel/tests/t_shim_answers_test_protocol.nim	nim	9
 libs/ct_test_unittest_parallel/tests/t_smoke_ct_test_unittest_parallel.nim	nim	2
 libs/ct_test_unittest_parallel/tests/t_test_binary_run_one_writes_result_file.nim	nim	11
 libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim	nim	15
+libs/repro_addon/tests/t_addon_adopt_refuses_the_drift_flags.nim	nim	6
 libs/repro_addon/tests/t_addon_agent_applies_through_the_switch.nim	nim	13
 libs/repro_addon/tests/t_addon_agent_cannot_weaken_the_floor.nim	nim	15
 libs/repro_addon/tests/t_addon_agent_enrol.nim	nim	12
@@ -1711,6 +1712,7 @@ tests/e2e/addon/t_addon_registry_mode_round_trip.nim	nim	0
 tests/e2e/addon/t_addon_testbed_guests_boot_without_display_adapter.nim	nim	7
 tests/e2e/addon/t_addon_testbed_kernel_taint_accounting.nim	nim	5
 tests/e2e/addon/t_e2e_addon_adopt_hand_configured_service.nim	nim	3
+tests/e2e/addon/t_e2e_addon_adopt_refuses_the_drift_flags.nim	nim	1
 tests/e2e/addon/t_e2e_addon_agent_apply_sets_net_sysctl_in_host_namespace.nim	nim	1
 tests/e2e/addon/t_e2e_addon_agent_end_to_end.nim	nim	1
 tests/e2e/addon/t_e2e_addon_agent_generations_and_rollback.nim	nim	1

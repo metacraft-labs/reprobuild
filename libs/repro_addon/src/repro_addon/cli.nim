@@ -1152,7 +1152,9 @@ proc runAddonGeneration[T](verb: string; c: T; planOnly: bool;
     let profileText = readFile(c.profile)
     let r = runAddonApply(AddonApplyOptions(stateDir: DefaultStateDir,
       hostIdentity: readHostname(), userProfileText: profileText,
-      reconcileDrift: c.reconcileDrift, acceptBooting: c.acceptBooting,
+      reconcileDrift: (when compiles(c.reconcileDrift): c.reconcileDrift
+                       else: false),
+      acceptBooting: c.acceptBooting,
       adoptAddresses: adopt,
       planOnly: planOnly, retention: retention, planId: c.plan))
     stdout.write(renderAddonSections(r))

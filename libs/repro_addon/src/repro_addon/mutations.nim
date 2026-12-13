@@ -1941,6 +1941,13 @@
 ##                                            without the host apply lock,
 ##                                            taking it only at its apply
 ##                                            (spec §9.3, A18)
+## ``adopt-accepts-drift-flags``              ``repro system adopt``
+##                                            declares ``--reconcile-drift``
+##                                            and ``--accept-drift`` again
+##                                            and passes them to the apply,
+##                                            which converges an unowned
+##                                            account instead of adopting it
+##                                            (spec §11.2, A18)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3325,7 +3332,13 @@ const
                           # rollback can commit between its check and its
                           # apply (spec §9.3, A18; caught by
                           # t_addon_rollback_pauses_before_commit).
-                          "engine-tick-pause-check-unlocked"]
+                          "engine-tick-pause-check-unlocked",
+                          # `repro system adopt` takes the drift flags and
+                          # an adopt that carries one converges the account
+                          # (spec §11.2, A18;
+                          # t_addon_adopt_refuses_the_drift_flags,
+                          # e2e_addon_adopt_refuses_the_drift_flags).
+                          "adopt-accepts-drift-flags"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

@@ -2360,13 +2360,11 @@ flag	repro system secret put	--target
 command	repro system secret materialise
 flag	repro system secret materialise	--boot
 command	repro system adopt
-flag	repro system adopt	--accept-drift
 flag	repro system adopt	--keep-days
 flag	repro system adopt	--keep-generations
 flag	repro system adopt	--no-preview
 flag	repro system adopt	--plan
 flag	repro system adopt	--profile
-flag	repro system adopt	--reconcile-drift
 command	repro debug io
 command	repro debug io monitor
 flag	repro debug io monitor	--capture-stdio

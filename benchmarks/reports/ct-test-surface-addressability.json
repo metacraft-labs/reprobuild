@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24374,
-      "suite": 5735
+      "case": 24381,
+      "suite": 5737
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29073,
+      "nim-unittest": 29082,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30109,
+    "itemsTotal": 30118,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -568,21 +568,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.2,
-    "caseItemsInCatalog": 24374,
-    "casesAddressableThroughTheSurface": 23044,
+    "caseItemsInCatalog": 24381,
+    "casesAddressableThroughTheSurface": 23051,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 24339,
+    "distinctCaseIdentities": 24346,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3640,
-      "compared": 3650,
+      "agree": 3642,
+      "compared": 3652,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3650,
+    "sourcesAddressableThroughTheSurface": 3652,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3658,
-    "trackedStaticCaseCount": 23466
+    "trackedNimSuiteSources": 3660,
+    "trackedStaticCaseCount": 23473
   },
   "schemaVersion": 2,
   "surface": {
@@ -612,6 +612,7 @@
     "libs/ct_test_unittest_parallel/tests/t_smoke_ct_test_unittest_parallel.nim",
     "libs/ct_test_unittest_parallel/tests/t_test_binary_run_one_writes_result_file.nim",
     "libs/ct_test_unittest_parallel/tests/t_tests_entry_lists_and_selects_exactly.nim",
+    "libs/repro_addon/tests/t_addon_adopt_refuses_the_drift_flags.nim",
     "libs/repro_addon/tests/t_addon_agent_applies_through_the_switch.nim",
     "libs/repro_addon/tests/t_addon_agent_cannot_weaken_the_floor.nim",
     "libs/repro_addon/tests/t_addon_agent_enrol.nim",
@@ -2289,6 +2290,7 @@
     "tests/e2e/addon/t_addon_testbed_guests_boot_without_display_adapter.nim",
     "tests/e2e/addon/t_addon_testbed_kernel_taint_accounting.nim",
     "tests/e2e/addon/t_e2e_addon_adopt_hand_configured_service.nim",
+    "tests/e2e/addon/t_e2e_addon_adopt_refuses_the_drift_flags.nim",
     "tests/e2e/addon/t_e2e_addon_agent_apply_sets_net_sysctl_in_host_namespace.nim",
     "tests/e2e/addon/t_e2e_addon_agent_end_to_end.nim",
     "tests/e2e/addon/t_e2e_addon_agent_generations_and_rollback.nim",
