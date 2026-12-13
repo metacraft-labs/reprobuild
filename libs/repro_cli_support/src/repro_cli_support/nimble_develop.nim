@@ -20,10 +20,14 @@
 ## * ``applyNimbleDevelopOverrides`` -- the build's step. Each override in
 ##   effect (recorded first, then automatic) replaces its package's store
 ##   tree on the compile's `--path` with the checkout's source directory,
-##   read from the working tree by the static `.nimble` reader (`srcDir`).
-##   When the checkout's requirements differ from the locked record's, the
-##   build reads the develop overlay lock when it matches, and otherwise
-##   refuses. A `--locked` build applies none and names each one set aside.
+##   read from the working tree by the static `.nimble` reader (its
+##   effective `srcDir` on the lock's platform). When the checkout's
+##   requirements differ from the locked record's, the build reads the
+##   develop overlay lock when it matches, and otherwise refuses. Whatever
+##   it requires, the modules the checkout exports are checked for
+##   collisions with the rest of the closure (``developModuleCollisions``)
+##   before anything compiles. A `--locked` build applies none and names
+##   each one set aside.
 ##
 ## Nothing here runs Nimble or NimScript: a checkout's `.nimble` is read as
 ## data (threat model G1). No override is written into the committed lock,
@@ -593,6 +597,66 @@ proc inEffectOf(checks: seq[ApplyCheck]): seq[OverlayOverride] =
         checkout: c.o.packageDir, how: c.o.how,
         requirements: requirementsDigest(c.sibling.record))
 
+proc removalOf(o: NimbleOverride): string =
+  ## How to remove ``o``, as a refusal names it.
+  case o.kind
+  of nokRecorded:
+    "`repro develop --drop=" & NimbleOverridePrefix & o.package & "`"
+  of nokDeclared:
+    "stop declaring the repo " & o.repo & " in the workspace, or build " &
+      "`--locked`, which sets aside every develop override"
+
+proc developModuleCollisions*(packages: openArray[LockedNimblePackage];
+    overrides: seq[NimbleOverride]; projectDir: string): seq[string] =
+  ## The module collision check of §8 over the closure the build compiles,
+  ## with each overridden package's recorded modules replaced by those its
+  ## checkout exports (NPC-AREQ27): the modules directly under the
+  ## checkout's effective `srcDir` and its `paths` entries, read from the
+  ## working tree, whatever the checkout requires
+  ## (``layoutModuleOwners``). A module an override exports that its own
+  ## locked record exports too is no collision: the checkout replaces that
+  ## record. One refusal per module two packages export, naming both, each
+  ## overriding checkout with where the module is, and the two remedies:
+  ## rename the module in the checkout, or remove the override. A
+  ## collision between packages no override touches (through `paths`) is
+  ## refused as ``layoutModuleCollisions`` refuses it.
+  let owners = layoutModuleOwners(packages)
+  var overrideOf = initTable[string, NimbleOverride]()
+  var rootsOf = initTable[string, seq[string]]()
+  for i, p in packages:
+    if p.developDir.len == 0: continue
+    for o in overrides:
+      if o.package == p.row.name:
+        overrideOf[owners[i].who] = o
+        rootsOf[owners[i].who] = p.packageRoots
+  let base = normalizedPath(absolutePath(projectDir))
+  for g in moduleCollisionGroups(owners):
+    var developed = false
+    for who in g.owners:
+      if who in overrideOf: developed = true
+    if not developed:
+      result.add moduleCollisionMessage(g.module, g.owners)
+      continue
+    var named, remedies: seq[string]
+    for who in g.owners:
+      if who notin overrideOf:
+        named.add who
+        continue
+      let o = overrideOf[who]
+      var file = ""
+      for root in rootsOf[who]:
+        if file.len == 0 and fileExists(root / g.module & ".nim"):
+          file = relPath(root / g.module & ".nim", base)
+      let key = NimbleOverridePrefix & o.package
+      named.add key & " from its develop override " & o.shownDir(projectDir) &
+        " (" & o.how & "), at " & file
+      remedies.add "rename the module " & file & ", or remove the " &
+        "override of " & key & ": " & removalOf(o)
+    result.add "module `" & g.module & "` is exported at the top level by " &
+      named.join(" and ") & "; a Nim compile would take whichever " &
+      "`--path` comes first and say nothing. To build, " &
+      remedies.join("; or ")
+
 proc applyNimbleDevelopOverrides*(report: var NimbleSourcesReport;
     projectDir, lockPath: string; locked: bool;
     declared: seq[DeclaredRepo] = @[];
@@ -703,21 +767,29 @@ proc applyNimbleDevelopOverrides*(report: var NimbleSourcesReport;
       if p.row.name == c.o.package: idx = i
     if idx < 0:
       continue
-    var parts: seq[string]
-    for part in c.sibling.file.srcDir.replace('\\', '/').split('/'):
-      if part.len > 0 and part != ".": parts.add part
-    # The same rule as for a store tree: a `srcDir` that leaves the
-    # package hands the compile a directory the override did not name.
-    if c.sibling.file.srcDir.isAbsolute or ".." in parts:
+    # The checkout's effective `srcDir`, read from the record of its own
+    # `.nimble` as a store tree's is (``effectiveLayout``: the plain value,
+    # then each conditional assignment that holds on the lock's platform,
+    # at its Nim), and checked by the same rule: a `srcDir` that leaves the
+    # package, or links out of it, hands the compile a directory the
+    # override did not name.
+    var srcDir = ""
+    try:
+      srcDir = recordSrcDir(c.sibling.record,
+        nimblePlatformOf(report.platform), nimVersionValueOf(report.solvedNim))
+    except NimbleLockError as e:
       refusals.add "the develop sibling " & c.o.packageDir & " of " & key &
-        ": its srcDir " & c.sibling.file.srcDir.escape() & " leaves the " &
-        "package's tree"
+        ": " & e.msg
       continue
-    let src = sourceDir(c.sibling.file, c.o.packageDir)
-    if not dirExists(src):
+    var src = ""
+    let srcWhy = treeSubdir(c.o.packageDir, srcDir, src)
+    if srcWhy.len > 0:
       refusals.add "the develop sibling " & c.o.packageDir & " of " & key &
-        ": its srcDir " & c.sibling.file.srcDir.escape() &
-        " is not a directory"
+        ": its srcDir " & srcDir.escape() &
+        (case srcWhy
+         of "leaves": " leaves the package's tree"
+         of "links out": " links out of the package's tree"
+         else: " is not a directory")
       continue
     # NPC-M18: the checkout's own `paths`, read from its record as a store
     # tree's are (the entries whose condition holds on the lock's
@@ -757,7 +829,14 @@ proc applyNimbleDevelopOverrides*(report: var NimbleSourcesReport;
     developError(refusals.join("\n  "))
   report.nimPathDirs = @[]
   for p in report.packages: report.nimPathDirs.add p.packageRoots
-  let collisions = layoutModuleCollisions(report.packages)
+  # §13: whether or not its requirements differ, an overriding checkout's
+  # modules are read from its working tree and checked against the rest of
+  # the closure before anything compiles.
+  let collisions =
+    if result.overrides.len > 0:
+      developModuleCollisions(report.packages, result.overrides, projectDir)
+    else:
+      layoutModuleCollisions(report.packages)
   if collisions.len > 0:
     developError(collisions.join("\n  "))
 

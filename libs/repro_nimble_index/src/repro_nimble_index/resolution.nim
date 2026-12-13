@@ -250,12 +250,11 @@ proc chosenNimblePackages*(input: NimbleSolverInput;
         break
   result.sort(proc (a, b: ChosenNimble): int = cmp(a.name, b.name))
 
-proc moduleCollisions*(owners: seq[tuple[who: string; modules: seq[string]]]):
-    seq[string] =
-  ## One message per top-level module name that two or more owners export,
-  ## naming every owner (``who``: `nimble:<name> <version>`). Nim resolves
-  ## `import <module>` by `--path` order, so without this report the order
-  ## would pick one silently (NPC-AREQ18, threat model G16).
+proc moduleCollisionGroups*(
+    owners: seq[tuple[who: string; modules: seq[string]]]):
+    seq[tuple[module: string; owners: seq[string]]] =
+  ## Each top-level module name that two or more owners export, with those
+  ## owners (each ``who`` once, in ``owners`` order), by module name.
   var byModule = initOrderedTable[string, seq[string]]()
   var modules: seq[string]
   for o in owners:
@@ -267,10 +266,23 @@ proc moduleCollisions*(owners: seq[tuple[who: string; modules: seq[string]]]):
   modules.sort()
   for m in modules:
     if byModule[m].len > 1:
-      result.add "module `" & m & "` is exported at the top level by " &
-        byModule[m].join(" and ") & "; a Nim compile would take whichever " &
-        "`--path` comes first and say nothing. Remove one of them from the " &
-        "closure, or pin versions whose layouts do not collide"
+      result.add (m, byModule[m])
+
+proc moduleCollisionMessage*(module: string; owners: seq[string]): string =
+  ## The refusal of one collision between locked packages.
+  "module `" & module & "` is exported at the top level by " &
+    owners.join(" and ") & "; a Nim compile would take whichever " &
+    "`--path` comes first and say nothing. Remove one of them from the " &
+    "closure, or pin versions whose layouts do not collide"
+
+proc moduleCollisions*(owners: seq[tuple[who: string; modules: seq[string]]]):
+    seq[string] =
+  ## One message per top-level module name that two or more owners export,
+  ## naming every owner (``who``: `nimble:<name> <version>`). Nim resolves
+  ## `import <module>` by `--path` order, so without this report the order
+  ## would pick one silently (NPC-AREQ18, threat model G16).
+  for g in moduleCollisionGroups(owners):
+    result.add moduleCollisionMessage(g.module, g.owners)
 
 proc moduleCollisions*(chosen: seq[ChosenNimble]): seq[string] =
   ## The solve's check: each chosen package's modules are its record's

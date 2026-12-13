@@ -539,6 +539,22 @@ proc treeModules*(dir: string): seq[string] =
       if name.len > 0 and name notin result: result.add name
   result.sort()
 
+proc layoutModuleOwners*(packages: openArray[LockedNimblePackage]):
+    seq[tuple[who: string; modules: seq[string]]] =
+  ## Each package (``who``: `nimble:<name> <version>`) with the top-level
+  ## modules it hands the compile, read from the trees: those directly
+  ## under its source directory (in a store tree, the `<srcDir>/<name>.nim`
+  ## the generator lists in the record; under a develop override, the
+  ## checkout's, from its working tree) and those directly under each of
+  ## its `paths` entries.
+  for p in packages:
+    var modules = treeModules(p.srcPath)
+    for d in p.pathDirs:
+      for m in treeModules(d):
+        if m notin modules: modules.add m
+    result.add ("nimble:" & p.row.name & " " & versionText(p.record.version),
+      modules)
+
 proc layoutModuleCollisions*(packages: openArray[LockedNimblePackage]):
     seq[string] =
   ## The module collision check (NPC-AREQ18, threat model G16) with the
@@ -546,26 +562,17 @@ proc layoutModuleCollisions*(packages: openArray[LockedNimblePackage]):
   ## modules: a module two packages export, through `srcDir` or `paths`,
   ## refuses the build, naming both, as the solve refuses a `srcDir`
   ## collision. A record lists only the modules under its `srcDir`, so the
-  ## modules are read from the trees once they are present: those directly
-  ## under the source directory the compile is handed (in a store tree,
-  ## the `<srcDir>/<name>.nim` the generator lists in the record; under a
-  ## develop override, the checkout's) and those directly under each
-  ## `paths` entry. Nothing is checked unless some
-  ## package has a `paths` entry: the solve refused the `srcDir` collisions.
+  ## modules are read from the trees once they are present
+  ## (``layoutModuleOwners``). Nothing is checked unless some package has a
+  ## `paths` entry: the solve refused the `srcDir` collisions. A develop
+  ## override's checkout is checked whatever its layout
+  ## (``nimble_develop.developModuleCollisions``).
   var hasPaths = false
   for p in packages:
     if p.pathDirs.len > 0: hasPaths = true
   if not hasPaths:
     return
-  var owners: seq[tuple[who: string; modules: seq[string]]]
-  for p in packages:
-    var modules = treeModules(p.srcPath)
-    for d in p.pathDirs:
-      for m in treeModules(d):
-        if m notin modules: modules.add m
-    owners.add ("nimble:" & p.row.name & " " & versionText(p.record.version),
-      modules)
-  moduleCollisions(owners)
+  moduleCollisions(layoutModuleOwners(packages))
 
 proc nimbleBuildOrder*(packages: seq[LockedNimblePackage]):
     seq[LockedNimblePackage] =

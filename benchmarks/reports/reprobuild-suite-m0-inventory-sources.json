@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3692,
+    "nimTestBinaries": 3694,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 942,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3757
+    "testEntries": 3759
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2130,7 +2130,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2098,
+      "integration": 2100,
       "platform/destructive": 233,
       "pure unit": 942,
       "unclassified": 450
@@ -2365,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3692,
+    "nimTestBinaryCount": 3694,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3757
+    "testEntryCount": 3759
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -19631,6 +19631,48 @@
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/test_npc_m21_tagged_history_replacement_without_outage_is_a_revival.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m24_develop_override_adding_a_colliding_module_is_refused",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/test_npc_m24_develop_override_adding_a_colliding_module_is_refused.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_m24_override_modules_checked_before_compile",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_nimble_fetch",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/test_npc_m24_override_modules_checked_before_compile.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
