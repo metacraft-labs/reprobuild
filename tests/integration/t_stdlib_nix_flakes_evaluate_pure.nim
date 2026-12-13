@@ -347,6 +347,27 @@ suite "the stdlib Nix flakes evaluate pure":
           check got == oracleDrvPath(["--file", expression, "drvPath"])
           check got.startsWith("/nix/store/") and got.endsWith(".drv")
 
+  test "the edge pins the evaluation options no configuration may change":
+    # A pinned option on the command line overrides the same setting in any
+    # configuration file, so each pin is asserted on the edge's exact argv.
+    # `allow-unsafe-native-code-during-evaluation` gives `builtins.exec`, and
+    # `plugin-files` loads native code into the evaluator: either would let
+    # the evaluation run code that nothing this edge binds names (SEC-762).
+    let nixDir = findRepoRoot() / StdlibNixRel
+    let edges = nixEvalEdges(nixDir / PureFlakes[0] / "default.nix", store)
+    let argv = edges.actions[^1].argv
+    proc pinned(name, value: string): bool =
+      for i in 0 .. argv.len - 3:
+        if argv[i] == "--option" and argv[i + 1] == name and
+            argv[i + 2] == value:
+          return true
+    checkpoint($argv)
+    check pinned("pure-eval", "true")
+    check pinned("allow-import-from-derivation", "false")
+    check pinned("accept-flake-config", "false")
+    check pinned("allow-unsafe-native-code-during-evaluation", "false")
+    check pinned("plugin-files", "")
+
   test "the user's Nix and nixpkgs configuration change nothing":
     when not defined(linux):
       skip(LinuxOnlyReason)
