@@ -14,8 +14,9 @@
 ##    the account's passwd line and the file's bytes are as they were,
 ##    ``current`` names the same generation and the ledger is unchanged.
 ## 2. Positive control: the same adopt without the flag claims each as it
-##    is: exit 0, the passwd line and the file unchanged, and the ledger
-##    records both with ``collision = adopt``.
+##    is, each checked right after its own adopt: exit 0, the file
+##    unchanged and recorded with ``collision = adopt``, and the account's
+##    passwd line unchanged with the ledger owning it.
 ##
 ## Falsifying mutation ``REPRO_ADDON_MUTATION=adopt-accepts-drift-flags``
 ## (adopt declares the flags again and they reach the apply): the first
@@ -61,6 +62,14 @@ proc collisionOf(ledgerText, resource: string): string =
     if e.resource == resource: return e.collision
   ""
 
+proc ownsResource(ledgerText, resource: string): bool =
+  ## Whether the ledger has an entry for ``resource``. An adopted account
+  ## carries no ``adopt`` collision mark (that names preserved file bytes,
+  ## which an account has none of): owning it is what the adopt records.
+  for e in parseLedger(ledgerText).entries:
+    if e.resource == resource: return true
+  false
+
 proc runBase(b: BaseImage; record: JsonNode): seq[string] =
   var g: Guest
   let steps = newJArray()
@@ -100,21 +109,29 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          g.run("readlink /var/lib/repro/system/current; true") == genBefore,
          genBefore)
     step("the ledger is unchanged", g.ledgerOf() == ledgerBefore, "")
-    # Positive control: the same adopts without the flag claim each as it is.
-    for address in [UserAddress, FileAddress]:
-      let r = g.adoptResource(repro, "adopt-plain", Profile, address)
-      step("positive control: adopt " & address & " without a flag: exit 0",
-           r.exitCode == 0, "exit " & $r.exitCode & "\n" & r.stdout &
-           r.stderr)
-    let ledgerAfter = g.ledgerOf()
-    step("positive control: the account is adopted as it is",
-         collisionOf(ledgerAfter, UserAddress) == "adopt" and
-         g.run("getent passwd " & FxUser) == passwdBefore,
-         collisionOf(ledgerAfter, UserAddress))
-    step("positive control: the file is adopted as it is",
-         collisionOf(ledgerAfter, FileAddress) == "adopt" and
-         g.run("cat " & FxFile) == "theirs\n",
-         collisionOf(ledgerAfter, FileAddress))
+    # Positive control: the same adopts without the flag claim each as it
+    # is. Each is checked right after its own adopt: a later adopt of
+    # another address does not hold an adopted account at its state (issue
+    # 2026-12-13-an-adopt-converges-an-account-an-earlier-adopt-claimed-
+    # instead-of-holding-it), which is not what this gate measures.
+    block:
+      let r = g.adoptResource(repro, "adopt-plain", Profile, FileAddress)
+      step("positive control: adopt " & FileAddress & " without a flag: " &
+           "exit 0", r.exitCode == 0, "exit " & $r.exitCode & "\n" &
+           r.stdout & r.stderr)
+      let c = collisionOf(g.ledgerOf(), FileAddress)
+      step("positive control: the file is adopted as it is",
+           c == "adopt" and g.run("cat " & FxFile) == "theirs\n", c)
+    block:
+      let r = g.adoptResource(repro, "adopt-plain", Profile, UserAddress)
+      step("positive control: adopt " & UserAddress & " without a flag: " &
+           "exit 0", r.exitCode == 0, "exit " & $r.exitCode & "\n" &
+           r.stdout & r.stderr)
+      let owned = ownsResource(g.ledgerOf(), UserAddress)
+      let passwdNow = g.run("getent passwd " & FxUser)
+      step("positive control: the account is adopted as it is",
+           owned and passwdNow == passwdBefore,
+           "owned " & $owned & ": " & passwdNow)
   except CatchableError as e:
     fails.add(b.name & ": " & e.msg)
     steps.add(%*{"step": "exception", "ok": false, "detail": e.msg})
