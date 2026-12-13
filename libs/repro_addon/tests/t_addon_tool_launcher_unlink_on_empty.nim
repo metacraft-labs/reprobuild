@@ -14,8 +14,14 @@
 ## * uninstall's `/etc/repro` sweep removes it while keeping a pre-bootstrap
 ##   input beside it.
 ##
+## * a switch that removes the tool directory removes the link with it when
+##   the link is all that is left there, so neither the directory nor its
+##   ledger record outlives the last tool; any other entry keeps both.
+##
 ## At reprobuild d6f04a2843 (the code rpi2 runs) nothing removed the link:
 ## the falsifying build `launcher-link-kept-without-tools` restores that.
+## The falsifying build `launcher-link-blocks-tool-dir` lets the link keep
+## the directory.
 ##
 ## MOCK JUSTIFICATION. None: the link, its targets and the occupants are
 ## real inodes in a temporary directory; the link path is the only thing
@@ -55,6 +61,35 @@ proc gen0Ledger(): Ledger =
       sha256: "c".repeat(64), mode: "0644", owner: "0:0", form: "copy"),
     LedgerEntry(class: lcDir, path: AddOnToolDir, mode: "0755",
                 owner: "0:0")])
+
+suite "the tool directory goes with the last tool":
+  proc toolDirWith(name: string; extra = ""): tuple[bin, link: string] =
+    ## A tool directory holding only the launcher link (dangling, as after
+    ## the engine install moved), plus ``extra`` when given.
+    let bin = fresh(name) / "bin"
+    createDir(bin)
+    let link = bin / ".reprobuild-sandbox-launcher"
+    createSymlink("/nonexistent/reprobuild-sandbox-launcher", link)
+    if extra.len > 0: writeFile(bin / extra, "#!/bin/sh\n")
+    (bin, link)
+
+  test "a directory holding only the link is removed with it":
+    let (bin, link) = toolDirWith("only-link")
+    removeEmptyDirs(@[LedgerEntry(class: lcDir, path: bin)], bin, link)
+    check not symlinkExists(link)
+    check not dirExists(bin)
+
+  test "a directory that still holds a wrapper keeps the link and itself":
+    let (bin, link) = toolDirWith("with-wrapper", "ipmitool")
+    removeEmptyDirs(@[LedgerEntry(class: lcDir, path: bin)], bin, link)
+    check symlinkExists(link)
+    check fileExists(bin / "ipmitool")
+
+  test "another directory is never touched for the link":
+    let (bin, link) = toolDirWith("other-dir")
+    check releaseLauncherLinkIn(bin, toolDir = dir / "elsewhere",
+                                linkPath = link) == ""
+    check symlinkExists(link)
 
 suite "the launcher link is removed only as a link":
   test "a dangling link is removed":

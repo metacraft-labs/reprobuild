@@ -4938,14 +4938,44 @@ proc removeOwnedUnitFile(e: LedgerEntry): bool =
   ## tree no longer carries it included); false when it is already gone.
   removeLeafNoFollow(e.path)
 
-proc removeEmptyDirs*(entries: seq[LedgerEntry]) =
+proc releaseLauncherLinkIn*(dir: string; toolDir = AddOnToolDir;
+                            linkPath = AddOnToolLauncherLink): string =
+  ## Before ``removeEmptyDirs`` removes the ``linux.addOnTool`` directory:
+  ## when the launcher link is all that is left in it, no wrapper remains
+  ## to exec through it, so it goes with the directory (§4.1, §13 decision
+  ## 204) instead of keeping the directory -- and its ledger record -- after
+  ## the last tool left. Removed as ``unlinkAddOnToolLauncherLink`` removes
+  ## it, never followed; a tool a later switch adds creates both again.
+  ## What was done ("" for nothing), or the refusal.
+  if dir != toolDir or not dirExists(dir): return ""
+  var others = 0
+  for kind, p in walkDir(dir):
+    if p != linkPath: inc others
+  if others > 0: return ""
+  when mutated("launcher-link-blocks-tool-dir"):
+    # FALSIFYING MUTATION: the link keeps the directory, whose ledger
+    # record then outlives the last tool.
+    return ""
+  try:
+    case unlinkAddOnToolLauncherLink(linkPath)
+    of llrAbsent: ""
+    of llrUnlinked: "removed " & linkPath & " with " & dir
+  except LauncherLinkRefused as e:
+    "refused: " & e.msg
+
+proc removeEmptyDirs*(entries: seq[LedgerEntry]; toolDir = AddOnToolDir;
+                      linkPath = AddOnToolLauncherLink) =
   ## ``rmdir`` the ledger's directories deepest first, leaving any that
-  ## something else has put a file in.
+  ## something else has put a file in. The ``linux.addOnTool`` directory's
+  ## launcher link does not count (``releaseLauncherLinkIn``).
   var dirs: seq[string]
   for e in entries:
     if e.class == lcDir: dirs.add(e.path)
   dirs.sort(proc(a, b: string): int = cmp(b.len, a.len))
   for d in dirs:
+    let released = releaseLauncherLinkIn(d, toolDir, linkPath)
+    if released.startsWith("refused"):
+      stderr.write("addOnTool launcher link: " & released & "\n")
     # `rmdir` relative to the parent's descriptor: it removes only an
     # empty directory, so there is no check-then-remove window, and it
     # never follows a link planted on the way (threat model G29).

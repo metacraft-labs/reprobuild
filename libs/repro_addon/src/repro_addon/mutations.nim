@@ -1928,6 +1928,10 @@
 ## ``agent-enrol-accepts-downgrade``          agent-enrol inherits a floor
 ##                                            below a committed sequence
 ##                                            (decision 210)
+## ``launcher-link-blocks-tool-dir``          the launcher link keeps the
+##                                            addOnTool directory, and its
+##                                            ledger record, after the last
+##                                            tool left (decision 204)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3296,7 +3300,12 @@ const
                           # an add-on generation committed, or below the
                           # add-on agent's own (decision 210;
                           # t_addon_agent_enrol).
-                          "agent-enrol-accepts-downgrade"]
+                          "agent-enrol-accepts-downgrade",
+                          # The launcher link, alone in the addOnTool
+                          # directory, keeps the directory and its ledger
+                          # record after the last tool left (decision 204;
+                          # t_addon_tool_launcher_unlink_on_empty).
+                          "launcher-link-blocks-tool-dir"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

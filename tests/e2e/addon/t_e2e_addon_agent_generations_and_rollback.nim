@@ -46,10 +46,17 @@
 ## `linux.addOnTool` from a closure seeded into
 ## the deb cache. The migration adopts them as they are: the timer is not
 ## restarted, the extra member stays, the tool's wrapper is not rewritten.
-## The final rollback to generation 0 hands the adopted timer and tool
-## files back as found (§4.2) and keeps both accounts (§6.4). At
-## 59c075685f the switch refused the timer kind, and the plan and the
-## migration both failed.
+## The migration checks every adoption against generation 0's pre-bootstrap
+## fingerprint (§9 "Migration", §13 decision 203), taken before bootstrap
+## and copied where the migration reads it. Everything the legacy agent
+## created after bootstrap -- its units, the timer, the tool's files -- is
+## absent from it, so the final rollback to generation 0 hands back the
+## pre-bootstrap state: those units stop and their files go, and both
+## accounts stay (§6.4). The falsifying build
+## ``handback-keeps-legacy-first-touch`` keeps the legacy agent's writes as
+## first touch, so that rollback restores them instead: red. At 59c075685f
+## the switch refused the timer kind, and the plan and the migration both
+## failed.
 ##
 ## rpi2 was upgraded from apt closure realiser 2 (§9 "Migration"): its
 ## closure units and its tools' launcher manifests bind that realiser's
@@ -57,8 +64,7 @@
 ## ``fakeV2Closure``). The migration relocates both to the store-published
 ## prefixes without a restart; ``repro store recover`` and ``repro store
 ## gc`` then keep the older prefixes, which the running service and the
-## preserved bytes still name; and after the rollback to generation 0 the
-## handed-back unit restarts from its older prefix. At 7d7313432b the plan
+## preserved bytes still name. At 7d7313432b the plan
 ## refused the manifest as EDrift, and the older prefixes were held by
 ## nothing. The plan also names every refusal at once (a plan over two
 ## hand-written files names both; at 7d7313432b, the first only). Before
@@ -403,7 +409,6 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     g.fakeLegacyAgent(prof("v1"), caches, fxLock)
     g.fakeLegacyClosureUnit(fxSvcLock, fxSvcLockText)
     var closure0 = g.unitState("repro-fx-closure")
-    let legacyClosureBytes = g.run("cat /etc/systemd/system/" & FxClosureUnit)
     let keep0 = g.unitState("keep-svc")
     let change0 = g.unitState("change-svc")
     let anchorsStat0 = g.statOf(Anchors)
@@ -412,7 +417,6 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     let wrapper = addOnToolWrapperPath(FxTool)
     let manifest = addOnToolManifestPath(FxTool)
     let wrapperBytes = g.run("cat " & wrapper)
-    let legacyManifestBytes = g.run("cat " & manifest)
     let svcLegacy = legacyAptClosurePrefixPaths(AddOnSystemStoreRoot,
                                                 fxSvcLock)[0]
     let toolLegacy = legacyAptClosurePrefixPaths(AddOnSystemStoreRoot,
@@ -678,47 +682,50 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     # whatever it did, so the rollback below starts from the ledger's bytes.
     writeFile(g.runDir / "caches2", caches)
     g.copyTo(g.runDir / "caches2", CachesConf)
-    # 5. Generation 0 takes its caches.conf back (b of the supersede rule).
-    # Every unit handed back was adopted, with the bytes it has: none is
-    # restarted (keep-svc stands for rpi2's Alertmanager).
-    let keepBefore0 = g.unitState("keep-svc")
+    # 5. Generation 0 takes its caches.conf back (b of the supersede rule),
+    # and hands back the pre-bootstrap state (§13 decision 203): every unit
+    # the legacy agent created after bootstrap -- keep-svc stands for rpi2's
+    # Alertmanager -- is stopped and its file removed.
+    const LegacyUnits = ["keep-svc.service", "repro-fx-cred.service",
+                         FxClosureUnit]
+    proc gone(g: Guest; unit: string): bool =
+      g.run("systemctl show -p LoadState --value " & unit).strip() ==
+        "not-found" and
+        g.exec("test ! -e /etc/systemd/system/" & unit).exitCode == 0
     r = g.exec(repro & " system rollback " & gen0, timeoutSec = 1200)
-    step("a rollback to generation 0 restarts no handed-back unit",
-         r.exitCode == 0 and g.unitState("keep-svc") == keepBefore0 and
-         g.unitState("repro-fx-cred") == cred0 and
-         g.unitState("repro-fx-closure") == closure0 and
-         g.run("cat /etc/systemd/system/" & FxClosureUnit) == legacyClosureBytes,
-         keepBefore0 & " / " & g.unitState("keep-svc") & " ; " & cred0 &
-         " / " & g.unitState("repro-fx-cred"))
-    # Generation 0's unit binds the older prefix again: it must still be
-    # there when the service next starts (the outage §9 rules out).
-    discard g.exec(repro & " store gc --grace-seconds 0")
-    r = g.exec("systemctl restart " & FxClosureUnit & " && sleep 1 && " &
-               "systemctl is-active " & FxClosureUnit)
-    step("after the rollback the handed-back closure unit restarts from the older prefix",
-         r.exitCode == 0 and r.stdout.strip() == "active" and
-         g.run("cat " & manifest) == legacyManifestBytes,
-         r.stdout & r.stderr & g.exec("journalctl -u " & FxClosureUnit &
-                                      " -n 20 --no-pager").stdout)
+    var unitsNow = ""
+    for u in LegacyUnits:
+      unitsNow.add(u & ": " & g.run("systemctl show -p LoadState -p " &
+        "ActiveState --value " & u).strip().replace("\n", " ") & "; ")
+    step("a rollback to generation 0 removes the units the legacy agent created after bootstrap",
+         r.exitCode == 0 and g.gone(LegacyUnits[0]) and
+         g.gone(LegacyUnits[1]) and g.gone(LegacyUnits[2]),
+         r.stdout & r.stderr & "\n" & unitsNow)
+    # Nothing binds the older closure prefix any more; a gc after the
+    # hand-back must still succeed.
+    let gcAfter = g.exec(repro & " store gc --grace-seconds 0")
     cachesEntries = g.entriesAt(CachesConf)
     step("a rollback to generation 0 restores generation 0's caches.conf",
-         r.exitCode == 0 and g.run("cat " & CachesConf) == caches0 and
+         g.run("cat " & CachesConf) == caches0 and
          cachesEntries.len == 1 and cachesEntries[0].collision == "",
-         r.stdout & r.stderr & $cachesEntries)
-    # The migration adopted the timer and the tool's files (they were there
-    # before the add-on applied anything): leaving the profile hands them
-    # back as found (§4.2), and the accounts stay (§6.4).
+         g.exec("cat " & CachesConf).stdout & $cachesEntries)
+    # The migration adopted the timer and the tool's files, which the
+    # legacy agent wrote after bootstrap: the hand-back removes them (§9
+    # "Migration"), and the accounts stay (§6.4).
     let ledgerNow = g.ledgerOf()
-    step("generation 0 hands the adopted timer and tool back as found, keeps the accounts",
-         g.exec("test -e /etc/systemd/system/" & TickTimer & " && test -e " &
-                wrapper & " && test -e " & manifest).exitCode == 0 and
+    step("generation 0 removes the adopted timer and tool, keeps the accounts",
+         gcAfter.exitCode == 0 and
+         g.exec("test ! -e /etc/systemd/system/" & TickTimer & " && test ! -e " &
+                wrapper & " && test ! -e " & manifest & " && test ! -e " &
+                AddOnToolDir).exitCode == 0 and
          "systemTimer:" & TickTimer notin ledgerNow and
          "addOnTool:" & FxTool notin ledgerNow and
          g.exec("getent group " & FxGroup & " && getent passwd " &
                 FxUser).exitCode == 0 and
          g.accountEntry("group:" & FxGroup).resource == "" and
          g.accountEntry("group:" & FxGroup).path == "group:" & FxGroup,
-         ledgerNow)
+         gcAfter.stdout & gcAfter.stderr &
+         g.exec("ls -la " & AddOnToolDir).stdout & ledgerNow)
   except CatchableError as e:
     fails.add(b.name & ": raised: " & e.msg)
   finally:
