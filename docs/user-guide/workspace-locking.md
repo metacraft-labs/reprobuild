@@ -492,6 +492,38 @@ compiles), the gate refuses and says which build it needs. Re-anchor to that
 build, and the hooks stay with it whichever `repro` your shells resolve
 afterwards.
 
+The exception is a build of an earlier release. Before keeping the build the
+hooks name, `ensure` asks it for its version (`version --json`). The build is
+of an earlier release when the version it reports is not the running build's
+own, and the running build descends from that release. Such a build is not
+kept: the hooks are moved to the running build and reported as
+`replaced-older-installing-build`, naming the build they left and its
+release. A later release can therefore move your hooks off a build whose bugs
+it fixed, and the first `ensure` it runs is enough; a dev shell entry runs
+one. The hooks' own repairs after a commit do the same only when the later
+build is the one running them, that is when `REPROBUILD_REPRO` names it:
+otherwise a hook runs the build it is anchored to, and that build does not
+replace itself. A build that keeps installing builds this way never moves
+hooks off a newer build or one of its own release. Builds released before
+this behaviour existed still put their own path into any hook they repair.
+
+Until something moves them, the hooks also tell you which build ran. When the
+commit-time lock refresh is run by the build your hooks are anchored to and
+that is not the `repro` on your `PATH`, it prints one line naming both builds
+and the `--re-anchor` command that would switch the hooks to the one on
+`PATH`, if that is the build the repository should run. It prints nothing
+when `REPROBUILD_REPRO` is set. The pre-push gate already names the build
+that produced its verdict. Hooks installed by `repro` 0.2.31 kept running
+0.2.31's commit-time lock writer from a shell whose `PATH` named another
+build. That writer deleted the whole `deps` block of a lock written in the
+newer layout and committed the deletion, and nothing said which build had
+run.
+
+Independently of which build runs it, a commit-time lock refresh now refuses
+to write a lock with fewer `deps` records than the one it replaces
+(`repro-lock refused-invalid-rewrite`), because a refresh never removes a
+dependency.
+
 Relatedly, when a dispatch *does* run and fails, the hook names the binary that
 produced the failure and where it came from. If a refusal surprises you, check
 that line first.

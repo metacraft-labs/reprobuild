@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24359,
-      "suite": 5732
+      "case": 24361,
+      "suite": 5734
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29055,
+      "nim-unittest": 29059,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30091,
+    "itemsTotal": 30095,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -568,21 +568,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.2,
-    "caseItemsInCatalog": 24359,
-    "casesAddressableThroughTheSurface": 23029,
+    "caseItemsInCatalog": 24361,
+    "casesAddressableThroughTheSurface": 23031,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 24324,
+    "distinctCaseIdentities": 24326,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3637,
-      "compared": 3647,
+      "agree": 3638,
+      "compared": 3648,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3647,
+    "sourcesAddressableThroughTheSurface": 3648,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3655,
-    "trackedStaticCaseCount": 23451
+    "trackedNimSuiteSources": 3656,
+    "trackedStaticCaseCount": 23453
   },
   "schemaVersion": 2,
   "surface": {
@@ -2777,6 +2777,7 @@
     "tests/integration/t_an_archive_rebuilt_in_another_checkout_is_byte_identical.nim",
     "tests/integration/t_an_engine_older_than_a_sibling_recipe_names_the_skew.nim",
     "tests/integration/t_an_input_develop_mode_does_not_substitute_is_not_compared.nim",
+    "tests/integration/t_an_installing_build_of_an_earlier_release_is_replaced.nim",
     "tests/integration/t_an_unchanged_project_does_not_compile_its_provider_twice.nim",
     "tests/integration/t_an_unfetchable_flake_revision_is_withheld.nim",
     "tests/integration/t_an_unobservable_sibling_is_not_substituted.nim",

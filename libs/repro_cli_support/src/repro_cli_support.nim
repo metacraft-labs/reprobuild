@@ -27991,12 +27991,17 @@ type
       ## body names, before ``ensure`` keeps it (CLI/hooks.md §"Plain
       ## `ensure` keeps the installing build"); a workspace's bodies name a
       ## handful of builds, so the sweep pays a handful of probes.
+    olderReleases: Table[string, string]
+      ## ``olderReleaseOfBuild``: per named build, the earlier release it
+      ## reports, or "". One ``version --json`` per build per invocation, for
+      ## the same reason as ``buildProbes``.
 
 proc newHookWriteGuard*(): HookWriteGuard =
   HookWriteGuard(
     probed: initTable[string, HookContractServicing](),
     recordDirs: initTable[string, string](),
-    buildProbes: initTable[string, HookContractServicing]())
+    buildProbes: initTable[string, HookContractServicing](),
+    olderReleases: initTable[string, string]())
 
 proc interpreter*(guard: HookWriteGuard; repoRoot: string):
     tuple[path, source: string] =
@@ -28038,6 +28043,60 @@ proc buildServices*(guard: HookWriteGuard; build, contract: string): bool =
     guard.buildProbes[key] =
       probeHookContractServicing(build, contract).servicing
   guard.buildProbes[key] == hcsServices
+
+proc reportedReproVersion(build: string): string =
+  ## The version the build at ``build`` reports in ``version --json``, or ""
+  ## when it does not answer one. Best effort by design: a build that cannot
+  ## answer is kept, never replaced (``olderReleaseOfBuild``).
+  try:
+    # AMBIENT ON PURPOSE, as ``reproBuildVersionLine``: the subject is a
+    # build this process did not build, reached as a managed hook reaches it.
+    let res = uncontrolledExecArgvEx([build, "version", "--json"],
+      options = {})
+    if res.exitCode != 0:
+      return ""
+    let doc = parseJson(res.output)
+    if doc.kind == JObject and doc.hasKey("version") and
+        doc["version"].kind == JString:
+      return doc["version"].getStr().strip()
+  except CatchableError:
+    discard
+  ""
+
+proc olderReleaseOfVersion*(version: string): string =
+  ## The release tag ``v<version>`` when a build reporting ``version`` is of
+  ## an EARLIER release than this build, else "" (CLI/hooks.md §"A build of
+  ## an earlier release is replaced"). Earlier means: not this build's own
+  ## version, and a release this build holds a managed-hook contract record
+  ## for. The records name exactly the releases among this build's ancestors
+  ## (``managed_hook_release_contracts.txt``), so this build descends from
+  ## that release and reports a later version; a build reporting it lacks at
+  ## least the release step that moved this build past it.
+  ##
+  ## Never a comparison of two version numbers: equal versions say nothing
+  ## about two builds (three ``0.1.3`` builds once disagreed about a flag),
+  ## and a version no record names (a newer release, or a build that is not
+  ## one) is not known to be older. Both are "".
+  let v = version.strip()
+  if v.len == 0 or v == ReprobuildVersion:
+    return ""
+  let tag = "v" & v
+  for record in ManagedHookReleaseRecords:
+    if record.release == tag:
+      return tag
+  ""
+
+proc olderReleaseOfBuild*(guard: HookWriteGuard; build: string): string =
+  ## ``olderReleaseOfVersion`` of the version the build at ``build``
+  ## reports. Memoised per build.
+  if build.len == 0:
+    return ""
+  if not guard.isNil and build in guard.olderReleases:
+    return guard.olderReleases[build]
+  let older = olderReleaseOfVersion(reportedReproVersion(build))
+  if not guard.isNil:
+    guard.olderReleases[build] = older
+  older
 
 proc refusalRecordDir*(guard: HookWriteGuard; repoRoot: string): string =
   ## Where a hook installed into ``repoRoot`` may file a contract refusal, or
@@ -28181,6 +28240,14 @@ type
       ## explicit; migrating a known older body is not"). Reported with the
       ## release named, from any caller: an explicit ``ensure``, the dev
       ## shell's entry and the hooks' own self-heal alike.
+    vheoReplacedOlderInstallingBuild
+      ## The managed body demanded this build's own contract and named, as
+      ## its installing build, a still-working build of an EARLIER release
+      ## (``olderReleaseOfBuild``), so the body was re-rendered naming this
+      ## build without ``--re-anchor`` (CLI/hooks.md §"A build of an earlier
+      ## release is replaced"). Reported with the replaced build and its
+      ## release, from any caller, the self-heal included: that build
+      ## serviced the hook until now.
 
   VcsHookEnsureResult* = object
     ## ``ensureVcsHookDetailed``'s outcome plus what only it knows.
@@ -28188,6 +28255,12 @@ type
     migratedFrom*: string
       ## ``vheoMigratedOlderBody`` only: the release(s) that wrote the body
       ## it replaced (``reprobuild v0.2.10 through v0.2.17``).
+    replacedBuild*: string
+      ## ``vheoReplacedOlderInstallingBuild`` only: the installing build the
+      ## body named before.
+    replacedRelease*: string
+      ## ``vheoReplacedOlderInstallingBuild`` only: the release that build
+      ## reports (``v0.2.31``).
 
 proc sanitizePreCommitLegacyHook(hooksDir, hookName: string): bool =
   ## RA-4: pre-commit's ``hook-impl`` shim chains into
@@ -28368,6 +28441,26 @@ proc hookContractWriteRefusal(hooksDir, hookName, oldContract,
       remedyPathWord(interpreterPath) & " hooks ensure --vcs --re-anchor " &
       remedyPathWord(repoRoot))
 
+const VcsHookReplacedOlderInstallingBuildTag* =
+  "replaced-older-installing-build"
+  ## ``vcsHookOutcomeTag(vheoReplacedOlderInstallingBuild)``.
+
+proc replacedOlderInstallingBuildLine*(repoLabel, hookName, replacedBuild,
+    replacedRelease: string): string =
+  ## What every ``ensure`` caller, the self-heal included, says about a
+  ## ``replaced-older-installing-build`` hook (CLI/hooks.md §"A build of an
+  ## earlier release is replaced"): the build that serviced it until now, the
+  ## release that build reports, and this build.
+  let ours = thisBuildInstallingPath()
+  let self =
+    if ours.len > 0: ours
+    else:
+      try: publicCliImagePath() except CatchableError: "repro"
+  "repro hooks: " & repoLabel & "/" & hookName & ": " &
+    VcsHookReplacedOlderInstallingBuildTag & ": it was anchored to " &
+    replacedBuild & ", a build of the earlier release " & replacedRelease &
+    "; it now names this build (" & self & ")."
+
 proc migratedOlderBodyLine*(repoLabel, hookName, releases: string): string =
   ## What every ``ensure`` caller says about a ``migrated-older-body`` hook
   ## (CLI/hooks.md §"Re-anchoring is explicit; migrating a known older body
@@ -28442,10 +28535,11 @@ proc removeStaleManagedLocalHook(hooksDir, hookName: string): bool =
   false
 
 proc keepableInstallingBuild(body, hookName: string;
-                             guard: HookWriteGuard): string =
+                             guard: HookWriteGuard):
+    tuple[kept, olderBuild, olderRelease: string] =
   ## The installing build a plain ``ensure`` keeps when it re-renders
   ## ``body`` (CLI/hooks.md §"Plain `ensure` keeps the installing build"), or
-  ## "" when it bakes its own.
+  ## "" in ``kept`` when it bakes its own.
   ##
   ## Kept only when all of these hold, so the rule never strands a hook:
   ##
@@ -28459,6 +28553,15 @@ proc keepableInstallingBuild(body, hookName: string;
   ## - That build still services the contract. An in-tree ``build/bin`` path
   ##   is rebuilt in place, so the file a body names can stop generating the
   ##   body it wrote; keeping it would leave a hook refusing on every fire.
+  ## - That build is not of an EARLIER release than this one
+  ##   (``olderReleaseOfBuild``; CLI/hooks.md §"A build of an earlier release
+  ##   is replaced"). Such a build is not kept: ``olderBuild`` names it and
+  ##   ``olderRelease`` the release it reports, for the outcome
+  ##   ``vheoReplacedOlderInstallingBuild``. Bodies of one text are shared by
+  ##   consecutive releases, so without this exception the keep rule would
+  ##   make every such anchor permanent: no later release could move a hook
+  ##   off a build whose other code it had fixed, such as repro 0.2.31's
+  ##   pre-commit lock writer, which deleted a current lock's ``deps`` block.
   ##
   ## A body written before the 2026-11-22 amendment can name a Nix build's
   ## makeWrapper HIDDEN image. The build kept is the same one, named through
@@ -28466,22 +28569,25 @@ proc keepableInstallingBuild(body, hookName: string;
   ## ``thisBuildInstallingPath`` names this build: keeping the hidden image
   ## would keep a gate that compiles without its own sources.
   if body.len == 0:
-    return ""
+    return
   let contract = managedHookContract(hookName)
   if managedHookBodyContractDemand(body) != contract:
-    return ""
+    return
   var baked = managedHookInstallingBuild(body)
   if baked.len == 0:
-    return ""
+    return
   let wrapper = makeWrapperPublicPath(baked)
   if wrapper.len > 0 and executableFile(wrapper) and
       wrapperExecsImage(wrapper, baked):
     baked = wrapper
   if baked == thisBuildInstallingPath() or not executableFile(baked):
-    return ""
+    return
   if not guard.buildServices(baked, contract):
-    return ""
-  baked
+    return
+  let older = guard.olderReleaseOfBuild(baked)
+  if older.len > 0:
+    return (kept: "", olderBuild: baked, olderRelease: older)
+  (kept: baked, olderBuild: "", olderRelease: "")
 
 const VcsHookKeptInstallingBuildTag* = "kept-installing-build"
   ## ``vcsHookOutcomeTag(vheoKeptInstallingBuild)``.
@@ -28501,6 +28607,56 @@ proc keptInstallingBuildOf*(managedPath: string): string =
       not executableFile(baked):
     return ""
   baked
+
+proc realBuildDir(path: string): string =
+  ## The directory a build's executable really lives in, symlinks followed:
+  ## a build is its ``bin`` directory (the thin client ``repro``, the engine
+  ## and its makeWrapper wrapper are siblings there), so two spellings of one
+  ## build compare equal.
+  try:
+    result = parentDir(expandFilename(path))
+  except CatchableError:
+    result = parentDir(absolutePath(path))
+
+proc hookBuildDiffersFromPathLine*(hookName, repoRoot, pathRepro: string):
+    string =
+  ## The one line the managed ``pre-commit`` lock refresh prints when the
+  ## build running it is the build that installed the repository's hooks and
+  ## is not the ``repro`` the caller's ``PATH`` resolves (``pathRepro``), or
+  ## "" (CLI/hooks.md §"Saying which build ran"). A shell whose ``repro`` is
+  ## another build would otherwise never learn that another build wrote its
+  ## lock: the 0.2.31 writer that deleted a lock's ``deps`` block ran from a
+  ## shell whose ``PATH`` named 0.2.18, and nothing said so. ``pre-push``
+  ## needs no such line: its body names
+  ## the build that produced the gate's verdict on every fire.
+  ##
+  ## Silent when ``REPROBUILD_REPRO`` is set (the operator chose the build),
+  ## when this image is not the ``repro`` CLI, when nothing is on ``PATH``,
+  ## when both are one build (``realBuildDir``), and when the repository's
+  ## managed ``hookName`` body does not name this build as its installing
+  ## build -- a direct ``hooks dispatch`` or a hook that fell back to
+  ## ``PATH`` was not run as "the build that installed the hooks", and the
+  ## line must not say it was.
+  if getEnv("REPROBUILD_REPRO").len > 0 or pathRepro.len == 0:
+    return ""
+  let self = thisBuildInstallingPath()
+  if self.len == 0:
+    return ""
+  if realBuildDir(self) == realBuildDir(pathRepro):
+    return ""
+  var baked = ""
+  try:
+    baked = managedHookInstallingBuild(readFile(extendedPath(
+      managedHookPath(gitHooksDir(repoRoot), hookName))))
+  except CatchableError:
+    return ""
+  if baked.len == 0 or realBuildDir(baked) != realBuildDir(self):
+    return ""
+  "repro hooks: " & hookName & " was run by " & self & ", the build that " &
+    "installed this repository's hooks; the 'repro' on PATH is " &
+    pathRepro & ", a different build. If that is the build this " &
+    "repository should run: " & remedyPathWord(pathRepro) &
+    " hooks ensure --vcs --re-anchor " & remedyPathWord(repoRoot)
 
 proc keptInstallingBuildLine*(repoName, repoRoot: string;
                               kept: openArray[tuple[hook, build: string]]):
@@ -28544,7 +28700,7 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   ##
   ## Outcome priority (the higher-impact change wins when several apply):
   ##   refused-foreign-contract (nothing written)  >  migrated-older-body  >
-  ##   reclaimed-shadowed  >  chained-user-hook  >  rewrote-contractless-body
+  ##   replaced-older-installing-build  >  reclaimed-shadowed  >  chained-user-hook  >  rewrote-contractless-body
   ##   >  refreshed-drifted  >  installed  >  kept-installing-build  >
   ##   already-up-to-date
   ##
@@ -28693,9 +28849,10 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   # token and reaches this point; re-baking our own path over its still-
   # working one is how two builds took a checkout's hooks back and forth.
   # Only `--re-anchor` moves the anchor.
-  let keptInstalling =
-    if reAnchor: ""
+  let keepable =
+    if reAnchor: (kept: "", olderBuild: "", olderRelease: "")
     else: keepableInstallingBuild(existingManaged, hookName, guard)
+  let keptInstalling = keepable.kept
   let canonicalManaged =
     vcsManagedHookContent(hookName, parentDir(parentDir(hooksDir)), guard,
       keptInstalling)
@@ -28792,6 +28949,12 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
     # and the release that wrote it is the one fact the report must carry.
     return VcsHookEnsureResult(outcome: vheoMigratedOlderBody,
       migratedFrom: migratedFrom)
+  if keepable.olderBuild.len > 0 and managedChanged:
+    # Ranked with the migration and for the same reason: an earlier release
+    # was servicing this hook until now, and which one is the fact to carry.
+    return VcsHookEnsureResult(outcome: vheoReplacedOlderInstallingBuild,
+      replacedBuild: keepable.olderBuild,
+      replacedRelease: keepable.olderRelease)
   if reclaimedShadowed:
     return VcsHookEnsureResult(outcome: vheoReclaimedShadowed)
   if chainedUser:
@@ -29009,6 +29172,12 @@ proc selfHealManagedHooks*(repoRoot: string): seq[string] =
       of vheoMigratedOlderBody:
         result.add(migratedOlderBodyLine(lastPathPart(top), hookName,
           ensured.migratedFrom))
+      of vheoReplacedOlderInstallingBuild:
+        # Said, unlike a kept anchor: the older build serviced this hook until
+        # now, and the line does not repeat, because the hook now names this
+        # build.
+        result.add(replacedOlderInstallingBuildLine(lastPathPart(top),
+          hookName, ensured.replacedBuild, ensured.replacedRelease))
       of vheoRefusedForeignContract:
         # The self-heal follows plain `ensure`'s rule: it repairs and
         # installs, it never re-anchors. Said on every fire, because the
@@ -29027,6 +29196,7 @@ type
     ## ``already-up-to-date`` / ``chained-user-hook`` / ``refreshed-drifted``
     ## / ``kept-installing-build`` / ``rewrote-contractless-body`` /
     ## ``reclaimed-shadowed`` / ``migrated-older-body`` /
+    ## ``replaced-older-installing-build`` /
     ## ``refused-foreign-contract``), or
     ## ``refused-checkout-through-link`` (``VcsHookRefusedThroughLinkTag``:
     ## one entry for the repo, ``hook`` empty, ``remedy`` the refusal);
@@ -29047,6 +29217,10 @@ type
     remedy*: string             ## the re-anchoring command, offered last
     # Filled only for ``migrated-older-body``, and emitted only then.
     migratedFrom*: string       ## the release(s) that wrote the replaced body
+    # Filled only for ``replaced-older-installing-build``, and emitted only
+    # then.
+    replacedBuild*: string      ## the installing build the body named before
+    replacedRelease*: string    ## the earlier release that build reports
     keptInstallingBuild*: string
       ## The other build the hook stays anchored to (CLI/hooks.md §"Plain
       ## `ensure` keeps the installing build"), whatever the outcome; emitted
@@ -29099,6 +29273,7 @@ proc vcsHookOutcomeTag(outcome: VcsHookEnsureOutcome): string =
   of vheoReclaimedShadowed: "reclaimed-shadowed"
   of vheoRefusedForeignContract: "refused-foreign-contract"
   of vheoMigratedOlderBody: "migrated-older-body"
+  of vheoReplacedOlderInstallingBuild: VcsHookReplacedOlderInstallingBuildTag
 
 const VcsHookMigratedOlderBodyTag* = "migrated-older-body"
   ## ``vcsHookOutcomeTag(vheoMigratedOlderBody)``.
@@ -29141,6 +29316,9 @@ proc toJsonNode*(report: HooksEnsureReport): JsonNode =
       obj["remedy"] = %e.remedy
     elif e.outcome == VcsHookMigratedOlderBodyTag:
       obj["migratedFrom"] = %e.migratedFrom
+    elif e.outcome == VcsHookReplacedOlderInstallingBuildTag:
+      obj["replacedBuild"] = %e.replacedBuild
+      obj["replacedRelease"] = %e.replacedRelease
     if e.keptInstallingBuild.len > 0:
       obj["keptInstallingBuild"] = %e.keptInstallingBuild
     entriesNode.add(obj)
@@ -29446,6 +29624,9 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
     if outcome == vheoMigratedOlderBody:
       stderr.writeLine(migratedOlderBodyLine(repoName, hookName,
         ensured.migratedFrom))
+    if outcome == vheoReplacedOlderInstallingBuild:
+      stderr.writeLine(replacedOlderInstallingBuildLine(repoName, hookName,
+        ensured.replacedBuild, ensured.replacedRelease))
     if outcome in {vheoChainedUserHook, vheoReclaimedShadowed}:
       # Chaining keeps the body (CLI/hooks.md §"Reclaiming the slot"); a shim
       # whose configuration is gone then refuses every fire of the
@@ -29471,7 +29652,9 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
       outcome: tag,
       hookPath: hookPath(hooksDir, hookName),
       managedPath: managedHookPath(hooksDir, hookName),
-      migratedFrom: ensured.migratedFrom)
+      migratedFrom: ensured.migratedFrom,
+      replacedBuild: ensured.replacedBuild,
+      replacedRelease: ensured.replacedRelease)
     if outcome == vheoRefusedForeignContract:
       # Said out loud (stderr, so `--json` keeps stdout one document) AND
       # carried in the entry, because the JSON report is what a script reads.
@@ -29512,7 +29695,8 @@ proc ensureWorkspaceHooks(workspaceRoot: string;
   ## ``installed`` / ``already-up-to-date`` / ``refreshed-drifted`` /
   ## ``kept-installing-build`` /
   ## ``chained-user-hook`` / ``rewrote-contractless-body`` /
-  ## ``reclaimed-shadowed``; 1 when any entry is
+  ## ``reclaimed-shadowed`` / ``migrated-older-body`` /
+  ## ``replaced-older-installing-build``; 1 when any entry is
   ## ``refused-foreign-contract`` (the one classified non-success outcome:
   ## nothing was written, and the sweep still visited every other repo), when
   ## a repo is ``refused-checkout-through-link`` (its checkout or hooks
@@ -29664,6 +29848,10 @@ proc runVcsHooksCommand(action: HookActionKind;
         stderr.writeLine(migratedOlderBodyLine(
           lastPathPart(resolveHooksTarget(targetPath)), hookName,
           ensured.migratedFrom))
+      if outcome == vheoReplacedOlderInstallingBuild:
+        stderr.writeLine(replacedOlderInstallingBuildLine(
+          lastPathPart(resolveHooksTarget(targetPath)), hookName,
+          ensured.replacedBuild, ensured.replacedRelease))
       if outcome == vheoRefusedForeignContract:
         refused.add(hookName)
         for line in foreignContractRefusalLines(
@@ -30171,7 +30359,11 @@ proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
     # twice would put a second full hook reconciliation on the blocking half of
     # every commit for no additional coverage.
     case phase
-    of "refresh": discard
+    of "refresh":
+      let differs = hookBuildDiffersFromPathLine(hookName,
+        if repoRoot.len > 0: absolutePath(repoRoot) else: getCurrentDir(),
+        findExe("repro"))
+      if differs.len > 0: stderr.writeLine(differs)
     of "certificate-gate":
       # TC-8g — the third dispatcher phase, after the chained user hook and
       # the refresh above have both had their chance to change the index.
@@ -69554,7 +69746,7 @@ type
     detail: string            ## why an `unknown` relation is unknown
     dirty: bool
 
-proc committedLockDepsLine(ld: LockedDependencies): string =
+proc committedLockDepsLine*(ld: LockedDependencies): string =
   ## The ``deps = [...]`` statement (one record per line) that
   ## ``serializeLockedDependencies`` writes for ``ld``. Splicing only this line into the existing document is what keeps
   ## every other byte — the solve — identical (§13.3 "No solver").
@@ -69593,7 +69785,59 @@ proc splicedCommittedLockDeps(text, originalDeps, depsLine: string):
       break
     offset += line.len
 
-proc committedLockRewriteProblem(original, rewritten, depsLine: string):
+proc strictTomlDepsRecordCount(document: string): int =
+  ## How many records the ``deps`` array of ``document`` holds, read by the
+  ## strict TOML reader; 0 when it has none. Raises when the document does
+  ## not parse. The writers put ``deps`` in the ``[lock]`` table
+  ## (``repro_lock.serializeLockedDependencies``); a document written before
+  ## that table existed carries it at the top level, and both are counted.
+  let root = tctoml.parseToml(document)
+  if root.kind != tctoml.tkTable:
+    return 0
+  proc countIn(table: tctoml.TomlNode): int =
+    if table.kind != tctoml.tkTable or "deps" notin table.fields:
+      return 0
+    let deps = table.fields["deps"]
+    if deps.kind != tctoml.tkArray:
+      return 0
+    deps.items.len
+  result = countIn(root)
+  if "lock" in root.fields:
+    result += countIn(root.fields["lock"])
+
+proc committedLockRecordsDropped*(original, rewritten: string): string =
+  ## Why ``rewritten`` must not replace ``original`` because it carries fewer
+  ## ``deps`` records, or "" (Unified-Locking-And-Hooks.md §13.3, "A refresh
+  ## never drops a record"). A commit-time re-pin and ``repro lock update``
+  ## observe and move the entries a lock carries; neither removes one, so a
+  ## rewrite with fewer records is a writer that misread the document.
+  ##
+  ## Both documents are counted by the strict TOML reader, never by the lock's
+  ## own reader: that reader's misreading is what this guards against, and a
+  ## reader cannot vouch for itself. Not judged when ``original`` is not
+  ## strict TOML (``committedLockRewriteProblem`` keeps re-pinning such a lock
+  ## as before); a ``rewritten`` that does not parse is that proc's finding.
+  ##
+  ## Why it exists: a hook serviced by a build that predated the
+  ## one-record-per-line ``deps`` writer deleted a lock's whole ``deps``
+  ## block and staged the deletion into an ordinary commit.
+  var before = 0
+  try:
+    before = strictTomlDepsRecordCount(original)
+  except CatchableError:
+    return ""
+  var after = 0
+  try:
+    after = strictTomlDepsRecordCount(rewritten)
+  except CatchableError:
+    return ""
+  if after < before:
+    return "the rewritten lock carries " & $after & " `deps` record(s) " &
+      "where the lock it replaces carries " & $before & "; a re-pin never " &
+      "removes a record"
+  ""
+
+proc committedLockRewriteProblem*(original, rewritten, depsLine: string):
     string =
   ## Why ``rewritten`` must not replace ``original`` on disk, or "" when it
   ## may (Unified-Locking-And-Hooks.md §13.3, "A refresh never writes a
@@ -69614,6 +69858,9 @@ proc committedLockRewriteProblem(original, rewritten, depsLine: string):
     try: discard tctoml.parseToml(rewritten)
     except CatchableError as err:
       return "the rewritten lock does not parse as TOML (" & err.msg & ")"
+    let dropped = committedLockRecordsDropped(original, rewritten)
+    if dropped.len > 0:
+      return dropped
   try:
     let readBack = committedLockDepsLine(parseLockedDependencies(rewritten))
     if readBack != depsLine:
