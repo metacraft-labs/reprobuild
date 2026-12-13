@@ -411,6 +411,10 @@ static int own_unix_socket(dev_t dev, ino_t ino) {
 
 struct nc_open_how { uint64_t flags; uint64_t mode; uint64_t resolve; };
 #define NC_RESOLVE_IN_ROOT 0x10
+/* How often decide_unix retries an openat2 that answered EAGAIN. Each try is
+   independent of the last race, so a bound this size is never reached in
+   practice; reaching it refuses, as any unresolvable destination does. */
+#define NC_OPENAT2_EAGAIN_TRIES 1024
 
 /* Decides a unix destination. A pathname is resolved the way the kernel
    resolves it for the child: an absolute one inside the child's root, a
@@ -435,7 +439,17 @@ static void decide_unix(pid_t pid, const struct sockaddr_un *un, socklen_t len,
   if (absolute) {
     struct nc_open_how how = { .flags = O_PATH | O_CLOEXEC, .mode = 0,
                                .resolve = NC_RESOLVE_IN_ROOT };
-    fd = (int)syscall(SYS_openat2, dirfd, name[1] ? name + 1 : ".", &how, sizeof how);
+    /* RESOLVE_IN_ROOT answers EAGAIN when a rename or mount anywhere on the
+       host races a ".." step, because the kernel cannot then prove the walk
+       stayed inside the root; openat2(2) lets the caller retry. NixOS reaches nscd's socket through /var/run -> ../run, so on a
+       busy host about one resolution in 1,400 answered EAGAIN, which fell
+       through to a refusal and failed the build (measured 2026-12-12:
+       1,457 of 2,000,000 through var/run, 0 of 2,000,000 through run).
+       Retry, bounded (NC_OPENAT2_EAGAIN_TRIES). */
+    int tries = 0;
+    do {
+      fd = (int)syscall(SYS_openat2, dirfd, name[1] ? name + 1 : ".", &how, sizeof how);
+    } while (fd < 0 && errno == EAGAIN && ++tries < NC_OPENAT2_EAGAIN_TRIES);
     if (fd < 0 && errno == ENOSYS) {
       char view[PATH_MAX + 64];
       snprintf(view, sizeof view, "%s%s", base, name);
@@ -453,6 +467,12 @@ static void decide_unix(pid_t pid, const struct sockaddr_un *un, socklen_t len,
         e == ENAMETOOLONG) {
       d->v = V_ANSWER; d->err = e; return;
     }
+    /* Unresolvable for another reason (EAGAIN that outlasted the retries
+       included): refused, but saying why, so the report does not read
+       as a reachable host socket. */
+    size_t used = strnlen(d->dest, sizeof d->dest);
+    snprintf(d->dest + used, sizeof d->dest - used, " (unresolved: %s)",
+             strerror(e));
     d->v = V_REFUSE; d->err = ECONNREFUSED; return;
   }
   struct stat st;

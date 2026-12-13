@@ -78,11 +78,20 @@ proc netProbeMain*(args: seq[string]) =
   ## The probe. `args` are the words after the verb: the output file, then
   ## any of `tcp=<a.b.c.d:port>`, `unix=<path>`, `touch=<path>`,
   ## `wait=<path>` (block until it exists, at most 30 s), `selftcp`,
-  ## `selfunix=<path>`. Each attempt writes `<what>=<errno>` (0: connected).
+  ## `selfunix=<path>`, `unixrepeat=<n>:<path>`. Each attempt writes `<what>=<errno>` (0: connected).
   var lines: seq[string] = @[]
   for arg in args[1 .. ^1]:
     if arg.startsWith("tcp="): lines.add("tcp=" & $tcpAttempt(arg[4 .. ^1]))
     elif arg.startsWith("unix="): lines.add("unix=" & $unixAttempt(arg[5 .. ^1]))
+    elif arg.startsWith("unixrepeat="):
+      # `unixrepeat=<n>:<path>`: n attempts; writes how many did NOT answer
+      # ECONNREFUSED (0 when every one was refused the same way).
+      let spec = arg[11 .. ^1]
+      let colon = spec.find(':')
+      var odd = 0
+      for i in 0 ..< parseInt(spec[0 ..< colon]):
+        if unixAttempt(spec[colon + 1 .. ^1]) != int(ECONNREFUSED): inc odd
+      lines.add("unixrepeat=" & $odd)
     elif arg == "selftcp": lines.add("selftcp=" & $selfTcpAttempt())
     elif arg.startsWith("selfunix="):
       lines.add("selfunix=" & $selfUnixAttempt(arg[9 .. ^1]))

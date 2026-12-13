@@ -1335,7 +1335,14 @@ static int unix_dest_reachable(pid_t pid, const struct sockaddr_un *un, socklen_
                (absolute ? RL_RESOLVE_IN_ROOT : RL_RESOLVE_BENEATH) };
   const char *rel = absolute ? name + 1 : name;
   if (!*rel) { close(dirfd); return 1; }
-  int fd = (int)syscall(RL_SYS_openat2, dirfd, rel, &how, sizeof how);
+  /* RESOLVE_IN_ROOT and RESOLVE_BENEATH answer EAGAIN when a rename or mount
+     anywhere on the host races a ".." step (openat2(2)); try again, bounded,
+     as net_confine_linux.c's decide_unix does, rather than reporting a
+     reachable socket. */
+  int fd, tries = 0;
+  do {
+    fd = (int)syscall(RL_SYS_openat2, dirfd, rel, &how, sizeof how);
+  } while (fd < 0 && errno == EAGAIN && ++tries < 1024);
   int e = errno;
   close(dirfd);
   if (fd < 0) {
