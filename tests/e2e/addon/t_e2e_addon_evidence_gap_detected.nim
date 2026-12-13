@@ -7,19 +7,19 @@
 ## learn the host's attestation key and its ``numbered@`` mark from its
 ## first records, as an operator does at enrolment. Then, in one guest:
 ##
-## 1. NEGATIVE CONTROL. One byte of a file of the current generation's
-##    static tree is changed and the store verification is run. The
+## 1. NEGATIVE CONTROL. A file is planted in the current generation's
+##    static tree and the store verification is run. The
 ##    unmodified shipping unit delivers its ``addon-store`` /
 ##    ``store-digest-mismatch`` detection to the sink; a tick follows (its
 ##    heartbeat vouches for the last number assigned) and three shipping
 ##    heartbeat intervals pass. ``repro-evidence-sink addon-check`` raises
 ##    no DET-AO-11 alert and reports the host's ``evidence-seq`` complete.
-## 2. THE SCENARIO. The control's byte is removed again (the changed file
-##    is the generation's managed file, which a switch would refuse as
+## 2. THE SCENARIO. The control's file is removed again (the changed
+##    tree is the current generation's, which a switch would refuse as
 ##    drift), a newer sequence is applied (a fresh static tree), the
 ##    shipping unit is switched to discard every store-integrity detection
-##    and forward everything else, heartbeats included, and one byte of the
-##    new tree is changed and the verification run again. No
+##    and forward everything else, heartbeats included, and a file is
+##    planted in the new tree and the verification run again. No
 ##    ``addon-store`` detection reaches the sink; a tick follows, three
 ##    heartbeat intervals pass, and ``addon-check`` raises DET-AO-11
 ##    (``evidence-seq-skipped`` or ``evidence-seq-unacknowledged``) for the
@@ -99,27 +99,29 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     ## silence factor) and a margin, the timers running meanwhile.
     sleep((3 * GateHeartbeatSec + 20) * 1000)
   proc corruptCurrentTree(): string =
-    ## One byte appended to a file of the current generation's static tree
-    ## (a store object), through a private writable remount of the store.
+    ## A file planted in the current generation's static tree (a store
+    ## object), through a private writable remount of the store, so the
+    ## tree's digest is no longer the ledger's. A file is added rather than
+    ## one changed: on a copy-form base (Debian, Ubuntu; spec §13 decision
+    ## 206) the tree holds no managed file of its own, only its receipt,
+    ## which the verification does not take as content.
     let tree = g.exec("readlink /etc/repro/static").stdout.strip()
-    result = g.exec("find " & tree & " -type f ! -name .repro-receipt | " &
-                    "head -1").stdout.strip()
+    result = tree & "/a19-gate-planted"
     let t = g.exec("unshare --mount --propagation private /bin/sh -c " &
-      quoteShell("mount -o remount,bind,rw /repro/store && printf X >> " &
+      quoteShell("mount -o remount,bind,rw /repro/store && printf X > " &
                  result))
-    step("a byte of the store object " & result & " was changed",
-         result.startsWith("/repro/store/") and t.exitCode == 0,
-         result & "\n" & t.stdout & t.stderr)
+    step("a file was planted in the store object " & tree,
+         tree.startsWith("/repro/store/") and t.exitCode == 0,
+         tree & "\n" & t.stdout & t.stderr)
   proc restoreByte(file: string) =
-    ## Undo ``corruptCurrentTree``: the appended byte removed, so the file's
-    ## bytes are the ledger's again. The negative control's corruption is
-    ## the generation's own managed file, which the next switch would
-    ## otherwise refuse as drift; the path stays quarantined, and the next
-    ## generation's tree is another store path.
+    ## Undo ``corruptCurrentTree``: the planted file removed, so the tree
+    ## is the ledger's again. The negative control's tree is the current
+    ## generation's, which the next switch would otherwise refuse as drift;
+    ## the path stays quarantined, and the next generation's tree is
+    ## another store path.
     let t = g.exec("unshare --mount --propagation private /bin/sh -c " &
-      quoteShell("mount -o remount,bind,rw /repro/store && truncate -s -1 " &
-                 file))
-    step("the changed byte of " & file & " was removed again",
+      quoteShell("mount -o remount,bind,rw /repro/store && rm " & file))
+    step("the planted file " & file & " was removed again",
          t.exitCode == 0, t.stdout & t.stderr)
   proc verifyStore() =
     let v = g.exec("systemctl start repro-addon-store-verify.service",
