@@ -960,8 +960,7 @@ suite "round 9's decisions are cited by their own §13 numbers":
     check citedDecisions("(round 9, decision" & " 111) A") == @[111]
 
   test "no round-9 source, test or script cites an Arch-track number":
-    for rel in ["libs/repro_addon/src/repro_addon/uninstall.nim",
-                "libs/repro_addon/src/repro_addon/cli.nim",
+    for rel in ["libs/repro_addon/src/repro_addon/cli.nim",
                 "libs/repro_addon/tests/t_addon_review_round5.nim",
                 "libs/repro_addon/tests/t_addon_review_round8.nim",
                 "libs/repro_test_support/src/repro_test_support/fresh_binary.nim",
@@ -980,6 +979,30 @@ suite "round 9's decisions are cited by their own §13 numbers":
       "t_plain_test_compile_keeps_the_helpers_fresh.nim")
     check disposition.len > 0
     noArch("test-body-helper-compilation-dispositions.tsv", disposition)
+
+  test "uninstall.nim cites an Arch-track number only for the Arch track's own rules":
+    # uninstall.nim is shared since the Arch track's landings (AR1-AR6): its
+    # removal of the root snapshots and of the network guard's leftovers
+    # cites the Arch track's own snapshot and guard numbers by right. Each such citation must stand near what §13 records under its
+    # number (the committed list's key words, as t_addon_floor_round12
+    # reads them), so a round-9 rule cited by an Arch number -- a citation
+    # that lands on a network-guard or snapshot decision -- is still
+    # refused; and round 9's own rules keep their numbers (the next test).
+    let list = readDecisionList(readFile(currentSourcePath().parentDir /
+                                         "addon_spec_section13.txt"))
+    let text = source("libs/repro_addon/src/repro_addon/uninstall.nim")
+    var arch = 0
+    for c in citations(text):
+      if c.number in ArchTrack: inc arch
+    check arch > 0       # the shared premise holds: it does cite some
+    for why in citationRefusals(text, list):
+      for n in ArchTrack:
+        if ("decision " & $n & " ") in why or ("decision " & $n & ",") in why:
+          checkpoint "uninstall.nim cites " & why
+          check false
+    # A round-9 rule cited by an Arch number is refused (the control).
+    check citationRefusals("the completion follows the evidence (§13 decision" &
+                           " 122)", list).len == 1
 
   test "each decision is cited where it is implemented":
     let uninstall = source("libs/repro_addon/src/repro_addon/uninstall.nim")

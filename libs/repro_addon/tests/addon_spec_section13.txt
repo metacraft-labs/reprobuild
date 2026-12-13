@@ -17,15 +17,15 @@
 1 Registry spelling
 2 Store root
 3 System-scope host selection
-4 Refusing apt | apt
+4 Refusing apt | apt, drift, refusing
 5 Registering the ledger with dpkg
 6 The management-path guard | management-path, guard, sshd, firewall
 7 Recipient key at rest
 8 Base matrix
 9 ReproOS's own state paths
 10 Non-Debian bases
-11 Configuration layers above the distribution
-12 The `network` class on systemd-networkd hosts
+11 Configuration layers above the distribution | omarchy, layers, distribution
+12 The `network` class on systemd-networkd hosts | network, systemd-networkd, class
 13 First production host (A14 candidate) and rollout staging
 14 `RDMF` v3 | rdmf
 15 TM-6 for the add-on threat model
@@ -56,8 +56,8 @@
 40 The adoption fixture when the production candidate has nothing to adopt | adoption fixture, production candidate, nothing to adopt, alertmanager, hand-configured, fixture
 41 The conversion rehearsal without ReproOS Anywhere | conversion, rehearsal, anywhere
 42 A11's evidence design is approved as landed
-43 DET-AO-3 is an nftables table of the add-on's own | nftables, table, ruleset
-44 A host bootstrapped without an Evidence sink is enrolled by an operator verb
+43 DET-AO-3 is an nftables table of the add-on's own | nftables, table, ruleset, observer, det-ao-3
+44 A host bootstrapped without an Evidence sink is enrolled by an operator verb | evidence-enrol, enrolled, bootstrapped
 45 A11's second-round amendments are approved
 46 DET-AO-5 at re-assert: a digest at realisation | det-ao-5, re-assert, digest, realisation, realised, verif, quarantin
 47 An altered store object is recovered automatically | altered, store object, recover, automatic, det-ao-5, custody, evidence directory
@@ -99,55 +99,55 @@
 83 A stopped unit's directory was made in its last run
 84 A listener below a directory its service can write is refused
 85 Decision 72's migration records existing activator listeners
-86 Testing the network guard without a fault hook in the product
-87 The network guard across a reboot
-88 Addresses another LAN device holds
-89 Removing a `takeOver` after pacman wrote a `.pacnew`
-90 The root snapshot is the apply's, set per profile
-91 The rolling-base replay window
-92 Services on Arch come from store packages
-93 The Omarchy VM is pinned by content
-94 The Omarchy hook's account is named by the profile
-95 The Omarchy hook's verification
-96 The network guard has its own timeout
-97 A network profile names what the guard checks
+86 Testing the network guard without a fault hook in the product | network, test, testing, fault
+87 The network guard across a reboot | network, reboot, across
+88 Addresses another LAN device holds | address, addresses, device
+89 Removing a `takeOver` after pacman wrote a `.pacnew` | removal, pacman, pacnew, takeover
+90 The root snapshot is the apply's, set per profile | snapper, snapshot, profile
+91 The rolling-base replay window | arch, rolling-base, replay
+92 Services on Arch come from store packages | closure, packages, services
+93 The Omarchy VM is pinned by content | pinned, content
+94 The Omarchy hook's account is named by the profile | omarchyaccount, account, omarchy
+95 The Omarchy hook's verification | hook, verification, omarchy
+96 The network guard has its own timeout | networkguard, timeout, network
+97 A network profile names what the guard checks | networkguard, network, checks
 98 §12.5 condition 2 stays in force on `arch`
-99 An edited backup file is refused for `takeOver`
-100 The add-on's snapshots are its own to delete, and a refusal takes none
-101 The AR0 defaults and refusals
-102 The network guard's lifecycle mechanisms
-103 The switch checks the guard before every network write
-104 Every failure path goes through `reverting`, and a stale timer does nothing
-105 A reverted attempt's snapshot is deleted
-106 The timer outlives the revert
-107 The guard lock sits beside the host apply lock
-108 A missing backup file is refused for `takeOver`
-109 The successor timer's interval
-110 What lifts §12.5 condition 2 on `arch`
+99 An edited backup file is refused for `takeOver` | backup, pacman, edited
+100 The add-on's snapshots are its own to delete, and a refusal takes none | snapshot, omarchy, delete, snapshots
+101 The AR0 defaults and refusals | network, rootsnapshot, base, defaults, refusals
+102 The network guard's lifecycle mechanisms | lock, lifecycle, mechanisms
+103 The switch checks the guard before every network write | guard, network, checks
+104 Every failure path goes through `reverting`, and a stale timer does nothing | timer, reverting, stale
+105 A reverted attempt's snapshot is deleted | snapshot, reverted, deleted
+106 The timer outlives the revert | timer, outlives
+107 The guard lock sits beside the host apply lock | repro-addon-guard, beside, guard
+108 A missing backup file is refused for `takeOver` | pacman, backup, takeover
+109 The successor timer's interval | successor, interval
+110 What lifts §12.5 condition 2 on `arch` | lift, rootsnapshot, lifts, condition
 111 A listing counts only the entries that can change what the compiler resolves
 112 The removal is made durable before the completion | removal, durable, completion
 113 The completion follows the evidence, not the whole uninstall | completion, follows, evidence, whole uninstall, removal, second
 114 Configuration files and subdirectories count in a listing | configuration files, subdirectories, listing
 115 Every directory the compiler resolves in, and a checkout's tool directories
-116 Orphan snapshots are swept
-117 A `disarmed` marker is only committed
-118 The timer gone while the owner is alive
-119 A snapshot deletion that fails during a revert
-120 Network configuration goes through the `network` class on every base
-121 A revert that starts because the timer is gone arms a fresh timer first
+116 Orphan snapshots are swept | snapshot, orphan, swept
+117 A `disarmed` marker is only committed | commit, before, disarmed, committed
+118 The timer gone while the owner is alive | attempt, alive, timer
+119 A snapshot deletion that fails during a revert | snapshot, deletion
+120 Network configuration goes through the `network` class on every base | networkmanager, class, configuration
+121 A revert that starts because the timer is gone arms a fresh timer first | attempt, recovery, fresh, because
 122 Uninstall waits for every switch and clears the guard's leftovers | pending marker, pending, uninstall, EAddOnSwitchPending, switch
-123 Boot recovery arms a fresh guard timer before a revert
-124 Who creates the guard lock
-125 Every recovery revert has a timer, and a failed arm is reported
-126 Any actor that reverts arms a timer if none is loaded
-127 The guard runs an out-of-store copy of `repro`
-128 The guard's binary copy is repaired, never drift
-129 Adding the copy on an existing host
-130 Arch's generation 0 carries no apt hook
-131 AR1's behavioural choices on Arch and Omarchy
+123 Boot recovery arms a fresh guard timer before a revert | before, fresh, recovery
+124 Who creates the guard lock | guard, creates
+125 Every recovery revert has a timer, and a failed arm is reported | revert, recovery, reported
+126 Any actor that reverts arms a timer if none is loaded | guard, failed, actor, reverts
+127 The guard runs an out-of-store copy of `repro` | unreadable, out-of-store, guard
+128 The guard's binary copy is repaired, never drift | guard, repair, repaired, drift
+129 Adding the copy on an existing host | addition, adding, existing
+130 Arch's generation 0 carries no apt hook | alpm, carries
+131 AR1's behavioural choices on Arch and Omarchy | omarchyaccount, eaddonoutofscope, behavioural, choices
 132 The Omarchy VM is installed from its pinned ISO
 133 A revert holds the units its own floor check refuses, across a reboot | revert, holds, reboot
-134 AR1's review: baselines, unlanded controls, and the agent's realisation
+134 AR1's review: baselines, unlanded controls, and the agent's realisation | base, baselines, unlanded
 135 The live check judges a template through its instances | live check, judge, template, instance, confined
 136 The add-on switch holds before its privileged set | add-on switch, holds, privileged set, drivers, reloads
 137 A trigger is ordered after the unit it triggers | trigger, ordered
@@ -192,11 +192,13 @@
 176 Dependants block like triggers | dependant, block
 177 Requirers are read from systemd, and an essential unit is never held | essential, requirer, systemd, held
 178 Bootstrap makes the uninstall records' directory | uninstall records, records' directory, bootstrap, verify
+179 Omarchy's paths: what intersects, what is acknowledged, and when | omarchy, intersects, acknowledged
 180 A dead full apply's holds are kept and adopted by the next check | dead, adopt, hold, check
 181 The sink's decoders run as the shipping unit's dynamic user | shipping, dynamic user, outbox, sink, confine, egress
 186 A reset of the egress table's counters is a field of the check's heartbeat, and the check's state is locked | heartbeat, lock, reset, counter, egress
 187 The add-on reloads its egress table when it finds it gone, at apply and at the boot re-assertion | reload, table, read-only, apply, re-assert, egress
 188 The egress check writes its records into a root drop directory, and holds no `CAP_DAC_OVERRIDE` | drop directory, drop, CAP_DAC_OVERRIDE, egress
+189 Every object on an Omarchy base is a copy | link, conversion, omarchy, object
 190 A `secret put` is a switch for the carried-state check | secret put, switch, consumer, judge, hold
 191 The restore runs beside the boot, safely and bounded | restore, sysinit, placeholder, timeout, rename
 192 An essential unit never requires the restore: such an apply is refused | essential, requirement, restore, refuse, route
@@ -204,4 +206,11 @@
 196 Recovery never starts the boot-hold unit at run time | boot-hold, run time, only at boot, recovery, boot-confirm
 197 Recovery starts a run-once oneshot unit only if it has not succeeded since this boot | run-once, oneshot, this boot, recovery, succeeded
 198 The restore refuses only while a unit of a carried directory it is about to restore runs | keep, pending, restore, refuses, whole-set
+199 The full engine's agent gets the privilege split and a ramfs sink | agent, ramfs, privilege
+200 Before A20, a high-stakes host is not admitted through the full engine's agent | input, high-stakes, admitted
 201 A switch does not record a moment of the boot as the base's state | booting, boot, accept-booting, base state, queued
+203 Migrated host hand-back restores pre-bootstrap state (A14 / Q3) | bootstrap, legacy, hand-back, migrated
+204 `addOnTool` launcher symlink is removed when the last tool leaves (A14 / Q4) | launcher, addontool, symlink
+205 Fingerprint exclusion-set digest header and strict `diff` (A14 / Q5) | exclusions, exclusion-set, strict
+206 Copy-form on Debian and Ubuntu too (A14 / Q6; unifies with decision 189) | debian, copy-form, copies, unifies
+210 Add `repro system addon agent-enrol` to close `D2` and `D8` on `rpi2` (A14 / Q8c) | agent-enrol, close
