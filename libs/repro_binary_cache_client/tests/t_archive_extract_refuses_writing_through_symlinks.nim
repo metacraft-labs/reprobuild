@@ -184,3 +184,54 @@ suite "all-or-nothing extraction for the substitute command":
     extractPrefixInto(bytes, target)
     check readFile(target / "bin/tool") == "#!/bin/sh\n"
     check expandSymlink(target / "lib/libx.so") == "libx.so.1"
+
+# SEC-783. On POSIX `\` is an ordinary byte of a file name. An entry name
+# must be checked and written as the same path, so a name that holds one is
+# refused: as the path of a link and of a later entry, as a component above
+# a later entry, through `extractPrefixInto`, and on its own. Nothing may
+# appear, or change, outside the extraction root. A Windows producer's `\`
+# is a separator, so these cases are POSIX only.
+when not defined(windows):
+  suite "rbcarc entry names are checked as they are written":
+    test "a file at the path of an earlier link entry, both named with a backslash, is refused":
+      let t = freshTree("bs-at")
+      defer: removeDir(t.root)
+      writeFile(t.outside / "target", "original\n")
+      let bytes = archive([
+        (path: "a\\b", kind: KindSymlink, mode: 0'u32, body: t.outside / "target"),
+        (path: "a\\b", kind: KindFile, mode: 0o644'u32, body: "pwned\n")])
+      expect IOError:
+        extractPrefix(bytes, t.outDir)
+      check readFile(t.outside / "target") == "original\n"
+
+    test "a file beneath a link entry named with a backslash is refused":
+      let t = freshTree("bs-beneath")
+      defer: removeDir(t.root)
+      let bytes = archive([
+        (path: "d\\e", kind: KindSymlink, mode: 0'u32, body: t.outside),
+        (path: "d\\e/job", kind: KindFile, mode: 0o644'u32, body: "pwned\n")])
+      expect IOError:
+        extractPrefix(bytes, t.outDir)
+      check entriesUnder(t.outside).len == 0
+
+    test "the all-or-nothing extraction refuses the same archive and leaves nothing":
+      let t = freshTree("bs-into")
+      defer: removeDir(t.root)
+      writeFile(t.outside / "target", "original\n")
+      let target = t.root / "result"
+      let bytes = archive([
+        (path: "a\\b", kind: KindSymlink, mode: 0'u32, body: t.outside / "target"),
+        (path: "a\\b", kind: KindFile, mode: 0o644'u32, body: "pwned\n")])
+      expect IOError:
+        extractPrefixInto(bytes, target)
+      check readFile(t.outside / "target") == "original\n"
+      check not dirExists(target)
+
+    test "an entry name holding a backslash is refused on its own":
+      let t = freshTree("bs-plain")
+      defer: removeDir(t.root)
+      let bytes = archive([
+        (path: "dir\\file", kind: KindFile, mode: 0o644'u32, body: "x")])
+      expect IOError:
+        extractPrefix(bytes, t.outDir)
+      check entriesUnder(t.outDir).len == 0
