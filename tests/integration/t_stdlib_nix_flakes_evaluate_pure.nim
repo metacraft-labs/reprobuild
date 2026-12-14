@@ -357,16 +357,22 @@ suite "the stdlib Nix flakes evaluate pure":
     let edges = nixEvalEdges(nixDir / PureFlakes[0] / "default.nix", store)
     let argv = edges.actions[^1].argv
     proc pinned(name, value: string): bool =
+      ## Exactly one `--option <name>` on the argv, and it carries `value`:
+      ## a second one for the same name would override the pin.
+      var seen = 0
       for i in 0 .. argv.len - 3:
-        if argv[i] == "--option" and argv[i + 1] == name and
-            argv[i + 2] == value:
-          return true
+        if argv[i] == "--option" and argv[i + 1] == name:
+          inc seen
+          if argv[i + 2] != value:
+            return false
+      seen == 1
     checkpoint($argv)
     check pinned("pure-eval", "true")
     check pinned("allow-import-from-derivation", "false")
     check pinned("accept-flake-config", "false")
     check pinned("allow-unsafe-native-code-during-evaluation", "false")
     check pinned("plugin-files", "")
+    check pinned("eval-cache", "false")
 
   test "the user's Nix and nixpkgs configuration change nothing":
     when not defined(linux):

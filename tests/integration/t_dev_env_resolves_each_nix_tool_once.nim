@@ -27,7 +27,9 @@
 ##   * the warm activation realises nothing again: the receipt is the cold
 ##     one, unrewritten;
 ##   * no private provisioning run starts: no record in any
-##     `provisioning/cache`, under the project's `.repro` or the user store.
+##     `provisioning/cache`, under the project's `.repro` or the user store;
+##   * a selector tool, whose evaluation edge is not cacheable, is evaluated
+##     once per activation, not once per graph the activation runs.
 ##
 ## MOCK POLICY -- NO MOCKS. The real graph-built `repro` activates a real
 ## recipe and realises the compilers by their routes on this host, with the
@@ -85,6 +87,22 @@ package realTool:
       lockIdentity = "dev-env-probe-real-tool"
 """
 
+const SelectorRecipe = """
+import repro_project_dsl
+import repro_dsl_stdlib/packages/sh
+
+package devEnvProbe:
+  uses:
+    "sh"
+    "selectorTool"
+  devEnv:
+    setEnv "DEV_ENV_PROBE", "ready"
+
+package selectorTool:
+  provisioning:
+    nixPackage ".#hello-sh", executablePath = "bin/reprobuild-nix-daemon-fixture"
+"""
+
 proc expressionText(marker: string): string =
   ## A tool that prints the marker and the path it was run from.
   "let pkgs = import " & repoRoot() / StdlibNixRel / "nixpkgs.nix" &
@@ -93,8 +111,8 @@ proc expressionText(marker: string): string =
     "  printf '#!/bin/sh\\necho " & marker & " \"$0\"\\n' > $out/bin/real-tool\n" &
     "  chmod +x $out/bin/real-tool\n''\n"
 
-proc exec(project, store, command: string; overrides = ""):
-    tuple[output: string; exitCode: int] =
+proc exec(project, store, command: string; overrides = "";
+    nixWrapper = ""): tuple[output: string; exitCode: int] =
   ## One `repro exec -- <command>`, as a developer runs it, with this test's
   ## user store and `overrides` as the per-tool overrides.
   var env = newStringTable(modeCaseSensitive)
@@ -105,6 +123,8 @@ proc exec(project, store, command: string; overrides = ""):
   env["REPRO_DAEMON"] = "off"
   if overrides.len > 0:
     env["REPRO_TOOL_PROVISIONING_OVERRIDES"] = overrides
+  if nixWrapper.len > 0:
+    env["REPRO_FOREIGN_ENV_NIX"] = nixWrapper
   # The compilers that compile the recipe are realised by their own routes,
   # not named by the caller (a development shell names them).
   for name in ["REPRO_NIM_COMPILER", "REPRO_BOOTSTRAP_CC"]:
@@ -208,3 +228,68 @@ suite "a dev-env activation realises its toolchain in graphs":
           # No private provisioning run, for the tool or the compilers.
           check filesUnder(project / ".repro", "/provisioning/cache/").len == 0
           check filesUnder(store, "/provisioning/cache/").len == 0
+
+  test "an activation evaluates a selector tool once":
+    # A local-flake selector's evaluation edge is not cacheable
+    # (Edge-Derived-Identities.md §5.3 item 2), so every activation evaluates
+    # it, and once is enough: the provisioning actions that ran beside the
+    # provider (its compile, or on their own beside a fresh one) are not run
+    # again in the introspection's graph. A selector is what codetracer's
+    # tools are; measured 2026-12-13 there, a no-op `repro exec` walked its
+    # 126 provisioning actions twice and spent about 9.5 minutes re-running
+    # 61 evaluations. Because the edge is uncacheable either way, the
+    # counting wrapper below cannot change whether it re-runs.
+    # Both rounds take the provider-compile branch (warm, the compile is
+    # served from the cache); the fresh-provider branch is not reached on a
+    # host whose compiler is not a static ELF.
+    # Negative control, 2026-12-13: the pinned unfixed engine (0.2.38) ran
+    # the same selector action twice per activation, cold and warm, once in
+    # each of the activation's two engine runs.
+    when not defined(linux):
+      skip(LinuxOnlyReason)
+    else:
+      let realNix = findExe("nix")
+      if realNix.len == 0:
+        skip(NoNixReason)
+      else:
+        let root = createTempDir("repro-t-dev-env-selector-once-", "")
+        defer: removeDir(root)
+        let project = root / "project"
+        let store = root / "store"
+        createDir(project)
+        # A local flake whose `hello-sh` names a locked nixpkgs.
+        for name in ["flake.nix", "flake.lock"]:
+          copyFile(repoRoot() / "tests/fixtures/nix-daemon-local-flake" / name,
+            project / name)
+        writeFile(project / "repro.nim", SelectorRecipe)
+        # The flake's locked nixpkgs, fetched before the counted rounds with
+        # the real Nix: a fetch during the cold round would be a monitor
+        # loss, which rightly sends the evaluation round again.
+        let prefetch = execCmdEx(quoteShell(realNix) &
+          " --extra-experimental-features 'nix-command flakes' flake archive",
+          workingDir = project)
+        checkpoint prefetch.output
+        require prefetch.exitCode == 0
+        # A wrapper around the host's Nix that writes one line for each
+        # `nix eval` naming the selector, then runs the real Nix.
+        let log = root / "selector-evaluations.log"
+        let wrapper = root / "nix"
+        writeFile(wrapper, "#!/bin/sh\n" &
+          "case \" $* \" in *\" eval \"*'#hello-sh'*) echo x >> " &
+          quoteShell(log) & " ;; esac\n" &
+          "exec " & quoteShell(realNix) & " \"$@\"\n")
+        setFilePermissions(wrapper, {fpUserRead, fpUserWrite, fpUserExec})
+        for round in ["cold", "warm"]:
+          checkpoint round
+          if fileExists(log):
+            removeFile(log)
+          let ran = exec(project, store, "reprobuild-nix-daemon-fixture",
+            overrides = "selectorTool=nix", nixWrapper = wrapper)
+          checkpoint ran.output
+          require ran.exitCode == 0
+          check ran.output.strip().splitLines()[^1] ==
+            "reprobuild-nix-daemon-fixture"
+          let evaluations =
+            if fileExists(log): readFile(log).count('x') else: 0
+          checkpoint round & ": " & $evaluations & " evaluations"
+          check evaluations == 1

@@ -2558,6 +2558,14 @@ type
     results*: seq[ActionResult]
     trace*: seq[SchedulerTraceEvent]
     stats*: BuildStats
+    monitorLossActionIds*: seq[string]
+      ## The actions of this run that recorded a monitor loss: a Level 1
+      ## (known-scope) loss that invalidated paths, or a Level 2
+      ## (unknown-scope) loss that disabled cache hits. That invalidation is
+      ## scoped to this run (`sessionInvalidatedPaths`,
+      ## `sessionCacheHitsDisabled`), so a caller that runs dependent actions
+      ## as a SEPARATE run reads this to decide which actions to run again
+      ## there.
     environmentInheritance*: EnvironmentInheritanceCensus
       ## STAGE 2 census of this graph — see `EnvironmentInheritanceCensus`.
     traceEnabled: bool
@@ -27342,6 +27350,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       sessionInvalidatedPaths.incl(path)
     if evidence.monitorStatus == mesUnknownScopeLoss:
       sessionCacheHitsDisabled = true
+    if (evidence.invalidatedPaths.len > 0 or
+        evidence.monitorStatus == mesUnknownScopeLoss) and
+        id notin runResult.monitorLossActionIds:
+      runResult.monitorLossActionIds.add(id)
     for detail in evidence.evidence.monitorDefects:
       stderr.writeLine(monitorDefectReport(id, detail))
     if evidence.evidence.monitorDefects.len > 0:
