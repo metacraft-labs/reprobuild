@@ -976,6 +976,27 @@ proc devEnvNixProvisioningActions*(toolUses: openArray[InterfaceToolUse];
     result.add(edge)
 
 
+proc provisioningCompletedIn(run: BuildRunResult;
+                             provisioningActions: seq[BuildAction]): bool =
+  ## Whether `run` completed every provisioning action (succeeded, ran or
+  ## was served, as `noteActivationReceipts` counts it) and none of them
+  ## recorded a monitor loss. Only then may a later graph of the same
+  ## activation leave them out: a loss invalidates cache hits for the rest of
+  ## ITS run only (`BuildRunResult.monitorLossActionIds`). A loss in another
+  ## action of that run (the provider compile) does not bring them back:
+  ## running them again would not carry it over.
+  for action in provisioningActions:
+    if action.id in run.monitorLossActionIds:
+      return false
+    var done = false
+    for item in run.results:
+      if item.id == action.id:
+        done = item.status in {asSucceeded, asCacheHit, asUpToDate}
+        break
+    if not done:
+      return false
+  true
+
 proc noteActivationReceipts(run: BuildRunResult;
                             provisioningActions: openArray[BuildAction]) =
   ## Note each receipt the activation's provisioning edges wrote in `run` as
@@ -1154,6 +1175,10 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
   var provisioningReceipts: seq[string]
   for provision in provisioningActions:
     provisioningReceipts.add(provision.outputs)
+  # Whether the first run of this activation completed the provisioning
+  # actions without a monitor loss (`provisioningCompletedIn`), so the
+  # introspection graph need not run them again (below).
+  var provisioningCompleted = provisioningActions.len == 0
 
   var provider: ProviderCompileArtifact
   let providerPlan = providerCompilePlan(active.modulePath,
@@ -1177,8 +1202,10 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
       # failed evaluation in front of its realisation), as the tools'
       # bootstrap graph allows for; that, too, notes nothing here.
       try:
-        noteActivationReceipts(
-          runBuild(graph(provisioningActions), active.engineConfig()),
+        let provisioningRun = runBuild(graph(provisioningActions),
+          active.engineConfig())
+        noteActivationReceipts(provisioningRun, provisioningActions)
+        provisioningCompleted = provisioningCompletedIn(provisioningRun,
           provisioningActions)
       except CatchableError:
         for action in provisioningActions:
@@ -1217,6 +1244,8 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
         config)
       if edgeRuns == 0:
         noteActivationReceipts(run, provisioningActions)
+        provisioningCompleted = provisioningCompletedIn(run,
+          provisioningActions)
       inc edgeRuns
       edgeResult[] = run
       edgeAction[] = run.actionById("__repro_provider_compile")
@@ -1279,7 +1308,20 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
 
   var devEnvConfig = active.engineConfig()
   result.introspectionStartedAt = epochTime()
-  result.devEnvResult = runBuild(graph(actions & provisioningActions), devEnvConfig)
+  # The provisioning actions already ran in this activation, with the provider
+  # compile or on their own beside a fresh provider, and their receipts are on
+  # disk as this graph's inputs (with no producer in this graph, a receipt is
+  # an ordinary source input). Running them again evaluated every selector
+  # `nix-eval` edge a second time: those edges are not cacheable
+  # (Edge-Derived-Identities.md §5.3 item 2), so each activation re-evaluates
+  # them, and it needs to do that once. Measured 2026-12-13 on codetracer: a
+  # no-op activation walked its 126 provisioning actions twice and spent about
+  # 9.5 minutes re-running 61 evaluations. They are included again, as
+  # before this change, when the first run did not complete them or one of
+  # them recorded a monitor loss.
+  let provisioningAgain =
+    if provisioningCompleted: newSeq[BuildAction]() else: provisioningActions
+  result.devEnvResult = runBuild(graph(actions & provisioningAgain), devEnvConfig)
   result.introspectionAction = result.devEnvResult.actionById(
     "__repro_dev_env_introspection")
   result.promptWatch = devEnvPromptWatchEntries(introspectionAction,
