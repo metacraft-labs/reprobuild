@@ -12,8 +12,11 @@
 ## Second half: a store path corrupted between the switch's realise step and
 ## its flip makes the switch refuse. The apply unit is paused (seam build)
 ## after step 2; the new generation's static tree -- realised in step 1,
-## about to be flipped to in step 3 -- has a byte appended through a
-## private writable view; on resume the switch refuses with
+## about to be flipped to in step 3 -- has a file planted in it through a
+## private writable view (on a copy-form base, spec §13 decision 206, the
+## tree holds no profile object and is the one the host already runs; it
+## is still a store object the switch runs from); on resume the switch
+## refuses with
 ## ``EAddOnStoreChanged``, ``/etc/repro/static`` still names the previous
 ## tree and the managed file keeps its previous content.
 ##
@@ -89,16 +92,33 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   if paused:
     let tree = g.exec("sed -n 's/^static\\t//p' " & PendingMarker).stdout.strip()
     record["realisedTree"] = %tree
-    step("the pending marker names the realised tree",
-         tree.startsWith("/repro/store/") and tree != staticBefore, tree)
+    # The tree generation 2 realised in step 1. Where the managed file is a
+    # link it is a new tree holding the file's new bytes; where it is a
+    # copy (spec §13 decision 206: Debian, Ubuntu, Raspberry Pi OS) the
+    # tree carries no profile object, so generation 2 realises the very
+    # tree the host runs, and that tree holds nothing but its receipt.
+    let contents = g.exec("find " & tree & " -type f ! -name .repro-receipt " &
+      "2>/dev/null").stdout.strip()
+    let linkForm = g.exec("test -L " & Managed).exitCode == 0
+    let copyForm = g.exec("test -f " & Managed & " && test ! -L " & Managed).exitCode == 0
+    record["realisedTreeContents"] = %contents
+    step("the pending marker names the tree generation 2 realised",
+         tree.startsWith("/repro/store/prefixes/repro-addon-etc/") and
+           (if linkForm: tree != staticBefore and
+              g.exec("grep -rqx two " & tree).exitCode == 0
+            else: copyForm and tree == staticBefore and contents == ""),
+         tree & " (before: " & staticBefore & ")\n" & contents)
     # A private writable view, as the apply unit's own: root that bothers to
-    # remount can write the store; the switch must notice.
-    let file = g.exec("find " & tree & " -type f | head -1").stdout.strip()
+    # remount can write the store; the switch must notice. A file is
+    # planted in the tree rather than one changed: on a copy-form base its
+    # only file is the receipt, which is not the tree's content.
+    let file = tree & "/a9-ro-planted"
     let corrupt = g.exec("unshare --mount --propagation private /bin/sh -c " &
-      quoteShell("mount -o remount,bind,rw /repro/store && printf tampered >> " &
+      quoteShell("mount -o remount,bind,rw /repro/store && printf tampered > " &
                  file))
     step("the realised tree is corrupted through a private view",
-         corrupt.exitCode == 0 and file.len > 0,
+         corrupt.exitCode == 0 and tree.len > 0 and
+           g.exec("test -f " & file).exitCode == 0,
          file & " " & corrupt.stdout & corrupt.stderr)
     g.resumeSeam(ApplySeamDir)
   g.waitApplyIdle()

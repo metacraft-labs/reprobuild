@@ -14,7 +14,10 @@
 ## | DET-AO-4  | ``/etc/repro/static`` retargeted, then a reboot             |
 ## | DET-AO-5  | a store file corrupted between realise and flip (A9's), and |
 ## |           | a store byte changed after the switch and its receipt       |
-## |           | deleted, found after a boot (session 2, G2)                 |
+## |           | deleted, found after a boot (session 2, G2): a content file |
+## |           | of a store object the ledger names (generation 0's files    |
+## |           | prefix; the static tree holds only its receipt on a        |
+## |           | copy-form base, spec §13 decision 206)                      |
 ## | DET-AO-6  | an ``equivs`` package shipping a ledger path (A10's)         |
 ## | DET-AO-7  | a unit whose health check fails (A5's)                       |
 ## | DET-AO-8  | the timers stopped: silence past three intervals            |
@@ -29,7 +32,10 @@
 ## controls") are checked under the real units and the base's real dpkg
 ## database: the tick's DET-AO-1 control and the egress check's DET-AO-3
 ## control before the baseline, the apt hook's DET-AO-6 control with the
-## DET-AO-6 control's package. Before any control the check reports every
+## DET-AO-6 control's package. The sink operator enrols the host's
+## attestation key and ``numbered@`` mark from its first records
+## (``--update-hosts``, spec §10.4, A19 G57), so the host's evidence
+## sequence reads ``complete``. Before any control the check reports every
 ## detector live-idle and no alert: "nothing detected" is a state the gate
 ## sees, distinct from the silence DET-AO-8's control produces (DET-5).
 ##
@@ -130,6 +136,14 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   ship()
   discard sink.waitFor(host, "addon-agent-tick", "", 180)
   discard sink.waitFor(host, "addon-store", "", 180)
+  # The operator enrols the host's attestation key and ``numbered@`` mark
+  # from its first records (``--update-hosts``, spec §10.4, A19 G57), as at
+  # every enrolment: without the mark the evidence sequence reads
+  # ``not-numbered``, never ``live-idle``.
+  let numbered = sink.enrolNumbered(host)
+  record["hostsFile"] = %numbered.hosts
+  step("--update-hosts enrols the host's attestation key and numbered@ mark",
+       numbered.ok, numbered.hosts & numbered.output)
   # DET-4 on the host: every tick runs DET-AO-1's control with the host's
   # anchors, and every fetch sends DET-AO-3's control datagram, which the
   # check that follows it must have seen counted.
@@ -145,10 +159,16 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        g.exec("nft list set inet repro_addon_egress refused4").stdout)
   let base = sink.check(host, signers)
   record["baseline"] = toJson(base)
-  step("baseline: nothing detected, every detector live-idle, no alert",
+  step("baseline: nothing detected, every detector live-idle, the " &
+       "evidence sequence complete, no alert",
        base.alerts.len == 0 and
-         base.statuses.filterIt(it.detector != "check-state").allIt(
-           it.status == "live-idle") and
+         base.statuses.filterIt(it.detector notin ["check-state",
+           "evidence-seq"]).allIt(it.status == "live-idle") and
+         # DET-AO-11's row (spec §10.4): every number from the host's
+         # numbered@ mark on received, which is its "nothing detected".
+         base.statuses.filterIt(it.detector == "evidence-seq").len == 1 and
+         base.statuses.filterIt(it.detector == "evidence-seq").allIt(
+           it.status == "complete") and
          # The check's own state: new at its first run, nothing else.
          base.statuses.filterIt(it.detector == "check-state").allIt(
            it.status == "new"),
@@ -298,17 +318,27 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   # store path changed after its switch committed; the verification after
   # the next boot finds it, records it and quarantines the path.
   since = sink.headSeq()
-  let tree = g.exec("readlink /etc/repro/static").stdout.strip()
-  let victim = g.exec("find " & tree & " -type f | head -1").stdout.strip()
-  # The tree's receipt goes with the change (A11 audit session 2, G2): the
-  # expected digest is the ledger's, so a deleted receipt cannot demote the
-  # mismatch to "unverifiable".
+  # The victim is a content file of a store object the current generation's
+  # ledger names: the generation-0 files prefix's copy of
+  # /etc/profile.d/repro-addon.sh (named by its sha256). Not the static
+  # tree's first file: on a copy-form base (spec §13 decision 206) that
+  # tree holds only its receipt, which is not content, so changing it
+  # changed nothing the verification reads.
+  let profileSha = g.exec("sha256sum /etc/profile.d/repro-addon.sh | " &
+    "cut -d' ' -f1").stdout.strip()
+  let victim = g.exec("ls -d /repro/store/prefixes/repro-addon-files/*/" &
+    profileSha & " 2>/dev/null | head -1").stdout.strip()
+  let tree = if victim.len > 0: parentDir(victim) else: ""
+  # The object's receipt goes with the change (A11 audit session 2, G2):
+  # the expected digest is the ledger's, so a deleted receipt cannot demote
+  # the mismatch to "unverifiable".
   let tampered = g.exec("unshare --mount --propagation private /bin/sh -c " &
     quoteShell("mount -o remount,bind,rw /repro/store && printf X >> " &
                victim & " && rm -f " & tree & "/.repro-receipt"))
   step("DET-AO-5 (boot): a byte of the current store path was changed, " &
        "its receipt deleted",
-       tampered.exitCode == 0 and victim.len > 0 and
+       tampered.exitCode == 0 and profileSha.len == 64 and victim.len > 0 and
+         tree.startsWith("/repro/store/prefixes/repro-addon-files/") and
          g.exec("test -e " & tree & "/.repro-receipt").exitCode != 0,
        victim & tampered.stderr)
   g.rebootGuest()

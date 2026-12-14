@@ -59,6 +59,10 @@ type
     process: Process
     log*: string
     published*: string     ## every manifest the producer published, by sequence
+    hostsFile*: string
+      ## The operator's hosts file once ``enrolNumbered`` wrote it: ``check``
+      ## then enrols the hosts as it does (attestation key, generation 0
+      ## and ``numbered@`` mark); "" keeps the bare host id and target.
 
 proc sinkBinary*(): string =
   ## The sink of this tree, built for the gate's mutation if it is a sink
@@ -209,11 +213,33 @@ proc checkState*(s: GateSink): string =
   ## The off-host check's own state file, kept between the gate's checks.
   s.published & ".check-state"
 
+proc sinkCli*(s: GateSink; args: string): tuple[code: int; output: string]
+
+proc enrolNumbered*(s: GateSink; host: string):
+    tuple[ok: bool; hosts, output: string] =
+  ## The sink operator's enrolment (spec §10.4, A19 G57): ``addon-check
+  ## --update-hosts`` over a hosts file naming ``host`` and the agent's
+  ## target learns the host's attestation key, generation 0 and
+  ## ``numbered@`` mark from its first records at the sink, and every later
+  ## ``check`` reads that file. ``ok`` when the file carries the mark.
+  let path = s.root / "hosts"
+  writeFile(path, host & " " & AgentTarget & "\n")
+  let r = s.sinkCli("addon-check --dir " & quoteShell(s.storeDir) &
+    " --hosts " & quoteShell(path) & " --update-hosts")
+  result.hosts = readFile(path)
+  result.output = r.output
+  result.ok = "numbered@" in result.hosts
+  if result.ok: s.hostsFile = path
+
 proc check*(s: GateSink; host: string; signersPath: string;
             nowMs = 0'i64): CheckReport =
-  ## The off-host check over the sink's store and the producer's archive.
+  ## The off-host check over the sink's store and the producer's archive,
+  ## with the hosts as ``enrolNumbered`` enrolled them once it has.
+  var hosts = @[EnrolledHost(hostId: host, target: AgentTarget)]
+  if s.hostsFile.len > 0:
+    hosts = parseHosts(readFile(s.hostsFile))
   runEvidenceCheck(CheckInputs(storeDir: s.storeDir,
-    hosts: @[EnrolledHost(hostId: host, target: AgentTarget)],
+    hosts: hosts,
     manifests: loadPublishedManifests(s.published,
       peerAuth.loadTrustAnchors(signersPath)),
     nowMs: (if nowMs > 0: nowMs else: int64(epochTime() * 1000)),
