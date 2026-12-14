@@ -265,6 +265,9 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   if not g.bootstrapForEngine(repro, step, anchors, slowCache.guestUrl,
                               @[hexKeyOf(anchored.publicKey)]):
     return
+  # The engine's agent requires the target's sequence floor (spec §9.1,
+  # G58); this host never applied for it, as an operator asserts.
+  if not g.initialiseEngineFloor(repro, Target, StateDir, step): return
   let signer = anchors.deploySignerKeys[0]
   # The recipient key the agent is given, outside /var/lib/repro.
   discard g.run("install -d -m 0700 -o root -g root " & OwnKeyDir &

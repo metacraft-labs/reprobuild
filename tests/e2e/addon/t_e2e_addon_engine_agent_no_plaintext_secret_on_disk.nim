@@ -231,6 +231,13 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   g.nameTheOrigin()
   if not g.bootstrapForEngine(repro, step, anchors, byName(producer.originUrl)):
     return
+  # The engine's agent requires each target's sequence floor (spec §9.1,
+  # G58); this host never applied for either, as an operator asserts. The
+  # refused target's own floor keeps its refusal about the secrets
+  # directory, not a missing floor.
+  if not g.initialiseEngineFloor(repro, Target, StateDir, step): return
+  if not g.initialiseEngineFloor(repro, RefusedTarget, RefusedStateDir, step):
+    return
   let signer = anchors.deploySignerKeys[0]
   let pub = g.recipientPubHex()
 

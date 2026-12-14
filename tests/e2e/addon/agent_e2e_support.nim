@@ -310,6 +310,25 @@ type TickResult* = object
     ## As ``timerAtStart``, when the apply had ended and before the helper
     ## stopped the timer again: whether the switch re-armed it.
 
+proc initialiseEngineFloor*(g: Guest; repro, target, stateDir: string;
+                            step: StepFn): bool =
+  ## Give the full engine's agent the sequence floor of ``target`` in
+  ## ``stateDir``, as an operator does on a host enrolled before the floor
+  ## existed that never applied a manifest for it (spec §9.1, threat model
+  ## G58): ``repro system addon floor-recover --initial``. The engine's
+  ## agent on an add-on host requires the floor of the target it runs for
+  ## (``tick_evidence.engineAgentTick``), and bootstrap writes floors only
+  ## for the add-on's own agent, so without this every tick of the target
+  ## refuses with ``floor_missing``. The step requires floor 0 at the path.
+  let r = g.exec(repro & " system addon floor-recover --target " & target &
+    " --initial --state-dir " & stateDir)
+  let floor = g.exec("cat " & stateDir & "/deploy-agent/" & target & ".seq")
+  let ok = r.exitCode == 0 and floor.exitCode == 0 and
+    floor.stdout.strip() == "0"
+  step("the operator initialises the sequence floor of " & target & " (0)",
+       ok, r.stdout & r.stderr & "\nfloor: " & floor.stdout & floor.stderr)
+  ok
+
 proc fetchStartMonotonic(g: Guest): string =
   ## When the fetch unit's main process last started, in the guest's
   ## CLOCK_MONOTONIC microseconds (systemd's ``ExecMainStartTimestampMonotonic``;

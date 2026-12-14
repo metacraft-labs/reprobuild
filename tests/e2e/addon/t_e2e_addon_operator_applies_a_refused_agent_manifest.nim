@@ -133,6 +133,9 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   g.installEngineClosure(engine)
   let (ok, anchors) = g.bootstrapAddonWithAnchors(repro, step)
   if not ok: return
+  # The engine's agent requires the target's sequence floor (spec §9.1,
+  # G58); this host never applied for it, as an operator asserts.
+  if not g.initialiseEngineFloor(repro, Target, StateDir, step): return
   let signer = anchors.deploySignerKeys[0]
   let storeRepro = g.exec("ls -d /repro/store/prefixes/repro-addon/*/bin/repro" &
     " | head -1").stdout.strip()
