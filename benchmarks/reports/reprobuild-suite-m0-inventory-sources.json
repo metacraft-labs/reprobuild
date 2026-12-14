@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3661,
+    "nimTestBinaries": 3662,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 935,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3726
+    "testEntries": 3727
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2123,7 +2123,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2082,
+      "integration": 2083,
       "platform/destructive": 229,
       "pure unit": 935,
       "unclassified": 446
@@ -2358,9 +2358,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3661,
+    "nimTestBinaryCount": 3662,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3726
+    "testEntryCount": 3727
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -25978,7 +25978,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 15,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -38113,8 +38113,8 @@
       "owner": "libs/repro_workspace_vcs",
       "requiresReproBinary": false,
       "source": "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -67820,7 +67820,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -72041,6 +72041,25 @@
       "source": "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

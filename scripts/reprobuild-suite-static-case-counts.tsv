@@ -848,7 +848,7 @@ libs/repro_interface_artifacts/tests/t_provider_location_verdict_tells_a_path_va
 libs/repro_interface_artifacts/tests/t_provider_nimcache_key_tracks_external_libs.nim	nim	5
 libs/repro_interface_artifacts/tests/t_provider_source_discovery.nim	nim	3
 libs/repro_interface_artifacts/tests/t_recipe_c_compiler_selection_is_loud.nim	nim	17
-libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim	nim	15
+libs/repro_interface_artifacts/tests/t_recipe_compile_judges_io_mon_against_the_recipes_pins.nim	nim	17
 libs/repro_interface_artifacts/tests/t_recipe_compile_needs_no_nim_shm_queue.nim	nim	2
 libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim	nim	1
 libs/repro_interface_artifacts/tests/t_recipe_compile_refuses_a_stale_flake_pinned_sibling.nim	nim	9
@@ -1494,7 +1494,7 @@ libs/repro_workspace_snapshot/tests/t_manifest_validation_and_tree_id.nim	nim	4
 libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim	nim	10
 libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim	nim	6
 libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim	nim	8
-libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim	nim	1
+libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim	nim	2
 libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim	nim	3
 libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim	nim	7
 recipes/packages/source/adwaita-icon-theme/test_adwaita_icon_theme_source.nim	nim	5
@@ -3138,7 +3138,7 @@ tests/integration/t_stats_reads_shared_store.nim	nim	5
 tests/integration/t_status_and_health_surface_a_checkout_without_managed_hooks.nim	nim	1
 tests/integration/t_status_health_add_remove_use_unified_resolver.nim	nim	1
 tests/integration/t_stdlib_catalog_tarball_arms_realize.nim	nim	1
-tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	9
+tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	10
 tests/integration/t_stdlib_python_tarball_arms_realize.nim	nim	1
 tests/integration/t_store_and_registry_deps_carry_coordinates_and_integrity.nim	nim	1
 tests/integration/t_store_bundle_cli.nim	nim	1
@@ -3372,6 +3372,7 @@ tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim	nim	1
 tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim	nim	1
 tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim	nim	1
 tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim	nim	2
+tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim	nim	1
 tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim	nim	4
 tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim	nim	3
 tests/integration/test_unittest_binaries_answer_test_protocol.nim	nim	3

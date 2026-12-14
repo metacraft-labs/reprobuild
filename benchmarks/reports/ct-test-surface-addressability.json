@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24401,
-      "suite": 5741
+      "case": 24414,
+      "suite": 5744
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29106,
+      "nim-unittest": 29122,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30142,
+    "itemsTotal": 30158,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -568,21 +568,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.2,
-    "caseItemsInCatalog": 24401,
-    "casesAddressableThroughTheSurface": 23071,
+    "caseItemsInCatalog": 24414,
+    "casesAddressableThroughTheSurface": 23084,
     "collidingIdentities": 32,
-    "distinctCaseIdentities": 24366,
+    "distinctCaseIdentities": 24379,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3643,
-      "compared": 3653,
+      "agree": 3644,
+      "compared": 3654,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3653,
+    "sourcesAddressableThroughTheSurface": 3654,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3661,
-    "trackedStaticCaseCount": 23493
+    "trackedNimSuiteSources": 3662,
+    "trackedStaticCaseCount": 23506
   },
   "schemaVersion": 2,
   "surface": {
@@ -3948,6 +3948,7 @@
     "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
     "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
+    "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
     "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
     "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
     "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
