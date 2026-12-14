@@ -161,6 +161,7 @@ import ./rqe_cg5_plan_fixture
 import ./rqe_cg5_mode_a_support
 import ./rqe_cg5_repro_build_support
 import repro_lock/identity
+import repro_standard_provider/conventions/rust
 
 const
   ShellVariables = ["_", "SHLVL", "PWD", "OLDPWD"]
@@ -252,7 +253,12 @@ proc findTools(): Tools =
   result.launcher = requireBinary(
     reproBinaryPath(repoRoot, "repro-rustc-launcher"),
     "reprobuild.apps.repro-rustc-launcher")
-  result.cargo = findExe("cargo")
+  # The toolchain's cargo, never the cargo shim a dev shell puts first on
+  # PATH: run through the shim, the oracle build would carry the shim's
+  # `REPRO_CARGO_SHIM_ACTIVE` and a `CARGO` naming the link the shim ran,
+  # which no planned unit carries (`rust.cargoExecutable`, the convention's
+  # own resolution).
+  result.cargo = cargoExecutable()
   result.rustc = findExe("rustc")
   doAssert result.cargo.len > 0 and result.rustc.len > 0,
     "cargo and rustc must be on PATH"
