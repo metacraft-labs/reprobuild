@@ -51,6 +51,7 @@ import std/[os, strutils, tempfiles, times]
 
 when defined(posix):
   import std/posix
+  var O_NOFOLLOW {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint   # not in std/posix
 
 import ./index
 
@@ -105,6 +106,7 @@ const
   SentinelTokenFileName* = "sentinel-token"
     ## Read from ``<root>/trust/`` unless the daemon is given another path.
   SentinelTokenMinLen* = 32
+  SentinelTokenMaxFileBytes = 4096   ## a token file larger than this is refused
 
 proc loadSentinelTokenFile*(path: string): string =
   ## Reads the sentinel bearer token from ``path``: one line of at least
@@ -115,32 +117,52 @@ proc loadSentinelTokenFile*(path: string): string =
   ## token with one could never match. The file must not be a symlink or a
   ## directory; on POSIX it must also be a regular file owned by the
   ## server's effective user with no group or other permission bits (0600
-  ## or stricter). Windows has no such owner/mode check here. Raises
+  ## or stricter), checked on the descriptor it is read from (opened with
+  ## ``O_NOFOLLOW``), and at most ``SentinelTokenMaxFileBytes``. Windows
+  ## has no such owner/mode check here. Raises
   ## ``SentinelError`` naming the first requirement the file fails, so a
   ## misprovisioned token stops the daemon instead of leaving sentinel
   ## writes open or silently disabled.
   if dirExists(path):
     raise newException(SentinelError, "sentinel token path is a directory: " & path)
-  if not fileExists(path):
-    raise newException(SentinelError, "sentinel token file not found: " & path)
+  var raw = ""
   when defined(posix):
+    # Opened without following a symlink and without waiting on a FIFO; every
+    # check below is of the file this descriptor holds (fstat), and the token
+    # is read from it, so the file checked is the file read.
+    # (No check by path first: the descriptor's checks are the ones that
+    # count, the regular-file one included.)
+    let fd = posix.open(path.cstring, O_RDONLY or O_NOFOLLOW or O_NONBLOCK or O_CLOEXEC)
+    if fd < 0:
+      let why = if errno == ENOENT: "not found" elif errno == ELOOP: "a symlink" else: "cannot be opened"
+      raise newException(SentinelError, "sentinel token file " & why & ": " & path)
+    defer: discard posix.close(fd)
     var st: Stat
-    if lstat(path.cstring, st) != 0:
+    if fstat(fd, st) != 0:
       raise newException(SentinelError, "cannot stat sentinel token file: " & path)
-    # lstat: a symlink is not a regular file, so this refuses it too.
     if not S_ISREG(st.st_mode):
       raise newException(SentinelError,
-        "sentinel token file is not a regular file (a symlink, say): " & path)
+        "sentinel token file is not a regular file: " & path)
     if st.st_uid != geteuid():
       raise newException(SentinelError,
         "sentinel token file is not owned by the server's user: " & path)
     if (st.st_mode.int and 0o077) != 0:
       raise newException(SentinelError,
         "sentinel token file must not be readable or writable by group or others (chmod 600): " & path)
+    var buf = newString(SentinelTokenMaxFileBytes + 1)
+    while raw.len <= SentinelTokenMaxFileBytes:
+      let n = posix.read(fd, addr buf[0], buf.len)
+      if n <= 0: break
+      raw.add(buf[0 ..< n])
+    if raw.len > SentinelTokenMaxFileBytes:
+      raise newException(SentinelError, "sentinel token file is too large: " & path)
   else:
+    if not fileExists(path):
+      raise newException(SentinelError, "sentinel token file not found: " & path)
     if symlinkExists(path):
       raise newException(SentinelError, "sentinel token file is a symlink: " & path)
-  let token = readFile(path).strip(leading = false, chars = {'\n', '\r'})
+    raw = readFile(path)
+  let token = raw.strip(leading = false, chars = {'\n', '\r'})
   if token.len < SentinelTokenMinLen:
     raise newException(SentinelError,
       "sentinel token must be at least " & $SentinelTokenMinLen & " characters: " & path)

@@ -45,8 +45,8 @@ if [[ "${A2_REMOTE:-0}" != "1" ]]; then
   # with sentinel writes off. `--once` loads the configuration (the token
   # included) and exits without serving.
   daemon="$(a2_daemon_binary)"
-  # The harness's default daemon is the Windows build (`.exe`), which takes
-  # Windows paths and checks no owner or mode on the token file.
+  # On a Windows host the daemon takes Windows paths (`cygpath -w`; a
+  # no-op elsewhere) and checks no owner or mode on the token file.
   winpath() { cygpath -w "$1" 2>/dev/null || echo "$1"; }
   once() { # once <root> [args...]: run the daemon once; prints rc, keeps stderr in <root>/once.log
     local root=$1; shift
@@ -62,9 +62,12 @@ if [[ "${A2_REMOTE:-0}" != "1" ]]; then
   mkdir -p "$r0/loose/trust"
   printf '%s\n' "$A2_SENTINEL_TOKEN" > "$r0/loose/trust/sentinel-token"
   chmod 0640 "$r0/loose/trust/sentinel-token"
-  if [[ "$daemon" != *.exe ]]; then        # POSIX only: the Windows build checks no mode
-    [[ "$(once "$r0/loose")" == 2 ]] || a2_fail "a daemon whose token file is group-readable should exit 2"
-  fi
+  # POSIX only: the Windows build checks no mode. (The harness names the
+  # daemon `.exe` on every host, so the host decides, not the name.)
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *) [[ "$(once "$r0/loose")" == 2 ]] || a2_fail "a daemon whose token file is group-readable should exit 2" ;;
+  esac
   mkdir -p "$r0/dir/trust/sentinel-token"
   [[ "$(once "$r0/dir")" == 2 ]] || a2_fail "a daemon whose token path is a directory should exit 2"
   mkdir -p "$r0/good/trust"

@@ -10,8 +10,9 @@
 ## - the path builders accept only 64 lowercase hex characters
 ##   (``manifestPathFor``/``sentinelPathFor`` called directly, so the router
 ##   cannot mask them), and the HTTP routes answer 400 for any other key;
-## - a shard directory that is a symlink is refused, not followed, and a
-##   leaf that is a symlink is never served;
+## - a shard directory that is a symlink is refused, not followed; a leaf
+##   that is a symlink is never served or honoured, a write replaces it, and
+##   a writer's temporary file is never written through a planted name;
 ## - ``POST``/``DELETE /sentinel/<key>`` need the bearer token from a 0600
 ##   file owned by the server's user; with no token they are refused.
 ##
@@ -25,7 +26,7 @@
 ## *Mocking.* None: the real server on real loopback sockets, real files.
 
 import std/[asyncdispatch, asyncnet, net, os, sequtils, strutils, unittest]
-when defined(macosx):
+when defined(posix):
   import std/posix
 
 import ../src/repro_binary_cache_server/key
@@ -217,6 +218,43 @@ when defined(posix):
       check fileExists(planted)
       check not fileExists(f.outside / (fresh & SentinelExt))
 
+    test "a symlinked sentinel leaf is not read, and a planted temporary name is not written through":
+      # The leaf half (SEC-662): the shard is a real directory, the leaf a
+      # symlink to a live record outside the root. The record is neither read
+      # (GET answers 404) nor honoured (a claim is granted), and the claim
+      # replaces the symlink instead of writing through it. A symlink planted
+      # at the fixed name a writer might use for its temporary file
+      # (``<sentinel>.tmp``) is never written through either.
+      let f = newFixture("sentinel-leaf")
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let held = "a1" & repeat('5', 62)
+      let fresh = "a1" & repeat('6', 62)
+      let planted = f.outside / "held.sentinel"
+      let record = liveRecord()
+      writeFile(planted, record)
+      let canary = f.outside / "canary"
+      writeFile(canary, "canary")
+      createDir(f.root / SentinelSubdir / "a1")
+      let heldLeaf = f.root / SentinelSubdir / "a1" / (held & SentinelExt)
+      let freshLeaf = f.root / SentinelSubdir / "a1" / (fresh & SentinelExt)
+      createSymlink(planted, heldLeaf)
+      createSymlink(canary, freshLeaf & ".tmp")
+      let read = waitFor request(srv.listenPort, "GET", "/sentinel/" & held)
+      check read.code == 404
+      check "planted" notin read.body
+      let claim = waitFor request(srv.listenPort, "POST", "/sentinel/" & held,
+                                  auth() & @["X-Repro-Producer: p"])
+      check claim.code == 201
+      check not symlinkExists(heldLeaf)
+      check readFile(planted) == record
+      let claimFresh = waitFor request(srv.listenPort, "POST", "/sentinel/" & fresh,
+                                       auth() & @["X-Repro-Producer: p"])
+      check claimFresh.code == 201
+      check readFile(canary) == "canary"
+      check fileExists(freshLeaf) and not symlinkExists(freshLeaf)
+
 suite "sentinel writes need the token":
   test "an unconfigured server refuses POST and DELETE, and GET stays open":
     let f = newFixture("unconfigured")
@@ -281,16 +319,25 @@ suite "the sentinel token file":
       createDir(socketDir)
       defer: removeDir(socketDir)
       let socketPath = socketDir / "token-socket"
-      let unixSocket = newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_IP)
+      let unixSocket = newSocket(Domain.AF_UNIX, SockType.SOCK_STREAM, Protocol.IPPROTO_IP)
       defer: unixSocket.close()
       unixSocket.bindUnix(socketPath)
       setFilePermissions(socketPath, {fpUserRead, fpUserWrite})
       expect SentinelError: discard loadSentinelTokenFile(socketPath)
+      # A FIFO owned by the user, mode 0600, already holding a valid token:
+      # only the regular-file check refuses it (and the loader must not wait
+      # on it).
+      let fifo = f.base / "fifo-token"
+      doAssert mkfifo(fifo.cstring, Mode(0o600)) == 0
+      let writer = posix.open(fifo.cstring, O_RDWR or O_NONBLOCK)
+      doAssert writer >= 0
+      defer: discard posix.close(writer)
+      let held = Token & "\n"
+      doAssert posix.write(writer, unsafeAddr held[0], held.len) == held.len
+      expect SentinelError: discard loadSentinelTokenFile(fifo)
     when defined(macosx):
-      # On Linux a symlink's own mode is always 0777, so the mode check
-      # refuses it whatever the regular-file check does. macOS can give a
-      # symlink mode 0600 (lchmod); then only the lstat regular-file check
-      # stops the loader from following it.
+      # macOS can give a symlink mode 0600 (lchmod): it is still refused
+      # (the loader opens without following it).
       proc lchmod(path: cstring; mode: Mode): cint {.importc, header: "<sys/stat.h>".}
       let tightLink = f.base / "tight-linked-token"
       createSymlink(good, tightLink)
