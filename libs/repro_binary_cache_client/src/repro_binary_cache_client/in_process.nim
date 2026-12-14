@@ -626,6 +626,14 @@ proc extractPrefixRaw(archive: openArray[byte]; outDir: string): seq[ExtractedEn
     for i in 0 ..< pathLen:
       rel[i] = char(archive[pos + i])
     inc pos, pathLen
+    # On POSIX `\` is an ordinary byte of a file name, not a separator: a
+    # name holding one would be checked as one path and written as another.
+    # Every check below, and the write, use the one normalised name.
+    when not defined(windows):
+      if '\\' in rel:
+        raise newException(IOError,
+          "rbcarc rejected unsafe path (backslash in an entry name): " &
+          rel.escape)
     let normalizedRel = normaliseSep(rel)
     if normalizedRel.len == 0 or normalizedRel.startsWith("/") or
         normalizedRel.split('/').anyIt(it.len == 0 or it == "." or it == ".."):
@@ -646,7 +654,7 @@ proc extractPrefixRaw(archive: openArray[byte]; outDir: string): seq[ExtractedEn
     if size > uint64(archive.len - pos):
       raise newException(IOError,
         "rbcarc truncated reading file body for " & rel)
-    let absOut = outDir / rel
+    let absOut = outDir / normalizedRel
     refuseWriteThroughSymlink(outDir, normalizedRel)
     result.add((path: normalizedRel, kind: entryKind))
     # Same MAX_PATH argument as the walk on the publish side: a tree deep
