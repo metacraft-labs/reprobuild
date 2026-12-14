@@ -244,6 +244,32 @@ proc runScenario() =
         break
     check identical
 
+  # --- SEC-812 over TLS: a payload whose bytes no longer hash to its digest
+  # is cut short, and the server (keep-alive TLS loop included) stays up ---
+  block corruptPayloadOverTls:
+    let blob = srvRoot / "store" / "cas" / "blake3" / authPayloadHex[0 .. 1] / authPayloadHex
+    check fileExists(blob)
+    let original = readFile(blob)
+    var corrupt = original
+    corrupt[^1] = char(ord(corrupt[^1]) xor 1)
+    setFilePermissions(blob, {fpUserRead, fpUserWrite})
+    writeFile(blob, corrupt)
+    let tlsPool = newHttpPool()               # keep-alive, as a substituter's pool is
+    var whole = false
+    try:
+      let (cCode, cBytes) = httpsGet(tlsPool, base & "/payloads/" & authPayloadHex)
+      whole = cCode == 200 and cBytes.len == original.len
+    except CatchableError:
+      discard                                 # a body cut short may raise: that is the point
+    tlsPool.close()
+    check not whole
+    sleep(1000)
+    check proc0.running                       # a cut-short payload must not take the server down
+    let probe = newHttpPool()
+    check waitHealthy(probe, base & "/healthz")
+    probe.close()
+    writeFile(blob, original)
+
   # --- (2) UNAUTHORIZED publish over HTTPS is REJECTED (403) + NOT stored ---
   var badPayload = newSeq[byte](256)
   for i in 0 ..< badPayload.len:

@@ -36,6 +36,7 @@ else:
 
 import blake3
 import repro_local_store
+import repro_local_store/prefix_paths    # casBlobRelative
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 
 import ./types
@@ -110,6 +111,9 @@ type
       ## ``<root>/trust/allowed-signers`` (or ``REPRO_BINARY_CACHE_ALLOWED_SIGNERS``)
       ## at boot and always self-adds the server's own producer key so a
       ## server can publish to itself.
+    payloadIntegrityFailures*: int
+      ## Payloads not served whole because their bytes did not hash to their
+      ## digest (or were truncated while served); each is also logged (SEC-812).
     sentinelToken*: string
       ## The bearer token that ``POST`` and ``DELETE /sentinel/<key>``
       ## must present (``sentinel.loadSentinelTokenFile``). Empty means
@@ -152,6 +156,71 @@ proc isPlainFile*(path: string): bool =
   ## A regular file that is not a symlink: what a read under the cache root
   ## may open.
   fileExists(path) and not symlinkExists(path)
+
+type
+  PayloadOpen* = enum
+    ## What ``openPayloadBeneath`` found for a payload digest.
+    poOpened        ## a regular file, opened
+    poMissing       ## no such blob
+    poShardRefused  ## a directory on the way to it is a symlink (or not a directory)
+    poNotRegular    ## the blob itself is a symlink or not a regular file
+    poError         ## any other failure (descriptors, I/O, permissions): not a miss
+
+when defined(posix):
+  var O_NOFOLLOW_BC {.importc: "O_NOFOLLOW", header: "<fcntl.h>".}: cint
+  var O_DIRECTORY_BC {.importc: "O_DIRECTORY", header: "<fcntl.h>".}: cint
+  var O_NOCTTY_BC {.importc: "O_NOCTTY", header: "<fcntl.h>".}: cint
+  proc openatBC(dirfd: cint; path: cstring; flags: cint): cint {.
+    importc: "openat", header: "<fcntl.h>", varargs.}
+
+  proc openPayloadBeneath*(s: BinaryCacheServerState; digest: PrefixIdBytes;
+                           fd: var cint; size: var int64; err: var cint): PayloadOpen =
+    ## Opens the payload blob ``digest`` names beneath the store root,
+    ## one component at a time with ``O_NOFOLLOW``, so no symlink at any
+    ## component under the root is followed (SEC-812). The root itself is
+    ## the operator's and is opened as configured. On ``poOpened`` ``fd`` is
+    ## the blob's descriptor (the caller closes it) and ``size`` its length
+    ## from ``fstat``.
+    ## ``err`` is the errno behind a ``poError``.
+    fd = -1
+    err = 0
+    var dirfd = posix.open(s.store.root.cstring, O_RDONLY or O_DIRECTORY_BC or O_CLOEXEC)
+    if dirfd < 0:
+      err = errno                        # a missing store root is a misconfiguration, not a miss
+      return poError
+    let parts = casBlobRelative(digest).split('/')   # cas, blake3, <ab>, <hex>
+    for i, part in parts:
+      let last = i == parts.high
+      let flags = if last: O_RDONLY or O_NOFOLLOW_BC or O_NONBLOCK or O_NOCTTY_BC or O_CLOEXEC
+                  else: O_RDONLY or O_DIRECTORY_BC or O_NOFOLLOW_BC or O_CLOEXEC
+      let next = openatBC(dirfd, part.cstring, flags)
+      let e = errno
+      discard posix.close(dirfd)
+      if next < 0:
+        if e == ENOENT: return poMissing
+        if e == ELOOP or e == ENOTDIR:                  # a symlink, or not a directory
+          return (if last: poNotRegular else: poShardRefused)
+        err = e
+        return poError
+      dirfd = next
+    var st: Stat
+    if fstat(dirfd, st) != 0:
+      err = errno
+      discard posix.close(dirfd)
+      return poError
+    if not S_ISREG(st.st_mode):
+      discard posix.close(dirfd)
+      return poNotRegular
+    # A regular file: back to blocking reads (O_NONBLOCK only kept the open
+    # from waiting on a FIFO).
+    let fl = fcntl(dirfd, F_GETFL)
+    if fl < 0 or fcntl(dirfd, F_SETFL, fl and not O_NONBLOCK) < 0:
+      err = errno
+      discard posix.close(dirfd)
+      return poError
+    fd = dirfd
+    size = int64(st.st_size)
+    poOpened
 
 proc manifestPathFor*(s: BinaryCacheServerState; entryKeyHex: string): string =
   containedKeyPath(s.manifestsRoot, entryKeyHex, ManifestExt)
@@ -465,12 +534,6 @@ proc storePayload*(s: BinaryCacheServerState;
 proc readPayload*(s: BinaryCacheServerState;
                   digest: PrefixIdBytes): seq[byte] =
   result = readCasBlob(s.store, digest)
-
-proc payloadExists*(s: BinaryCacheServerState;
-                    digest: PrefixIdBytes): bool =
-  ## Cheap presence check — used by ``GET /payloads/<hex>`` to map a
-  ## missing payload to ``Http404``.
-  result = fileExists(s.store.casPath(digest))
 
 proc payloadDigestFromHex*(hex: string): PrefixIdBytes =
   let d = hexToDigest(hex)

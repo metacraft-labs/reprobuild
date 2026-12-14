@@ -14,7 +14,10 @@
 ##   that is a symlink is never served or honoured, a write replaces it, and
 ##   a writer's temporary file is never written through a planted name;
 ## - ``POST``/``DELETE /sentinel/<key>`` need the bearer token from a 0600
-##   file owned by the server's user; with no token they are refused.
+##   file owned by the server's user; with no token they are refused;
+## - a payload is served only as the blob its digest names: a symlinked shard
+##   or blob is refused, and bytes that do not hash to the digest are never
+##   delivered whole (SEC-812).
 ##
 ## Where a key would name a file outside the cache root if it were joined
 ## unvalidated, the test puts a file at that place, so a regression shows as
@@ -25,10 +28,11 @@
 ##
 ## *Mocking.* None: the real server on real loopback sockets, real files.
 
-import std/[asyncdispatch, asyncnet, net, os, sequtils, strutils, unittest]
+import std/[asyncdispatch, asyncnet, net, os, sequtils, strutils, times, unittest]
 when defined(posix):
   import std/posix
 
+import repro_local_store
 import ../src/repro_binary_cache_server/key
 import ../src/repro_binary_cache_server/index
 import ../src/repro_binary_cache_server/sentinel
@@ -254,6 +258,183 @@ when defined(posix):
       check claimFresh.code == 201
       check readFile(canary) == "canary"
       check fileExists(freshLeaf) and not symlinkExists(freshLeaf)
+
+when defined(posix):
+  proc hexOfDigest(d: PrefixIdBytes): string =
+    for b in array[32, byte](d): result.add(toHex(b.int, 2).toLowerAscii)
+
+  proc payloadBytes(n: int; seed: char): seq[byte] =
+    for i in 0 ..< n: result.add(byte((ord(seed) + i * 7) mod 251))
+
+  proc getPayload(port: Port; hex: string; keepAlive = false):
+      Future[tuple[code, declared: int; body: string; closed: bool]] {.async.} =
+    ## One GET /payloads/<hex>: the status, the declared Content-Length, the
+    ## body bytes that arrived, and whether the server closed the connection
+    ## (with ``keepAlive`` the request asks to keep it open, and reading
+    ## stops after 3 s of silence).
+    let s = newAsyncSocket()
+    defer: s.close()
+    await s.connect("127.0.0.1", port)
+    await s.send("GET /payloads/" & hex & " HTTP/1.1\r\nHost: localhost\r\n" &
+                 (if keepAlive: "" else: "Connection: close\r\n") & "\r\n")
+    var raw = ""
+    while true:
+      let chunk = s.recv(65536)
+      if not await chunk.withTimeout(3000): break
+      if chunk.read.len == 0:
+        result.closed = true
+        break
+      raw.add(chunk.read)
+    result.code = parseInt(raw.split("\r\n", 1)[0].split(' ')[1])
+    result.declared = -1
+    for line in raw.split("\r\n\r\n", 1)[0].split("\r\n"):
+      if line.toLowerAscii.startsWith("content-length:"):
+        result.declared = parseInt(line.split(':', 1)[1].strip)
+    let sep = raw.find("\r\n\r\n")
+    result.body = if sep < 0: "" else: raw[sep + 4 .. ^1]
+
+  suite "payloads are served only as the blob their digest names (SEC-812)":
+    test "a stored payload is served whole":
+      let f = newFixture("payload-ok")
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let bytes = payloadBytes(600 * 1024, 'a')        # three 256 KiB frames
+      let hex = hexOfDigest(storePayload(srv.state, bytes))
+      let r = waitFor getPayload(srv.listenPort, hex)
+      check r.code == 200
+      check r.declared == bytes.len
+      check r.body.len == bytes.len and r.body == cast[string](bytes)
+      check srv.state.payloadIntegrityFailures == 0
+
+    test "a symlinked payload shard is refused and a symlinked blob is not served":
+      let f = newFixture("payload-links")
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let bytes = payloadBytes(4096, 'b')
+      let digest = storePayload(srv.state, bytes)
+      let hex = hexOfDigest(digest)
+      let blob = srv.state.store.casPath(digest)
+      let shard = parentDir(blob)
+      # The blob itself a symlink to a copy of the right bytes outside the
+      # root: its content would verify, so only the containment refuses it.
+      writeFile(f.outside / "blob-copy", cast[string](bytes))
+      removeFile(blob)
+      createSymlink(f.outside / "blob-copy", blob)
+      let leaf = waitFor getPayload(srv.listenPort, hex)
+      check leaf.code == 404
+      check leaf.body.len < bytes.len
+      # The shard a symlink to a directory outside holding the right blob.
+      removeFile(blob)
+      createDir(f.outside / "shard")
+      writeFile(f.outside / "shard" / hex, cast[string](bytes))
+      removeDir(shard)
+      createSymlink(f.outside / "shard", shard)
+      let viaShard = waitFor getPayload(srv.listenPort, hex)
+      check viaShard.code == 403
+      check viaShard.body.len < bytes.len
+
+    test "a payload whose bytes do not hash to its digest is cut short and logged":
+      let f = newFixture("payload-corrupt")
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let bytes = payloadBytes(600 * 1024, 'c')        # three frames; the last is held back
+      let digest = storePayload(srv.state, bytes)
+      let blob = srv.state.store.casPath(digest)
+      var corrupt = bytes
+      corrupt[^1] = corrupt[^1] xor 1'u8
+      setFilePermissions(blob, {fpUserRead, fpUserWrite})
+      writeFile(blob, cast[string](corrupt))
+      let r = waitFor getPayload(srv.listenPort, hexOfDigest(digest))
+      check r.code == 200
+      check r.declared == bytes.len
+      check r.body.len < r.declared                    # never a whole wrong body
+      check srv.state.payloadIntegrityFailures == 1
+
+    proc corruptedPayloadIsCutShort(tag: string; size: int; keepAlive: bool): bool =
+      ## Whether a corrupt payload of ``size`` bytes is cut short, the
+      ## connection closed by the server and the failure counted once.
+      let f = newFixture(tag)
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let bytes = payloadBytes(size, 'd')
+      let digest = storePayload(srv.state, bytes)
+      let blob = srv.state.store.casPath(digest)
+      var corrupt = bytes
+      corrupt[^1] = corrupt[^1] xor 1'u8
+      setFilePermissions(blob, {fpUserRead, fpUserWrite})
+      writeFile(blob, cast[string](corrupt))
+      doAssert readFile(blob) != cast[string](bytes), "the corrupting write did not take"
+      let r = waitFor getPayload(srv.listenPort, hexOfDigest(digest), keepAlive)
+      result = r.code == 200 and r.declared == size and
+               r.body.len < size and                   # never a whole wrong body
+               r.closed and                            # cut short by the server, not left open
+               srv.state.payloadIntegrityFailures == 1
+      if not result:
+        echo "    (", tag, ": code ", r.code, ", declared ", r.declared, ", body ", r.body.len,
+             ", closed ", r.closed, ", integrity failures ", srv.state.payloadIntegrityFailures, ")"
+
+    test "a corrupt payload is cut short whatever its size, and the connection closed":
+      check corruptedPayloadIsCutShort("payload-one-frame", 100 * 1024, keepAlive = false)
+      check corruptedPayloadIsCutShort("payload-two-frames-exact", 512 * 1024, keepAlive = false)
+      check corruptedPayloadIsCutShort("payload-keep-alive", 600 * 1024, keepAlive = true)
+
+    test "an empty blob at a non-empty digest is refused before any header":
+      let f = newFixture("payload-empty")
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let bytes = payloadBytes(4096, 'e')
+      let digest = storePayload(srv.state, bytes)
+      let blob = srv.state.store.casPath(digest)
+      setFilePermissions(blob, {fpUserRead, fpUserWrite})
+      writeFile(blob, "")
+      let r = waitFor getPayload(srv.listenPort, hexOfDigest(digest))
+      check r.code == 500
+      check srv.state.payloadIntegrityFailures == 1
+
+    test "a FIFO blob is refused at once and a shard that is a file is refused":
+      let f = newFixture("payload-fifo")
+      defer: removeDir(f.base)
+      let srv = serve(f, Token)
+      defer: srv.stop()
+      let bytes = payloadBytes(4096, 'g')
+      let digest = storePayload(srv.state, bytes)
+      let blob = srv.state.store.casPath(digest)
+      removeFile(blob)
+      doAssert mkfifo(blob.cstring, Mode(0o600)) == 0
+      let t0 = epochTime()
+      let fifo = waitFor getPayload(srv.listenPort, hexOfDigest(digest))
+      check fifo.code == 404
+      check epochTime() - t0 < 2.0                    # opened without waiting on a writer
+      # A shard that is a regular file, not a directory.
+      let other = payloadBytes(4096, 'h')
+      let otherDigest = storePayload(srv.state, other)
+      let otherBlob = srv.state.store.casPath(otherDigest)
+      let shard = parentDir(otherBlob)
+      removeDir(shard)
+      writeFile(shard, "not a directory")
+      let asFile = waitFor getPayload(srv.listenPort, hexOfDigest(otherDigest))
+      check asFile.code == 403
+
+    test "a symlinked cas or blake3 directory is refused":
+      for which in ["cas", "blake3"]:
+        let f = newFixture("payload-" & which)
+        defer: removeDir(f.base)
+        let srv = serve(f, Token)
+        defer: srv.stop()
+        let bytes = payloadBytes(4096, 'f')
+        let hex = hexOfDigest(storePayload(srv.state, bytes))
+        let dir = if which == "cas": srv.state.store.root / "cas"
+                  else: srv.state.store.root / "cas" / "blake3"
+        moveDir(dir, f.outside / which)               # the same tree, reached through a link
+        createSymlink(f.outside / which, dir)
+        let r = waitFor getPayload(srv.listenPort, hex)
+        check r.code == 403
+        check r.body.len < bytes.len
 
 suite "sentinel writes need the token":
   test "an unconfigured server refuses POST and DELETE, and GET stays open":

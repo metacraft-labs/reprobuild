@@ -43,6 +43,11 @@ import std/[asyncdispatch, asynchttpserver, asyncnet, httpcore, net, options,
             os, sets, strutils, tables, uri]
 
 import repro_local_store
+import blake3
+when defined(posix):
+  from std/posix import nil              # qualified only: posix.read, posix.close
+else:
+  import repro_local_store/prefix_paths  # casBlobRelative, for the Windows component check
 
 import ./types
 import ./key
@@ -398,10 +403,10 @@ proc handleGetPayload(s: BinaryCacheServerState;
   ## The byte format matches what ``readPayload`` would have returned;
   ## a peer that buffered against this stream sees identical bytes.
   ## Transport framing: HTTP/1.1 ``Content-Length`` (known up front
-  ## from ``getFileSize``), no chunked encoding required — the file
+  ## from the opened blob's size), no chunked encoding required — the file
   ## size is determined at handler entry, so we can advertise it
   ## verbatim and stream the bytes through ``client.send`` in 256 KiB
-  ## frames.
+  ## frames, the last held back until the bytes are verified (SEC-812).
   if not isEntryKeyHex(hex):
     await req.respond(Http400, "binary-cache payload digest must be 64 lowercase hex characters")
     return
@@ -411,11 +416,63 @@ proc handleGetPayload(s: BinaryCacheServerState;
     except ValueError as e:
       await req.respond(Http400, "malformed payload hex: " & e.msg)
       return
-  if not payloadExists(s, prefixId):
-    await req.respond(Http404, "payload not found")
-    return
-  let casPath = s.store.casPath(prefixId)
-  let totalBytes = getFileSize(casPath)
+  # SEC-812: the blob is opened beneath the store root with no symlink
+  # followed at any component, and only a regular file is served. Its bytes
+  # are hashed as they are sent and the final frame is held back until they
+  # hash to the requested digest: on a mismatch the connection is closed
+  # with the body incomplete, so no client gets a whole body it did not ask
+  # for, and the server logs an integrity error.
+  var totalBytes: int64
+  when defined(posix):
+    var fd, openErr: cint
+    case openPayloadBeneath(s, prefixId, fd, totalBytes, openErr)
+    of poShardRefused:
+      await req.respond(Http403, "payload shard directory is not a plain directory")
+      return
+    of poMissing, poNotRegular:
+      await req.respond(Http404, "payload not found")
+      return
+    of poError:
+      stderr.writeLine("binary-cache: payload " & hex & " could not be opened: " &
+                       osErrorMsg(OSErrorCode(openErr)))
+      await req.respond(Http503, "payload temporarily unavailable")
+      return
+    of poOpened: discard
+    defer: discard posix.close(fd)
+  else:
+    # Windows: each component under the store root is checked for a symlink
+    # or junction (a reparse point) before the blob is opened; unlike the
+    # POSIX descriptor walk this check and the open are separate steps.
+    var at = s.store.root
+    let parts = casBlobRelative(prefixId).split('/')
+    for i, part in parts:
+      at = at / part
+      if symlinkExists(at):
+        if i < parts.high:
+          await req.respond(Http403, "payload shard directory is not a plain directory")
+        else:
+          await req.respond(Http404, "payload not found")
+        return
+    if not fileExists(at):
+      await req.respond(Http404, "payload not found")
+      return
+    var f: File
+    if not open(f, at, fmRead):
+      stderr.writeLine("binary-cache: payload " & hex & " could not be opened")
+      await req.respond(Http503, "payload temporarily unavailable")
+      return
+    defer: f.close()
+    totalBytes = getFileSize(f)
+  let hasher = blake3.initHasher()
+  defer: hasher.close()
+  if totalBytes == 0:
+    # Nothing to hold back: check before any header is sent.
+    if hasher.finalize() != array[32, byte](prefixId):
+      s.payloadIntegrityFailures.inc
+      stderr.writeLine("binary-cache: integrity error: payload " & hex &
+                       " does not hash to its name; not served")
+      await req.respond(Http500, "payload failed its integrity check")
+      return
   # Build the response prefix: status line + headers + blank.
   var prefix = "HTTP/1.1 200 OK\c\L"
   prefix.add("Content-Type: " & PayloadContentType & "\c\L")
@@ -423,24 +480,49 @@ proc handleGetPayload(s: BinaryCacheServerState;
   prefix.add($totalBytes)
   prefix.add("\c\L\c\L")
   await req.client.send(prefix)
+  if totalBytes == 0: return
   # Stream the body in 256 KiB frames straight from disk. Per the
   # A2.5 spec § Architecture, we want the receive-side pipeline to
   # observe bytes as they cross the wire, not as one big buffer.
   const FrameBytes = 262144
-  var f = open(casPath, fmRead)
-  defer: f.close()
   var buf = newString(FrameBytes)
+  var held = newString(FrameBytes)        # the last frame read, not yet sent
+  held.setLen(0)
   var remaining = totalBytes
+  var complete = true
+  var readFailed = false
   while remaining > 0:
     let want = int(min(int64(FrameBytes), remaining))
-    let n = f.readBuffer(addr buf[0], want)
+    buf.setLen(FrameBytes)
+    var n: int
+    when defined(posix):
+      while true:
+        n = int(posix.read(fd, addr buf[0], want))
+        if n >= 0 or posix.errno != posix.EINTR: break
+    else:
+      n = f.readBuffer(addr buf[0], want)
     if n <= 0:
-      # File truncated under us. The client will see Content-Length
-      # mismatch on its end. Abort the body here; there's no clean
-      # way to retract the headers.
+      complete = false                    # truncated under us, or a read error: never complete the body
+      readFailed = n < 0
       break
-    await req.client.send(buf[0 ..< n])
+    hasher.update(addr buf[0], n)
+    if held.len > 0:
+      await req.client.send(held)
+    buf.setLen(n)
+    swap(held, buf)                       # held = this frame; buf reused
     remaining -= int64(n)
+  if complete and hasher.finalize() == array[32, byte](prefixId):
+    await req.client.send(held)
+  else:
+    if readFailed:                        # an I/O error is not an integrity failure
+      stderr.writeLine("binary-cache: payload " & hex & " could not be read: " &
+                       osErrorMsg(osLastError()) & "; the response was cut short")
+    else:
+      s.payloadIntegrityFailures.inc
+      stderr.writeLine("binary-cache: integrity error: payload " & hex &
+                       (if complete: " does not hash to its name" else: " was truncated while served") &
+                       "; the response was cut short")
+    req.client.close()
 
 proc producerIdFor(req: Request; fallback: string): string
 
@@ -864,7 +946,10 @@ when defined(ssl):
           req.body = body
         # Dispatch through the shared router.
         await handleRequest(srv, req)
-        if not keepAlive:
+        # A handler may close the connection (a payload that failed its
+        # integrity check is cut short, SEC-812): reading or writing a closed
+        # socket is a Defect, not an error, so stop here.
+        if not keepAlive or client.isClosed:
           break
     except CatchableError as e:
       # A client that drops mid-handshake / mid-request is routine on a
