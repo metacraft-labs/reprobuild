@@ -322,6 +322,12 @@
 ## ``debian-objects-link-form``              Debian and Ubuntu get
 ##                                            link-form objects (§13
 ##                                            decision 206)
+## ``recovery-skips-stubborn-instance``      a replay or revert plans no
+##                                            transition for an unchanged
+##                                            exclusive unit it starts
+##                                            again whose group is still
+##                                            populated, and commits past
+##                                            the instance (§7.2, §7.3)
 ## ``installed-copies-refused``              the floor refuses an
 ##                                            ``EnvironmentFile=`` the
 ##                                            generation installs as a copy
@@ -3307,6 +3313,12 @@ const
                           # the generation installs as a copy is refused,
                           # or accepted whatever its bytes
                           # (t_addon_floor_round7).
+                          # §7.2/§7.3: a recovery's unchanged exclusive
+                          # unit, failed with its group populated, is not
+                          # confirmed exited before it starts again
+                          # (t_addon_switch_planning,
+                          # e2e_addon_refused_recovery_keeps_its_record).
+                          "recovery-skips-stubborn-instance",
                           "installed-copies-refused",
                           "installed-copies-unverified",
                           "pacnew-not-held",

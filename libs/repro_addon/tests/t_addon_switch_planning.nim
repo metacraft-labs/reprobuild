@@ -122,6 +122,39 @@ suite "transition planning (§7.3)":
     f.fileChanged = true
     check verbsOf(planTransitions(@[f])) == @["restart x.service"]
 
+  test "a recovery's stubborn exclusive instance is confirmed exited before it starts again":
+    # The A14 sweep's F7 (e2e_addon_refused_recovery_keeps_its_record,
+    # boot-replay-refused): a refused replay's revert plans the exclusive
+    # unit its step 2 tried to stop as running again. Unchanged, `failed`,
+    # with its group still populated, it is a stop-start (§7.3: running by
+    # its group), so the revert's step 2 refuses while the instance lives
+    # and the marker stays. Falsifier: recovery-skips-stubborn-instance.
+    var f = facts("ex.service")
+    f.exclusive = true
+    f.activeState = "failed"
+    f.assumedRunning = true
+    f.alive = uaPopulated
+    let ts = planTransitions(@[f])
+    check verbsOf(ts) == @["stop-start ex.service"]
+    check ts.len == 1 and ts[0].exclusive
+    check ts.len == 1 and
+      "planned running again by the switch this recovers" in ts[0].reason
+    check verbsOf(preStopEntries(ts)) == @["stop-start ex.service"]
+    # Unknown population is "not confirmed", never "exited".
+    f.alive = uaUnknown
+    check verbsOf(planTransitions(@[f])) == @["stop-start ex.service"]
+    # Negative controls: an empty group (step 7 starts it), a unit the
+    # recovery does not plan running again, a non-exclusive unit, and an
+    # active one are left as before.
+    f.alive = uaEmpty
+    check planTransitions(@[f]).len == 0
+    f.alive = uaPopulated
+    f.assumedRunning = false
+    check planTransitions(@[f]).len == 0
+    f.assumedRunning = true
+    f.exclusive = false
+    check planTransitions(@[f]).len == 0
+
   test "exclusive: stop-start, stopped in the pre-stop step and started after":
     var f = facts("validator.service")
     f.fileChanged = true

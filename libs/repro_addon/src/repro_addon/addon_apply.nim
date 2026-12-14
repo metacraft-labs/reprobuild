@@ -8144,6 +8144,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
     # is recorded and read, §13 decision 201).
     f.active = f.activeState in ["active", "reloading"] or
       (not f.removed and f.unit in assumeActive)
+    f.assumedRunning = not f.removed and f.unit in assumeActive and
+      f.activeState notin ["active", "reloading"]
     f.alive = if f.exclusive: unitAliveness(f.unit) else: uaEmpty
   for r in removedUnits:
     var f = UnitFacts(unit: r.suName, address: r.address, owned: true,

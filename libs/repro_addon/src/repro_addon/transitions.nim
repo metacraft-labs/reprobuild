@@ -141,6 +141,10 @@ type
                           ## the reason, not planned)
     loadedAtPlan*: bool   ## systemd had the unit loaded (any definition)
                           ## when the plan was made
+    assumedRunning*: bool ## planned running only because the switch a
+                          ## replay or revert recovers had it running
+                          ## (``assumeActive``): its ActiveState now is not
+                          ## ``active`` (step 2 stopped it, or tried to)
     upholders*: seq[string]
                           ## the ACTIVE units whose ``Upholds=`` names it
                           ## (systemd's ``UpheldBy=``): systemd starts it
@@ -351,6 +355,7 @@ proc planTransitions*(facts: seq[UnitFacts]): seq[Transition] =
   ## | file, drop-in or closure changed | restart if active (`restartIfChanged = false`: leave, pending restart) |
   ## | a `depends_on` resource changed | restart, same opt-out; `reloadIfChanged` and nothing else changed: reload |
   ## | exclusive | stop-start: the old instance stopped and confirmed exited before the new one starts |
+  ## | exclusive, unchanged, a replay or revert plans it running again, not active but its group populated | stop-start: an instance that would not die is confirmed exited before the unit starts again (refused while it lives) |
   ##
   ## A restart applies only to a unit that is active when the apply
   ## reaches it; an inactive unit is started by a change only when it is
@@ -419,6 +424,27 @@ proc planTransitions*(facts: seq[UnitFacts]): seq[Transition] =
           fresh: f.exclusive and not f.loadedAtPlan))
       continue
     if not changed:
+      # A replay or a revert starts again every unit the switch it recovers
+      # had running (§7.2). An exclusive one that is not active but whose
+      # control group is populated -- an instance a step 2 could not stop,
+      # left `failed` under `SendSIGKILL=no` -- is running by its group
+      # (§7.3), and starting it again is a start of an exclusive unit: its
+      # own group must be confirmed empty first. Planned as a stop-start,
+      # so step 2 confirms it exited and refuses while it lives
+      # (`EAddOnExclusiveOverlap`), and the recovery keeps its marker
+      # ("a refused replay reverts, and keeps the marker if that is refused
+      # too"), never committing past the instance.
+      when not mutated("recovery-skips-stubborn-instance"):
+        if f.exclusive and f.assumedRunning and f.alive != uaEmpty:
+          starts.add(Transition(unit: f.unit, verb: tvStopStart,
+            reason: "planned running again by the switch this recovers, " &
+              "but " & f.activeState & " with its control group " &
+              $f.alive & "; exclusive: stopped and confirmed exited " &
+              "before it starts again" &
+              (if f.triggers.len > 0: "; pauses " & f.triggers.join(", ")
+               else: "") & after(f),
+            exclusive: true, predecessors: predecessorsOf(f),
+            triggers: f.triggers))
       continue
     var what: seq[string]
     if f.fileChanged: what.add("unit file")
