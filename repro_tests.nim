@@ -35674,7 +35674,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g14",
+    group: "t_group_tests_integration_g15",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_repro_push_real_hooks_publish_outgoing_head_and_closure.nim",
@@ -36399,14 +36399,14 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
     binary: "build/test-bin/t_rqe_cg5_proc_macro_cross_target",
-    defines: @[],
+    defines: @["reproProviderMode", "ssl"],
     requiresReproBinary: true,
     requiresMonitorShim: true,
     extraPassC: @[],
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g15",
+    group: "t_group_tests_integration_o4b057185_g01",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_rqe_cg5_record_mode_compiles_nothing.nim",
@@ -40318,8 +40318,8 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "",
-    singleReason: "no other source shares its compile options"),
+    group: "t_group_tests_integration_o4b057185_g01",
+    singleReason: ""),
   TestSpec(
     source: "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     binary: "build/test-bin/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config",

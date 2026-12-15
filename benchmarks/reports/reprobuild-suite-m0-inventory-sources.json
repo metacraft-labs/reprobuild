@@ -65991,7 +65991,10 @@
       "binary": "build/test-bin/t_rqe_cg5_proc_macro_cross_target",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
-      "defines": [],
+      "defines": [
+        "reproProviderMode",
+        "ssl"
+      ],
       "language": "nim",
       "localDependencyShape": [
         "repro_build_engine",

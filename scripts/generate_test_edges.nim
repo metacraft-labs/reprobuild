@@ -469,11 +469,13 @@ proc needsSslDefine(path: string): bool =
   ##   * The CLI's Nimble catalog tests (`test_npc_*`): their fixtures serve
   ##     origins and mirrors over the same HTTPS listener, and the server side
   ##     of it compiles only with `ssl` defined.
-  ##   * Cargo's plan shared across checkouts: it realizes the store-root Rust
-  ##     toolchain through the registry crate fetch's test support
-  ##     (`store_root_rust`), which imports the same HTTPS fixtures.
+  ##   * Cargo's plan shared across checkouts, and the proc-macro cross-target
+  ##     case: each realizes the store-root Rust toolchain through the
+  ##     registry crate fetch's test support (`store_root_rust`), which
+  ##     imports the same HTTPS fixtures.
   path.endsWith("/t_repro_binary_cache_https_publish_authz.nim") or
     path.endsWith("/test_rqe_cg5_plan_edge_shared_across_checkouts.nim") or
+    path.endsWith("/t_rqe_cg5_proc_macro_cross_target.nim") or
     path.endsWith("/t_repro_https_cache_end_to_end.nim") or
     path.endsWith("/t_cache_reads_are_bounded.nim") or
     path.contains("libs/repro_nimble_generator/tests/") or
@@ -568,6 +570,10 @@ proc isProviderModePath(path: string): bool =
     "tests/integration/test_rqe_cg5_fetch_edges_run_in_repro_build.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
     "tests/integration/test_rqe_cg5_plan_edge_builds_behind_the_cargo_shim.nim",
+    # Builds its workspace for a foreign `--target` through the Rust
+    # convention's plan mode (`rust_plan_mode`) and Mode B, which reach
+    # ``buildPackageFragment``.
+    "tests/integration/t_rqe_cg5_proc_macro_cross_target.nim",
     # Lower the plan edge from the Rust convention's real fragment
     # (`rqe_cg5_plan_edge_support.planEdges`).
     "tests/integration/" &
