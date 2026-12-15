@@ -208,6 +208,13 @@ proc buildCatalogFixture(): Fixture =
   discard result.run(catalog, "push", "-q", "origin", "HEAD:main")
   let user = result.siblings / "tool-user"
   writeDependencyRecipe(user, ["rpneedsworkspacefixture"], library = false)
+  # The recipe is committed BEFORE the refresh, as in `seedRepo`: the refresh
+  # records `HEAD` as the lock's self entry, and the gate refuses a self entry
+  # that is not a full commit id an ancestor of the pushed commit
+  # (`committed_lock_self_pin_not_ancestor`). Refreshed on an unborn branch,
+  # the self entry would record an empty revision.
+  discard result.run(user, "add", "-A")
+  discard result.run(user, "commit", "-q", "-m", "use a catalog package")
   let refresh = runShell(shellCommand(@[result.reproBin, "lock", "refresh"],
     @[("REPROBUILD_NO_RUNQUOTA", "1")] & @NoCatalogRootEnv), cwd = user)
   if refresh.code != 0:
@@ -218,7 +225,7 @@ proc buildCatalogFixture(): Fixture =
     raise newException(OSError, "the refreshed lock does not pin the " &
       "catalog:\n" & lock)
   discard result.run(user, "add", "-A")
-  discard result.run(user, "commit", "-q", "-m", "use a catalog package")
+  discard result.run(user, "commit", "-q", "-m", "pin the catalog")
   discard result.run(user, "push", "-q", "origin", "HEAD:main")
   discard result.run(result.alone, "clone", "-q",
     fileUrl(origins / "tool-user.git"), result.alone / "tool-user")

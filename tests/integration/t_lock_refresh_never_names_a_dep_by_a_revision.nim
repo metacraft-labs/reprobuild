@@ -21,7 +21,8 @@
 ##      not from the self record that precedes it;
 ##   1. PRIMARY — the refresh compiles against the cache, writes no dep named
 ##      by the cached revision and no `url = ""`, and keeps the committed
-##      `reprobuild-packages` pin (its `url` and `revision`).
+##      `reprobuild-packages` pin (its `url`, in the canonical form every
+##      lock writer records, and its `revision`).
 ##
 ## Mutation-checked: restoring `findLockedCatalogRevision`'s match on the
 ## quoted name anywhere in an entry fails 1b on the revision; removing the
@@ -69,6 +70,12 @@ package consumer:
 
 const CatalogUrl =
   "https://example.invalid/metacraft-labs/reprobuild-packages.git"
+
+const CatalogLockUrl =
+  "https://example.invalid/metacraft-labs/reprobuild-packages"
+  ## The `url` a lock records for the catalog: the canonical fetch URL of
+  ## its remote (`CatalogUrl`), whose trailing `.git` every lock writer
+  ## removes, for a pin carried forward too (`canonicalLockFetchUrl`).
 
 proc childEnv(): StringTableRef =
   result = newStringTable(modeCaseSensitive)
@@ -221,5 +228,5 @@ suite "lock refresh never names a dep by a revision":
     # ...and the committed pin is what the build read, kept.
     let entry = depEntry(lockBody, "reprobuild-packages")
     check entry.len > 0
-    check ("url = \"" & CatalogUrl & "\"") in entry
+    check ("url = \"" & CatalogLockUrl & "\"") in entry
     check ("revision = \"" & pinned & "\"") in entry

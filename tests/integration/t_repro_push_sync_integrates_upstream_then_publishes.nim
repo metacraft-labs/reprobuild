@@ -429,9 +429,13 @@ suite "RA-25 — repro push --sync integrates upstream then publishes":
       let relocatedDir = fx.scratch / "relocated-bin"
       copyDirWithPermissions(fx.reproBin.parentDir, relocatedDir)
       let relocatedRepro = relocatedDir / fx.reproBin.extractFilename
+      # `--re-anchor`: a plain `hooks ensure` keeps a managed body's installing
+      # build while that build still exists and is not of an earlier release,
+      # so it would leave the hooks with the original build; re-anchoring is
+      # the explicit way to move them to this one.
       for path in [fx.workspaceRoot, fx.workspaceRoot / ".repro" / "manifests"]:
         let reanchored = runShell(shellCommand(@[relocatedRepro, "hooks",
-          "ensure", "--vcs", "--workspace-root=" & path],
+          "ensure", "--vcs", "--re-anchor", "--workspace-root=" & path],
           @[(name: "REPROBUILD_REPRO", value: relocatedRepro)]))
         checkpoint("re-anchor at " & path & ": " & reanchored.output)
         check reanchored.code == 0

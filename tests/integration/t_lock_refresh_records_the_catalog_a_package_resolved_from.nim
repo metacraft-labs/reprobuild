@@ -138,6 +138,13 @@ suite "lock refresh records the catalog a package resolved from":
     discard git(source, "commit", "-q", "-m", "catalog")
     let head = git(source, "rev-parse", "HEAD")
     let consumer = makeConsumer(scratch)
+    # The pin's url is the local clone the provider fetches from, so the
+    # consumer is a repository known only locally too: a lock writer keeps a
+    # local fetch url only when the root it writes for has no published URL
+    # either, and otherwise refuses it ("refusing to write a local path as
+    # the fetch url").
+    discard git(consumer, "remote", "set-url", "origin",
+      scratch / "consumer-origin.git")
     let pin = LockedDep(name: "reprobuild-packages",
       coordinates: Coordinates(kind: ckVcs, url: source, revision: head),
       integrity: "git-sha1:" & head, visibility: "public")

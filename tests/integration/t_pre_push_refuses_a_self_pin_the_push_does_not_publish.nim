@@ -461,4 +461,14 @@ suite "pre-push refuses a committed lock whose self pin this push does not publi
         checkpoint(calls)
         check ("nolazy=1 -C " & fx.work & " cat-file blob") in calls
         check ("nolazy=1 -C " & fx.work & " config") notin calls
-        check "for-each-ref" notin calls
+        # This check's calls carry its marker; none of them lists refs. Other
+        # stages run their own git calls (without the marker): the
+        # publication probe asks whether the checkout has any
+        # remote-tracking ref at all (`for-each-ref --count=1`, since
+        # 7ebf29a6a), which is not this check asking about the remote. The
+        # remote lookup this check would make is a `for-each-ref` with
+        # `--contains=<pushed>`, and no stage asks that on a clean push.
+        for line in calls.splitLines:
+          if line.startsWith("nolazy=1 "):
+            check "for-each-ref" notin line
+        check "--contains" notin calls

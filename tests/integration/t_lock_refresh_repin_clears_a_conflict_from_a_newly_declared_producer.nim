@@ -167,7 +167,11 @@ proc initRepo(gitBin, dir: string) =
   check git(gitBin, dir, "remote add origin " & q(dir)).code == 0
   # The build's own output tree is not source; keeping it out of the commits
   # keeps the root dep's integrity about the recipe, not about build products.
-  writeFile(dir / ".gitignore", ".repro/build/\nbuild/\n")
+  # `.repro/deps/` holds the dependency links every build writes (one per
+  # `uses:` dependency that is a develop checkout or a lock-pinned producer);
+  # they are generated and never committed, so `commitAll`'s `add -A` must
+  # not pick them up as source content.
+  writeFile(dir / ".gitignore", ".repro/build/\n.repro/deps/\nbuild/\n")
 
 proc writeProducer(dir: string; extraUses = "") =
   writeFile(dir / "repro.nim", producerRecipe % [extraUses])

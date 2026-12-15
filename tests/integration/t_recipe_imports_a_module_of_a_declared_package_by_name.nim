@@ -76,6 +76,20 @@ proc consumerWith(usesEntry: string): string =
     "      call = inlineExecCall(@[\"true\"]), cacheable = false)\n" &
     "    certificate \"t-check\", aggregate(\"t-check\", @[check0])\n"
 
+const CertpolicyDevelopOverride = """
+schema = "reprobuild.workspace.develop-overrides.v1"
+
+[[override]]
+package = "certpolicy"
+local_path = "../certpolicy"
+state = "editable"
+created_at = "2026-12-15T00:00:00Z"
+provenance = "repro develop --only"
+"""
+  ## The consumer's develop overrides (``.repro/develop-overrides.toml``,
+  ## ignored by the consumer's ``.gitignore``), as ``repro develop`` writes
+  ## them: the ``certpolicy`` checkout beside the consumer is the one built.
+
 proc build(ws: PolicyWorkspace): PolicyRun =
   ws.reproIn(ws.consumer, "build", "produce", "--tool-provisioning=path",
     "--daemon=off")
@@ -94,6 +108,17 @@ suite "a recipe imports a module of a declared package by name":
         policyModule("greeting-v1", "advisory"),
         consumerWith("uses: \"certpolicy\""))
       defer: removeDir(ws.root)
+      # The consumer DEVELOPS the package: its checkout beside the consumer
+      # is named in the consumer's develop overrides. Once step (2) pins the
+      # package in the lock, a pin with no develop override resolves to the
+      # store realisation of the pinned revision, fetched from the package's
+      # remote (docs/user-guide/workspace-locking.md, "Reaching a
+      # dependency's files"), and step (3)'s uncommitted edit is a
+      # develop-checkout edit. The override is what keeps the build reading
+      # the checkout.
+      createDir(ws.consumer / ".repro")
+      writeFile(ws.consumer / ".repro" / "develop-overrides.toml",
+        CertpolicyDevelopOverride)
 
       # (1) The recipe compiles and the action sees the module's constant.
       let first = ws.build()
