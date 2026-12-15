@@ -222,6 +222,9 @@ type
     process: Process
     socket*: string
     stopped: bool
+    privateFiles: seq[string]
+      ## The daemon's private host configuration and CPU pressure file
+      ## (`startLoggedDaemon`), removed by `stop`.
 
 proc stop*(daemon: LoggedDaemon) =
   ## Ends the daemon this case started (its own process handle, never a
@@ -255,7 +258,8 @@ proc stop*(daemon: LoggedDaemon) =
   # would reload the ledger and recharge every lease whose holder still
   # runs. The directory is this daemon's alone (`startLoggedDaemon`), so it
   # goes too.
-  for path in [daemon.socket, daemon.socket & LeaseLedgerSuffix]:
+  for path in @[daemon.socket, daemon.socket & LeaseLedgerSuffix] &
+      daemon.privateFiles:
     try:
       removeFile(path)
     except OSError:
@@ -294,6 +298,17 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
   ## Each call gets a socket directory of its own, named after this process
   ## AND a serial: the cases of one file run in one process, and a shared
   ## directory let a case's daemon reload the previous case's lease ledger.
+  ##
+  ## Like that daemon, it reads neither the host's admission policy nor the
+  ## host's CPU pressure. The host's `/etc/runquota/runquotad.toml` carries
+  ## the host's admission policy, so unless the case passes a
+  ## `--host-config` of its own in `extraArgs`, the daemon reads a private
+  ## one that sets nothing. Its CPU pressure gate reads a private file that
+  ## reads as an idle host: while the host's `/proc/pressure/cpu` is above
+  ## the gate's threshold, the daemon grants a width range only its minimum,
+  ## and on a busy shared host a `runquota jobserver --width 1:8` bridge was
+  ## granted width 1, and a client asking its narrowed bridge to grow got
+  ## nothing more, although the case's budget was idle.
   let daemonBin = requireRunQuotaDaemonBin(repoRoot)
   inc daemonSerial
   let name = "repro-m26-rq-" & $getCurrentProcessId() & "-" & $daemonSerial
@@ -302,9 +317,22 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
   # the shell has opened the log.
   let logPath = getTempDir() / (name & ".log")
   putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
+  # A pressure file that reads as an idle host, in the kernel's PSI format
+  # (https://docs.kernel.org/accounting/psi.html), so the gate stays open.
+  let cpuPressure = getTempDir() / (name & ".cpu-pressure")
+  writeFile(cpuPressure,
+    "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n" &
+    "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+  var privateFiles = @[cpuPressure]
+  var policyArgs = @["--cpu-pressure-file", cpuPressure]
+  if "--host-config" notin extraArgs:
+    let hostConfig = getTempDir() / (name & ".runquotad.toml")
+    writeFile(hostConfig, "schema = \"runquota.host-config.v1\"\n")
+    privateFiles.add hostConfig
+    policyArgs.add ["--host-config", hostConfig]
   let args = logged(@[daemonBin, "--socket", socketPath,
     "--cpu-milli", $cpuMilli, "--memory-bytes", "34359738368",
-    "--no-write-stats"] & @extraArgs, logPath)
+    "--no-write-stats"] & policyArgs & @extraArgs, logPath)
   when defined(posix):
     reapChildrenByDefault()
   let daemon = startProcess(args[0], args = args[1 .. ^1], options = {})
@@ -312,7 +340,8 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
   for _ in 0 ..< 1200:
     try:
       discard getFileInfo(socketPath, followSymlink = false)
-      return LoggedDaemon(process: daemon, socket: socketPath)
+      return LoggedDaemon(process: daemon, socket: socketPath,
+        privateFiles: privateFiles)
     except OSError:
       discard
     if not daemon.running:
@@ -321,6 +350,11 @@ proc startLoggedDaemon*(repoRoot: string; cpuMilli: int;
   daemon.terminate()
   discard daemon.waitForExit()
   daemon.close()
+  for path in privateFiles:
+    try:
+      removeFile(path)
+    except OSError:
+      discard
   raise newException(OSError, "runquotad socket did not appear: " &
     socketPath & "\n" & (try: readFile(logPath) except IOError: ""))
 

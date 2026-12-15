@@ -7673,17 +7673,19 @@
           "commandVariableExecuted": false,
           "directExecutionLine": true,
           "executedVariables": [
+            "cpuPressure",
             "daemonBin",
             "fixtureProject",
             "helperBin",
             "helperSource",
+            "hostConfig",
             "multiInputProject",
             "repoRoot",
             "reproBin",
             "socketPath",
             "tempRoot"
           ],
-          "line": 275,
+          "line": 293,
           "path": "tests/integration/t_integration_reprobuild_sessions_share_runquota.nim",
           "patterns": [
             "nim-argv"

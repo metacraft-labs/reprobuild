@@ -144,16 +144,34 @@ proc writeProject(path, packageName, actionId, helperPath, stampPath, gatePath,
 const DaemonStartDeadlineMs = 30_000
   ## How long a freshly started runquotad may take to bind its socket.
 
-proc ensureRunQuotaDaemon(repoRoot: string): tuple[process: owned(Process);
-    socket: string; cli: string] =
+proc ensureRunQuotaDaemon(repoRoot, configDir: string): tuple[
+    process: owned(Process); socket: string; cli: string] =
+  ## A `runquotad` with a 1000 mCPU budget on a fresh endpoint. It reads a
+  ## private host configuration that sets nothing and a CPU pressure file
+  ## that reads as an idle host (both in `configDir`), never the host's own.
+  ## The host's `/etc/runquota/runquotad.toml` carries the host's admission
+  ## policy: an `admission.oversubscription` there lets the daemon grant more
+  ## CPU than its budget, and then the two sessions' 1000 mCPU actions ran
+  ## side by side instead of one queueing behind the other. The host's CPU
+  ## pressure would likewise steer admission by what other tenants of a
+  ## shared host are doing.
   let daemonBin = requireRunQuotaDaemonBin(repoRoot)
   let cliBin = requireRunQuotaCliBin(repoRoot)
   let socketPath = runquotaSocketEndpoint(
     "repro-m22-rq-" & $getCurrentProcessId())
   if pathExists(socketPath):
     removeFile(socketPath)
+  let hostConfig = configDir / "runquotad.toml"
+  let cpuPressure = configDir / "cpu-pressure"
+  writeFile(hostConfig, "schema = \"runquota.host-config.v1\"\n")
+  # The kernel's PSI format (https://docs.kernel.org/accounting/psi.html).
+  writeFile(cpuPressure,
+    "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n" &
+    "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
   let daemon = startProcess(daemonBin, args = [
     "--socket", socketPath,
+    "--host-config", hostConfig,
+    "--cpu-pressure-file", cpuPressure,
     "--cpu-milli", "1000",
     "--memory-bytes", "17179869184",
     # Test daemon: keep it out of the host-wide observation store, which
@@ -303,7 +321,7 @@ suite "integration_reprobuild_sessions_share_runquota":
         "build/fixture.done",
         ["input.txt"])
 
-      var daemon = ensureRunQuotaDaemon(repoRoot)
+      var daemon = ensureRunQuotaDaemon(repoRoot, tempRoot)
       defer:
         daemon.process.terminate()
         discard daemon.process.waitForExit()
