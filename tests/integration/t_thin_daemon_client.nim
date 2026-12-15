@@ -20,10 +20,17 @@
 ##     because that is the configuration in which the two clients last
 ##     disagreed: the full CLI seeds those names in its prologue and a client
 ##     with no prologue does not, which moved the provider-compile cache key
-##     and turned a hit into a miss. Reverting
+##     and turned a hit into a miss. The sibling-first roots are the
+##     exception: both clients get the caller's values for them, and the
+##     case skips loudly when the caller has none (``SiblingFirstRootNames``
+##     says why). Reverting
 ##     ``ensureBuiltSourcePackageEnvironment()`` in
-##     ``installUserDaemonBuildExecutor`` reddens this test on exactly that
-##     line of stdout — verified, not assumed.
+##     ``installUserDaemonBuildExecutor`` reddened this test on exactly that
+##     line of stdout when the case was written. It NO LONGER DOES: measured
+##     at 15bd6db2a, an engine built with that call removed passes this case,
+##     both as it stands and as it was before the sibling-first roots were
+##     passed through. Do not rely on this case to catch that regression
+##     until it reddens on that mutation again.
 ##
 ##     The full client builds FIRST and so starts the daemon, which inherits
 ##     its seeded source roots. That is the second configuration in which the
@@ -104,6 +111,7 @@ when defined(posix):
 
 import repro_core/cli_images
 import repro_test_support
+import repro_test_support/reasoned_skip
 # The thin client's tables, generated at compile time from repro's
 # command-line description (the module the thin client itself imports).
 import repro_cli_support/cli_description
@@ -147,6 +155,43 @@ const
     ## configuration where the two clients last disagreed. Kept as a literal
     ## list rather than imported so the test does not pull the CLI's
     ## dependency closure in to ask a question about the environment.
+  SiblingFirstRootNames = ["SHM_GSET_SRC", "CLI_SPEC_SRC",
+    "ENTRYPOINTS_SRC", "EXEC_PROTOCOLS_SRC", "CONFUTILS_SRC"]
+    ## ``repro_interface_artifacts.SiblingFirstPackageEnvNames``, kept as a
+    ## literal for the same reason. These are NOT removed from the client
+    ## environment: they are the caller's, passed to both clients alike.
+    ##
+    ## For each of them a build against this reprobuild CHECKOUT accepts one
+    ## of two sources only: a workspace sibling at or after the checkout's
+    ## pin, or a tree the caller names in the variable. The tree compiled
+    ## into the engine is refused, because nothing shows it to be the pin
+    ## (``resolveSiblingFirstPackagePath``). Stripping them therefore made
+    ## the parity case pass or fail on which sibling checkouts the host
+    ## happened to have: on a workspace with no ``nim-shm-gset`` or
+    ## ``nim-cli-spec`` checkout the full client was refused before it built
+    ## anything ("no acceptable source for SHM_GSET_SRC ... there is no
+    ## checkout of it").
+    ## The development shell exports every one of them, with the pinned tree
+    ## when the sibling is not usable, so passing the caller's value makes
+    ## the outcome independent of the host's siblings. Every other name is
+    ## still stripped, so the configuration the case was written for is
+    ## otherwise unchanged.
+
+proc strippedSourceRootNames(): seq[string] =
+  ## The names the parity case removes from the client environment:
+  ## ``EmbeddedSourceRootNames`` less the sibling-first packages.
+  for name in EmbeddedSourceRootNames:
+    if name notin SiblingFirstRootNames:
+      result.add(name)
+
+proc missingSiblingFirstRoots(): seq[string] =
+  ## The sibling-first names the caller does not supply as an existing
+  ## directory. A case that builds needs every one of them; see
+  ## ``SiblingFirstRootNames``.
+  for name in SiblingFirstRootNames:
+    let value = getEnv(name)
+    if value.len == 0 or not dirExists(value):
+      result.add(name)
 
 const
   HermeticCachesConf =
@@ -382,6 +427,18 @@ proc writeFallbackScript(path: string) =
 suite "MAC-1 thin daemon client":
   when isNixSupported:
     test "integration_thin_client_build_is_byte_identical_to_the_full_client":
+      # The sibling-first roots are the caller's (`SiblingFirstRootNames`).
+      # Without them a checkout's build refuses the engine's own copy of
+      # each package unless the workspace holds a usable sibling, so the
+      # outcome would be the host's, not the clients'.
+      let missingRoots = missingSiblingFirstRoots()
+      if missingRoots.len > 0:
+        let why = "needs " & missingRoots.join(", ") & " set to a source " &
+          "tree; run it from the development shell, which exports them"
+        echo "SKIPPED (loudly): integration_thin_client_build_is_byte_" &
+          "identical_to_the_full_client " & why
+        skip(why)
+        return
       let tempRoot = createTempDir("repro-mac1-parity", "")
       let endpoint = daemonSocketEndpoint("mac1-parity")
       defer:
@@ -393,7 +450,7 @@ suite "MAC-1 thin daemon client":
 
       let projectFull = freshProject(tempRoot)
       let full = runCaptured(fullCliBin(), buildArgs(projectFull, tempRoot),
-        tempRoot, env, EmbeddedSourceRootNames)
+        tempRoot, env, strippedSourceRootNames())
       checkpoint("full stdout:\n" & full.output)
       checkpoint("full stderr:\n" & full.errors)
       check full.code == 0
@@ -401,7 +458,7 @@ suite "MAC-1 thin daemon client":
 
       let projectThin = freshProject(tempRoot)
       let thin = runCaptured(thinCliBin(), buildArgs(projectThin, tempRoot),
-        tempRoot, env, EmbeddedSourceRootNames)
+        tempRoot, env, strippedSourceRootNames())
       checkpoint("thin stdout:\n" & thin.output)
       checkpoint("thin stderr:\n" & thin.errors)
       check thin.code == 0
@@ -465,12 +522,12 @@ suite "MAC-1 thin daemon client":
           ("--json", "repro build: --json applies to --list-targets only")]:
         let args = buildArgs(project, tempRoot) & @[extra]
         let full = runCaptured(fullCliBin(), args, tempRoot, env,
-          EmbeddedSourceRootNames)
+          strippedSourceRootNames())
         checkpoint("full stderr:\n" & full.errors)
         check full.code == 2
         check full.errors.contains(needle)
         let thin = runCaptured(thinCliBin(), args, tempRoot, env,
-          EmbeddedSourceRootNames)
+          strippedSourceRootNames())
         checkpoint("thin stderr:\n" & thin.errors)
         check thin.code == 2
         check thin.errors.contains(needle)
