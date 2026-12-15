@@ -25363,7 +25363,17 @@ proc hooksDirLinkRefusal(repoRoot: string): string =
       let c = os.normalizedPath(tree / raw)
       if c notin candidates:
         candidates.add(c)
+  # The common git directory, wherever it is. In a Google Repo checkout
+  # `.git` is a link to `.repo/projects/<name>.git`, whose `hooks` is in turn
+  # a link Repo made, and `git worktree list` then names that git directory
+  # itself as the main worktree (Git derives the main worktree from a common
+  # directory not named `.git` as the directory itself). A hooks path in the
+  # git directory is the operator's, under either spelling.
+  let commonDir = gitCommonDir(top)
   for spelled in candidates:
+    if commonDir.len > 0 and
+        (spelled == commonDir or strictlyInside(spelled, commonDir)):
+      continue
     for tree in trees:
       if not strictlyInside(spelled, tree):
         continue
