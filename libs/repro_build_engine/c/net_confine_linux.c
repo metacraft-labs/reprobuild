@@ -196,6 +196,7 @@ static unsigned long nc_refusal_lines = 0;
 static unsigned long nc_suppressed = 0;
 static volatile pid_t nc_child = 0;
 static int nc_diag_fd = -1;          /* NETLINK_SOCK_DIAG, in the child's netns */
+static int nc_host_diag_fd = -1;     /* NETLINK_SOCK_DIAG, in the host's netns */
 /* The exempt sockets (dev, ino): the blessed harness endpoint and the
    RunQuota endpoint. Neither talks to the network on the action's behalf. */
 #define NC_MAX_EXEMPT 8
@@ -366,12 +367,13 @@ static uint32_t diag_dev(dev_t d) {
   return ((uint32_t)major(d) << 20) | (uint32_t)minor(d);
 }
 
-/* Whether a unix socket bound in the child's network namespace has the VFS
-   identity (dev, ino): a sock_diag dump over the NETLINK_SOCK_DIAG socket the
-   child created in its namespace. Every socket in that namespace is the
-   action's. Returns 1 own, 0 not, -1 unknown. */
-static int own_unix_socket(dev_t dev, ino_t ino) {
-  if (nc_diag_fd < 0) return -1;
+/* Whether a unix socket bound in the network namespace of the
+   NETLINK_SOCK_DIAG socket `diag_fd` has the VFS identity (dev, ino): a
+   sock_diag dump over that socket. A dump lists the sockets of the
+   namespace the diag socket was created in, whatever process asks.
+   Returns 1 bound there, 0 not, -1 unknown. */
+static int unix_socket_bound_in(int diag_fd, dev_t dev, ino_t ino) {
+  if (diag_fd < 0) return -1;
   struct {
     struct nlmsghdr nlh;
     struct unix_diag_req req;
@@ -385,13 +387,13 @@ static int own_unix_socket(dev_t dev, ino_t ino) {
   msg.req.udiag_states = ~0U;
   msg.req.udiag_show = UDIAG_SHOW_VFS;
   struct sockaddr_nl nl = { .nl_family = AF_NETLINK };
-  if (sendto(nc_diag_fd, &msg, sizeof msg, 0, (struct sockaddr *)&nl, sizeof nl) < 0)
+  if (sendto(diag_fd, &msg, sizeof msg, 0, (struct sockaddr *)&nl, sizeof nl) < 0)
     return -1;
   uint32_t want_dev = diag_dev(dev), want_ino = (uint32_t)ino;
   int found = 0;
   char buf[16384];
   for (;;) {
-    ssize_t n = recv(nc_diag_fd, buf, sizeof buf, 0);
+    ssize_t n = recv(diag_fd, buf, sizeof buf, 0);
     if (n < 0) { if (errno == EINTR) continue; return -1; }
     for (struct nlmsghdr *h = (struct nlmsghdr *)buf; NLMSG_OK(h, (size_t)n);
          h = NLMSG_NEXT(h, n)) {
@@ -481,7 +483,21 @@ static void decide_unix(pid_t pid, const struct sockaddr_un *un, socklen_t len,
   if (!ok) { d->v = V_REFUSE; d->err = ECONNREFUSED; return; }
   if (!S_ISSOCK(st.st_mode)) { d->v = V_ANSWER; d->err = ECONNREFUSED; return; }
   if (is_exempt(&st)) { d->v = V_ALLOW; return; }
-  if (own_unix_socket(st.st_dev, st.st_ino) == 1) { d->v = V_ALLOW; return; }
+  /* Bound in the action's namespace: every socket there is the action's. */
+  int own = unix_socket_bound_in(nc_diag_fd, st.st_dev, st.st_ino);
+  if (own == 1) { d->v = V_ALLOW; return; }
+  /* A socket file that no socket of the action's or the host's namespace
+     binds: a stale endpoint, typically the action's own whose listener has
+     exited (a daemon probing for a predecessor, a client waiting for a
+     listener, a probe given a dead endpoint). A connect reaches nothing and
+     the kernel answers ECONNREFUSED, so the supervisor answers that itself,
+     unreported, as it does a name that is not a socket (G38). The call never
+     runs, so a socket bound between this check and the answer is not
+     reached either. Unknown (a failed dump) on either side refuses and
+     reports, as before. */
+  if (own == 0 && unix_socket_bound_in(nc_host_diag_fd, st.st_dev, st.st_ino) == 0) {
+    d->v = V_ANSWER; d->err = ECONNREFUSED; return;
+  }
   d->v = V_REFUSE; d->err = ECONNREFUSED;
 }
 
@@ -984,6 +1000,12 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
   free(paths.items);
   close(ctl[1]); close(go[0]);
   nc_child = child;
+  /* The supervisor's own NETLINK_SOCK_DIAG socket, in the host's namespace:
+     with the child's, it tells a socket file nothing binds (answered
+     ECONNREFUSED, unreported) from a host socket (refused and reported).
+     Created after the fork so the confined child never holds one. Without
+     it every such socket is refused and reported, as before. */
+  nc_host_diag_fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
   int pidfd = (int)syscall(SYS_pidfd_open, child, 0);
   char msg[600];
   ssize_t got = 0;
@@ -1035,6 +1057,7 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
     nc_child = 0;
     if (listener >= 0) close(listener);
     if (nc_diag_fd >= 0) { close(nc_diag_fd); nc_diag_fd = -1; }
+    if (nc_host_diag_fd >= 0) { close(nc_host_diag_fd); nc_host_diag_fd = -1; }
     if (pidfd >= 0) close(pidfd);
     close(ctl[0]); close(go[1]);
     write_unenforced(cause);

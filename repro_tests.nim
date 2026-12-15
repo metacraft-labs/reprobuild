@@ -40369,6 +40369,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker isMainModule"),
   TestSpec(
+    source: "tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim",
+    binary: "build/test-bin/test_sam_netdenied_stale_socket_is_answered_not_reported",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker isMainModule"),
+  TestSpec(
     source: "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
     binary: "build/test-bin/test_sam_netdenied_unenforced_backend_fails_cache_write",
     defines: @[],

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3662,
+    "nimTestBinaries": 3663,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 934,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3727
+    "testEntries": 3728
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2123,7 +2123,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2083,
+      "integration": 2084,
       "platform/destructive": 229,
       "pure unit": 934,
       "unclassified": 447
@@ -2358,9 +2358,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3662,
+    "nimTestBinaryCount": 3663,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3727
+    "testEntryCount": 3728
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -72060,6 +72060,25 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netdenied_stale_socket_is_answered_not_reported",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,

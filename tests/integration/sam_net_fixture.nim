@@ -70,6 +70,23 @@ proc selfUnixAttempt(path: string): int =
   discard posix.close(l)
   discard posix.unlink(path.cstring)
 
+proc staleSelfUnixAttempt(path: string): int =
+  ## Bind and listen at `path`, close the listener WITHOUT unlinking it, then
+  ## connect: the action's own stale endpoint, as a daemon leaves behind when
+  ## it exits. Nothing binds the file any more, so the kernel answers
+  ## ECONNREFUSED. A failed bind answers its own errno, negated, so it can
+  ## never be mistaken for the connect's.
+  var a = sockaddrUn(path)
+  discard posix.unlink(path.cstring)
+  let l = socket(AF_UNIX, SOCK_STREAM, 0)
+  if bindSocket(l, cast[ptr SockAddr](addr a), SockLen(sizeof(a))) != 0 or
+      listen(l, 4) != 0:
+    result = -int(errno)
+    discard posix.close(l)
+    return
+  discard posix.close(l)
+  result = unixAttempt(path)
+
 const NetProbeVerb* = "fixture-net-probe"
   ## `<this test> fixture-net-probe <out> <op>...`: the probe every case
   ## runs as its action.
@@ -78,7 +95,8 @@ proc netProbeMain*(args: seq[string]) =
   ## The probe. `args` are the words after the verb: the output file, then
   ## any of `tcp=<a.b.c.d:port>`, `unix=<path>`, `touch=<path>`,
   ## `wait=<path>` (block until it exists, at most 30 s), `selftcp`,
-  ## `selfunix=<path>`, `unixrepeat=<n>:<path>`. Each attempt writes `<what>=<errno>` (0: connected).
+  ## `selfunix=<path>`, `staleunix=<path>`, `unixrepeat=<n>:<path>`. Each
+  ## attempt writes `<what>=<errno>` (0: connected).
   var lines: seq[string] = @[]
   for arg in args[1 .. ^1]:
     if arg.startsWith("tcp="): lines.add("tcp=" & $tcpAttempt(arg[4 .. ^1]))
@@ -95,6 +113,8 @@ proc netProbeMain*(args: seq[string]) =
     elif arg == "selftcp": lines.add("selftcp=" & $selfTcpAttempt())
     elif arg.startsWith("selfunix="):
       lines.add("selfunix=" & $selfUnixAttempt(arg[9 .. ^1]))
+    elif arg.startsWith("staleunix="):
+      lines.add("staleunix=" & $staleSelfUnixAttempt(arg[10 .. ^1]))
     elif arg.startsWith("touch="): writeFile(arg[6 .. ^1], "")
     elif arg.startsWith("wait="):
       var n = 0

@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24426,
-      "suite": 5746
+      "case": 24427,
+      "suite": 5747
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29136,
+      "nim-unittest": 29138,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30172,
+    "itemsTotal": 30174,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,28 +583,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24426,
-    "casesAddressableThroughTheSurface": 23096,
+    "caseItemsInCatalog": 24427,
+    "casesAddressableThroughTheSurface": 23097,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24390,
+    "distinctCaseIdentities": 24391,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3644,
-      "compared": 3654,
+      "agree": 3645,
+      "compared": 3655,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3654,
+    "sourcesAddressableThroughTheSurface": 3655,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3662,
-    "trackedStaticCaseCount": 23518
+    "trackedNimSuiteSources": 3663,
+    "trackedStaticCaseCount": 23519
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "d0026ccf11f49116565f222228409d0ccd034a2368944f8396eb3b2461a49142"
+    "sha256": "5ef196dd2a471aa7f7e7549981dd8fa6fe826e7e896c0726720c93c2579f4344"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3964,6 +3964,7 @@
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
     "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
     "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
+    "tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim",
     "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
     "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
     "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
