@@ -3436,6 +3436,26 @@ proc withStateDependentPeak*(action: BuildActionDef): BuildActionDef
       buildActionRegistry[i].stateDependentPeak = true
       return
 
+proc withNetworkEscapeHatch*(action: BuildActionDef;
+                             justification: string): BuildActionDef
+    {.discardable, dynOrStatic.} =
+  ## Declare the network escape hatch (``BuildActionDef.networkEscapeHatch``)
+  ## on an already-registered action whose constructor has no parameter
+  ## for it, as ``buildAction(networkEscapeHatch = ...)`` does for its own
+  ## edges. ``justification`` must say why the step has to reach the
+  ## network; run-time ``netDenied`` enforcement refuses the step's
+  ## connections otherwise. The registry entry is updated in place and the
+  ## marked action returned; an action that is not registered is returned
+  ## marked and nothing else changes. Like ``buildAction``, a blank
+  ## justification is not filtered here: the engine refuses it when it
+  ## lowers the edge.
+  result = action
+  result.networkEscapeHatch = justification
+  for i in 0 ..< buildActionRegistry.len:
+    if buildActionRegistry[i].id == action.id:
+      buildActionRegistry[i].networkEscapeHatch = justification
+      return
+
 proc appendRegisteredActionToolIdentityRefs*(actionId: string;
                                              refs: openArray[string]) {.dynOrStatic.} =
   ## DSL-port M9.R.14e.5 — append the given ``refs`` to the registry

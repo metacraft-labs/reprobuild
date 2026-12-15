@@ -221,8 +221,17 @@ proc shell*(command: string; args: seq[string] = @[]; actionId = "";
             extraEnv: openArray[(string, string)] = [];
             dependencyPolicy = automaticMonitorPolicy(
               captureBreadth = mcbFullCapture);
-            stateDependentPeak = false): BuildActionDef
+            stateDependentPeak = false;
+            networkEscapeHatch = ""): BuildActionDef
     {.discardable.} =
+  ## ``networkEscapeHatch``: a non-empty justification lets the script
+  ## reach the network, which run-time ``netDenied`` enforcement otherwise
+  ## refuses (a script that drives the Nix daemon over its unix socket is
+  ## the usual case). It is the same declaration as
+  ## ``buildAction(networkEscapeHatch = ...)``: keyed, shown by
+  ## ``repro graph --json`` and reported on every build. Prefer removing
+  ## the dependency; a fetch belongs on a pinned fetch edge.
+  ##
   ## ``stateDependentPeak``: the script runs a tool that keeps state between
   ## runs which decides how much work a run does -- ``cargo build`` with a
   ## kept target directory, an incremental compiler with its cache -- so a
@@ -362,3 +371,5 @@ proc shell*(command: string; args: seq[string] = @[]; actionId = "";
       result.packageToolIdentityRefKinds = kinds
   if stateDependentPeak:
     result = withStateDependentPeak(result)
+  if networkEscapeHatch.len > 0:
+    result = withNetworkEscapeHatch(result, networkEscapeHatch)

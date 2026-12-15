@@ -3371,7 +3371,14 @@ package reprobuild:
         actionId = nixPackageFixtureActionId,
         extraInputs = @["scripts/build_nix_package_fixture.sh"],
         extraOutputs = @[nixPackageOutPathFixture],
-        cacheable = false)
+        cacheable = false,
+        # `nix build` hands the build to the nix-daemon over its unix
+        # socket, and the daemon fetches and substitutes on the client's
+        # behalf: the same reason the dev-env introspection edge declares
+        # the hatch (`NixDevEnvNetworkEscapeHatch`). Without it run-time
+        # network confinement refuses the daemon socket.
+        networkEscapeHatch = "nix build drives the nix-daemon, which " &
+          "fetches and substitutes on its behalf")
       appendRegisteredActionToolIdentityRefs(nixPackageEdge.id,
         ["bash", "nix", "mkdir", "mv", "rm"])
       discard collect("test-package-fixtures", @[nixPackageEdge])
