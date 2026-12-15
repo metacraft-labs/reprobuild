@@ -85,7 +85,7 @@ suite "the cargo shim records a live set":
     # Both in one target directory: one live set per invocation.
     check rig.runCargo(true, arguments("build")).code == 0
     check liveSetFiles(rig.target).len == 2
-    check leftoverStreams(rig.target).len == 0
+    check leftoverStreams(rig).len == 0
 
   test "test_rqe_cg2_shim_failed_build_records_nothing":
     ## a failing build exits with cargo's status, prints its diagnostics and
@@ -102,7 +102,7 @@ suite "the cargo shim records a live set":
     check normalizeTimings(build.stderr) == normalizeTimings(bare.stderr)
     check build.stderr.contains("error[E0308]")
     check liveSetFiles(rig.target).len == 0
-    check leftoverStreams(rig.target).len == 0
+    check leftoverStreams(rig).len == 0
     # The same project, repaired, records: the absence above is the shim's
     # decision about the failure, not a project that could never record.
     writeFile(rig.project / "src" / "main.rs", WarnSource)

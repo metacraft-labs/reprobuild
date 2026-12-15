@@ -13,6 +13,7 @@
 import std/[algorithm, os, sequtils, strutils, tempfiles]
 
 import repro_test_support
+import ./toolchain_cargo
 import repro_cargo_gc
 
 const
@@ -45,6 +46,7 @@ type
     shim*: string      ## `<shimDir>/cargo`
     realCargo*: string
     cargoHome*: string
+    tmp*: string       ## the runs' own `TMPDIR`
 
 proc scrubCargoEnvironment() =
   ## A developer shell's cargo placement and wrappers change what is built
@@ -99,7 +101,10 @@ proc newShimRig*(tag: string; appSource = OkSource): ShimRig =
   let shimBinary = requireBinary(
     reproBinaryPath(repoRoot, "repro-cargo-shim"),
     "reprobuild.apps.repro-cargo-shim")
-  result.realCargo = findExe("cargo")
+  # Bare cargo is the toolchain's, not the dev shell's cargo shim
+  # (`toolchainCargo`): with the shim as the "real" cargo the shim under
+  # test would hand every call back to itself.
+  result.realCargo = toolchainCargo()
   doAssert result.realCargo.len > 0 and findExe("rustc").len > 0,
     "this case needs cargo and rustc on PATH (the dev shell provides them)"
   scrubCargoEnvironment()
@@ -109,6 +114,12 @@ proc newShimRig*(tag: string; appSource = OkSource): ShimRig =
   writeChainProject(result.project, appSource)
   result.target = result.root / "project" / "target"
   result.cargoHome = result.root / "cargo-home"
+  # Each rig's runs get a temporary directory of their own. The shim puts
+  # its stream file there when the target directory does not exist yet, and
+  # `leftoverStreams` looks there: in a directory shared with the other
+  # cases, which run concurrently, it would count their in-flight streams.
+  result.tmp = result.root / "tmp"
+  createDir(result.tmp)
   result.shimDir = result.root / "shim-bin"
   createDir(result.shimDir)
   result.shim = result.shimDir / "cargo"
@@ -126,7 +137,7 @@ proc cleanup*(rig: ShimRig) =
 proc cargoEnv*(rig: ShimRig; extra: openArray[tuple[name, value: string]] = []):
     seq[tuple[name, value: string]] =
   result = @[("CARGO_HOME", rig.cargoHome), ("CARGO_TARGET_DIR", rig.target),
-             ("REPRO_CARGO_REAL", rig.realCargo)]
+             ("REPRO_CARGO_REAL", rig.realCargo), ("TMPDIR", rig.tmp)]
   for e in extra: result.add e
 
 proc runCargo*(rig: ShimRig; viaShim: bool; args: seq[string];
@@ -185,9 +196,10 @@ proc fingerprintUnits*(target: string): seq[string] =
   result.sort()
   result = result.deduplicate(isSorted = true)
 
-proc leftoverStreams*(target: string): seq[string] =
-  ## Temporary stream files the shim must always delete.
-  for dir in [liveSetsDir(target).parentDir, getTempDir()]:
+proc leftoverStreams*(rig: ShimRig): seq[string] =
+  ## Temporary stream files the shim must always delete: beside the live
+  ## sets, or in the runs' `TMPDIR` when the target directory did not exist.
+  for dir in [liveSetsDir(rig.target).parentDir, rig.tmp]:
     if dirExists(dir):
       for kind, path in walkDir(dir):
         if path.extractFilename.startsWith("shim-") and

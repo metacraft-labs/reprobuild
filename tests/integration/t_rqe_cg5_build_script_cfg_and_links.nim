@@ -130,6 +130,7 @@ import repro_cargo_edge/[build_script_edges, build_script_output, cargo_plan,
 import repro_core/input_check_policy
 import repro_lock/identity
 import repro_test_support
+import ./toolchain_cargo
 
 import ./rqe_cg5_plan_fixture
 
@@ -296,7 +297,7 @@ suite "a build script as edges":
     let wrapper = requireBinary(
       reproBinaryPath(repoRoot, "repro-rustc-wrapper"),
       "reprobuild.apps.repro-rustc-wrapper")
-    let cargo = findExe("cargo")
+    let cargo = toolchainCargo()
     let rustc = findExe("rustc")
     require cargo.len > 0 and rustc.len > 0
     let work = createTempDir("cg5-bs-links-", "")
@@ -722,7 +723,7 @@ suite "a build script as edges":
     # same metadata, the same build failures. A line the interpreter
     # refuses must be one cargo accepts (a refusal hands the workspace to
     # cargo, so it must never stand for a build cargo fails).
-    let cargo = findExe("cargo")
+    let cargo = toolchainCargo()
     require cargo.len > 0
     let work = createTempDir("cg5-bs-forms-", "")
     defer: removeTestTree(work)
