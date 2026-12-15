@@ -1049,9 +1049,17 @@ proc emitVariantDeclarations(variants: seq[VariantDecl];
   # is not at the revision the lock pins (`variants.SolverPackageInput
   # .declarationFile`). Only a sibling's: the consumer's own recipe and the
   # bundled library modules emit exactly what they did before.
+  #
+  # Never in the recipe's OWN compile, where it is the main module (the
+  # provider compile): there it is the root recipe (`siteExpr`), and the
+  # literal would put the recipe's absolute path into the provider binary,
+  # which makes a recipe-relative provider location-bound and costs every
+  # build a second provider compile at the recipe's location. The `when`
+  # keeps the literal out of that compile altogether.
   let fileArg =
     if importedSite == "sdsSiblingRecipe":
-      ", declarationFile = " & escForCode(recipeFile)
+      ", declarationFile = (when isMainModule: \"\" else: " &
+        escForCode(recipeFile) & ")"
     else: ""
   var emitted: seq[string] = @[]
   for (uses, kind) in [(pkg.toolUses, DepKindTarget),
