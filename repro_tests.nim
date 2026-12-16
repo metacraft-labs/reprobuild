@@ -40510,7 +40510,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim",
@@ -40534,7 +40534,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_action_depfile_policy.nim",
@@ -40546,7 +40546,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_action_index_platform_arm.nim",
@@ -40558,7 +40558,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_agent_harbor_activity_module.nim",
@@ -40570,7 +40570,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_atomic_fast_forward.nim",
@@ -40582,7 +40582,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_bearssl_probe_marker_is_the_imported_module.nim",
@@ -40594,7 +40594,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_cli_counts.nim",
@@ -40606,7 +40606,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_daemon_counts.nim",
@@ -40618,7 +40618,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_domain_counts.nim",
@@ -40630,7 +40630,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_element_counts.nim",
@@ -40642,7 +40642,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_interface_counts.nim",
@@ -40654,7 +40654,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_local_record_counts.nim",
@@ -40666,7 +40666,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_profile_nested_counts.nim",
@@ -40678,7 +40678,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_provider_graph_counts.nim",
@@ -40690,7 +40690,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_provider_session_counts.nim",
@@ -40702,7 +40702,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_resource_legacy_counts.nim",
@@ -40714,7 +40714,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_binary_decoder_secondary_counts.nim",
@@ -40738,7 +40738,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_bootstrap_nim_monitoring.nim",
@@ -40750,7 +40750,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_build_package_fragment_outside_provider_mode_names_the_define.nim",
@@ -40762,7 +40762,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_build_wait_pressure_schedule.nim",
@@ -40774,7 +40774,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cached_source_dependency_closure.nim",
@@ -40786,7 +40786,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_capabilities.nim",
@@ -40798,7 +40798,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cargo_deinherit.nim",
@@ -40810,7 +40810,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cargo_lock_vendor_plan.nim",
@@ -40822,7 +40822,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cargo_vendor_action.nim",
@@ -40834,7 +40834,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_closure_entries_in_the_record.nim",
@@ -40894,7 +40894,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_config_package_paths_resolve.nim",
@@ -40942,7 +40942,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cross_prefix_runtime_closure.nim",
@@ -40954,7 +40954,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cross_repo_runtime_tool_closure.nim",
@@ -40966,7 +40966,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cs_m1_external_tool_argv_unchanged.nim",
@@ -41002,7 +41002,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_cs_m6_spec_pages_match_declarations.nim",
@@ -41014,7 +41014,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_ct_test_nim_unittest_path_mm_pool.nim",
@@ -41026,7 +41026,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_custom_role_fallback_cycle_is_rejected.nim",
@@ -41038,7 +41038,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_da1i_evidence_help_names_the_hazard.nim",
@@ -41050,7 +41050,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_daemon_request_working_directory.nim",
@@ -41086,7 +41086,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_env_cache_key_frame.nim",
@@ -41098,7 +41098,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_env_cache_key_store_root.nim",
@@ -41110,7 +41110,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_env_directory_trust_binds_recipe.nim",
@@ -41134,7 +41134,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_env_msvc_activation.nim",
@@ -41158,7 +41158,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_env_prompt_watch_entries.nim",
@@ -41182,7 +41182,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_session_control_api_writes_every_byte_once.nim",
@@ -41194,7 +41194,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_dev_session_ready_file_is_never_seen_partial.nim",
@@ -41206,7 +41206,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_electron_builder_binaries.nim",
@@ -41218,7 +41218,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_engine_built_actions_key_their_argv.nim",
@@ -41230,7 +41230,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_env_tables_keep_one_path_on_windows.nim",
@@ -41242,7 +41242,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g01",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_every_tool_profile_is_sealed.nim",
@@ -41254,7 +41254,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_export_plan_carries_tool_ops.nim",
@@ -41266,7 +41266,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_extension_ladders_compose_the_sql_tables.nim",
@@ -41278,7 +41278,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_failed_action_headline.nim",
@@ -41290,7 +41290,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_false_declares_absence.nim",
@@ -41302,7 +41302,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim",
@@ -41314,7 +41314,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_flake_lock_names_no_private_input.nim",
@@ -41338,7 +41338,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_fribidi_dev_stub.nim",
@@ -41350,7 +41350,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_from_source_cabal_recognition.nim",
@@ -41410,7 +41410,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_gem_closure_crt_check.nim",
@@ -41446,7 +41446,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hackage_vendor_manifest.nim",
@@ -41458,7 +41458,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hash_policy_frame_bytes.nim",
@@ -41482,7 +41482,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_agent_endpoint.nim",
@@ -41494,7 +41494,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_agent_ipc.nim",
@@ -41506,7 +41506,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_agent_process_target.nim",
@@ -41530,7 +41530,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_agent_runtime.nim",
@@ -41542,7 +41542,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_dispatch_c_smoke.nim",
@@ -41554,7 +41554,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_gnu_dwarf_attributes.nim",
@@ -41566,7 +41566,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_hcr_watch_inference.nim",
@@ -41578,7 +41578,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_health_progress_renders_lines_and_a_live_status.nim",
@@ -41590,7 +41590,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_host_system_tools.nim",
@@ -41638,7 +41638,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_install_mirror_realization_id_covers_modes_and_links.nim",
@@ -41650,7 +41650,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_install_mirror_rebuild_after_hashed_publish.nim",
@@ -41662,7 +41662,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_install_mirror_relocation.nim",
@@ -41674,7 +41674,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_install_mirror_shell_tools.nim",
@@ -41686,7 +41686,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_install_mirror_tool_metadata.nim",
@@ -41710,7 +41710,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_layers_shadow_and_project_sets_refuse_disagreement.nim",
@@ -41722,7 +41722,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_lease_records_are_concurrency_safe.nim",
@@ -41746,7 +41746,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_library_stage_alias.nim",
@@ -41770,7 +41770,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_local_name_without_shared_layer_is_an_error.nim",
@@ -41782,7 +41782,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_lock_names_rel_paths_and_verification_gate.nim",
@@ -41794,7 +41794,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_lock_writer_trace_reader_classifies_refusal_runs.nim",
@@ -41818,7 +41818,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m21_history_fed_scheduling.nim",
@@ -41830,7 +41830,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m21_test_stats_reports_and_rendering.nim",
@@ -41842,7 +41842,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m23_gate_refusal_names_cache_decision.nim",
@@ -41854,7 +41854,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9q_from_source_provisioning.nim",
@@ -41866,7 +41866,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r10a_cycle_break.nim",
@@ -41878,7 +41878,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r10a_exec_name_audit.nim",
@@ -41890,7 +41890,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r10b_synthesis_wiring.nim",
@@ -41902,7 +41902,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r11_runquota_daemon_recovery.nim",
@@ -41926,7 +41926,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r12_3_runquota_standard_pools.nim",
@@ -41938,7 +41938,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r12_4_autotools_emits_fetch.nim",
@@ -41950,7 +41950,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r12_sh_inline_exec_and_typed_tool_fallback.nim",
@@ -41962,7 +41962,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r13a_provider_compile_sharing.nim",
@@ -41986,7 +41986,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r13c_1_runquota_stale_pipe_recovery.nim",
@@ -41998,7 +41998,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r13c_2_shim_lib_resolution.nim",
@@ -42010,7 +42010,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g02",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14c_1_autotools_parallel_make.nim",
@@ -42022,7 +42022,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14c_2_binutils_cycle_break.nim",
@@ -42034,7 +42034,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14c_4_inline_exec_path_enrichment.nim",
@@ -42046,7 +42046,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14c_5_autotools_stage_copy.nim",
@@ -42058,7 +42058,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14d_1_library_use_kind_resolution.nim",
@@ -42070,7 +42070,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14d_2_no_file_urls.nim",
@@ -42082,7 +42082,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14d_3_meson_package_autoimports.nim",
@@ -42094,7 +42094,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14d_6_meson_options_no_d_prefix.nim",
@@ -42106,7 +42106,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14d_7_meson_package_stage_copy.nim",
@@ -42118,7 +42118,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14e_1_resolver_pkg_config_paths.nim",
@@ -42130,7 +42130,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14e_2_install_tree_mirror.nim",
@@ -42142,7 +42142,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14e_3_action_env_threading.nim",
@@ -42166,7 +42166,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14f_2_rpath_patching.nim",
@@ -42178,7 +42178,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r14h_1_auto_recurse_idempotency.nim",
@@ -42190,7 +42190,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15c_1_io_monitor_fragment_log_perf.nim",
@@ -42202,7 +42202,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15d_1_libegl_headers_stub.nim",
@@ -42214,7 +42214,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15d_2_python3_with_modules_stub.nim",
@@ -42226,7 +42226,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15f_1_io_monitor_batched_writes.nim",
@@ -42250,7 +42250,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15o_1_qt6_transitive_cmake_deps.nim",
@@ -42262,7 +42262,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15p_0_qt6_transitive_auto_inject.nim",
@@ -42274,7 +42274,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15p_1_6_share_only_lib_cmake.nim",
@@ -42286,7 +42286,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15q_2_from_source_custom_registry_population.nim",
@@ -42298,7 +42298,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15q_3_kf6_umbrella_config.nim",
@@ -42310,7 +42310,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15q_4_x11_stubs.nim",
@@ -42322,7 +42322,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
@@ -42334,7 +42334,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r15q_9_plasma_stubs.nim",
@@ -42346,7 +42346,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r1_deps_package_level.nim",
@@ -42358,7 +42358,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r20_1_system_macro_basic.nim",
@@ -42370,7 +42370,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r20_2_activity_macro_system_scope.nim",
@@ -42382,7 +42382,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r20_3_hardware_macro_basic.nim",
@@ -42394,7 +42394,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r20_4_reproos_desktop_via_system_macro.nim",
@@ -42406,7 +42406,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r20_5_installer_output_parses.nim",
@@ -42418,7 +42418,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r21_1_stable_system_id.nim",
@@ -42430,7 +42430,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r21_2_probe_driver.nim",
@@ -42442,7 +42442,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r21_3_probe_command.nim",
@@ -42454,7 +42454,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r22_1_disko_btrfs_subvols.nim",
@@ -42466,7 +42466,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r22_2_disko_macro_emit.nim",
@@ -42478,7 +42478,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r22_3_repro_disk_plan.nim",
@@ -42490,7 +42490,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r22b_1_disk_tools.nim",
@@ -42502,7 +42502,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r22b_3_apply_cli.nim",
@@ -42514,7 +42514,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r22b_4_mount_cli.nim",
@@ -42526,7 +42526,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r23_1_installer_state_install_sequence.nim",
@@ -42538,7 +42538,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r2_typed_cli_surfaces.nim",
@@ -42550,7 +42550,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r2b_typed_value_layer.nim",
@@ -42562,7 +42562,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r2c_artifact_slot_typed.nim",
@@ -42574,7 +42574,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r30_transitive_rpath_propagation.nim",
@@ -42586,7 +42586,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g03",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r33_2_qt6_module_path_walker.nim",
@@ -42598,7 +42598,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r34_recipe_edit_invalidates_local_cache.nim",
@@ -42610,7 +42610,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r3_library_api_block.nim",
@@ -42622,7 +42622,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r40_1_probe_clean_env.nim",
@@ -42646,7 +42646,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r4_library_api_exports.nim",
@@ -42658,7 +42658,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r5a_recipe_sweep_smoke.nim",
@@ -42706,7 +42706,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r76_install_mirror_resolver.nim",
@@ -42718,7 +42718,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r77_cas_cli.nim",
@@ -42730,7 +42730,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r77_hashed_mirror_wiring.nim",
@@ -42742,7 +42742,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r79_constructors_compile.nim",
@@ -42754,7 +42754,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r7_target_triple_cache_namespacing.nim",
@@ -42766,7 +42766,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r81_dep_root_env_vars.nim",
@@ -42778,7 +42778,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r82_action_cache_cas_migration.nim",
@@ -42790,7 +42790,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r83_install_mirror_action_shapes.nim",
@@ -42814,7 +42814,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r8_dispatcher_gate.nim",
@@ -42826,7 +42826,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_m9r9_auto_recurse.nim",
@@ -42838,7 +42838,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_managed_hook_release_records.nim",
@@ -42850,7 +42850,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_and_lock_writers_escape_and_omit.nim",
@@ -42862,7 +42862,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_editor_edge_cases.nim",
@@ -42874,7 +42874,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_editor_keeps_a_fragment_in_one_schema.nim",
@@ -42886,7 +42886,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_editor_member_edits_target_the_named_array.nim",
@@ -42898,7 +42898,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_editor_places_a_new_scalar_with_the_scalars.nim",
@@ -42910,7 +42910,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_editor_preserves_unrelated_text.nim",
@@ -42922,7 +42922,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_manifest_string_keys_refuse_non_strings.nim",
@@ -42934,7 +42934,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_measurement_axes.nim",
@@ -42946,7 +42946,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_missing_json_evidence.nim",
@@ -43018,7 +43018,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_nonredistributable_publish_gate.nim",
@@ -43030,7 +43030,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_npm_vendor_action.nim",
@@ -43054,7 +43054,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_prefix_env_ops.nim",
@@ -43066,7 +43066,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_project_set_override_tables_and_root_refusal_text.nim",
@@ -43078,7 +43078,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_compile_cache_entry_is_content_addressed.nim",
@@ -43090,7 +43090,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_compile_failure_says_how_the_action_ended.nim",
@@ -43102,7 +43102,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_compile_foreign_fingerprint_recompiles.nim",
@@ -43114,7 +43114,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_graph_snapshot_version_skew.nim",
@@ -43126,7 +43126,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_response_resolves_shared_resolution_paths.nim",
@@ -43138,7 +43138,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_snapshot_binary_binding.nim",
@@ -43150,7 +43150,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_provider_startup_body_containment.nim",
@@ -43174,7 +43174,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_reader_accepts_canonical_shapes_and_refuses_near_misses.nim",
@@ -43186,7 +43186,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_reasoned_skip_compiles_on_any_unittest.nim",
@@ -43198,7 +43198,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_compile_honours_the_reprobuild_libs_override.nim",
@@ -43210,7 +43210,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_constraint_reader.nim",
@@ -43222,7 +43222,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_dependency_edit.nim",
@@ -43234,7 +43234,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_lock_consistency_check.nim",
@@ -43246,7 +43246,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_module_init_solves_only_for_a_toolchain_variant.nim",
@@ -43258,7 +43258,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_recipe_pin_edit.nim",
@@ -43282,7 +43282,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_repo_fragment_role_keys.nim",
@@ -43294,7 +43294,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g04",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_repo_fragment_writer_emits_only_repo_v2.nim",
@@ -43306,7 +43306,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_repo_relocation_move_ordering.nim",
@@ -43318,7 +43318,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_repo_scalar_remote_stays_primary_beside_extra_remotes.nim",
@@ -43330,7 +43330,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_repo_v1_and_v2_resolve_identically.nim",
@@ -43342,7 +43342,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_role_falls_back_toward_mainline.nim",
@@ -43354,7 +43354,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_role_validation_refused_at_manifest_load.nim",
@@ -43366,7 +43366,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_root_repo_resolves_from_workspace_settings.nim",
@@ -43378,7 +43378,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_run_consumes.nim",
@@ -43390,7 +43390,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_runner_closes_merged_pipes_once.nim",
@@ -43402,7 +43402,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_runquota_endpoint_paths.nim",
@@ -43414,7 +43414,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_runquota_grant_wait_unresponsive.nim",
@@ -43426,7 +43426,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_runquota_grant_wait_wedged_connected.nim",
@@ -43450,7 +43450,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_runquota_width_flag_and_frontier.nim",
@@ -43462,7 +43462,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_rx_runquotad_forwards_custom_pools.nim",
@@ -43474,7 +43474,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_same_project_fragment_selectors.nim",
@@ -43510,7 +43510,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_several_recipe_modules_init_without_a_solve_each.nim",
@@ -43522,7 +43522,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_shared_mime_info_dev_stub.nim",
@@ -43534,7 +43534,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_shell_stdin_terminal_detection.nim",
@@ -43546,7 +43546,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_sibling_prefix_clone.nim",
@@ -43570,7 +43570,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_source_fetch_tool_metadata.nim",
@@ -43594,7 +43594,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_stats_store_status_names_why_capture_is_off.nim",
@@ -43606,7 +43606,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_store_daemon_frames_paths_and_requests.nim",
@@ -43618,7 +43618,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_store_daemon_tarball_archive_detail_frame.nim",
@@ -43630,7 +43630,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_store_path_farm.nim",
@@ -43642,7 +43642,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_strip_edge_selects_the_strip_package.nim",
@@ -43654,7 +43654,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_substituted_edge_does_not_go_stale.nim",
@@ -43666,7 +43666,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_substituted_provider_compile_is_verified.nim",
@@ -43678,7 +43678,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_sync_interrupted_fast_forward_planner.nim",
@@ -43690,7 +43690,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_sync_planner_sha_matching_and_branch_choice.nim",
@@ -43702,7 +43702,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tag_filters_and_develop_overrides_keep_their_contract.nim",
@@ -43714,7 +43714,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tarball_mode_falls_through_to_from_source.nim",
@@ -43738,7 +43738,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tarball_provisioning_edges.nim",
@@ -43798,7 +43798,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tests_that_run_repro_choose_their_binary_cache_route.nim",
@@ -43810,7 +43810,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tool_identity_key_resolves_before_it_keys.nim",
@@ -43822,7 +43822,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tool_profile_keys_on_resolution_not_search_path.nim",
@@ -43834,7 +43834,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_tool_provisioning_override_no_fallthrough.nim",
@@ -43870,7 +43870,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_unit_hcr_linux_x86_64_trampoline_encoding_and_atomicity_preconditions.nim",
@@ -43882,7 +43882,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_unmonitorable_action_depfile_guards.nim",
@@ -43894,7 +43894,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_uv_locked_group_env.nim",
@@ -43942,7 +43942,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c02",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_voice_model_packages.nim",
@@ -43954,7 +43954,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_windows_archiver_bundle_selection.nim",
@@ -43978,7 +43978,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c05",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_workspace_root_for_repo_managed_worktree.nim",
@@ -43990,7 +43990,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_workspace_settings_v1_decode.nim",
@@ -44002,7 +44002,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c04",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/t_workspace_sync_summary_counts_an_unknown_status.nim",
@@ -44014,7 +44014,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
+    group: "t_group_tests_unit_c01",
     singleReason: ""),
   TestSpec(
     source: "tests/unit/test_sam_netfetch_destination_matching.nim",
@@ -44026,8 +44026,8 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_unit_g05",
-    singleReason: ""),
+    group: "",
+    singleReason: "no other source shares its compile options"),
   TestSpec(
     source: "tools/catalog-harvester/tests/test_gh_releases_source.nim",
     binary: "build/test-bin/test_gh_releases_source",
