@@ -29,6 +29,12 @@ from repro_core/target_object_check import objectCheckTripleFromVariants
 import repro_core/engine_build_info
 import repro_core
 import repro_cli_support/workspace_restore
+import repro_cli_support/layout_cli
+from repro_layout_analysis/replay import ReplayAction
+from repro_layout_analysis/history import gitTopLevel
+from repro_layout_analysis/testgroups import parseObjective
+from repro_layout_analysis/partition import SearchOptions,
+  defaultSearchOptions
 import repro_cli_support/force_push_records
 import repro_cli_support/repository_identities
 import repro_cli_support/health_progress
@@ -40998,6 +41004,49 @@ proc overrideProjectRootFor(target: string): string =
   try: projectRootForModule(absolutePath(parseBuildTarget(target).modulePath))
   except CatchableError: getCurrentDir()
 
+proc layoutReplayActions(info: BuildGraphInspection;
+                         projectRoot: string): seq[ReplayAction] =
+  ## T6's present invalidation map: every action of the graph with its
+  ## declared inputs, the reads its newest local-store record observed, the
+  ## actions it depends on, and the fallback cost (bytes it reads), all as
+  ## paths relative to the git checkout. Reads outside the checkout (a
+  ## toolchain in the Nix store) are dropped: no commit changes them.
+  let gitRoot =
+    try: gitTopLevel(projectRoot) except CatchableError: projectRoot
+  # The per-edge store is ``action-cache/`` under the cache root, as the
+  # engine opens it (``sharedRoot / "action-cache"``).
+  let cacheRoot = resolveActionCacheRoot(actionCacheRootOverride) /
+    "action-cache"
+  let haveCache = dirExists(cacheRoot)
+  let cache = if haveCache: openActionCache(cacheRoot, attachShm = false)
+              else: ActionCache()
+  for action in info.actions:
+    var r = ReplayAction(id: action.id, deps: action.deps, cost: NaN)
+    for input in action.inputs:
+      let rel = repoRelative(gitRoot, info.projectRoot, input)
+      if rel.len > 0: r.declared.add rel
+    if haveCache:
+      var records: seq[ActionResultRecord]
+      try:
+        records = loadPerEdgeRecords(cache, action.weakFingerprint)
+      except CatchableError:
+        records = @[]
+      if records.len > 0:
+        r.observedKnown = true
+        let cwd =
+          if action.cwd.len == 0: info.projectRoot
+          elif action.cwd.isAbsolute: action.cwd
+          else: info.projectRoot / action.cwd
+        for fp in records[^1].inputs:
+          let rel = repoRelative(gitRoot, info.projectRoot,
+            recordedInputLocation(cwd, fp.path))
+          if rel.len > 0 and rel notin r.observed: r.observed.add rel
+    var reads = r.declared
+    for p in r.observed:
+      if p notin reads: reads.add p
+    r.cost = readCost(gitRoot, reads)
+    result.add r
+
 proc runStatsCommand(conf: ReproCommandLineStats; publicCliPath: string): int =
   ## ``repro stats [view]``. The command line is parsed from repro's
   ## description (``repro_cli_support/cli_description``): ``view`` is one of
@@ -41032,6 +41081,32 @@ proc runStatsCommand(conf: ReproCommandLineStats; publicCliPath: string): int =
     else: sofText
 
   projectRoot = absolutePath(projectRoot)
+  # The layout tools (Build-Layout-Analysis-And-Search T5, T6) read git, the
+  # build graph and the local store, not RunQuota rows: they answer before
+  # the shared-store query, in their own envelope.
+  case view
+  of "churn":
+    return runStatsChurn(projectRoot, conf.commits, top, inputPath,
+      format == sofJson)
+  of "replay":
+    if conf.layout.len > 0:
+      return runStatsReplayLayout(projectRoot, conf.commits, conf.layout,
+        format == sofJson)
+    # The WHOLE graph (no default-action selection): a commit may
+    # invalidate any action of the project, not only the default target's.
+    let graphInfo =
+      try:
+        some(prepareBuildGraphInspection(
+          (if target.len > 0: target else: projectRoot), mode, publicCliPath,
+          selectDefaultAction = false, workRoot = workRoot))
+      except CatchableError:
+        none(BuildGraphInspection)
+    var actions: seq[ReplayAction]
+    if graphInfo.isSome:
+      actions = layoutReplayActions(graphInfo.get(), projectRoot)
+    return runStatsReplayGraph(projectRoot, conf.commits, actions,
+      format == sofJson, graphInfo.isSome)
+  else: discard
   let storePath = derivedStatsStorePath(projectRoot)
   # ONE QUERY PER INVOCATION, AND EVERY VIEW BELOW RENDERS FROM IT.
   # ``runquotad`` is the only sanctioned reader of the observation store,
@@ -41776,6 +41851,31 @@ proc runGraphCommand(conf: ReproCommandLineGraph; publicCliPath: string): int =
   if target.len == 0:
     target = "."
 
+  # The layout views that read the tree and git, not the build graph
+  # (Build-Layout-Analysis-And-Search T4 and T10 test-groups): they answer
+  # without evaluating the recipe.
+  let layoutDir =
+    if dirExists(target): absolutePath(target) else: getCurrentDir()
+  # T4 over observed reads (other languages) needs the graph: `--kind=
+  # actions`, or `--kind=tests` in a project without Nim tests.
+  let overlapFromReads = view == "closure-overlap" and
+    (kind == "actions" or (kind in ["", "tests"] and
+      not projectHasNimTests(layoutDir)))
+  if (view == "closure-overlap" and not overlapFromReads) or
+      (view == "partition-candidates" and kind == "test-groups"):
+    let projectDir = layoutDir
+    if view == "closure-overlap":
+      return runGraphClosureOverlap(projectDir, kind, conf.instance,
+        conf.threshold, format == gofJson)
+    var opts = defaultSearchOptions()
+    opts.objective = parseObjective(conf.objective)
+    opts.top = conf.top
+    opts.budgetStorage = parseBytes(conf.budgetStorage)
+    opts.budgetRss = parseBytes(conf.budgetRss)
+    opts.instanceFilter = conf.instance
+    return runGraphTestGroups(projectDir, opts, conf.commits,
+      format == gofJson)
+
   var autoRunQuota = startAutoRunQuotaIfNeeded(runQuotaBypassedByEnv())
   try:
     let info = prepareBuildGraphInspection(target, mode, publicCliPath,
@@ -41930,6 +42030,15 @@ proc runGraphCommand(conf: ReproCommandLineGraph; publicCliPath: string): int =
       else:
         stdout.write(renderGraphAnalysisText(outputNode))
       return 0
+    elif view == "closure-overlap":
+      let filter =
+        if conf.instance.len > 0: conf.instance
+        elif kind == "actions": ""
+        else: "test"
+      return runGraphClosureOverlapReads(info.projectRoot,
+        layoutReplayActions(info, info.projectRoot),
+        (if kind.len == 0: "tests" else: kind), filter, conf.threshold,
+        format == gofJson)
     elif view == "partition-candidates":
       if kind.len == 0:
         kind = "dylib"

@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24440,
-      "suite": 5751
+      "case": 24459,
+      "suite": 5760
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29155,
+      "nim-unittest": 29183,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30191,
+    "itemsTotal": 30219,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24440,
-    "casesAddressableThroughTheSurface": 23110,
+    "caseItemsInCatalog": 24459,
+    "casesAddressableThroughTheSurface": 23129,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24404,
+    "distinctCaseIdentities": 24423,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3648,
-      "compared": 3658,
+      "agree": 3653,
+      "compared": 3663,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3658,
+    "sourcesAddressableThroughTheSurface": 3663,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3666,
-    "trackedStaticCaseCount": 23532
+    "trackedNimSuiteSources": 3671,
+    "trackedStaticCaseCount": 23551
   },
   "schemaVersion": 2,
   "surface": {
@@ -613,6 +613,7 @@
     "apps/repro-harvest-pacman/tests/t_pacman_gpg_home_fits_sun_path.nim",
     "libs/ct_test_history/tests/t_history_reporter_records_what_it_observed.nim",
     "libs/ct_test_interface/tests/t_smoke_ct_test_interface.nim",
+    "libs/ct_test_nim_unittest/tests/t_named_groups_are_kept.nim",
     "libs/ct_test_nim_unittest/tests/t_nim_unittest_execute_edge_launches_declared_output.nim",
     "libs/ct_test_nim_unittest/tests/t_nimcache_is_removed_before_the_compile_runs.nim",
     "libs/ct_test_nim_unittest/tests/t_smoke_ct_test_nim_unittest.nim",
@@ -1475,6 +1476,8 @@
     "libs/repro_interface_artifacts/tests/test_provisioning_realization_lock_record.nim",
     "libs/repro_interface_artifacts/tests/test_provisioning_selection_from_lock.nim",
     "libs/repro_launch_plan/tests/t_codec_smoke.nim",
+    "libs/repro_layout_analysis/tests/t_layout_tools_pure_core.nim",
+    "libs/repro_layout_analysis/tests/t_test_groups_search_quality.nim",
     "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
     "libs/repro_local_store/tests/t_a_prefix_an_older_build_named_is_found_where_it_lies.nim",
     "libs/repro_local_store/tests/t_absent_store_inputs_skip_revalidation.nim",
@@ -3391,6 +3394,7 @@
     "tests/integration/t_no_runtime_compilation_in_tests.nim",
     "tests/integration/t_old_names_read_until_retired.nim",
     "tests/integration/t_only_overridden_nodes_are_rewritten.nim",
+    "tests/integration/t_optimizer_absent_falls_back.nim",
     "tests/integration/t_optin_layer_runs_under_the_engine.nim",
     "tests/integration/t_orphaned_lock_draft_is_swept_never_published.nim",
     "tests/integration/t_output_cleanup_executor.nim",
@@ -3550,6 +3554,7 @@
     "tests/integration/t_rename_relocation_failure_is_clean.nim",
     "tests/integration/t_rename_relocation_repairs_linked_worktrees.nim",
     "tests/integration/t_rename_renamed_and_rewritten_repo_relocates.nim",
+    "tests/integration/t_replay_matches_recorded_commits.nim",
     "tests/integration/t_repo_set_as_the_primary_resolves_in_every_verb.nim",
     "tests/integration/t_repo_set_primary_in_a_layered_workspace.nim",
     "tests/integration/t_report_classifies_at_ahead_and_behind.nim",

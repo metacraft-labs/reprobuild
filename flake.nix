@@ -2522,6 +2522,11 @@
           # The Nim fork toolchain, exposed for standalone build/verification.
           packages.nim-fork = nimFork;
           packages.repro-binary-cache = reproBinaryCache;
+          # The optional exact solvers of the layout search (OR-Tools CP-SAT),
+          # a separate executable the engine never links
+          # (Build-Layout-Analysis-And-Search D3).
+          packages.reprobuild-optimizer =
+            pkgs.callPackage ./tools/reprobuild-optimizer/package.nix { };
           # Self-contained, /nix/store-free `repro` (see `reproPortable`).
           # Linux only: the bundle runs the closure in a user-namespace chroot
           # (`nix-user-chroot`, whose meta.platforms is Linux), so on darwin

@@ -2597,7 +2597,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
     subcmd "graph", help = "Render the build graph of the current context":
       flag view is string, default = "actions",
         values = ["actions", "env", "neighborhood", "inputs", "dependents",
-          "blast-radius", "critical-path", "partition-candidates"],
+          "blast-radius", "critical-path", "partition-candidates",
+          "closure-overlap"],
         help = "The view of the graph to render"
       flag focus is string,
         help = "The action the neighborhood and inputs views are about " &
@@ -2608,7 +2609,32 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         help = "The run (an id, or `last`) the critical-path view is about"
       flag kind is string,
         help = "The partition kind of the partition-candidates view " &
-          "(default: `dylib`)"
+          "(`test-groups`, or the deferred `dylib`, the default), or the " &
+          "entry family of the closure-overlap view (`tests`, the default: " &
+          "Nim import closures, or observed reads without Nim tests; " &
+          "`actions`: every graph action's observed reads)"
+      flag budgetStorage is string,
+        help = "partition-candidates: a hard storage budget in bytes " &
+          "(suffixes K, M, G); a budget no candidate meets is reported " &
+          "infeasible"
+      flag budgetRss is string,
+        help = "partition-candidates: a hard peak-RSS budget in bytes " &
+          "(suffixes K, M, G)"
+      flag objective is string,
+        help = "partition-candidates: what to minimise: `cold` (the " &
+          "default), `incremental`, or weights `cold=W,incremental=W`"
+      flag top is int, default = 3,
+        help = "partition-candidates: how many candidates to return, " &
+          "spread along the Pareto front"
+      flag commits is int, default = 400,
+        help = "partition-candidates: the history window (first-parent " &
+          "commits) the incremental cost is replayed over"
+      flag instance is string,
+        help = "partition-candidates and closure-overlap: only the " &
+          "compile-option keys whose name contains this"
+      flag threshold is string,
+        help = "closure-overlap: the similarity at which entries cluster " &
+          "(default: 0.5)"
       flag target is string,
         help = "The target whose graph to render, as an alternative to the " &
           "positional"
@@ -2801,11 +2827,21 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       flag by is string,
         help = "The metric `rank` orders by (default: the scope's own)"
       flag id is string, help = "The action `show --scope=actions` is about"
-      flag path is string, help = "The input `show --scope=inputs` is about"
+      flag path is string,
+        help = "The input `show --scope=inputs` is about; `churn`: only " &
+          "paths under this prefix"
       flag label is string, help = "The name `snapshot` records"
       flag baseline is string, help = "The snapshot `compare` starts from"
       flag candidate is string, help = "The snapshot `compare` compares"
-      flag top is int, default = 10, help = "How many rows `rank` prints"
+      flag top is int, default = 10,
+        help = "How many rows `rank` prints, and rows per level `churn` prints"
+      flag commits is int, default = 400,
+        help = "The history window of `churn` and `replay`: this many " &
+          "first-parent commits up to HEAD"
+      flag layout is string,
+        help = "`replay`: a what-if test grouping to replay against the " &
+          "current one (a layout, or the JSON of `repro graph " &
+          "--view=partition-candidates --kind=test-groups`)"
       flag projectRoot is string,
         help = "The project whose analytics to read (default: the current " &
           "directory)"
@@ -2820,9 +2856,11 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           "summary)"
       `graphInspection`
       pos view is string, default = "overview",
-        values = ["status", "overview", "rank", "show", "snapshot", "compare"],
-        help = "What to show: status, overview, rank, show, snapshot or " &
-          "compare"
+        values = ["status", "overview", "rank", "show", "snapshot", "compare",
+          "churn", "replay"],
+        help = "What to show: status, overview, rank, show, snapshot, " &
+          "compare, churn (what changes often, and with what) or replay " &
+          "(what recent commits made the build redo)"
     subcmd "show-conventions",
         help = "Print the resolved convention stack of a workspace":
       flag project is string,

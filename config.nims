@@ -641,6 +641,11 @@ for libName in [
   # Thin cargo edge: the transparent rustc wrapper, its environment and
   # product discovery from cargo's JSON (docs/cargo-edge.md).
   "repro_cargo_edge",
+  # Build-Layout-Analysis-And-Search (BLO-M3): the layout tools' output
+  # envelope, git history, churn, closure overlap, rebuild replay and the
+  # test-group search. ``repro_cli_support`` imports it for the
+  # ``repro graph`` / ``repro stats`` layout views.
+  "repro_layout_analysis",
   # Incremental-Test-Runner M0b-3: the former vendored ``repro_ct_incremental``
   # engine copy was DELETED. The ``repro watch --ct-incremental`` decision seam
   # now flows through the engine-free ``ct_incremental_adapter`` (resolved from

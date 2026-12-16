@@ -54,6 +54,7 @@
 import std/[algorithm, os, strutils, sets, tables]
 import repro_binary_reachability
 import ct_test_nim_unittest/grouping
+import "../repro_test_groups"
 
 const
   GeneratedFile = "repro_tests.nim"
@@ -1240,6 +1241,23 @@ proc assignGroups(repoRoot: string; edges: var seq[TestEdge]) =
   for src in AgentHarborFixtureFailureGateSubjectsMirror:
     specialReason[src] = "the Agent Harbor fixture-failure gate executes " &
       "its binary by path"
+  # Test-Binary-Grouping M5: the groups the recipe names
+  # (``repro_test_groups.nim``). A name that holds no test source is an
+  # error: it is a recipe naming something that does not exist.
+  var namedOf = initTable[string, string]()
+  var known = initHashSet[string]()
+  for e in edges: known.incl e.source
+  for g in reprobuildNamedTestGroups:
+    for m in g.members:
+      if m notin known:
+        stderr.writeLine("generate_test_edges: repro_test_groups.nim names " &
+          m & " into group " & g.name & ", but it is not a test source")
+        quit(1)
+      if m in namedOf and namedOf[m] != g.name:
+        stderr.writeLine("generate_test_edges: repro_test_groups.nim names " &
+          m & " into both " & namedOf[m] & " and " & g.name)
+        quit(1)
+      namedOf[m] = g.name
   var candidates: seq[GroupCandidate]
   for e in edges:
     let stem = e.source.splitFile.name
@@ -1295,9 +1313,18 @@ proc assignGroups(repoRoot: string; edges: var seq[TestEdge]) =
         e.extraPassL, $e.targetOs),
       singleReason: reason,
       compiledC: compilePragmaTargets(text, e.source),
-      caseNames: staticCaseNames(text))
-  let plan = planGroups(candidates, DefaultMaxGroupMembers,
-    PrefixGroupMaxMembers)
+      caseNames: staticCaseNames(text),
+      namedGroup: namedOf.getOrDefault(e.source))
+  let plan = try:
+      planGroups(candidates, DefaultMaxGroupMembers, PrefixGroupMaxMembers)
+    except ValueError as err:
+      stderr.writeLine("generate_test_edges: repro_test_groups.nim: " &
+        err.msg)
+      quit(1)
+  for row in plan:
+    if row.singleReason.startsWith(NamedRefusalPrefix):
+      stderr.writeLine("generate_test_edges: note: " & row.source & " " &
+        row.singleReason)
   var bySource = initTable[string, GroupAssignment]()
   for row in plan: bySource[row.source] = row
   for e in edges.mitems:

@@ -1389,6 +1389,25 @@ package reprobuild:
     var groupFallbackActions: seq[seq[BuildActionDef]] = @[]
     var perFileBuildActions: seq[BuildActionDef] = @[]
 
+    # Test-Binary-Grouping M5: every source ``repro_test_groups.nim`` names
+    # is in its named group's binary, or single with the reason the planner
+    # refused it. A table generated before the names changed fails here, at
+    # graph construction, instead of building a different grouping than the
+    # recipe states.
+    for named in reprobuildNamedTestGroups:
+      for member in named.members:
+        var found = false
+        for spec in reprobuildTestSpecs:
+          if spec.source == member:
+            found = true
+            doAssert spec.group == "t_group_" & named.name or
+                spec.singleReason.startsWith("named into group " &
+                  named.name & ","),
+              "repro_test_groups.nim names " & member & " into group " &
+              named.name & " but repro_tests.nim has group '" & spec.group &
+              "'; run `just regen-suite-artifacts`"
+        doAssert found, "repro_test_groups.nim names " & member &
+          ", which repro_tests.nim does not list"
     for spec in reprobuildTestSpecs:
       when defined(windows):
         if spec.source.contains("nix_daemon"):

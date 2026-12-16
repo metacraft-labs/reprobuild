@@ -1,13 +1,27 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3666,
+    "nimTestBinaries": 3671,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 935,
+    "pureUnitTests": 936,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3731
+    "testEntries": 3736
   },
   "pureUnitConsolidationCandidates": [
+    {
+      "count": 3,
+      "defines": [],
+      "dependencyShape": [
+        "ct_test_nim_unittest"
+      ],
+      "owner": "libs/ct_test_nim_unittest",
+      "sources": [
+        "libs/ct_test_nim_unittest/tests/t_named_groups_are_kept.nim",
+        "libs/ct_test_nim_unittest/tests/t_smoke_ct_test_nim_unittest.nim",
+        "libs/ct_test_nim_unittest/tests/t_test_binary_grouping_plan.nim"
+      ],
+      "targetOs": "soAny"
+    },
     {
       "count": 2,
       "defines": [],
@@ -19,19 +33,6 @@
       "sources": [
         "libs/ct_test_nim_unittest/tests/t_nim_unittest_execute_edge_launches_declared_output.nim",
         "libs/ct_test_nim_unittest/tests/t_nimcache_is_removed_before_the_compile_runs.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "ct_test_nim_unittest"
-      ],
-      "owner": "libs/ct_test_nim_unittest",
-      "sources": [
-        "libs/ct_test_nim_unittest/tests/t_smoke_ct_test_nim_unittest.nim",
-        "libs/ct_test_nim_unittest/tests/t_test_binary_grouping_plan.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2124,10 +2125,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2086,
+      "integration": 2089,
       "platform/destructive": 229,
-      "pure unit": 935,
-      "unclassified": 447
+      "pure unit": 936,
+      "unclassified": 448
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2359,9 +2360,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3666,
+    "nimTestBinaryCount": 3671,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3731
+    "testEntryCount": 3736
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10302,6 +10303,23 @@
       "source": "libs/ct_test_interface/tests/t_smoke_ct_test_interface.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_named_groups_are_kept",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "ct_test_nim_unittest"
+      ],
+      "owner": "libs/ct_test_nim_unittest",
+      "requiresReproBinary": false,
+      "source": "libs/ct_test_nim_unittest/tests/t_named_groups_are_kept.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -26580,6 +26598,40 @@
       "source": "libs/repro_launch_plan/tests/t_codec_smoke.nim",
       "sourceSuiteCount": 4,
       "staticCaseCount": 13,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_layout_tools_pure_core",
+      "class": "unclassified",
+      "classificationReason": "imports `f`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_layout_analysis"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_layout_tools_pure_core.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_test_groups_search_quality",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_layout_analysis"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_test_groups_search_quality.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -61629,6 +61681,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_optimizer_absent_falls_back",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_optimizer_absent_falls_back.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_optin_layer_runs_under_the_engine",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -64477,6 +64546,25 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_rename_renamed_and_rewritten_repo_relocates.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_replay_matches_recorded_commits",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_dsl_stdlib",
+        "repro_project_dsl"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_replay_matches_recorded_commits.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,

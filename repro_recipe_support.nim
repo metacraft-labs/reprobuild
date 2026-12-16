@@ -762,6 +762,10 @@ const
 # import the module by name (Nim does not accept dotted module
 # identifiers in ``import`` statements).
 import repro_tests
+# Test-Binary-Grouping M5: the test groups this recipe names. The generator
+# realizes them in ``repro_tests.nim``; the ``build:`` block asserts the two
+# agree.
+import repro_test_groups
 
 proc windowsDiyInstallRoot(): string =
   ## The metacraft Windows DIY toolchain root, resolved as the workspace

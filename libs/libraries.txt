@@ -42,6 +42,7 @@ repro_bundle
 repro_addon
 repro_cargo_gc
 repro_cargo_edge
+repro_layout_analysis
 repro_nimble_reader
 repro_nimble_index
 repro_nimble_generator

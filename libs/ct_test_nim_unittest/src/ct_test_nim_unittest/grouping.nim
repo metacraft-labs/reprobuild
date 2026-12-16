@@ -35,6 +35,22 @@
 ## ``PrefixGroupMaxMembers``. Sources that already share their exact
 ## directory keep their groups, and every other single reason applies first,
 ## unchanged.
+##
+## NAMED GROUPS (Test-Binary-Grouping M5). A source the recipe names into a
+## group (``GroupCandidate.namedGroup``, from ``repro_test_groups.nim``) is
+## kept in that group as written: the group's binary is
+## ``t_group_<name>`` (``namedGroupStem``) and holds exactly the named members
+## that are eligible. Eligibility is the same as for an unnamed source: a
+## source with a single reason stays single, with its reason; all members
+## must share one compile-option key (the key of the first eligible member
+## in sorted order); the group holds at most ``maxMembers``; the clash rules
+## apply within the group. A named source refused by any of these keeps its
+## own binary, and its ``singleReason`` says it was named and why it was
+## refused (``NamedRefusalPrefix``). Named groups are placed first; every
+## source the recipe does not name is grouped by the two passes above,
+## unchanged. This is how a user applies a grouping recommended by the
+## layout search (``repro graph --view=partition-candidates
+## --kind=test-groups``).
 
 import std/[algorithm, os, strutils, tables]
 
@@ -89,6 +105,10 @@ const
     ## (``t_group_tests_e2e_prefix_g01``) never equal those of a group keyed
     ## on the root's own exact directory (``t_group_tests_e2e_g01``).
 
+  NamedRefusalPrefix* = "named into group "
+    ## The start of the ``singleReason`` of a source the recipe named into a
+    ## group that refused it: ``named into group <name>, refused: <reason>``.
+
   GroupStemPrefix* = "t_group_"
     ## Group binaries live in ``build/test-bin`` beside the single ones, so the
     ## suite runner, which executes every ``t_*`` executable there, runs them
@@ -128,6 +148,9 @@ type
       ## The statically visible ``suite::test`` names of the source. The
       ## runner selects a case with ``--run <name>``, which does not name the
       ## file, so a name must be unique inside a binary.
+    namedGroup*: string
+      ## The group the recipe names this source into (M5), or "". See
+      ## "NAMED GROUPS" above.
 
   GroupAssignment* = object
     source*: string
@@ -191,7 +214,7 @@ proc prefixOptionKey*(source: string; defines, extraPassC,
   if root.len == 0: return ""
   optionKeyFor(root, defines, extraPassC, extraPassL, targetOs)
 
-proc groupTag(optionKey: string; prefixGroup = false): string =
+proc groupTag*(optionKey: string; prefixGroup = false): string =
   ## A file-name-safe tag for a key: the directory, sanitised, then
   ## ``PrefixGroupTagSuffix`` for a directory-prefix group, plus a short
   ## stable hash of the options when there are any.
@@ -225,6 +248,28 @@ proc groupStem*(optionKey: string; index, count: int;
   GroupStemPrefix & groupTag(optionKey, prefixGroup) & "_g" &
     align($(index + 1), width, '0')
 
+proc validGroupName*(name: string): string =
+  ## "" when ``name`` can name a group, else why not. A name is lower-case
+  ## letters, digits and single underscores, starts with a letter, and does
+  ## not end in ``_g<digits>`` (the form of an automatic group's stem, which
+  ## a named group must never take).
+  if name.len == 0: return "the name is empty"
+  if name[0] notin {'a' .. 'z'}: return "the name must start with a letter"
+  for i, c in name:
+    if c notin {'a' .. 'z', '0' .. '9', '_'}:
+      return "the name may hold only a-z, 0-9 and _"
+    if c == '_' and (i == name.high or name[i + 1] == '_'):
+      return "the name may not hold a doubled or trailing underscore"
+  let g = name.rfind("_g")
+  if g >= 0 and g + 2 < name.len and
+      name[g + 2 .. ^1].allCharsInSet({'0' .. '9'}):
+    return "a name ending in _g<digits> is an automatic group's"
+  ""
+
+proc namedGroupStem*(name: string): string =
+  ## The binary stem of the group the recipe names ``name``.
+  GroupStemPrefix & name
+
 proc planGroups*(candidates: openArray[GroupCandidate];
                  maxMembers = DefaultMaxGroupMembers;
                  prefixMaxMembers = PrefixGroupMaxMembers):
@@ -237,14 +282,86 @@ proc planGroups*(candidates: openArray[GroupCandidate];
   ## left ALONE on their key that carry a ``prefixKey`` and groups them on
   ## it, at most ``prefixMaxMembers`` per group. The clash rules
   ## (``{.compile:}`` targets, case names) apply within each pass's key.
+  ##
+  ## Before both, the groups the recipe names (``namedGroup``) are placed as
+  ## written, under the same rules (see "NAMED GROUPS"); the two passes see
+  ## only the sources the recipe does not name. Raises ``ValueError`` for a
+  ## name ``validGroupName`` refuses.
   var cands = @candidates
   cands.sort(proc (a, b: GroupCandidate): int = cmp(a.source, b.source))
   result = newSeq[GroupAssignment](cands.len)
   var buckets = initTable[string, seq[int]]()
   var keys: seq[string]
+  # Named groups first (M5). ``named`` collects, per name, the sorted
+  # indices of the sources the recipe names into it.
+  var named = initTable[string, seq[int]]()
+  var names: seq[string]
   for i, c in cands:
     result[i] = GroupAssignment(source: c.source, singleReason: c.singleReason)
-    if c.singleReason.len > 0:
+    if c.namedGroup.len > 0:
+      let invalid = validGroupName(c.namedGroup)
+      if invalid.len > 0:
+        raise newException(ValueError, "test group name '" & c.namedGroup &
+          "' (named for " & c.source & "): " & invalid)
+      if c.namedGroup notin named:
+        named[c.namedGroup] = @[]
+        names.add c.namedGroup
+      named[c.namedGroup].add i
+  names.sort()
+  var placedByName = newSeq[bool](cands.len)
+  for name in names:
+    let refusal = NamedRefusalPrefix & name & ", refused: "
+    var keyOfGroup = ""
+    var compiledBy = initTable[string, string]()
+    var caseBy = initTable[string, string]()
+    var kept: seq[int]
+    for i in named[name]:
+      let c = cands[i]
+      placedByName[i] = true
+      if c.singleReason.len > 0:
+        result[i].singleReason = refusal & c.singleReason
+        continue
+      if maxMembers < 2:
+        result[i].singleReason = refusal & "grouping disabled (maximum " &
+          "group size " & $maxMembers & ")"
+        continue
+      if keyOfGroup.len == 0:
+        keyOfGroup = c.optionKey
+      elif c.optionKey != keyOfGroup:
+        result[i].singleReason = refusal & "its compile options (" &
+          c.optionKey & ") differ from the group's (" & keyOfGroup & ")"
+        continue
+      if kept.len >= maxMembers:
+        result[i].singleReason = refusal & "the group is full (at most " &
+          $maxMembers & " members)"
+        continue
+      var clash = ""
+      for target in c.compiledC:
+        if target in compiledBy:
+          clash = "{.compile.} " & target & " is also compiled by " &
+            compiledBy[target]
+          break
+      if clash.len == 0:
+        for caseName in c.caseNames:
+          if caseName in caseBy and caseBy[caseName] != c.source:
+            clash = "case name `" & caseName & "` is also declared by " &
+              caseBy[caseName]
+            break
+      if clash.len > 0:
+        result[i].singleReason = refusal & clash
+        continue
+      for target in c.compiledC: compiledBy[target] = c.source
+      for caseName in c.caseNames:
+        if caseName notin caseBy: caseBy[caseName] = c.source
+      kept.add i
+    if kept.len == 1:
+      result[kept[0]].singleReason = refusal &
+        "no other named member is eligible"
+    elif kept.len >= 2:
+      for i in kept:
+        result[i].group = namedGroupStem(name)
+  for i, c in cands:
+    if placedByName[i] or c.singleReason.len > 0:
       continue
     if maxMembers < 2:
       result[i].singleReason = "grouping disabled (maximum group size " &
