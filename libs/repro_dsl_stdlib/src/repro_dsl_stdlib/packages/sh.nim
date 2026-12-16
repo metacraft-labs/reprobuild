@@ -222,8 +222,21 @@ proc shell*(command: string; args: seq[string] = @[]; actionId = "";
             dependencyPolicy = automaticMonitorPolicy(
               captureBreadth = mcbFullCapture);
             stateDependentPeak = false;
-            networkEscapeHatch = ""): BuildActionDef
+            networkEscapeHatch = "";
+            pool = "";
+            poolUnits = 1'u32): BuildActionDef
     {.discardable.} =
+  ## ``pool`` / ``poolUnits``: the named pool this edge joins and the units
+  ## it holds while it runs, exactly as on ``buildAction`` and the typed
+  ## edges (``NimUnittestBinary(...).run(pool = ...)``). A shell line is an
+  ## executable action like any other, so it carries its pool membership in
+  ## its resource request: RunQuota admits it against the pool's capacity,
+  ## and on the bypass path the engine's local pool gate does. This is how a recipe
+  ## serialises a test it can only write as a shell line (a ``node`` suite,
+  ## a browser run behind ``just``, a nested ``repro build``) with its typed
+  ## test runs: declare ``buildPool("<name>", 1)`` and pass
+  ## ``pool = "<name>"`` to both. An empty ``pool`` joins none.
+  ##
   ## ``networkEscapeHatch``: a non-empty justification lets the script
   ## reach the network, which run-time ``netDenied`` enforcement otherwise
   ## refuses (a script that drives the Nix daemon over its unix socket is
@@ -327,6 +340,8 @@ proc shell*(command: string; args: seq[string] = @[]; actionId = "";
     deps = combineActionDeps(deps, after),
     extraInputs = extraInputs,
     extraOutputs = extraOutputs,
+    pool = pool,
+    poolUnits = poolUnits,
     depfile = depfile,
     cacheable = cacheable,
     commandStatsId = commandStatsId,
