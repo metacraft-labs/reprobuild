@@ -3371,14 +3371,22 @@ package reprobuild:
         actionId = nixPackageFixtureActionId,
         extraInputs = @["scripts/build_nix_package_fixture.sh"],
         extraOutputs = @[nixPackageOutPathFixture],
-        cacheable = false,
-        # `nix build` hands the build to the nix-daemon over its unix
-        # socket, and the daemon fetches and substitutes on the client's
-        # behalf: the same reason the dev-env introspection edge declares
-        # the hatch (`NixDevEnvNetworkEscapeHatch`). Without it run-time
-        # network confinement refuses the daemon socket.
-        networkEscapeHatch = "nix build drives the nix-daemon, which " &
-          "fetches and substitutes on its behalf")
+        cacheable = false)
+      # `nix build` hands the build to the nix-daemon over its unix socket,
+      # and the daemon fetches and substitutes on the client's behalf: the
+      # same reason the dev-env introspection edge declares the network
+      # escape hatch (`NixDevEnvNetworkEscapeHatch`). Without it run-time
+      # network confinement refuses the daemon socket.
+      #
+      # Declared through `withNetworkEscapeHatch`, and only when the DSL
+      # has it, because this recipe is also compiled by the PINNED engine
+      # that gates every push. An engine from before the confinement has
+      # neither the hatch nor `shell(networkEscapeHatch = ...)`, and
+      # confines nothing, so the edge needs no hatch there.
+      when declared(withNetworkEscapeHatch):
+        discard withNetworkEscapeHatch(nixPackageEdge,
+          "nix build drives the nix-daemon, which fetches and substitutes " &
+          "on its behalf")
       appendRegisteredActionToolIdentityRefs(nixPackageEdge.id,
         ["bash", "nix", "mkdir", "mv", "rm"])
       discard collect("test-package-fixtures", @[nixPackageEdge])
