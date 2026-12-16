@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3664,
+    "nimTestBinaries": 3666,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 934,
+    "pureUnitTests": 935,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3729
+    "testEntries": 3731
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1801,7 +1801,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 4,
+      "count": 5,
       "defines": [],
       "dependencyShape": [
         "repro_build_engine"
@@ -1811,7 +1811,8 @@
         "tests/unit/t_failed_action_headline.nim",
         "tests/unit/t_m23_gate_refusal_names_cache_decision.nim",
         "tests/unit/t_m9r14e_3_action_env_threading.nim",
-        "tests/unit/t_rx_runquotad_forwards_custom_pools.nim"
+        "tests/unit/t_rx_runquotad_forwards_custom_pools.nim",
+        "tests/unit/test_sam_netfetch_destination_matching.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2123,9 +2124,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2085,
+      "integration": 2086,
       "platform/destructive": 229,
-      "pure unit": 934,
+      "pure unit": 935,
       "unclassified": 447
     },
     "graphOwnedTestArtifacts": [
@@ -2358,9 +2359,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3664,
+    "nimTestBinaryCount": 3666,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3729
+    "testEntryCount": 3731
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -72128,6 +72129,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/test_sam_netfetch_undeclared_destination_is_a_violation",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -78314,6 +78334,23 @@
       "source": "tests/unit/test_reprobuild_suite_inventory.py",
       "sourceSuiteCount": 1,
       "staticCaseCount": 122,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netfetch_destination_matching",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/test_sam_netfetch_destination_matching.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

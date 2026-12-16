@@ -49,11 +49,21 @@
  *   reprobuild-net-denied v1
  *   enforced\thidden=<n>\tcover-failed=<n>
  *   refused\t<call>\t<destination>\t<pid>\t<exe>\t<object>\x1f<object>...
+ *   reached\t<url>
+ *   reached-suppressed\t<n>
  *   suppressed\t<n>
  *   end
  * or
  *   reprobuild-net-denied v1
  *   unenforced\t<cause>
+ *
+ * A `netFetch` action (Sandbox-And-Monitoring.md, "Run-time `netFetch`
+ * destinations as evidence (SRE-M2)") is confined the same way, and given
+ * its tracked destinations: the child also binds the egress proxy's listener
+ * on 127.0.0.1:NEP_PORT in its new network namespace, and the supervisor
+ * serves it (net_egress_proxy_linux.c). A request the proxy grants is a
+ * `reached` line; one it refuses is a `refused` line with call `proxy`, pid
+ * 0, and the refused request as its destination.
  *
  * References: seccomp_unotify(2), https://man7.org/linux/man-pages/man2/seccomp_unotify.2.html;
  * pidfd_getfd(2); user_namespaces(7); sock_diag(7) and unix_diag (UDIAG_SHOW_VFS).
@@ -73,6 +83,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stddef.h>
@@ -92,6 +103,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "net_egress_proxy_linux.h"
 
 #ifndef SECCOMP_FILTER_FLAG_NEW_LISTENER
 #define SECCOMP_FILTER_FLAG_NEW_LISTENER (1UL << 3)
@@ -147,6 +160,7 @@ static const unsigned nc_compat_socket_nrs[] = {102 /* socketcall */, 283 /* con
 #endif
 
 #define NC_MAX_REFUSAL_LINES 256
+#define NC_MAX_REACHED_LINES 4096
 #define NC_MAX_OBJECTS 64
 
 /* ------------------------------------------------------------------------ */
@@ -210,9 +224,21 @@ static int is_exempt(const struct stat *st) {
   return 0;
 }
 
+/* The egress proxy's threads write report lines too, so every line and the
+   counters are taken under one lock. */
+static pthread_mutex_t nc_report_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long nc_reached_lines = 0;
+static unsigned long nc_reached_suppressed = 0;
+/* The reached URLs already reported (64-bit FNV-1a), so each appears once:
+   a step that fetches one URL many times does not push others out. */
+static uint64_t nc_reached_seen[NC_MAX_REACHED_LINES];
+static int nc_proxy_started = 0;
+
 static void report_line(const char *line) {
-  if (nc_report_fd < 0 || nc_report_failed) { nc_report_failed = 1; return; }
-  if (write_all(nc_report_fd, line, strlen(line)) != 0) nc_report_failed = 1;
+  pthread_mutex_lock(&nc_report_lock);
+  if (nc_report_fd < 0 || nc_report_failed) nc_report_failed = 1;
+  else if (write_all(nc_report_fd, line, strlen(line)) != 0) nc_report_failed = 1;
+  pthread_mutex_unlock(&nc_report_lock);
 }
 
 /* The process's executable and the code objects it has mapped executable,
@@ -260,13 +286,44 @@ static void describe_process(pid_t pid, char *exe, size_t exe_cap,
 }
 
 static void report_refusal(const char *call, const char *dest, pid_t pid) {
-  if (nc_refusal_lines >= NC_MAX_REFUSAL_LINES) { nc_suppressed++; return; }
-  nc_refusal_lines++;
+  pthread_mutex_lock(&nc_report_lock);
+  int over = nc_refusal_lines >= NC_MAX_REFUSAL_LINES;
+  if (over) nc_suppressed++; else nc_refusal_lines++;
+  pthread_mutex_unlock(&nc_report_lock);
+  if (over) return;
   char exe[PATH_MAX], objects[8192], d[512], line[PATH_MAX + 8192 + 768];
-  describe_process(pid, exe, sizeof exe, objects, sizeof objects);
+  exe[0] = 0;
+  objects[0] = 0;
+  if (pid > 0) describe_process(pid, exe, sizeof exe, objects, sizeof objects);
   field_copy(d, sizeof d, dest);
   snprintf(line, sizeof line, "refused\t%s\t%s\t%d\t%s\t%s\n", call, d, (int)pid,
            exe, objects);
+  report_line(line);
+}
+
+/* The egress proxy's decisions (net_egress_proxy_linux.c): a granted
+   request is a `reached` line; a refused one is a refusal by `proxy`, which
+   fails the action. Called on the proxy's threads, before the client is
+   answered. */
+static void report_proxy_decision(int reached, const char *what) {
+  if (!reached) {
+    report_refusal("proxy", what, 0);
+    return;
+  }
+  uint64_t h = 1469598103934665603ULL;
+  for (const char *c = what; *c; c++) { h ^= (unsigned char)*c; h *= 1099511628211ULL; }
+  pthread_mutex_lock(&nc_report_lock);
+  int seen = 0;
+  for (unsigned long i = 0; i < nc_reached_lines; i++)
+    if (nc_reached_seen[i] == h) { seen = 1; break; }
+  int over = !seen && nc_reached_lines >= NC_MAX_REACHED_LINES;
+  if (over) nc_reached_suppressed++;
+  else if (!seen) nc_reached_seen[nc_reached_lines++] = h;
+  pthread_mutex_unlock(&nc_report_lock);
+  if (seen || over) return;
+  char u[4352], line[4400];
+  field_copy(u, sizeof u, what);
+  snprintf(line, sizeof line, "reached\t%s\n", u);
   report_line(line);
 }
 
@@ -811,7 +868,8 @@ static void child_fail(int ctl, const char *what) {
 #if NC_SUPPORTED
 /* Runs in the forked child. Returns only when the child is confined and the
    supervisor holds its listener. */
-static void confine_child(int ctl, int go, pid_t supervisor, const struct path_list *paths) {
+static void confine_child(int ctl, int go, pid_t supervisor, const struct path_list *paths,
+                          int with_proxy) {
   if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != supervisor) _exit(127);
   uid_t uid = geteuid();
   gid_t gid = getegid();
@@ -831,23 +889,33 @@ static void confine_child(int ctl, int go, pid_t supervisor, const struct path_l
   if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
     child_fail(ctl, "make-rprivate");
   if (bring_loopback_up() != 0) child_fail(ctl, "loopback up");
+  /* A netFetch action's only way out: the supervisor's egress proxy, on a
+     loopback port of this namespace. Bound here, before the filter, and
+     handed over by number like the listener. */
+  int proxy = -1;
+  if (with_proxy) {
+    proxy = nep_bind_listener(NEP_PORT);
+    if (proxy < 0) child_fail(ctl, "egress proxy listener");
+  }
   int hidden = 0, failed = 0;
   cover_host_sockets(paths, &hidden, &failed);
   int diag = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
   if (diag < 0) child_fail(ctl, "sock_diag socket");
   cloexec_inherited_sockets(ctl, go);
+  if (proxy >= 0) fcntl(proxy, F_SETFD, FD_CLOEXEC);
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) child_fail(ctl, "no_new_privs");
   int listener = build_and_install_filter();
   if (listener < 0) child_fail(ctl, "seccomp user-notification filter");
   /* From here a sendmsg would reach the (absent) supervisor: hand the two
      descriptors over by NUMBER with plain writes. */
   char msg[96];
-  int n = snprintf(msg, sizeof msg, "K%d %d %d %d", listener, diag, hidden, failed);
+  int n = snprintf(msg, sizeof msg, "K%d %d %d %d %d", listener, diag, hidden, failed, proxy);
   if (write_all(ctl, msg, (size_t)n) != 0) _exit(127);
   char ack = 0;
   if (read(go, &ack, 1) != 1 || ack != 'G') _exit(127);
   close(listener);
   close(diag);
+  if (proxy >= 0) close(proxy);
   close(ctl);
   close(go);
 }
@@ -912,12 +980,26 @@ static void supervise(pid_t child, int pidfd, int listener) {
   while (waitpid(child, &status, 0) < 0) {
     if (errno != EINTR) { status = 127 << 8; break; }
   }
-  if (nc_suppressed > 0) {
+  /* The egress proxy's connections made before the action ended are decided
+     and reported before the report ends (net_egress_proxy_linux.c). */
+  if (nc_proxy_started) nep_quiesce(3000);
+  pthread_mutex_lock(&nc_report_lock);
+  unsigned long suppressed = nc_suppressed, reached_suppressed = nc_reached_suppressed;
+  pthread_mutex_unlock(&nc_report_lock);
+  if (reached_suppressed > 0) {
     char line[64];
-    snprintf(line, sizeof line, "suppressed\t%lu\n", nc_suppressed);
+    snprintf(line, sizeof line, "reached-suppressed\t%lu\n", reached_suppressed);
     report_line(line);
   }
-  if (!nc_report_failed) report_line("end\n");
+  if (suppressed > 0) {
+    char line[64];
+    snprintf(line, sizeof line, "suppressed\t%lu\n", suppressed);
+    report_line(line);
+  }
+  pthread_mutex_lock(&nc_report_lock);
+  int report_failed = nc_report_failed;
+  pthread_mutex_unlock(&nc_report_lock);
+  if (!report_failed) report_line("end\n");
   close(listener);
   exit_like(status);
 }
@@ -941,7 +1023,8 @@ static void write_unenforced(const char *cause) {
    returns. `exempt_paths` (`n_exempt` entries) are the sockets left
    reachable: the blessed harness endpoint and the RunQuota endpoint. */
 int repro_net_confine_enter(const char *report_path, const char *const *exempt_paths,
-                            int n_exempt, char *errbuf, size_t errcap) {
+                            int n_exempt, const char *const *fetch_dests, int n_fetch,
+                            char *errbuf, size_t errcap) {
   if (errbuf && errcap) errbuf[0] = 0;
   nc_report_fd = open(report_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_APPEND, 0600);
   if (nc_report_fd < 0) {
@@ -951,7 +1034,7 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
   }
   report_line("reprobuild-net-denied v1\n");
 #if !NC_SUPPORTED
-  (void)exempt_paths; (void)n_exempt;
+  (void)exempt_paths; (void)n_exempt; (void)fetch_dests; (void)n_fetch;
   write_unenforced("no network-confinement backend for this architecture");
   close(nc_report_fd); nc_report_fd = -1;
   return 1;
@@ -991,7 +1074,7 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
   if (child == 0) {
     close(ctl[0]); close(go[1]);
     close(nc_report_fd); nc_report_fd = -1;
-    confine_child(ctl[1], go[0], supervisor, &paths);
+    confine_child(ctl[1], go[0], supervisor, &paths, n_fetch > 0);
     for (int i = 0; i < paths.n; i++) free(paths.items[i]);
     free(paths.items);
     return 0;
@@ -1020,7 +1103,7 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
     if (msg[0] == 'K') break;
   }
   msg[got > 0 ? got : 0] = 0;
-  int listener_num = -1, diag_num = -1, hidden = 0, failed = 0;
+  int listener_num = -1, diag_num = -1, hidden = 0, failed = 0, proxy_num = -1;
   const char *cause = NULL;
   char causebuf[640];
   if (got <= 0) {
@@ -1028,13 +1111,14 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
   } else if (msg[0] == 'F') {
     snprintf(causebuf, sizeof causebuf, "%s", msg + 1);
     cause = causebuf;
-  } else if (sscanf(msg, "K%d %d %d %d", &listener_num, &diag_num, &hidden, &failed) != 4) {
+  } else if (sscanf(msg, "K%d %d %d %d %d", &listener_num, &diag_num, &hidden, &failed,
+                    &proxy_num) != 5 || (n_fetch > 0) != (proxy_num >= 0)) {
     cause = "malformed hand-over from the confined child";
   } else if (pidfd < 0) {
     snprintf(causebuf, sizeof causebuf, "pidfd_open: %s", strerror(errno));
     cause = causebuf;
   }
-  int listener = -1;
+  int listener = -1, proxy = -1;
   if (!cause) {
     listener = (int)syscall(SYS_pidfd_getfd, pidfd, listener_num, 0);
     if (listener < 0) {
@@ -1047,6 +1131,13 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
         cause = causebuf;
       }
     }
+    if (!cause && proxy_num >= 0) {
+      proxy = (int)syscall(SYS_pidfd_getfd, pidfd, proxy_num, 0);
+      if (proxy < 0) {
+        snprintf(causebuf, sizeof causebuf, "pidfd_getfd(egress proxy): %s", strerror(errno));
+        cause = causebuf;
+      }
+    }
   }
   if (cause) {
     /* Tear the child down and run unconfined. */
@@ -1056,6 +1147,7 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
     while (waitpid(child, &st, 0) < 0 && errno == EINTR) {}
     nc_child = 0;
     if (listener >= 0) close(listener);
+    if (proxy >= 0) close(proxy);
     if (nc_diag_fd >= 0) { close(nc_diag_fd); nc_diag_fd = -1; }
     if (nc_host_diag_fd >= 0) { close(nc_host_diag_fd); nc_host_diag_fd = -1; }
     if (pidfd >= 0) close(pidfd);
@@ -1066,6 +1158,16 @@ int repro_net_confine_enter(const char *report_path, const char *const *exempt_p
   }
   fcntl(listener, F_SETFD, FD_CLOEXEC);
   fcntl(nc_diag_fd, F_SETFD, FD_CLOEXEC);
+  if (proxy >= 0) {
+    fcntl(proxy, F_SETFD, FD_CLOEXEC);
+    if (nep_start(proxy, fetch_dests, n_fetch, report_proxy_decision) == 0) {
+      nc_proxy_started = 1;
+    } else {
+      /* Without its proxy the action reaches nothing: everything it tries
+         is refused and reported, so it is still enforced, and it fails. */
+      report_line("refused\tproxy\tthe egress proxy could not start\t0\t\t\n");
+    }
+  }
   char line[128];
   snprintf(line, sizeof line, "enforced\thidden=%d\tcover-failed=%d\n", hidden, failed);
   report_line(line);

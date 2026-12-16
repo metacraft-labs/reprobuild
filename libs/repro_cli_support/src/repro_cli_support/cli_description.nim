@@ -2283,7 +2283,11 @@ proc withEnginePayloadEnv(body: NimNode): NimNode {.compileTime.} =
         "supervisor's report here (written by the engine)"
     boolFlag netDeniedUnmonitored is bool, visibility = hidden,
       help = "Run the confined command without monitoring it (written by " &
-        "the engine)")
+        "the engine)"
+    flag netFetchDestination is seq[string], format = equals,
+      visibility = hidden,
+      help = "A tracked destination of the confined netFetch command; its " &
+        "egress proxy grants only these (written by the engine)")
   result = body
   for stmt in result:
     if stmt.kind in {nnkCall, nnkCommand} and stmt.len >= 2 and

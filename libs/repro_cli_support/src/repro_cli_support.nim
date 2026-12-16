@@ -204,7 +204,7 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
     # available here (the report then says why, and the engine keeps the
     # result out of the cache). The supervisor never returns.
     let entered = enterNetDeniedConfinement(taken.netDeniedReport,
-      netDeniedExemptSockets(taken.env))
+      netDeniedExemptSockets(taken.env), taken.netFetchDestinations)
     if entered.entry == nceNoReport:
       stderr.writeLine(programName & ": " & entered.note)
   # The source roots the engine withheld from the action
@@ -38432,9 +38432,13 @@ proc buildActionJson*(action: BuildAction): JsonNode =
     "builtinText": action.builtinText,
     "builtinEntries": jsonStringSeq(action.builtinEntries),
     # Sandbox-And-Monitoring.md §"The Network Dimension": the mode, and the
-    # declared escape hatch (SRE-AREQ2), visible in the plan.
+    # declared escape hatch (SRE-AREQ2), visible in the plan; a netFetch
+    # edge's tracked destinations and, for a process fetch, its pins
+    # (SRE-M2).
     "networkMode": $action.networkMode,
-    "networkEscapeHatch": action.networkEscapeHatch
+    "networkEscapeHatch": action.networkEscapeHatch,
+    "netDestinations": jsonStringSeq(action.netDestinations),
+    "fetchPins": jsonStringSeq(action.fetchPins)
   }
 
 when defined(reproMaterializedCacheTest):

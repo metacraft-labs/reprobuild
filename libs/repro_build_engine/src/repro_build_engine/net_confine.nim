@@ -16,6 +16,14 @@
 ##
 ## The report is a transient hand-over from the supervisor to the engine,
 ## written once and read once (its format is in the C file's header).
+##
+## A ``netFetch`` process action (Sandbox-And-Monitoring.md, "Run-time
+## `netFetch` destinations as evidence (SRE-M2)") enters the same
+## confinement with its tracked destinations
+## (``--net-fetch-destination=<d>``, repeated): the supervisor then also
+## serves the egress proxy (``net_egress_proxy_linux.c``) on
+## ``127.0.0.1:NetFetchProxyPort`` inside the action's namespace, and the
+## report carries a ``reached`` line for every request it granted.
 
 import std/[options, os, strutils]
 
@@ -28,6 +36,15 @@ const
     ## run ``<cmd>`` confined, and write the supervisor's report to
     ## ``<file>``. The engine's own role-process flag, taken off before
     ## io-mon's parser reads the rest (``takeMonitorPayloadEnv``).
+  NetFetchDestinationFlag* = "--net-fetch-destination="
+    ## ``repro internal io monitor --net-denied-report=<file>
+    ## --net-fetch-destination=<d> ... -- <cmd>``: confine ``<cmd>`` as a
+    ## ``netFetch`` action whose tracked destinations are the ``<d>``. The
+    ## engine's own flag, as ``NetDeniedReportFlag`` is.
+  NetFetchProxyPort* = 39017
+    ## ``NEP_PORT`` of ``net_egress_proxy_linux.h``: the loopback port of the
+    ## egress proxy inside a confined ``netFetch`` action's namespace. Fixed,
+    ## so the action's environment does not vary between runs.
   NetDeniedReportHeader* = "reprobuild-net-denied v1"
   NetConfinementSupported* = defined(linux) and
     (defined(amd64) or defined(arm64))
@@ -35,10 +52,23 @@ const
     ## monitor writes ``unenforced`` and runs unconfined.
 
 when defined(linux):
+  # The proxy matches with `net_destinations.c`, which that module compiles.
+  import ./net_destinations
+  {.compile: "../../c/net_egress_proxy_linux.c".}
   {.compile: "../../c/net_confine_linux.c".}
+  {.passL: "-pthread".}
   proc reproNetConfineEnter(reportPath: cstring; exemptPaths: cstringArray;
-                            nExempt: cint; errbuf: cstring; errcap: csize_t): cint
+                            nExempt: cint; fetchDests: cstringArray;
+                            nFetch: cint; errbuf: cstring; errcap: csize_t): cint
     {.importc: "repro_net_confine_enter", cdecl.}
+
+proc netFetchProxyEnv*(): seq[(string, string)] =
+  ## The environment that names the egress proxy to a confined ``netFetch``
+  ## action's tools (curl, git and libcurl read these), with no exceptions.
+  let proxy = "http://127.0.0.1:" & $NetFetchProxyPort
+  @[("http_proxy", proxy), ("https_proxy", proxy), ("HTTP_PROXY", proxy),
+    ("HTTPS_PROXY", proxy), ("ALL_PROXY", proxy), ("all_proxy", proxy),
+    ("no_proxy", ""), ("NO_PROXY", "")]
 
 type
   NetConfinementEntry* = enum
@@ -61,7 +91,8 @@ proc blessedEndpointOf*(value: string): string =
     result = parsed.blessed.get.endpoint
 
 proc enterNetDeniedConfinement*(reportPath: string;
-                                exemptSockets: openArray[string]):
+                                exemptSockets: openArray[string];
+                                fetchDestinations: openArray[string] = []):
     tuple[entry: NetConfinementEntry, note: string] =
   ## Enter the confinement. Returns in the confined child, or in the
   ## original process when the mechanism is unavailable. The supervisor
@@ -72,6 +103,10 @@ proc enterNetDeniedConfinement*(reportPath: string;
   ## endpoint (``blessedEndpointOf``) and the RunQuota endpoint its clients
   ## resolve, through which a nested client takes a sub-lease of its
   ## action's grant.
+  ##
+  ## ``fetchDestinations``, non-empty for a ``netFetch`` action, are its
+  ## tracked destinations: the supervisor serves the egress proxy and grants
+  ## only what they grant.
   when defined(linux):
     var err = newString(512)
     var exempt: seq[string] = @[]
@@ -80,8 +115,11 @@ proc enterNetDeniedConfinement*(reportPath: string;
         exempt.add(path)
     let arr = allocCStringArray(exempt)
     defer: deallocCStringArray(arr)
+    # Never freed: the supervisor's proxy reads it until the process exits
+    # (the supervisor never returns here).
+    let dests = allocCStringArray(fetchDestinations)
     let rc = reproNetConfineEnter(reportPath.cstring, arr, cint(exempt.len),
-      err.cstring, csize_t(err.len))
+      dests, cint(fetchDestinations.len), err.cstring, csize_t(err.len))
     let note = $err.cstring
     case rc
     of 0: result = (nceConfined, "")
@@ -116,6 +154,11 @@ type
     cause*: string
     refusals*: seq[NetDeniedRefusal]
     suppressed*: int      ## refusals beyond the report's line budget
+    reached*: seq[string]
+      ## The requests the egress proxy granted a ``netFetch`` action, as
+      ## normalized URLs, each once, in first-reach order.
+    reachedSuppressed*: int
+      ## Distinct reached URLs beyond the report's budget (not listed).
 
 proc parseNetDeniedReport*(text: string): NetDeniedReport =
   ## The report's lines (``net_confine_linux.c``). Anything that is not a
@@ -146,6 +189,13 @@ proc parseNetDeniedReport*(text: string): NetDeniedReport =
         if fields[5].len > 0:
           r.objects = fields[5].split('\x1f')
         result.refusals.add(r)
+    of "reached":
+      if fields.len > 1 and fields[1].len > 0:
+        result.reached.add(fields[1])
+    of "reached-suppressed":
+      if fields.len > 1:
+        try: result.reachedSuppressed = parseInt(fields[1])
+        except ValueError: discard
     of "suppressed":
       if fields.len > 1:
         try: result.suppressed = parseInt(fields[1])
@@ -175,13 +225,18 @@ proc readNetDeniedReport*(path: string): NetDeniedReport =
       cause: "the network report cannot be read: " & err.msg)
 
 proc netDeniedFailureReason*(report: NetDeniedReport;
-                             declaredInputs: openArray[string]): string =
+                             declaredInputs: openArray[string];
+                             tracked: openArray[string] = []): string =
   ## The build error of an action whose report holds refusals: each
   ## destination, the process that tried it, and -- among the code objects
   ## mapped in that process -- those that are declared inputs of the action
   ## (for a rustc edge, the proc-macro's dynamic library: the "crate" of
   ## Build-Engine-And-Scheduler RQE-CG5 item h). Empty when nothing was
   ## refused.
+  ##
+  ## ``tracked`` are a ``netFetch`` action's tracked destinations: its
+  ## refusals are reaches outside them (Sandbox-And-Monitoring.md, SRE-M2),
+  ## and the reason names the set.
   if report.refusals.len == 0:
     return ""
   var parts: seq[string] = @[]
@@ -191,8 +246,10 @@ proc netDeniedFailureReason*(report: NetDeniedReport;
     if key in seen:
       continue
     seen.add(key)
-    var text = r.call & " to " & r.destination & " by " &
-      (if r.executable.len > 0: r.executable else: "pid " & $r.pid)
+    var text =
+      if r.call == "proxy": r.destination & " through the egress proxy"
+      else: r.call & " to " & r.destination & " by " &
+        (if r.executable.len > 0: r.executable else: "pid " & $r.pid)
     var named: seq[string] = @[]
     for o in r.objects:
       if o in declaredInputs and o notin named:
@@ -200,7 +257,12 @@ proc netDeniedFailureReason*(report: NetDeniedReport;
     if named.len > 0:
       text.add(" running code from " & named.join(", "))
     parts.add(text)
-  result = "network access refused at run time (the step declares no " &
-    "network access): " & parts.join("; ")
+  result =
+    if tracked.len > 0:
+      "network access outside the step's tracked destinations (" &
+        tracked.join(", ") & ") refused at run time: " & parts.join("; ")
+    else:
+      "network access refused at run time (the step declares no " &
+        "network access): " & parts.join("; ")
   if report.suppressed > 0:
     result.add("; and " & $report.suppressed & " more attempt(s)")

@@ -176,6 +176,8 @@ import repro_build_engine/monitor_flush
 import repro_build_engine/cache_refusal
 import repro_build_engine/net_confine
 export net_confine
+import repro_build_engine/net_destinations
+export net_destinations
 import repro_build_engine/nim_edge_isolation
 import repro_build_engine/embedded_root_scan
 import repro_build_engine/termination_signals
@@ -950,6 +952,14 @@ type
       ## without run-time network enforcement (``netDeniedEnforced``). The
       ## graph audit refuses a blank justification and a hatch on a
       ## ``netFetch`` action.
+    fetchPins*: seq[string]
+      ## Sandbox-And-Monitoring.md, "Run-time `netFetch` destinations as
+      ## evidence (SRE-M2)": the digests (``<algorithm>:<hex>``) a PROCESS
+      ## ``netFetch`` edge verifies before anything reads what it fetched.
+      ## They make it a fixed-output fetch, the only shape in which a process
+      ## edge may declare ``netFetch`` (rule 3); the graph audit refuses a
+      ## process ``netFetch`` edge without one. Shown in the plan with the
+      ## destinations; the script, not the engine, checks them.
     netDeniedReport*: string
       ## Where this run's network supervisor writes its report
       ## (``net_confine``), set by ``monitoredAction`` for an action it
@@ -5172,6 +5182,28 @@ type
     kind*: BuildActionKind
     reason*: string
 
+proc isFetchPin*(pin: string): bool =
+  ## ``<algorithm>:<hex>``: a lower-case algorithm name and an even number
+  ## of hex digits, at least 32 (128 bits).
+  let colon = pin.find(':')
+  if colon <= 0 or colon + 33 > pin.len:
+    return false
+  for ch in pin[0 ..< colon]:
+    if ch notin {'a' .. 'z', '0' .. '9', '-'}:
+      return false
+  let hex = pin[colon + 1 .. ^1]
+  if hex.len mod 2 != 0:
+    return false
+  for ch in hex:
+    if ch notin HexDigits:
+      return false
+  true
+
+proc looksLikeHttpDestination(dest: string): bool =
+  ## Spelled as an http(s) URL, so meant as a network destination.
+  dest.toLowerAscii.startsWith("http://") or
+    dest.toLowerAscii.startsWith("https://")
+
 proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
   ## Assert the network dimension holds together across a whole graph.
   ##
@@ -5192,6 +5224,12 @@ proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
   ## And two about the escape hatch (SRE-AREQ2): a blank justification
   ## declares nothing, and a ``netFetch`` action declares its tracked
   ## destinations instead.
+  ##
+  ## And three from SRE-M2 ("Run-time `netFetch` destinations as
+  ## evidence"): a destination spelled as an http(s) URL that does not
+  ## parse as one grants nothing and is refused; a PROCESS ``netFetch`` edge
+  ## must be a pinned fetch (``fetchPins``); and a pin must read
+  ## ``<algorithm>:<hex>``.
   result = @[]
   for action in g.actions:
     if action.networkEscapeHatch.len > 0:
@@ -5204,9 +5242,20 @@ proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
           kind: action.kind,
           reason: "a netFetch action declares tracked destinations; " &
             "networkEscapeHatch is for a netDenied action"))
+    for pin in action.fetchPins:
+      if not isFetchPin(pin):
+        result.add(NetworkPolicyAuditFinding(actionId: action.id,
+          kind: action.kind,
+          reason: "fetch pin '" & pin & "' is not <algorithm>:<hex>"))
     case action.networkMode
     of netFetch:
-      if action.kind notin NetworkFetchCapableKinds:
+      if action.kind == bakProcess and action.fetchPins.len == 0:
+        result.add(NetworkPolicyAuditFinding(actionId: action.id,
+          kind: action.kind,
+          reason: "a process netFetch edge must be a pinned fetch: it " &
+            "declares no fetchPins"))
+      elif action.kind != bakProcess and
+          action.kind notin NetworkFetchCapableKinds:
         result.add(NetworkPolicyAuditFinding(actionId: action.id,
           kind: action.kind,
           reason: "edge kind " & $action.kind & " may not declare netFetch"))
@@ -5214,6 +5263,22 @@ proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
         result.add(NetworkPolicyAuditFinding(actionId: action.id,
           kind: action.kind,
           reason: "netFetch declares no tracked destination"))
+      for dest in action.netDestinations:
+        if action.kind == bakProcess and destinationKind(dest) != ndkNetwork:
+          # A process edge reaches the network only through its egress
+          # proxy, which grants network destinations alone.
+          result.add(NetworkPolicyAuditFinding(actionId: action.id,
+            kind: action.kind,
+            reason: "a process netFetch edge reaches the network only " &
+              "through its egress proxy: tracked destination '" & dest &
+              "' is not an http(s) URL without user information, query " &
+              "or fragment"))
+        elif looksLikeHttpDestination(dest) and
+            destinationKind(dest) != ndkNetwork:
+          result.add(NetworkPolicyAuditFinding(actionId: action.id,
+            kind: action.kind,
+            reason: "tracked destination '" & dest & "' is not an http(s) " &
+              "URL without user information, query or fragment"))
     of netDenied:
       if action.netDestinations.len > 0:
         result.add(NetworkPolicyAuditFinding(actionId: action.id,
@@ -5249,6 +5314,45 @@ proc netDeniedEnforced*(action: BuildAction): bool =
         (action.kind == bakForeignProvision and action.provisionArgv.len > 0))
   else:
     false
+
+proc networkDestinations*(action: BuildAction): seq[string] =
+  ## The action's tracked destinations that are NETWORK destinations
+  ## (``ndkNetwork``): what its egress proxy may grant.
+  for dest in action.netDestinations:
+    if destinationKind(dest) == ndkNetwork:
+      result.add(dest)
+
+proc netFetchConfinable*(action: BuildAction): bool =
+  ## Whether this ``netFetch`` action runs a process that the egress proxy
+  ## mechanism governs, on any platform: a process action, or a built-in
+  ## edge that runs one process and tracks a network destination. (A
+  ## built-in whose destinations are all delegated is governed by its
+  ## delegate.) The graph audit admits only network destinations on a
+  ## process ``netFetch`` edge.
+  action.networkMode == netFetch and
+    (action.kind == bakProcess or
+      (action.kind == bakForeignProvision and
+        action.provisionArgv.len > 0 and
+        action.networkDestinations.len > 0))
+
+proc netFetchConfined*(action: BuildAction): bool =
+  ## Whether the engine confines this ``netFetch`` action at run time and
+  ## gives it the egress proxy (Sandbox-And-Monitoring.md, "Run-time
+  ## `netFetch` destinations as evidence (SRE-M2)", mechanism 2): on Linux,
+  ## a process action, or a built-in edge that runs one process, whose
+  ## tracked destinations include a network destination. A ``netFetch``
+  ## edge that runs in the engine's process checks its own requests
+  ## instead, and one with only delegated destinations is governed by its
+  ## delegate.
+  when defined(linux):
+    action.netFetchConfinable
+  else:
+    false
+
+proc netConfined*(action: BuildAction): bool =
+  ## Whether the action runs inside the network confinement: an enforced
+  ## ``netDenied`` action, or a confined ``netFetch`` one.
+  action.netDeniedEnforced or action.netFetchConfined
 
 proc withNetworkEscapeHatchIdentity*(action: BuildAction): BuildAction =
   ## The action keyed on its escape hatch: the weak fingerprint mixes
@@ -17236,11 +17340,26 @@ proc netDeniedReportPathFor(capturePath: string): string =
   ## for the same reason the capture is.
   capturePath & ".net-denied"
 
+proc netFetchFlags(action: BuildAction): seq[string] =
+  ## A confined ``netFetch`` action's tracked network destinations
+  ## (``--net-fetch-destination=<d>``) and the environment that names its
+  ## egress proxy (``--payload-env``, set for the command alone, after the
+  ## confinement is entered), else nothing.
+  if not action.netFetchConfined:
+    return
+  for dest in action.networkDestinations:
+    result.add(NetFetchDestinationFlag & dest)
+  for (name, value) in netFetchProxyEnv():
+    # `MonitorPayloadEnvFlag`, declared further down.
+    result.add("--payload-env=" & name & "=" & value)
+
 proc netDeniedFlag(action: BuildAction; capturePath: string): seq[string] =
-  ## ``--net-denied-report=<file>`` for an action under run-time
-  ## ``netDenied`` enforcement (``netDeniedEnforced``), else nothing.
-  if action.netDeniedEnforced:
-    @[NetDeniedReportFlag & netDeniedReportPathFor(capturePath)]
+  ## ``--net-denied-report=<file>`` for an action under run-time network
+  ## confinement (``netConfined``), with a ``netFetch`` action's
+  ## destinations (``netFetchFlags``), else nothing.
+  if action.netConfined:
+    @[NetDeniedReportFlag & netDeniedReportPathFor(capturePath)] &
+      netFetchFlags(action)
   else:
     @[]
 
@@ -17285,7 +17404,7 @@ proc confinedUnmonitored(action: BuildAction; config: BuildEngineConfig;
   ## action that is not enforced, that is not a process, or when no driver
   ## is wired (the engine then reports it unenforced, ``settleNetDenied``).
   result = action
-  if action.kind != bakProcess or not action.netDeniedEnforced:
+  if action.kind != bakProcess or not action.netConfined:
     return
   let monitorCli = monitorCliPath(config)
   if monitorCli.len == 0:
@@ -17300,8 +17419,8 @@ proc confinedUnmonitored(action: BuildAction; config: BuildEngineConfig;
   except CatchableError:
     return
   result.argv = @[monitorCli] & config.monitorCliArgs &
-    @[NetDeniedReportFlag & result.netDeniedReport, NetDeniedUnmonitoredFlag,
-      "--"] & action.argv
+    @[NetDeniedReportFlag & result.netDeniedReport, NetDeniedUnmonitoredFlag] &
+    netFetchFlags(action) & @["--"] & action.argv
 
 proc netDeniedInputCandidates(action: BuildAction): seq[string] =
   ## The action's declared inputs as absolute paths, each also resolved
@@ -17316,8 +17435,22 @@ proc netDeniedInputCandidates(action: BuildAction): seq[string] =
     except CatchableError:
       discard
 
+proc networkReachedDiagnostic*(reached: openArray[string];
+                               unrecorded = 0): string =
+  ## The evidence diagnostic of a ``netFetch`` action's reached destinations
+  ## (Sandbox-And-Monitoring.md, SRE-M2): the count and the first few.
+  const shown = 5
+  result = "network-reached: " & $reached.len & " destination(s): " &
+    reached[0 ..< min(shown, reached.len)].join(" ")
+  if reached.len > shown:
+    result.add(" … and " & $(reached.len - shown) & " more")
+  if unrecorded > 0:
+    result.add("; and " & $unrecorded & " more the report had no room for")
+
 proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
-    tuple[failure, unenforced: string, refuseCache: bool] =
+    tuple[failure, unenforced: string, refuseCache: bool,
+          reached: seq[string], reachedSuppressed: int,
+          violationEvent: string] =
   ## What run-time ``netDenied`` enforcement says of a finished action
   ## (Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
   ## Linux (SRE-M1)", "Consequences"): ``failure`` names the refused
@@ -17331,7 +17464,24 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
   ## no confinement to apply at all. Its runs are reported unenforced, and
   ## the cache is left as it was, as it is for that embedding's unmonitored
   ## actions: the spec's "a configuration with no monitor driver".
-  if not action.netDeniedEnforced:
+  ##
+  ## A confined ``netFetch`` action (SRE-M2) settles the same way. Its
+  ## refusals are reaches outside its tracked destinations: the trace event
+  ## is ``network-fetch-violation`` (``violationEvent``), and ``reached``
+  ## lists what its egress proxy granted, first-reach order, without
+  ## duplicates. A refusal also keeps the result out of the cache.
+  result.violationEvent =
+    if action.networkMode == netFetch: "network-fetch-violation"
+    else: "network-violation"
+  when not defined(linux):
+    # Mechanism 3: no confinement for a process `netFetch` off Linux until
+    # SRE-M3. It runs, reported unenforced, and its result is not cached.
+    if action.netFetchConfinable:
+      result.unenforced = "no network confinement for a netFetch process " &
+        "on this platform (Sandbox-And-Monitoring SRE-M3)"
+      result.refuseCache = true
+      return
+  if not action.netConfined:
     return
   if action.netDeniedReport.len == 0:
     if hosted:
@@ -17355,7 +17505,14 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
   # Refusals fail the action even from an incomplete report: each one was
   # an attempt the supervisor saw.
   result.failure = netDeniedFailureReason(report,
-    netDeniedInputCandidates(action))
+    netDeniedInputCandidates(action),
+    (if action.networkMode == netFetch: action.netDestinations else: @[]))
+  if result.failure.len > 0 and action.networkMode == netFetch:
+    result.refuseCache = true
+  for url in report.reached:
+    if url notin result.reached:
+      result.reached.add(url)
+  result.reachedSuppressed = report.reachedSuppressed
   if report.kind != ndrEnforced:
     result.unenforced = report.cause
     result.refuseCache = true
@@ -17446,7 +17603,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
       result.capturePath)
     result.action.provisionArgv = wrapper & action.provisionArgv
     result.action.provisionWrapperLen = wrapper.len
-    if action.netDeniedEnforced:
+    if action.netConfined:
       result.action.netDeniedReport = netDeniedReportPathFor(result.capturePath)
     return
   if action.kind != bakProcess:
@@ -17539,7 +17696,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
       # What the driver is handed, and why on its argv: `monitorDriverPrefix`.
       result.action.argv = monitorDriverPrefix(config, monitorCli, action,
         result.capturePath, siteTablePath) & action.argv
-      if action.netDeniedEnforced:
+      if action.netConfined:
         result.action.netDeniedReport =
           netDeniedReportPathFor(result.capturePath)
     # M9.R.13c.2: shim-library env seed is layered at LAUNCH time via
@@ -18667,7 +18824,8 @@ const
 
 proc takeMonitorPayloadEnv*(args: openArray[string]):
     tuple[rest: seq[string], env: seq[(string, string)], unset: seq[string],
-          netDeniedReport: string, netDeniedUnmonitored: bool] =
+          netDeniedReport: string, netDeniedUnmonitored: bool,
+          netFetchDestinations: seq[string]] =
   ## Split ``repro internal io monitor``'s arguments into the
   ## ``--payload-env=NAME=VALUE`` assignments and ``--payload-unset-env=NAME``
   ## removals that come before the command's ``--`` and everything else, in
@@ -18690,6 +18848,11 @@ proc takeMonitorPayloadEnv*(args: openArray[string]):
       continue
     elif not inCommand and arg == NetDeniedUnmonitoredFlag:
       result.netDeniedUnmonitored = true
+      continue
+    elif not inCommand and arg.startsWith(NetFetchDestinationFlag) and
+        arg.len > NetFetchDestinationFlag.len:
+      # SRE-M2: a confined `netFetch` action's tracked destinations.
+      result.netFetchDestinations.add(arg[NetFetchDestinationFlag.len .. ^1])
       continue
     elif not inCommand and arg.startsWith(MonitorPayloadUnsetEnvFlag) and
         arg.len > MonitorPayloadUnsetEnvFlag.len:
@@ -27604,6 +27767,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # Actions that ran unenforced although `netDeniedEnforced` (their cache
   # publication is refused, `settleNetDenied`).
   var netUnenforcedIds = initHashSet[string]()
+  # SRE-M2: what each confined `netFetch` action's egress proxy granted,
+  # recorded in its evidence (`networkReachedDiagnostic`).
+  var netReachedById = initTable[string, (seq[string], int)]()
   var launchedSucceeded = initHashSet[string]()
   var runQuotaDaemonReachable: Option[bool]
 
@@ -29385,11 +29551,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       runResult.results[idx].stderr = [runResult.results[idx].stderr,
         builtinNetCheck.failure].join("\n").strip()
       statuses[id] = asFailed
-      runResult.trace(id, "network-violation", builtinNetCheck.failure)
+      runResult.trace(id, builtinNetCheck.violationEvent,
+        builtinNetCheck.failure)
     if builtinNetCheck.unenforced.len > 0:
       if builtinNetCheck.refuseCache:
         netUnenforcedIds.incl(id)
       runResult.trace(id, "network-unenforced", builtinNetCheck.unenforced)
+    if builtinNetCheck.reached.len > 0:
+      netReachedById[id] = (builtinNetCheck.reached,
+        builtinNetCheck.reachedSuppressed)
+      runResult.trace(id, "network-fetch-reached",
+        builtinNetCheck.reached.join(" "))
     if (finished.status != asSucceeded or builtinNetRefused) and
         wrappedMonitorCaptures.getOrDefault(id).len > 0:
       # A built-in that ran its process under the monitor and failed: its
@@ -29427,6 +29599,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       finishStat("repro evidence collect", evidenceStart)
       if id in netUnenforcedIds:
         evidence.refuseCachePublication(cirNetworkUnenforced)
+      if id in netReachedById:
+        evidence.evidence.diagnostics.add(
+          networkReachedDiagnostic(netReachedById[id][0],
+            netReachedById[id][1]))
       if builtinCapture.len > 0:
         enqueueMonitorFlush(MonitorFlushJob(actionId: id,
           tempPath: builtinCapture, destPath: plan.action.monitorDepfile))
@@ -30761,7 +30937,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           # action under run-time `netDenied` enforcement keeps the wrapper,
           # which confines it -- unless hosting is `required`, which then
           # runs it hosted and reports it unenforced (`settleNetDenied`).
-          (not action.netDeniedEnforced or
+          (not action.netConfined or
             config.monitorHosting == mhmRequired)
 
         action.ensureOutputParents()
@@ -31565,11 +31741,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         runResult.results[idx].stderr =
           [runResult.results[idx].stderr, netCheck.failure].join("\n").strip()
         statuses[finished.id] = asFailed
-        runResult.trace(finished.id, "network-violation", netCheck.failure)
+        runResult.trace(finished.id, netCheck.violationEvent,
+          netCheck.failure)
       if netCheck.unenforced.len > 0:
         if netCheck.refuseCache:
           netUnenforcedIds.incl(finished.id)
         runResult.trace(finished.id, "network-unenforced", netCheck.unenforced)
+      if netCheck.reached.len > 0:
+        netReachedById[finished.id] = (netCheck.reached,
+          netCheck.reachedSuppressed)
+        runResult.trace(finished.id, "network-fetch-reached",
+          netCheck.reached.join(" "))
       if finished.status == asSucceeded and not netRefused:
         let action = runningItem.action
         invalidateCachedOutputs(action)
@@ -31655,6 +31837,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             "the next build re-executes: " & monitorFlushFailures[finished.id])
         if finished.id in netUnenforcedIds:
           evidence.refuseCachePublication(cirNetworkUnenforced)
+        if finished.id in netReachedById:
+          evidence.evidence.diagnostics.add(
+            networkReachedDiagnostic(netReachedById[finished.id][0],
+              netReachedById[finished.id][1]))
         runResult.results[idx].evidence = evidence.evidence
         traceVolatileRuntimeDrops(finished.id, evidence.evidence)
         if not evidence.publishable:
