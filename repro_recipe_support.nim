@@ -288,6 +288,13 @@ const
     ## `CatalogImportsOutputs` names the same files relative to the root).
 
   nixPackageFixtureActionId* = "reprobuild.test_fixtures.nix_package"
+  NixPackageFixtureNeedsHatch* = "repro.nim: the nix package fixture is " &
+    "not built by this engine: its nix build needs the network escape " &
+    "hatch declaration (withNetworkEscapeHatch), which this engine predates; " &
+    "build it with an engine that has it"
+    ## The failure of edge `nixPackageFixtureActionId` under an engine that
+    ## cannot declare its network escape hatch (Sandbox-And-Monitoring.md,
+    ## "An engine that cannot carry the declaration fails the edge closed").
   nixPackageOutPathFixture* = "build/test-fixtures/nix-package/out-path"
     ## The store path of `nix build <this checkout>#default`, recorded by edge
     ## `nixPackageFixtureActionId` (`scripts/build_nix_package_fixture.sh`,

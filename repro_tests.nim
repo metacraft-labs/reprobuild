@@ -35629,6 +35629,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g14",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_repro_nim_fixture_hatch_fails_closed_under_an_older_engine.nim",
+    binary: "build/test-bin/t_repro_nim_fixture_hatch_fails_closed_under_an_older_engine",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let repoRoot = currentSourcePath().parentDir.parentDir.paren..."),
+  TestSpec(
     source: "tests/integration/t_repro_prompt_is_fast_and_silent_outside_workspace.nim",
     binary: "build/test-bin/t_repro_prompt_is_fast_and_silent_outside_workspace",
     defines: @[],

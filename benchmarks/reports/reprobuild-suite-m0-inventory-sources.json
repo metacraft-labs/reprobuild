@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3666,
+    "nimTestBinaries": 3667,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 935,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3731
+    "testEntries": 3732
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2124,7 +2124,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2086,
+      "integration": 2087,
       "platform/destructive": 229,
       "pure unit": 935,
       "unclassified": 447
@@ -2359,9 +2359,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3666,
+    "nimTestBinaryCount": 3667,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3731
+    "testEntryCount": 3732
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -64814,6 +64814,25 @@
       "source": "tests/integration/t_repro_exec_survives_compile_time_tmpdir_removal.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repro_nim_fixture_hatch_fails_closed_under_an_older_engine",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_repro_nim_fixture_hatch_fails_closed_under_an_older_engine.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

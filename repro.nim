@@ -3366,29 +3366,40 @@ package reprobuild:
     # OUTPUT is still fingerprinted as the gates' typed input, so a re-run
     # that records the same path does not re-run them.
     when defined(linux) or defined(macosx):
-      let nixPackageEdge = shell(
-        command = "bash scripts/build_nix_package_fixture.sh",
-        actionId = nixPackageFixtureActionId,
-        extraInputs = @["scripts/build_nix_package_fixture.sh"],
-        extraOutputs = @[nixPackageOutPathFixture],
-        cacheable = false)
       # `nix build` hands the build to the nix-daemon over its unix socket,
       # and the daemon fetches and substitutes on the client's behalf: the
-      # same reason the dev-env introspection edge declares the network
-      # escape hatch (`NixDevEnvNetworkEscapeHatch`). Without it run-time
-      # network confinement refuses the daemon socket.
+      # same reason the dev-env introspection edge declares the hatch
+      # (`NixDevEnvNetworkEscapeHatch`). Without it run-time network
+      # confinement refuses the daemon socket.
       #
-      # Declared through `withNetworkEscapeHatch`, and only when the DSL
-      # has it, because this recipe is also compiled by the PINNED engine
-      # that gates every push. An engine from before the confinement has
-      # neither the hatch nor `shell(networkEscapeHatch = ...)`, and
-      # confines nothing, so the edge needs no hatch there.
+      # This recipe also compiles under engines that predate the
+      # declaration: every gate that runs the org-pinned engine compiles it.
+      # Such an engine gets an edge with the same id, inputs and outputs
+      # that fails with an error naming what is missing, and never the
+      # `nix build` without its declaration (Sandbox-And-Monitoring.md,
+      # "An engine that cannot carry the declaration fails the edge
+      # closed").
       when declared(withNetworkEscapeHatch):
+        let nixPackageEdge = shell(
+          command = "bash scripts/build_nix_package_fixture.sh",
+          actionId = nixPackageFixtureActionId,
+          extraInputs = @["scripts/build_nix_package_fixture.sh"],
+          extraOutputs = @[nixPackageOutPathFixture],
+          cacheable = false)
         discard withNetworkEscapeHatch(nixPackageEdge,
           "nix build drives the nix-daemon, which fetches and substitutes " &
           "on its behalf")
-      appendRegisteredActionToolIdentityRefs(nixPackageEdge.id,
-        ["bash", "nix", "mkdir", "mv", "rm"])
+        appendRegisteredActionToolIdentityRefs(nixPackageEdge.id,
+          ["bash", "nix", "mkdir", "mv", "rm"])
+      else:
+        let nixPackageEdge = shell(
+          command = "echo " & quoteShell(NixPackageFixtureNeedsHatch) &
+            " >&2; exit 1",
+          actionId = nixPackageFixtureActionId,
+          extraInputs = @["scripts/build_nix_package_fixture.sh"],
+          extraOutputs = @[nixPackageOutPathFixture],
+          cacheable = false)
+        appendRegisteredActionToolIdentityRefs(nixPackageEdge.id, ["bash"])
       discard collect("test-package-fixtures", @[nixPackageEdge])
 
     let ioMonSrc = block:
