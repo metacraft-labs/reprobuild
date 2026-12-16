@@ -70424,6 +70424,38 @@ proc siblingExactPinFindingsOf*(consumer, workspaceRoot: string;
       sibling: sib.name, checkout: sib.checkout, file: p.file, line: p.line,
       revision: p.rev, reason: recipePinComment(texts[p.file], p.line)))
 
+proc reproLockSiblingResolutions(root: string):
+    seq[tuple[identity, rev: string]] =
+  ## The sibling repositories the committed `repro.lock` of the repo at
+  ## ``root`` resolves: each one's canonical repository URL and the revision
+  ## the lock names. Empty when there is no lock or it cannot be read. The
+  ## callers use it only to leave MORE inputs out of a substitution
+  ## (``lockRevisionsOf``), so an unreadable lock leaves every input as it
+  ## was, never silently uncompared.
+  let lockFile = root / CommittedLockFileName
+  if not fileExists(extendedPath(lockFile)): return
+  try:
+    let ld = parseLockedDepsAt(readFile(extendedPath(lockFile)), root)
+    for d in ld.deps:
+      if isSelfLockedDep(d) or d.coordinates.kind != ckVcs: continue
+      result.add((identity: canonicalRepositoryUrl(d.coordinates.url),
+        rev: d.coordinates.revision.toLowerAscii()))
+  except CatchableError:
+    discard
+
+proc lockRevisionsOf(resolutions: seq[tuple[identity, rev: string]];
+    identity: string): seq[string] =
+  ## The revisions ``resolutions`` (``reproLockSiblingResolutions``) name for
+  ## the repository with canonical URL ``identity``; empty when the lock does
+  ## not resolve it. Matched by repository identity only, never by checkout
+  ## path: the two locks are held to one revision of a REPOSITORY (the "both
+  ## or neither" hold of the commit-time re-pin matches the same way), so a
+  ## `repro.lock` entry that reaches the same checkout from a mirror or a
+  ## fork URL is another repository and holds nothing here.
+  if identity.len == 0: return
+  for r in resolutions:
+    if r.identity == identity: result.add(r.rev)
+
 proc hookDevelopSetOf(repoRoot, workspaceRoot: string;
     repos: seq[ResolvedRepo]): HookDevelopSet =
   ## §16.5 — the flake half of the managed hooks' develop set for the repo at
@@ -70502,6 +70534,27 @@ proc hookDevelopSetOf(repoRoot, workspaceRoot: string;
     ## The absolute checkout of workspace repo ``r``, or "".
     if ws.len == 0 or r.path.len == 0 or r.path == ".": return ""
     os.normalizedPath(absolutePath(ws / r.path))
+  # What this repo's own `repro.lock` resolves, for the floating inputs that
+  # an exact `flake.nix` pin of the same repository holds through it (below).
+  let lockSiblings = reproLockSiblingResolutions(flakeRoot)
+  proc exactPinOfRepository(identity, besides: string;
+      preferRevs: seq[string]): int =
+    ## The index in ``constraints.inputs`` of an exact `flake.nix` pin of the
+    ## repository ``identity`` under an input other than ``besides``, or -1.
+    ## Of several, the one whose revision is among ``preferRevs`` (the
+    ## revision `repro.lock` names, which is the pin actually holding the
+    ## entry), else the first in `flake.nix` order: it is the pin the
+    ## pre-commit log names as holding the input.
+    if identity.len == 0: return -1
+    result = -1
+    for i, other in constraints.inputs:
+      if other.exactRev.len == 0 or other.input == besides: continue
+      var otherIdentity = other.canonicalRepo
+      if otherIdentity.len == 0 and other.input in resolvedBy:
+        otherIdentity = resolvedBy[other.input].canonicalRepo
+      if otherIdentity != identity: continue
+      if other.exactRev.toLowerAscii() in preferRevs: return i
+      if result < 0: result = i
   for c in constraints.inputs:
     # Only what the LOCK resolves: a `follows` input, or one the lock does
     # not carry, has no node of its own to compare with anything.
@@ -70592,6 +70645,25 @@ proc hookDevelopSetOf(repoRoot, workspaceRoot: string;
         pin.repo = repo.name
         pin.path = path
         result.pinnedByRecipe.add(pin)
+        continue
+    if c.exactRev.len == 0 and lockSiblings.len > 0 and
+        not (repo.name in overrides.names or path in overrides.paths):
+      # A floating input of a repository that this repo's `repro.lock` also
+      # resolves, next to an exact `flake.nix` pin of the same repository.
+      # Both locks must name one revision of a repository they both resolve,
+      # and the pin cannot move, so the `repro.lock` entry stays at the pin
+      # and this input stays with it: the commit-time re-pin holds it with
+      # the `repro.lock` entry every time. Comparing it with the checkout
+      # would refuse every push with a refresh the re-pin always holds, so it
+      # is held by the pin, as a `repro.nim` pin holds its whole repository.
+      # The shell's bulk rule (``bulkExactFlakePins``) does not substitute
+      # it either.
+      let lockRevs = lockRevisionsOf(lockSiblings, identity)
+      let held = exactPinOfRepository(identity, c.input, lockRevs)
+      if held >= 0 and lockRevs.len > 0:
+        result.pinnedByRecipe.add(RecipePinnedSibling(input: c.input,
+          repo: repo.name, path: path, canonicalRepo: identity,
+          pin: constraints.inputs[held], flakePath: constraints.flakePath))
         continue
     result.flakeMembers.add(HookFlakeMember(input: c.input, repo: repo.name,
       bindKey: stripped, path: path, exactPinOverridden: overridden))
@@ -111471,6 +111543,16 @@ type
       ## ``--only`` / ``--except`` exactly as given: a repo they excluded was
       ## left out ON PURPOSE, and the bind report says nothing about it.
     exceptNames: seq[string]
+    exceptInputs: seq[string]
+      ## Flake INPUTS (not repos) left out on purpose: the binder binds none
+      ## of them, whichever checkout their repository coordinates name, and
+      ## says nothing about them. ``exceptNames`` is keyed by repo, and one
+      ## repository can be resolved by several inputs: a floating input that
+      ## develop mode substitutes beside inputs that pin the same repository
+      ## by exact revision. The floating one selects that repository's
+      ## checkout, and a repo-keyed exclusion cannot then keep the exact pins
+      ## away from it. Only the managed hooks' selection
+      ## (``hookFlakeSelection``) fills this.
     notices: seq[string]   ## non-fatal; still reported, never swallowed
     refusals: seq[string]  ## fatal; ``ok`` is false when any is present
     emptyLockSet: bool
@@ -111761,10 +111843,10 @@ proc hookFlakeSelection(hs: HookDevelopSet;
   ## by its name would leave it unbound, and the hook would neither re-pin nor
   ## refuse an input whose sibling moved.
   ##
-  ## An input pinned by recipe goes into ``exceptNames`` under both keys: it
-  ## is left out on purpose, so the binder's inventory says nothing about it,
-  ## and the hook's own log names it as "pinned by recipe, not compared"
-  ## instead.
+  ## An input pinned by recipe goes into ``exceptInputs`` under its own name,
+  ## and into ``exceptNames`` under both keys: it is left out on purpose, so
+  ## the binder neither binds it nor says anything about it, and the hook's
+  ## own log names it as "pinned by recipe, not compared" instead.
   result.ok = true
   result.workspaceRoot = workspaceRoot
   result.checkoutOf = initTable[string, string]()
@@ -111798,6 +111880,12 @@ proc hookFlakeSelection(hs: HookDevelopSet;
       result.sourceOf[key] = memberSources[0]
     if key notin result.selected: result.selected.add(key)
   for p in hs.pinnedByRecipe:
+    # By INPUT first. The repo-keyed exclusions below only stop the binder
+    # when no compared member selects the same repository; when one does (a
+    # floating input of the repository beside exact pins of it), the binder
+    # finds that member's checkout by repository identity and would compare
+    # every pin with it, although no pin is substituted by the shell.
+    if p.input notin result.exceptInputs: result.exceptInputs.add(p.input)
     let stripped = stripFlakeInputSuffix(p.input,
       defaultFlakeInputStripSuffixes)
     if stripped notin result.exceptNames: result.exceptNames.add(stripped)
@@ -111928,6 +112016,9 @@ proc flakeBindInputsToCheckouts(inputNames: openArray[string];
       membershipFailure = err.msg
   for name in inputNames:
     if fileExists(flakeRoot / "flake.lock") and not originals.inputs.hasKey(name): continue
+    # An input the caller left out by name is never bound, even when its
+    # repository is selected for another input (see ``exceptInputs``).
+    if name in selection.exceptInputs: continue
     var repo = stripFlakeInputSuffix(name, suffixes)
     var candidatePath = if wsRoot.len > 0: wsRoot / repo else: ""
     let coordinate = flakeOriginalRepository(originals.inputs.getOrDefault(name))
@@ -112132,6 +112223,8 @@ proc bulkExactFlakePins(flakeRoot, workspaceRoot: string;
       discard
   let explicitOverrides = explicitDevelopOverrideTargets(workspaceRoot,
     flakeRoot)
+  let lockSiblings = reproLockSiblingResolutions(
+    os.normalizedPath(absolutePath(flakeRoot)))
   let base = if workspaceRoot.len > 0: workspaceRoot else: flakeRoot
   let originals = flakeInputOriginals(flakeRoot, report)
   var candidates: seq[ResolvedRepo]
@@ -112176,6 +112269,21 @@ proc bulkExactFlakePins(flakeRoot, workspaceRoot: string;
              p.path == os.normalizedPath(absolutePath(checkout))):
           hit = i
           break
+      # A `flake.nix` pin of the same repository under another input holds
+      # this floating input too when this repo's `repro.lock` also resolves
+      # the repository: both locks must name one revision of it, and the pin
+      # cannot move (the hooks apply the same rule, ``hookDevelopSetOf``).
+      let lockRevs = lockRevisionsOf(lockSiblings, identity)
+      if hit < 0 and lockRevs.len > 0:
+        # The pin at the revision `repro.lock` names when there is one (the
+        # pin holding the entry), else the first: the same choice as the
+        # hooks', so both name one pin.
+        for i, p in pins:
+          if p.input.len > 0 and p.input != name and p.identity == identity:
+            if hit < 0: hit = i
+            if p.rev.toLowerAscii() in lockRevs:
+              hit = i
+              break
     if hit < 0 or selected.key.len == 0:
       # Not pinned, or not substitutable in the first place (the binder names
       # why): nothing for this rule to skip.
@@ -112252,6 +112360,28 @@ proc flakeShellBindingsOf(flakeRoot: string; selection: DevelopSetSelection;
     result.selection.exceptNames, flakeRoot)
   result.ok = true
 
+proc shellMaySubstituteAnExactPin(workspaceRoot, flakeRoot: string): bool =
+  ## Can develop mode, as the hooks ask it (`repro flake override-args --all`,
+  ## ``flakeShellBindingsOf`` with ``DevelopSetSelection(mode: dasmAll)``),
+  ## substitute ANY exact recipe pin of the flake at ``flakeRoot``?
+  ##
+  ## This is not a second reading of the override files that could disagree
+  ## with the shell; it is the shell's own precondition. Its bulk rule
+  ## (``bulkExactFlakePins``) keeps a pinned input only when it is explicit:
+  ## the input's repo is in ``selection.onlyNames``, or its repo name or
+  ## checkout is named by ``explicitDevelopOverrideTargets(
+  ## selection.workspaceRoot, flakeRoot)``. For the selection the hooks ask
+  ## with, ``onlyNames`` is empty: ``flakeDevelopSelectionOf`` sets it only
+  ## from ``developAllArgsOf(selection).only``, a copy of ``selection.only``,
+  ## which a ``dasmAll`` selection leaves empty. ``selection.workspaceRoot``
+  ## is ``flakeOverrideWorkspaceRoot`` of the root the hooks pass, which is
+  ## the root read here. So when this answers false, the shell cannot keep
+  ## any exact pin in its substitution, and the minutes-long develop-set query
+  ## (which can also fail over an unrelated repo) is not needed to know it.
+  let explicit = explicitDevelopOverrideTargets(
+    flakeOverrideWorkspaceRoot(workspaceRoot), flakeRoot)
+  explicit.names.len > 0 or explicit.paths.len > 0
+
 proc hookSubstitutedDevelopSet(hs: HookDevelopSet;
     flakeRoot, workspaceRoot: string; identity: GitToolIdentity):
     tuple[ok: bool; hookSet: HookDevelopSet; refusals: seq[string]] =
@@ -112277,7 +112407,12 @@ proc hookSubstitutedDevelopSet(hs: HookDevelopSet;
   ## set: develop mode then places nothing, so nothing is substituted.
   result.hookSet = hs
   result.hookSet.flakeMembers = @[]
-  if hs.flakeMembers.len == 0:
+  if hs.flakeMembers.len == 0 and (hs.pinnedByRecipe.len == 0 or
+      not shellMaySubstituteAnExactPin(workspaceRoot, flakeRoot)):
+    # Nothing to compare: no member, and no pin the shell could substitute
+    # (``shellMaySubstituteAnExactPin`` is the shell's own precondition).
+    # With an explicit override recorded the shell is asked, because which
+    # pins it then substitutes is its answer, not the hooks'.
     result.ok = true
     return
   # input -> the checkout the shell substitutes for it. A member is kept only
@@ -112336,6 +112471,34 @@ proc hookSubstitutedDevelopSet(hs: HookDevelopSet;
         if ("flake input '" & m.input & "'") in line and
             line notin result.hookSet.notices:
           result.hookSet.notices.add(line)
+  # An exact pin is left uncompared only when the shell really builds it at
+  # its pin. ``hookDevelopSetOf`` decided "an explicit override substitutes
+  # it" from the override files; the shell decides it in its bulk rule
+  # (``bulkExactFlakePins``), keyed by the develop set's names and checkout
+  # paths, and the two can disagree (a membership name that differs from the
+  # locked dependency name, a checkout reached through another spelling of
+  # its directory). The shell's answer is the one that describes the build,
+  # so a pin it substitutes becomes a compared member, flagged
+  # ``exactPinOverridden`` so the commit refusal for an overridden exact pin
+  # applies. Left as a pin it would be skipped by the binder without a word,
+  # which is the gate failing open.
+  var stillPinned: seq[RecipePinnedSibling]
+  for p in hs.pinnedByRecipe:
+    let shellPath = bound.getOrDefault(p.input, "")
+    if shellPath.len == 0:
+      stillPinned.add(p)
+      continue
+    let m = HookFlakeMember(input: p.input, repo: p.repo,
+      bindKey: stripFlakeInputSuffix(p.input, defaultFlakeInputStripSuffixes),
+      path: p.path, exactPinOverridden: true)
+    if sameCheckout(shellPath, p.path):
+      result.hookSet.flakeMembers.add(m)
+    else:
+      result.hookSet.notSubstituted.add(m)
+      result.hookSet.notices.add("flake input '" & m.input & "' is bound " &
+        "by the hooks to " & m.path & " but develop mode substitutes " &
+        shellPath & " for it, so it is not compared with either checkout")
+  result.hookSet.pinnedByRecipe = stillPinned
   result.ok = true
 
 proc flakeLocalDirOfOverrideRef*(rf: string): string =
@@ -116812,6 +116975,25 @@ proc refreshFlakeLockAtCommit*(workspaceRoot, currentRepo: string;
         if pinned.len == 0 or pinned != b.rev:
           candidateMoved = true
           break
+    if not candidateMoved and hookSet.pinnedByRecipe.len > 0:
+      # The scan above skipped the exact pins, which the shell does not
+      # substitute in its bulk mode. An explicit develop override can make it
+      # substitute one, and whether it does is the authoritative path's
+      # question (``hookSubstitutedDevelopSet``), so hand over when any
+      # explicit override is recorded and a pinned sibling's checkout is not
+      # at the revision the lock names. Without an override nothing here can
+      # be substituted (``shellMaySubstituteAnExactPin``, the shell's own
+      # precondition), and the commit stays on the cheap path.
+      if shellMaySubstituteAnExactPin(workspaceRoot, flakeRoot):
+        var lockedOf = initTable[string, string]()
+        for r in flakeLockResolutions(lockText): lockedOf[r.input] = r.lockedRev
+        let git = ensureGitToolResolvable(tpmPathOnly, getEnv("PATH"))
+        for p in hookSet.pinnedByRecipe:
+          let head = gitRunPlainQuery(git, ["-C", p.path, "rev-parse", "HEAD"])
+          if head.code != 0 or
+              head.output.strip() != lockedOf.getOrDefault(p.input, ""):
+            candidateMoved = true
+            break
     if not candidateMoved:
       result.line = "flake-lock up-to-date: every overridable input of " &
         lockPath & " already names its sibling's HEAD; not touched"
@@ -116833,6 +117015,9 @@ proc refreshFlakeLockAtCommit*(workspaceRoot, currentRepo: string;
     result.consulted = @[]
     for m in substituted.hookSet.flakeMembers:
       result.consulted.add(describeHookFlakeMember(m))
+    result.pinnedByRecipe = @[]
+    for p in substituted.hookSet.pinnedByRecipe:
+      result.pinnedByRecipe.add(describeRecipePin(p))
     for m in substituted.hookSet.notSubstituted:
       result.notSubstituted.add(describeNotSubstituted(m))
     let outcome = executeFlakeLockRefresh(flakeRoot, workspaceRoot,

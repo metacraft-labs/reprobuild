@@ -71,6 +71,47 @@
 ##     alike: `lib` moving changes nothing, and once `spare` (and `lib`) are
 ##     in the develop set, `spare` moving re-pins the input to `spare`'s
 ##     HEAD. A name never binds an input that has a repository URL.
+##   * `t_several_exact_pins_of_one_sibling_are_not_compared` — `app` pins
+##     ONE sibling repository through three inputs, attribute-set form:
+##     `lib-src` and `lib-darwin` by exact revision, at two DIFFERENT
+##     revisions, and `lib-hub` floating. `lib` has a lock record, so develop
+##     mode substitutes it for the floating input, and its checkout is ahead
+##     of both exact pins (no single revision could satisfy both).
+##       1. the commit neither re-pins nor refuses either exact pin, and the
+##          push gate does not refuse them (no `flake_lock_stale`, no
+##          edit-the-pin remedy);
+##       2. `lib` moves again: the floating `lib-hub` IS re-pinned to its HEAD
+##          while both exact-pin nodes stay byte-identical, and the gate passes;
+##       3. positive control: after `repro develop --only=lib`, an explicit
+##          override, the same exact pins ARE compared, and the gate refuses
+##          naming both inputs.
+##   * `t_an_exact_pin_the_shell_substitutes_is_compared` — an explicit
+##     override that the shell honours but that a second reading of the
+##     override files would miss: the membership calls the repository
+##     `legacy-lib`, its lock record and the override call it `lib`, and the
+##     override names the checkout through a symlink. The shell substitutes
+##     the pinned `lib-src`, so the push gate refuses it and so does the
+##     commit, because the hooks take the shell's answer.
+##   * `t_a_sibling_resolved_by_both_locks_beside_an_exact_pin` — `app`
+##     resolves `lib` in its `repro.lock` and through the three flake inputs
+##     above, all at one revision, and `lib` moves ahead. The exact pins hold
+##     the `repro.lock` entry, and the two locks must agree, so the floating
+##     `lib-hub` is held as well: the shell does not substitute it, the commit
+##     leaves both locks byte-identical and names it as pinned by recipe, and
+##     the push gate does not refuse it with a refresh that could never land.
+##     The pre-commit log names the pin holding it by its line; every pin
+##     there is at one revision, because the two locks must agree on each
+##     resolution (a pin at another revision is refused at the commit).
+##   * `t_exact_pins_alone_do_not_need_the_develop_set` — `app` pins `lib` by
+##     exact revision only, no develop override is recorded anywhere, and an
+##     unrelated repo's lock is unreadable, so the workspace's develop set
+##     cannot be resolved. Without an override the shell cannot substitute a
+##     pin, so neither the push gate nor the commit asks it: both pass.
+##   * `t_a_mirror_entry_in_the_repro_lock_does_not_hold_a_floating_input` —
+##     as the case with both locks, but `repro.lock` fetches `lib`'s checkout
+##     from a mirror URL. That is another repository as far as the two locks'
+##     agreement goes, so `lib-hub` is not held: the shell substitutes it and
+##     the commit re-pins it to the checkout.
 ##
 ## Falsifiability (observed against the base commit this was written on):
 ## case 1 fails at step 1 — `lib` has no lock record, so the workspace-wide
@@ -89,6 +130,29 @@
 ## coordinates only from github/gitlab/sourcehut originals, case 4 step 2
 ## fails: `override-args` bound `lib-src` to `lib` by name, so the hook (bound
 ## to `spare` by URL) compared nothing and the input kept its pin.
+##
+## The case with several exact pins of one sibling was written against
+## reprobuild `agents` 0f894e0405, where it fails from step 1 on: the floating
+## `lib-hub` put `lib` into the binder's selection, and the binder then bound
+## EVERY input whose repository coordinates name `lib`, the exact pins
+## included, so they were compared with the checkout after all. The commit was
+## refused (the re-pin would have had to move both pins in `flake.nix`), and
+## the push gate refused `flake_lock_stale` for `lib-src` and `lib-darwin`,
+## printing the edit-the-pin remedy for each. Removing only the binder's
+## by-input exclusion (`exceptInputs`) brings back exactly those failures.
+## With that exclusion alone, and the hooks still deciding from the override
+## files whether an override substitutes a pin, the case whose override only
+## the shell recognises passes the push gate and the commit, and the case
+## resolving `lib` in both locks is refused at the push for `lib-hub`, with a
+## refresh the commit-time re-pin holds every time. Separately: keeping every
+## exact pin uncompared even when the shell substitutes it fails the first at
+## the gate and the commit; letting the shell substitute `lib-hub` fails the
+## second at `override-args`; not handing the commit pre-filter over when an
+## explicit override exists fails the first at the commit only; asking the
+## shell about pins although no override is recorded fails the case whose
+## develop set cannot be resolved, at the gate; and relating a `repro.lock`
+## entry to a flake input by checkout path rather than by repository fails
+## the case with a mirror entry, which then holds `lib-hub` back.
 ##
 ## Test-double policy: NO mocks, doubles or fakes. Real bare origins, real
 ## clones, a real workspace manifest read by the production resolver, a real
@@ -289,6 +353,54 @@ proc noSiblingRefusal(fx: Nf2Fixture; gate: tuple[code: int; output: string;
   check not hasGateFailure(gate.report, "flake_lock_stale")
   check not hasGateFailure(gate.report, "committed_lock_sibling_pin_stale")
   check gate.code == 0
+
+proc severalPinsFlakeNix(fx: Nf2Fixture; srcRev, darwinRev: string): string =
+  ## Three inputs of the ONE repository `lib`, written in the attribute-set
+  ## form a flake uses when an input carries more than a URL: two pinned by
+  ## exact revision at different revisions, one floating on `main`.
+  let origin = originUrl(fx, "lib")
+  "{\n" &
+  "  description = \"several exact pins of one sibling\";\n" &
+  "  inputs = {\n" &
+  "    # The release build, held at a reviewed revision.\n" &
+  "    lib-src = {\n" &
+  "      url = \"git+" & origin & "?ref=main&rev=" & srcRev & "\";\n" &
+  "    };\n" &
+  "    # Another deployment, held at an older revision.\n" &
+  "    lib-darwin = {\n" &
+  "      url = \"git+" & origin & "?ref=main&rev=" & darwinRev & "\";\n" &
+  "    };\n" &
+  "    lib-hub = {\n" &
+  "      url = \"git+" & origin & "?ref=main\";\n" &
+  "    };\n" &
+  "    nixpkgs.url = \"github:NixOS/nixpkgs\";\n" &
+  "  };\n" &
+  "  outputs = _: { };\n" &
+  "}\n"
+
+proc severalPinsFlakeLock(fx: Nf2Fixture; srcRev, darwinRev,
+    hubRev: string): string =
+  let origin = originUrl(fx, "lib")
+  "{\n  \"nodes\": {\n" &
+  lockedNode("lib-darwin", origin, darwinRev,
+    "sha256-1v2PzTwKsfeBptF8u/G0w9eh6GDsib/62l5cyuKNGYM=", "    ",
+    originalRev = darwinRev) & ",\n" &
+  lockedNode("lib-hub", origin, hubRev,
+    "sha256-2v2PzTwKsfeBptF8u/G0w9eh6GDsib/62l5cyuKNGYM=", "    ") & ",\n" &
+  lockedNode("lib-src", origin, srcRev,
+    "sha256-fv2PzTwKsfeBptF8u/G0w9eh6GDsib/62l5cyuKNGYM=", "    ",
+    originalRev = srcRev) & ",\n" &
+  "    \"nixpkgs\": {\n" &
+  "      \"locked\": { \"lastModified\": 1735563628, \"narHash\": " &
+    "\"sha256-OZiZ3m8SCMfh3B6bfGC/Bm4x3qc1m2SVEAlkV6iY7Yg=\", \"owner\": " &
+    "\"NixOS\", \"repo\": \"nixpkgs\", \"rev\": " &
+    "\"5e4fbfb6b3de1aa2872b76d49fafc942626e2add\", \"type\": \"github\" },\n" &
+  "      \"original\": { \"id\": \"nixpkgs\", \"type\": \"indirect\" }\n" &
+  "    },\n" &
+  "    \"root\": { \"inputs\": { \"lib-darwin\": \"lib-darwin\", " &
+    "\"lib-hub\": \"lib-hub\", \"lib-src\": \"lib-src\", " &
+    "\"nixpkgs\": \"nixpkgs\" } }\n" &
+  "  },\n  \"root\": \"root\",\n  \"version\": 7\n}\n"
 
 suite "the managed hooks consult only the repo's own dependencies":
 
@@ -600,3 +712,358 @@ suite "the managed hooks consult only the repo's own dependencies":
         "pinned by recipe, not compared: (none)"
       publishRepo(fx, fx.app)
       noSiblingRefusal(fx, gatePrePush(fx))
+
+  test "t_several_exact_pins_of_one_sibling_are_not_compared":
+    if not nf2Prerequisites(
+        "t_several_exact_pins_of_one_sibling_are_not_compared"):
+      skip("needs git on PATH and a built ./build/bin/repro (named above)")
+    else:
+      # One sibling repository, three inputs: two exact pins at different
+      # revisions and one floating input. The floating input is what puts
+      # `lib` into the develop set the hooks compare; the exact pins must
+      # still be left out of the comparison, input by input: an exact pin
+      # that no explicit develop override substitutes is never compared with
+      # the checkout.
+      let fx = setupOwnDepsFixture("several-pins")
+      defer: removeDir(fx.scratch)
+      isolateNf2Config(fx)
+      defer: releaseNf2Config()
+      let libSeed = fx.seedSha[1]
+      let libSecond = moveAndPublishSibling(fx, "lib", "revision 2")
+      # `lib`'s own lock record: the shell substitutes it for `lib-hub`.
+      let libLocked = recordOwnLock(fx, "lib")
+      removePreCommitDispatch(fx)
+      writeFile(fx.app / "flake.nix",
+        severalPinsFlakeNix(fx, libSeed, libSecond))
+      writeFile(lockPath(fx),
+        severalPinsFlakeLock(fx, libSeed, libSecond, libLocked))
+      discard gitIn(fx, fx.app, "add -A")
+      discard gitIn(fx, fx.app, "commit -q -m " &
+        q("pin one sibling through several inputs"))
+      publishRepo(fx, fx.app)
+      installPreCommitDispatch(fx)
+      let flakeText = readFile(fx.app / "flake.nix")
+      let srcLine = lineNumberOf(flakeText, "rev=" & libSeed)
+      let darwinLine = lineNumberOf(flakeText, "rev=" & libSecond)
+
+      # The arrangement, asserted before anything is concluded from it: the
+      # checkout is ahead of BOTH exact pins, which differ, and is exactly
+      # where the floating input is locked.
+      check srcLine > 0
+      check darwinLine > 0
+      check libSeed != libSecond
+      check headOf(fx, fx.ws / "lib") == libLocked
+      for pin in [libSeed, libSecond]:
+        check run(q(fx.gitBin) & " -C " & q(fx.ws / "lib") &
+          " merge-base --is-ancestor " & pin & " HEAD").code == 0
+      let bound = flakeArgs(fx, "--all --json", cwd = fx.app)
+      checkpoint("override-args stderr:\n" & bound.stderr)
+      check bound.code == 0
+      var shellBinds: seq[string]
+      for o in parseJson(bound.stdout)["overrides"]:
+        shellBinds.add(o["input"].getStr())
+      # The shell substitutes the floating input and neither exact pin.
+      check shellBinds == @["lib-hub"]
+
+      # ---- 1. ahead of both exact pins: not re-pinned, not refused. ------
+      let srcNode = nodeText(readFile(lockPath(fx)), "lib-src")
+      let darwinNode = nodeText(readFile(lockPath(fx)), "lib-darwin")
+      let lockBefore = readFile(lockPath(fx))
+      let c1 = tryCommitInApp(fx, "lib is ahead of both exact pins")
+      checkpoint(c1.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c1.code == 0
+      check lockInCommit(fx) == lockBefore
+      check "pinned BY REVISION" notin c1.output
+      check "repro lock update" notin c1.output
+      let set1 = afterTimestamp(developSetLine(fx))
+      check set1.startsWith(
+        "hook-develop-set consulted: flake.lock:lib-hub=lib; " &
+        "pinned by recipe, not compared: ")
+      check ("lib-src=lib@" & fx.app / "flake.nix" & ":" & $srcLine &
+        " (rev " & libSeed & ")") in set1
+      check ("lib-darwin=lib@" & fx.app / "flake.nix" & ":" & $darwinLine &
+        " (rev " & libSecond & ")") in set1
+      publishRepo(fx, fx.app)
+      let g1 = gatePrePush(fx)
+      noSiblingRefusal(fx, g1)
+      check "pinned BY REVISION" notin g1.output
+      check "repro lock update" notin g1.output
+
+      # ---- 2. the floating input is still compared beside them. ---------
+      let libNext = moveAndPublishSibling(fx, "lib", "revision 4")
+      let c2 = tryCommitInApp(fx, "lib moved again")
+      checkpoint(c2.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c2.code == 0
+      let carried = lockInCommit(fx)
+      check lockedRevIn(carried, "lib-hub") == libNext
+      check nodeText(carried, "lib-src") == srcNode
+      check nodeText(carried, "lib-darwin") == darwinNode
+      publishRepo(fx, fx.app)
+      let g2 = gatePrePush(fx)
+      noSiblingRefusal(fx, g2)
+      check "pinned BY REVISION" notin g2.output
+
+      # ---- 3. POSITIVE CONTROL: an explicit override compares them. -----
+      # `repro develop --only=lib` is an explicit selection, and an explicit
+      # selection substitutes `lib` for every input, the exact pins included,
+      # so the gate now refuses both pins
+      # and prints the edit-the-pin remedy for each. This is what makes the
+      # absences above meaningful.
+      let dev = run(q(fx.repro) & " develop --only=lib --reset " &
+        "--workspace-root=" & q(fx.ws) & " --tool-provisioning=path",
+        cwd = fx.ws)
+      checkpoint("repro develop --only=lib --reset -> " & $dev.code & "\n" &
+        dev.output)
+      check dev.code == 0
+      discard gitIn(fx, fx.ws / "lib", "checkout -q main")
+      check headOf(fx, fx.ws / "lib") == libNext
+      let g3 = gatePrePush(fx)
+      checkpoint("gate output:\n" & g3.output)
+      check hasGateFailure(g3.report, "flake_lock_stale")
+      check "Input 'lib-src' is pinned BY REVISION" in g3.output
+      check "Input 'lib-darwin' is pinned BY REVISION" in g3.output
+      check g3.code != 0
+
+  test "t_an_exact_pin_the_shell_substitutes_is_compared":
+    if not nf2Prerequisites("t_an_exact_pin_the_shell_substitutes_is_compared"):
+      skip("needs git on PATH and a built ./build/bin/repro (named above)")
+    else:
+      # Whether an explicit develop override substitutes an exact pin is the
+      # shell's answer, and the hooks must take that answer rather than read
+      # the override files a second time. This builds the shape in which a
+      # second reading disagrees with the shell: the workspace membership
+      # calls the repository `legacy-lib` while its lock record (and so the
+      # develop set, and the override) call it `lib`, and the override
+      # reaches the checkout through another spelling of its directory (a
+      # symlink). The shell substitutes the pinned input; matching the
+      # override by membership name or by directory spelling finds nothing.
+      let fx = setupOwnDepsFixture("renamed-override")
+      defer: removeDir(fx.scratch)
+      isolateNf2Config(fx)
+      defer: releaseNf2Config()
+      let libSeed = fx.seedSha[1]
+      writeFile(fx.ws / "repos" / "lib.toml",
+        "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
+        "name = \"legacy-lib\"\npath = \"lib\"\n" &
+        "remote = \"lib-origin\"\nmainline = \"main\"\n")
+      let libLocked = recordOwnLock(fx, "lib")
+      createSymlink("lib", fx.ws / "lib-link")
+      writeFile(fx.ws / ".repro" / "develop-overrides.toml",
+        "schema = \"reprobuild.workspace.develop-overrides.v1\"\n\n" &
+        "[[override]]\npackage = \"lib\"\nlocal_path = \"lib-link\"\n" &
+        "state = \"editable\"\ncreated_at = \"2026-12-16T00:00:00Z\"\n" &
+        "provenance = \"repro develop --only=lib\"\n")
+      removePreCommitDispatch(fx)
+      writeFile(fx.app / "flake.nix", appFlakeNix(fx, pinnedRev = libSeed))
+      writeFile(lockPath(fx), appFlakeLock(fx, libSeed, pinned = true))
+      discard gitIn(fx, fx.app, "add -A")
+      discard gitIn(fx, fx.app, "commit -q -m " & q("pin lib by revision"))
+      publishRepo(fx, fx.app)
+      installPreCommitDispatch(fx)
+
+      # The arrangement: the checkout is ahead of the pin, and the shell DOES
+      # substitute the pinned input (the explicit override names it).
+      check libLocked != libSeed
+      check headOf(fx, fx.ws / "lib") == libLocked
+      let bound = flakeArgs(fx, "--all --json", cwd = fx.app)
+      checkpoint("override-args stdout:\n" & bound.stdout)
+      checkpoint("override-args stderr:\n" & bound.stderr)
+      check bound.code == 0
+      var shellBinds: seq[string]
+      if bound.code == 0:
+        for o in parseJson(bound.stdout)["overrides"]:
+          shellBinds.add(o["input"].getStr())
+      check shellBinds == @["lib-src"]
+
+      # ---- the push gate compares it, and refuses. -----------------------
+      let g = gatePrePush(fx)
+      checkpoint("gate output:\n" & g.output)
+      check hasGateFailure(g.report, "flake_lock_stale")
+      check "Input 'lib-src' is pinned BY REVISION" in g.output
+      check g.code != 0
+
+      # ---- so does the commit: an experiment is not published quietly. --
+      let lockBefore = readFile(lockPath(fx))
+      let c = tryCommitInApp(fx, "lib is ahead of a pin the shell substitutes")
+      checkpoint(c.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c.code != 0
+      check "commit REFUSED" in c.output
+      check ("pins input 'lib-src' at revision " & libSeed) in c.output
+      check readFile(lockPath(fx)) == lockBefore
+
+  test "t_a_sibling_resolved_by_both_locks_beside_an_exact_pin":
+    if not nf2Prerequisites(
+        "t_a_sibling_resolved_by_both_locks_beside_an_exact_pin"):
+      skip("needs git on PATH and a built ./build/bin/repro (named above)")
+    else:
+      # `app` resolves `lib` in both locks: its committed `repro.lock`, and in
+      # `flake.nix` two exact pins and the floating `lib-hub`. Both locks must
+      # name one revision of a repository they both resolve, so all of them
+      # start at one revision. The exact pins cannot move, so neither can the
+      # `repro.lock` entry, and so neither can `lib-hub`: the commit-time
+      # re-pin holds it with the `repro.lock` entry every time. The floating
+      # input is therefore held by the pins too. The shell does not
+      # substitute it, the commit leaves both locks alone, and the push gate
+      # does not refuse it with a refresh the re-pin would only hold again.
+      let fx = setupOwnDepsFixture("mixed")
+      defer: removeDir(fx.scratch)
+      isolateNf2Config(fx)
+      defer: releaseNf2Config()
+      let libLocked = recordOwnLock(fx, "lib")
+      removePreCommitDispatch(fx)
+      writeFile(fx.app / "flake.nix",
+        severalPinsFlakeNix(fx, libLocked, libLocked))
+      writeFile(lockPath(fx),
+        severalPinsFlakeLock(fx, libLocked, libLocked, libLocked))
+      writeFile(fx.app / "repro.lock",
+        twoEntryLock(fx, "app", headOf(fx, fx.app), "lib", libLocked))
+      # Committed through the hook while `lib` is at that revision, so the
+      # hand-written `repro.lock` takes the byte shape the re-pin writes.
+      installPreCommitDispatch(fx)
+      discard gitIn(fx, fx.app, "add -A")
+      let c0 = tryCommitInApp(fx, "resolve lib in both locks")
+      checkpoint(c0.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c0.code == 0
+      publishRepo(fx, fx.app)
+      check gitIn(fx, fx.app, "status --porcelain").strip() == ""
+      let hubLine = lineNumberOf(readFile(fx.app / "flake.nix"),
+        "rev=" & libLocked)
+
+      # The shell does not substitute any of the three inputs.
+      let bound = flakeArgs(fx, "--all --json", cwd = fx.app)
+      checkpoint("override-args stderr:\n" & bound.stderr)
+      check bound.code == 0
+      if bound.code == 0:
+        check parseJson(bound.stdout)["overrides"].len == 0
+
+      # ---- the sibling moves ahead of the pins. ---------------------------
+      let libNext = moveAndPublishSibling(fx, "lib", "revision 3")
+      let flakeBefore = readFile(lockPath(fx))
+      let reproBefore = readFile(fx.app / "repro.lock")
+      let c1 = tryCommitInApp(fx, "lib moved")
+      checkpoint(c1.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c1.code == 0
+      check lockInCommit(fx) == flakeBefore
+      check gitIn(fx, fx.app, "show HEAD:repro.lock") == reproBefore
+      check libNext notin reproBefore
+      check "moved in NEITHER" notin c1.output
+      let set1 = afterTimestamp(developSetLine(fx))
+      check set1.startsWith("hook-develop-set consulted: (none); " &
+        "pinned by recipe, not compared: ")
+      check ("lib-hub=lib@" & fx.app / "flake.nix" & ":" & $hubLine &
+        " (rev " & libLocked & ")") in set1
+
+      # ---- and the push gate does not refuse it. -------------------------
+      publishRepo(fx, fx.app)
+      let g = gatePrePush(fx)
+      checkpoint("gate output:\n" & g.output)
+      check not hasGateFailure(g.report, "flake_lock_stale")
+      check not hasGateFailure(g.report, "committed_lock_sibling_pin_stale")
+      check "pinned BY REVISION" notin g.output
+      check "refresh-lock" notin g.output
+
+  test "t_exact_pins_alone_do_not_need_the_develop_set":
+    if not nf2Prerequisites("t_exact_pins_alone_do_not_need_the_develop_set"):
+      skip("needs git on PATH and a built ./build/bin/repro (named above)")
+    else:
+      # A pin-only flake with no develop override: the shell's bulk mode does
+      # not substitute an exact pin unless an explicit override names it, so
+      # the hooks need not resolve the workspace's develop set to know that
+      # nothing here is substituted. An unrelated repo's broken lock must not
+      # then refuse this repo's push.
+      let fx = setupOwnDepsFixture("pins-only")
+      defer: removeDir(fx.scratch)
+      isolateNf2Config(fx)
+      defer: releaseNf2Config()
+      let libSeed = fx.seedSha[1]
+      discard recordOwnLock(fx, "lib")
+      removePreCommitDispatch(fx)
+      writeFile(fx.app / "flake.nix", appFlakeNix(fx, pinnedRev = libSeed))
+      writeFile(lockPath(fx), appFlakeLock(fx, libSeed, pinned = true))
+      discard gitIn(fx, fx.app, "add -A")
+      discard gitIn(fx, fx.app, "commit -q -m " & q("pin lib by revision"))
+      publishRepo(fx, fx.app)
+      installPreCommitDispatch(fx)
+      check headOf(fx, fx.ws / "lib") != libSeed
+      check not fileExists(fx.ws / ".repro" / "develop-overrides.toml")
+      # The unrelated `other` commits a lock nothing can parse.
+      writeFile(fx.ws / "other" / "repro.lock", "this is not a lock\n")
+      discard gitIn(fx, fx.ws / "other", "add -A")
+      discard gitIn(fx, fx.ws / "other", "commit -q -m " & q("break the lock"))
+      discard gitIn(fx, fx.ws / "other", "push -q origin main")
+      # The arrangement: the develop set really cannot be resolved.
+      let shell = flakeArgs(fx, "--all --json", cwd = fx.app)
+      checkpoint("override-args stderr:\n" & shell.stderr)
+      check shell.code != 0
+
+      let g = gatePrePush(fx)
+      checkpoint("gate output:\n" & g.output)
+      check not hasGateFailure(g.report, "flake_lock_stale")
+      check "could not be resolved" notin g.output
+      let lockBefore = readFile(lockPath(fx))
+      let c = tryCommitInApp(fx, "an unrelated lock is broken")
+      checkpoint(c.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c.code == 0
+      check lockInCommit(fx) == lockBefore
+
+  test "t_a_mirror_entry_in_the_repro_lock_does_not_hold_a_floating_input":
+    if not nf2Prerequisites(
+        "t_a_mirror_entry_in_the_repro_lock_does_not_hold_a_floating_input"):
+      skip("needs git on PATH and a built ./build/bin/repro (named above)")
+    else:
+      # `repro.lock` reaches `lib`'s checkout but fetches it from a mirror, so
+      # the two locks resolve different repositories and need not agree: the
+      # exact pin holds only itself, and `lib-hub` follows the checkout.
+      let fx = setupOwnDepsFixture("mirror")
+      defer: removeDir(fx.scratch)
+      isolateNf2Config(fx)
+      defer: releaseNf2Config()
+      let mirror = fx.scratch / "origin-lib-mirror.git"
+      discard requireCmd(q(fx.gitBin) & " clone -q --bare " &
+        q(fx.scratch / "origin-lib.git") & " " & q(mirror))
+      let libLocked = recordOwnLock(fx, "lib")
+      discard requireCmd(q(fx.gitBin) & " -C " & q(fx.ws / "lib") &
+        " push -q " & q(mirror) & " main")
+      removePreCommitDispatch(fx)
+      writeFile(fx.app / "flake.nix",
+        severalPinsFlakeNix(fx, libLocked, libLocked))
+      writeFile(lockPath(fx),
+        severalPinsFlakeLock(fx, libLocked, libLocked, libLocked))
+      writeFile(fx.app / "repro.lock",
+        twoEntryLock(fx, "app", headOf(fx, fx.app), "lib", libLocked).replace(
+          originUrl(fx, "lib"), "file://" & mirror))
+      installPreCommitDispatch(fx)
+      discard gitIn(fx, fx.app, "add -A")
+      let c0 = tryCommitInApp(fx, "resolve lib through a mirror")
+      checkpoint(c0.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c0.code == 0
+      publishRepo(fx, fx.app)
+
+      let bound = flakeArgs(fx, "--all --json", cwd = fx.app)
+      checkpoint("override-args stderr:\n" & bound.stderr)
+      check bound.code == 0
+      var shellBinds: seq[string]
+      if bound.code == 0:
+        for o in parseJson(bound.stdout)["overrides"]:
+          shellBinds.add(o["input"].getStr())
+      check shellBinds == @["lib-hub"]
+
+      let srcNode = nodeText(readFile(lockPath(fx)), "lib-src")
+      let libNext = moveAndPublishSibling(fx, "lib", "revision 3")
+      let c1 = tryCommitInApp(fx, "lib moved")
+      checkpoint(c1.output)
+      checkpoint("pre-commit log:\n" & preCommitLog(fx))
+      check c1.code == 0
+      check lockedRevIn(lockInCommit(fx), "lib-hub") == libNext
+      check nodeText(lockInCommit(fx), "lib-src") == srcNode
+      publishRepo(fx, fx.app)
+      let g = gatePrePush(fx)
+      checkpoint("gate output:\n" & g.output)
+      check not hasGateFailure(g.report, "flake_lock_stale")

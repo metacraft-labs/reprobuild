@@ -56970,7 +56970,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_hooks_consult_only_the_repos_own_dependencies.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
