@@ -138,6 +138,7 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "node_package.fetch",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
     toolIdentityRefs = fetchToolRefs))
 
 proc node_package*(srcDir = "src";

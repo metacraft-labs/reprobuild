@@ -289,5 +289,6 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "npm-vendor.registry",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(),
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "sha256sum",
       "printf", "cp", "npm", "node"])

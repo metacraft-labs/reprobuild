@@ -146,4 +146,5 @@ proc emitPinnedFetchAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "pinned-fetch",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(),
     toolIdentityRefs = tools)

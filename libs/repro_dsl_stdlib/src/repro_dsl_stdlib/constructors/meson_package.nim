@@ -134,6 +134,7 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "meson_package.fetch." & hashAlgTag,
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
     toolIdentityRefs = fetchToolRefs)
   some(act)
 

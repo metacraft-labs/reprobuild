@@ -132,6 +132,7 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "cabal_package.fetch",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
     toolIdentityRefs = fetchToolRefs))
 
 proc cabal_package*(target: string;

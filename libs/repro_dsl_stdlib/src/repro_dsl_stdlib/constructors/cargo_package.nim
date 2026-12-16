@@ -187,6 +187,7 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "cargo_package.fetch",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
     toolIdentityRefs = fetchToolRefs))
 
 proc cargo_package*(srcDir = "src";

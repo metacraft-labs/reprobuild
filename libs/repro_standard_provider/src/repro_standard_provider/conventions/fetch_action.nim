@@ -208,4 +208,5 @@ proc emitFetchAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "ccpp-fetch." & kindTag & "." & hashAlgTag,
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
     toolIdentityRefs = fetchToolRefs)

@@ -126,5 +126,6 @@ proc emitHackageVendorAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "hackage-vendor.repository",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(),
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "sha256sum",
       "printf", "cp"])

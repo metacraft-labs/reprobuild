@@ -164,6 +164,7 @@ proc emitRustStdFetchAction*(projectRoot, packageName, triple: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "rust-sysroot.fetch",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(),
     toolIdentityRefs = shellFetchToolIdentityRefs(["sha256sum"],
       archiveUrl = url))
 

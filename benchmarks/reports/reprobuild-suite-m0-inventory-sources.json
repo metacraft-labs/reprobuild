@@ -72846,13 +72846,14 @@
         "repro_core",
         "repro_dsl_stdlib",
         "repro_project_dsl",
-        "repro_standard_provider"
+        "repro_standard_provider",
+        "repro_test_support"
       ],
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_constructor_fetch_tool_refs.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 9,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

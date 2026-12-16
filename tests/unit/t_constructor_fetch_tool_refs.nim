@@ -1,5 +1,6 @@
 import std/[os, osproc, sequtils, strtabs, strutils, tempfiles, times, unittest, uri]
 import repro_core/process_env
+import repro_test_support/reasoned_skip
 
 when defined(reproProviderMode):
   import repro_core
@@ -8,6 +9,8 @@ when defined(reproProviderMode):
   import repro_project_dsl
   import repro_dsl_stdlib/constructors
   import repro_standard_provider/conventions/fetch_action
+  import repro_dsl_stdlib/operations/pinned_fetch
+  import repro_dsl_stdlib/adapters/rust_target_sysroot
   import nimcrypto/sha2
 
   proc expectedFetchEnv(): seq[(string, string)] =
@@ -429,3 +432,87 @@ suite "constructor fetch tool identities":
         check checked
     else:
       skip()
+
+# The declared network escape hatch (`buildAction(networkEscapeHatch = ...)`):
+# a shell fetch edge downloads a source named by a pinned digest and checks
+# the digest before anything reads it, so it stays `netDenied` and declares
+# the hatch, with the one justification `shell_fetch` holds. Without it the
+# run-time enforcement of `netDenied` refuses curl's first connect (its
+# resolver's, to 127.0.0.53:53, measured on the rust-std fetch edge).
+#
+# Falsifying mutation: dropping `networkEscapeHatch` from any one emitter
+# fails the first case for the emitters it builds, and the second case for
+# every emitter (its count of hatches falls below its count of fetch edges).
+suite "shell fetch edges declare the network escape hatch":
+  test "every fetch edge an emitter builds carries the shell fetch hatch":
+    when defined(reproProviderMode):
+      resetDslPortFetchState()
+      let root = createTempDir("repro-fetch-hatch-", "")
+      defer:
+        resetDslPortFetchState()
+        removeDir(root)
+      writeFile(root / "repro.nim", "package fetchHatchTest:\n  discard\n")
+      check ShellFetchNetworkEscapeHatch ==
+        "downloads a pinned archive and verifies it against its SHA-256 " &
+        "before anything reads it"
+      check shellFetchNetworkEscapeHatch("sha256sum") ==
+        ShellFetchNetworkEscapeHatch
+      check "BLAKE3" in shellFetchNetworkEscapeHatch("b3sum")
+      check "SHA-256" notin shellFetchNetworkEscapeHatch("b3sum")
+      var checked = 0
+      for alg in [dshaSha256, dshaBlake3]:
+        let want = shellFetchNetworkEscapeHatch(sourceFetchHashTool(alg))
+        # 0 .. 2 the CMake, Meson and Autotools constructors, 3 the custom
+        # shell synthesis, 4 the standard provider's fetch edge.
+        for emitter in 0 .. 4:
+          let packageName = "fetchHatch" & $emitter & $alg
+          let spec = DslFetchSpec(
+            url: "https://example.invalid/source.tar.gz", hashAlg: alg,
+            hashHex: "0123456789abcdef0123456789abcdef" &
+              "0123456789abcdef0123456789abcdef",
+            kind: dfkTarball, extractStrip: 1)
+          let action = fetchFor(root, packageName, emitter, spec)
+          checkpoint action.id
+          check action.networkEscapeHatch == want
+          inc checked
+          if emitter <= 2:
+            # The hatch is the fetch edge's alone: a constructor's build
+            # edges never reach the network.
+            for other in constructorActions(root, packageName,
+                ConstructorKind(emitter)):
+              if other.id != action.id:
+                check other.networkEscapeHatch.len == 0
+      let pinned = emitPinnedFetchAction(root, "fetchHatchPinned",
+        PinnedArchive(name: "src", url: "https://example.invalid/a.tar.gz",
+          sha256: "0123456789abcdef0123456789abcdef" &
+            "0123456789abcdef0123456789abcdef",
+          kind: pakTarball, stripComponents: 1), root / "src")
+      check pinned.networkEscapeHatch == ShellFetchNetworkEscapeHatch
+      let rustStd = emitRustStdFetchAction(root, "fetchHatchRust",
+        "x86_64-unknown-linux-musl")
+      check rustStd.networkEscapeHatch == ShellFetchNetworkEscapeHatch
+      check checked == 10
+    else:
+      skip("the fetch emitters are compiled only into the provider build " &
+        "(-d:reproProviderMode)")
+
+  test "every shell fetch emitter in the sources declares the hatch":
+    # The emitters this suite cannot build without a whole workspace (the
+    # Go, Node, Cabal and Cargo constructors, the vendor edges, the DSL
+    # port's): every `buildAction` that takes the shell fetch runtime
+    # environment is a shell fetch edge, and declares the hatch beside it.
+    let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+    var sites = 0
+    for path in walkDirRec(repoRoot / "libs"):
+      if not path.endsWith(".nim") or "/src/" notin path.replace('\\', '/'):
+        continue
+      let text = readFile(path)
+      let fetchEdges = text.count("env = shellFetchRuntimeEnv()")
+      if fetchEdges == 0:
+        continue
+      checkpoint path
+      check text.count("networkEscapeHatch = shellFetchNetworkEscapeHatch") ==
+        fetchEdges
+      sites += fetchEdges
+    # Anti-vacuity: the fifteen emitters of 2026-12-16 (agents 0f894e0405).
+    check sites >= 15

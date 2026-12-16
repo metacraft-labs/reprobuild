@@ -226,5 +226,6 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "cargo-vendor.crates-io",
     env = shellFetchRuntimeEnv(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(),
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "tar", "gzip",
       "sha256sum", "printf"])

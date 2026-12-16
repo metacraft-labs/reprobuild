@@ -8,6 +8,26 @@ const
     "--retry 5 --retry-delay 2 --retry-max-time 300 --retry-all-errors " &
     "--connect-timeout 30 --max-time 300"
 
+  ShellFetchNetworkEscapeHatch* = "downloads a pinned archive and " &
+    "verifies it against its SHA-256 before anything reads it"
+    ## The network escape hatch every shell fetch edge declares
+    ## (``buildAction(networkEscapeHatch = ...)``): its script takes a
+    ## source named by a pinned digest with ``curl`` (or ``git``) and checks
+    ## the digest before anything reads the bytes, so what it brings in is
+    ## fixed whichever server answered. The edge stays ``netDenied``; the
+    ## hatch is what lets it run outside the run-time confinement of
+    ## ``netDenied``, keyed apart from an unhatched edge and reported on
+    ## every run.
+
+proc shellFetchNetworkEscapeHatch*(hashTool = "sha256sum"): string =
+  ## The hatch for a fetch edge that checks its digest with ``hashTool``
+  ## (``sha256sum``, or ``b3sum`` for a ``fetch:`` block pinned by a BLAKE3
+  ## digest), so the justification names the digest the script checks.
+  if hashTool == "b3sum":
+    ShellFetchNetworkEscapeHatch.replace("SHA-256", "BLAKE3")
+  else:
+    ShellFetchNetworkEscapeHatch
+
 proc archiveDecompressorTool(archiveUrl: string): string =
   var normalized = archiveUrl.toLowerAscii()
   for marker in ['?', '#']:
