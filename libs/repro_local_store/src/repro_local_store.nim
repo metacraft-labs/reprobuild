@@ -876,6 +876,10 @@ const
   DirectorySnapshotVersion = 1'u16
   MaxDirectorySnapshotEntries = 10_000_000'u32
   MaxDirectorySnapshotPathBytes = 32 * 1024
+  # The payload of an output that is a link to a directory, recorded as the
+  # link (`directoryLinkPayload`), never as the tree behind it.
+  DirectoryLinkMagic = "RBDL"
+  DirectoryLinkVersion = 1'u16
   # AC-1b: Tier-1 is a DIRECTORY per edge (`hot-records/<key>/`) with one
   # `<nonce>.rec` file per observed path-set, so two independent concurrent
   # builds of the same edge that saw DIFFERENT path-sets (different strong
@@ -1120,6 +1124,63 @@ proc directorySnapshotPayload*(root: string): seq[byte] =
     of dsekSymlink:
       result.writeString(entry.symlinkTarget)
 
+proc isLinkToDirectory*(path: string): bool =
+  ## Whether `path` is itself a symbolic link (or a Windows junction) whose
+  ## target is a directory. `fingerprintMetadata` follows the link and
+  ## classifies such an output `ffkDirectory`; this is how a recorder tells
+  ## it apart from a real directory without following anything further.
+  symlinkExists(extendedPath(path)) and dirExists(extendedPath(path))
+
+proc directoryLinkPayload*(path: string): seq[byte] =
+  ## Encode an output that is a link to a directory AS A LINK: its target
+  ## text, read without following it. An output's links are examined with
+  ## `lstat` and never followed, so the tree behind the link is not part of
+  ## this output's payload. A target inside the output is recorded by its
+  ## own declared outputs.
+  ##
+  ## `directorySnapshotPayload` refuses a link at its root, and a recorder
+  ## that sent a link-to-directory there raised `CacheIntegrityError` out of
+  ## the engine: one `fs.preserveTree` mirroring such a link stopped the
+  ## whole build with a stack trace.
+  if not isLinkToDirectory(path):
+    raise newException(CacheIntegrityError,
+      "directory link output is not a link to a directory: " & path)
+  let target = readSymlinkTarget(extendedPath(path))
+  if target.len == 0 or '\x00' in target:
+    raise newException(CacheIntegrityError,
+      "directory link output has no usable target: " & path)
+  for ch in DirectoryLinkMagic:
+    result.add(byte(ord(ch)))
+  result.writeU16Le(DirectoryLinkVersion)
+  result.writeString(target)
+
+proc isDirectoryLinkPayload(payload: openArray[byte]): bool =
+  if payload.len < DirectoryLinkMagic.len:
+    return false
+  for i, ch in DirectoryLinkMagic:
+    if payload[i] != byte(ord(ch)):
+      return false
+  true
+
+proc decodeDirectoryLinkPayload(payload: openArray[byte]): string =
+  if not isDirectoryLinkPayload(payload):
+    raise newException(CacheIntegrityError, "invalid directory link magic")
+  var pos = DirectoryLinkMagic.len
+  try:
+    if readU16Le(payload, pos) != DirectoryLinkVersion:
+      raise newException(CacheIntegrityError,
+        "unsupported directory link version")
+    result = readString(payload, pos)
+  except EnvelopeError as err:
+    raise newException(CacheIntegrityError,
+      "malformed directory link payload: " & err.msg)
+  if pos != payload.len:
+    raise newException(CacheIntegrityError,
+      "directory link payload has trailing bytes")
+  if result.len == 0 or '\x00' in result:
+    raise newException(CacheIntegrityError,
+      "directory link payload has no usable target")
+
 proc validSnapshotRelativePath(path: string): bool =
   if path.len == 0 or path.len > MaxDirectorySnapshotPathBytes or
       path.startsWith("/") or '\\' in path:
@@ -1211,7 +1272,13 @@ proc materialPathExists(path: string): bool =
     dirExists(extendedPath(path))
 
 proc removeMaterialPath(path: string) =
-  if symlinkExists(extendedPath(path)) or fileExists(extendedPath(path)):
+  if symlinkExists(extendedPath(path)):
+    # The link itself, never its target. On Windows a link to a directory
+    # is a directory entry that `removeFile` cannot unlink
+    # (`removeLinkName`); its own kind is read without following it.
+    removeLinkName(path, getFileInfo(extendedPath(path),
+      followSymlink = false).kind == pcLinkToDir)
+  elif fileExists(extendedPath(path)):
     removeFile(extendedPath(path))
   elif dirExists(extendedPath(path)):
     removeDir(extendedPath(path))
@@ -1289,6 +1356,83 @@ proc materializeDirectorySnapshotPayload*(payload: openArray[byte];
         removeMaterialPath(stage)
       except OSError:
         discard
+
+proc materializeDirectoryLinkPayload*(payload: openArray[byte];
+                                      destination: string;
+                                      recordedTarget = "") =
+  ## Restore an output recorded by `directoryLinkPayload`: put a link with
+  ## the recorded target at `destination`, never the tree behind it. The link
+  ## is made beside the destination and renamed into place; whatever was at
+  ## the destination (a stale link, a file, or a real directory) is replaced
+  ## without being followed, and is put back if the final rename fails.
+  ## `recordedTarget`, the record's own `linkTarget`, must agree with the
+  ## payload when the record carries one.
+  let target = decodeDirectoryLinkPayload(payload)
+  if recordedTarget.len > 0 and recordedTarget != target:
+    raise newException(CacheIntegrityError,
+      "directory link payload target " & target &
+        " differs from the recorded link target " & recordedTarget &
+        " for " & destination)
+  let now = getTime()
+  let nonce = $getCurrentProcessId() & "." & $now.toUnix & "." &
+    $now.nanosecond
+  let stage = destination & ".reprotmp." & nonce
+  let backup = destination & ".reprobackup." & nonce
+  createDir(extendedPath(parentDir(destination)))
+  if stage.materialPathExists():
+    removeMaterialPath(stage)
+  # A DIRECTORY link on every OS: `std/os.createSymlink` picks a Windows
+  # link's kind by testing a relative target against the current directory,
+  # and a directory reached through a file link cannot be entered
+  # (`recreateSymlink`). A junction is restored as a directory symlink to
+  # the same target.
+  recreateSymlink(target, stage, toDirectory = true)
+  var staged = true
+  try:
+    var backedUp = false
+    if destination.materialPathExists():
+      if backup.materialPathExists():
+        removeMaterialPath(backup)
+      moveMaterialPath(destination, backup)
+      backedUp = true
+    try:
+      moveFile(extendedPath(stage), extendedPath(destination))
+      staged = false
+    except CatchableError:
+      if backedUp and not destination.materialPathExists():
+        moveMaterialPath(backup, destination)
+        backedUp = false
+      raise
+    if backedUp:
+      removeMaterialPath(backup)
+  finally:
+    if staged and stage.materialPathExists():
+      try:
+        removeMaterialPath(stage)
+      except OSError:
+        discard
+
+proc materializeDirectoryOutputPayload*(payload: openArray[byte];
+                                        destination: string;
+                                        rootPermissions:
+                                          set[FilePermission] = {};
+                                        recordedLinkTarget = "") =
+  ## Restore an `ffkDirectory` output's payload: a link to a directory is
+  ## recorded as the link (`directoryLinkPayload`) and restored as one; a
+  ## real directory is a snapshot of its tree.
+  if isDirectoryLinkPayload(payload):
+    materializeDirectoryLinkPayload(payload, destination, recordedLinkTarget)
+  else:
+    materializeDirectorySnapshotPayload(payload, destination, rootPermissions)
+
+proc directoryOutputPayload*(path: string): seq[byte] =
+  ## The payload a recorder stores for an output `fingerprintMetadata`
+  ## classifies `ffkDirectory`: the link itself when the output is a link to
+  ## a directory, otherwise a snapshot of the directory's tree.
+  if isLinkToDirectory(path):
+    directoryLinkPayload(path)
+  else:
+    directorySnapshotPayload(path)
 
 proc writeFingerprint(outp: var seq[byte]; fp: FileFingerprint) =
   outp.writeString(fp.path)
@@ -4108,8 +4252,8 @@ proc restoreOutputs*(cas: LocalCas; record: ActionResultRecord;
   for i, output in record.outputs:
     let destination = materialPath(outputRoot, output.path)
     if output.metadata.kind == ffkDirectory:
-      materializeDirectorySnapshotPayload(payloads[i], destination,
-        output.permissions)
+      materializeDirectoryOutputPayload(payloads[i], destination,
+        output.permissions, output.linkTarget)
       continue
     createDir(extendedPath(destination.splitPath.head))
     let tmpPath = destination & ".reprotmp." & $getCurrentProcessId()
@@ -6718,7 +6862,7 @@ proc recordActionResult*(cache: var ActionCache; cas: LocalCas;
     let blob =
       if storeOutputBlobs:
         if sourceMetadata.kind == ffkDirectory:
-          cas.storeBlob(directorySnapshotPayload(source))
+          cas.storeBlob(directoryOutputPayload(source))
         elif sourceMetadata.kind == ffkRegular and isDirectRegularFile(source):
           cas.storeFileBlob(source, sourceMetadata.sizeBytes)
         else:
@@ -6814,7 +6958,7 @@ proc recordActionResult*(cache: var ActionCache; cas: var Store;
     let blob =
       if storeOutputBlobs:
         if sourceMetadata.kind == ffkDirectory:
-          cas.storeBlob(directorySnapshotPayload(source))
+          cas.storeBlob(directoryOutputPayload(source))
         elif sourceMetadata.kind == ffkRegular and isDirectRegularFile(source):
           cas.storeFileBlob(source, sourceMetadata.sizeBytes)
         else:

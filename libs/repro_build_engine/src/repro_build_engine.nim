@@ -3248,8 +3248,11 @@ proc materializeActionCacheOutputs*(cas: CasStore;
     if output.metadata.kind != ffkDirectory or
         isContainerOutput(outputRoot, output.path, containerOutputs):
       continue
-    materializeDirectorySnapshotPayload(payloads[i],
-      actionOutputPath(outputRoot, output.path), output.permissions)
+    # A link to a directory was recorded as the link and comes back as one
+    # (`directoryLinkPayload`), never as the tree behind it.
+    materializeDirectoryOutputPayload(payloads[i],
+      actionOutputPath(outputRoot, output.path), output.permissions,
+      output.linkTarget)
 
 proc defaultBuildEngineConfig*(cacheRoot: string;
                                actionCacheRoot: string = ""): BuildEngineConfig =

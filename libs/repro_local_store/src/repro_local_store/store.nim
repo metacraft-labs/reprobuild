@@ -2064,7 +2064,7 @@ proc reasonFor(attempt: LinkAttempt): MaterializeFallbackReason =
     of loUnsupported: mfrUnsupported
     else: mfrOther
 
-proc removeLinkName(path: string; toDirectory: bool) =
+proc removeLinkName*(path: string; toDirectory: bool) =
   ## Unlink the symbolic link ``path`` itself, never what it points at.
   ## On Windows a link to a directory is a directory entry and only
   ## ``RemoveDirectoryW`` removes it (``DeleteFileW`` refuses it, and
@@ -2136,7 +2136,7 @@ proc clearDestinationName(src, dst: string; sourceKind: PathComponent;
     removeFile(p)
   dnAbsent
 
-proc recreateSymlink(target, dst: string; toDirectory: bool) =
+proc recreateSymlink*(target, dst: string; toDirectory: bool) =
   ## A symbolic link at ``dst`` whose target text is ``target``, exactly as
   ## read from the source, relative or absolute. On Windows a link's kind
   ## (file or directory) is fixed at creation; the caller passes the kind

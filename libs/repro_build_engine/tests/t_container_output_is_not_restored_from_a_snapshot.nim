@@ -27,6 +27,8 @@
 import repro_test_support/binary_cache_route
 import std/[os, tempfiles, unittest]
 
+import repro_test_support/reasoned_skip
+
 import repro_build_engine
 import repro_hash
 import repro_local_store
@@ -113,3 +115,120 @@ suite "a container directory output is not restored from its snapshot":
       checkpoint describe(warm.byId("dir"))
       check dirExists(work / "build" / "c")
       check not fileExists(work / "build" / "c" / "stale.o")
+
+# A cacheable `fs.preserveTree` whose declared output is a symbolic link to a
+# directory.
+#
+# The mirror of a source tree holding `dir-link -> real-dir` declares
+# `dir-link` as one of its outputs, and the executor recreates it as a link.
+# Recording that action's evidence used to raise an unhandled
+# `CacheIntegrityError` out of the engine, so the whole build stopped with a
+# stack trace instead of failing or recording that one action.
+#
+# The caching rules examine an output's links with `lstat` and never
+# follow them, and they allow a symbolic link whose target lies inside the
+# output. So the link is recorded AS A LINK: the build succeeds,
+# the link is still a link afterwards, and a warm run is a hit that leaves
+# it a link.
+
+proc linkConfigFor(mode, cacheRoot: string): BuildEngineConfig =
+  ## `configFor` plus the engine's default configuration ("default").
+  if mode == "default":
+    result = defaultBuildEngineConfig(cacheRoot)
+    result.bypassRunQuota = true
+  else:
+    result = configFor(mode, cacheRoot)
+
+proc linkMirrorGraph(work: string): BuildGraph =
+  ## The shape `fs.preserveTree` lowers to for a source tree holding
+  ## `real-dir/a.txt` and `dir-link -> real-dir`.
+  graph([builtinAction(bakPreserveTree, "pt", cwd = work,
+    inputs = ["src/tree/real-dir/a.txt", "src/tree/dir-link"],
+    outputs = ["out/pub", "out/pub/real-dir/a.txt", "out/pub/dir-link",
+      ".repro/preserve-tree/pt.manifest"],
+    text = "src/tree\nout/pub",
+    entries = ["file\treal-dir/a.txt", "symlink\tdir-link\treal-dir"],
+    cacheable = true, weakFingerprint = weak("link-pt"),
+    actionCachePolicy = ffpChecksum,
+    governingLockIdentity = lockIdentityOutsideSolvedGraph())])
+
+suite "a cacheable preserveTree whose output is a link to a directory":
+  for mode in ["default", "in-place, payload-backed", "restore mode"]:
+    test "records the link as a link and does not raise (" & mode & ")":
+      when defined(windows):
+        skip("the source tree's relative directory symlink needs a " &
+          "privilege the suite does not assume on Windows")
+      else:
+        let root = createTempDir("t-preserve-link-to-dir", "")
+        defer: removeDir(root)
+        let work = root / "w"
+        createDir(work / "src" / "tree" / "real-dir")
+        writeFile(work / "src" / "tree" / "real-dir" / "a.txt", "a\n")
+        createSymlink("real-dir", work / "src" / "tree" / "dir-link")
+        let g = linkMirrorGraph(work)
+        let config = linkConfigFor(mode, root / "cache")
+        let link = work / "out" / "pub" / "dir-link"
+
+        var cold: BuildRunResult
+        var raised = ""
+        try:
+          cold = runBuild(g, config)
+        except CatchableError as err:
+          raised = $err.name & ": " & err.msg
+        checkpoint "cold raised: " & raised
+        check raised.len == 0
+        require raised.len == 0
+        checkpoint describe(cold.byId("pt"))
+        check cold.byId("pt").status == asSucceeded
+        check symlinkExists(link)
+        check expandSymlink(link) == "real-dir"
+        check readFile(link / "a.txt") == "a\n"
+
+        let warm = runBuild(g, config)
+        checkpoint describe(warm.byId("pt"))
+        check warm.byId("pt").status in {asCacheHit, asUpToDate}
+        check warm.byId("pt").cacheDecision == cdHit
+        check not warm.byId("pt").launched
+        check symlinkExists(link)
+        check expandSymlink(link) == "real-dir"
+        check readFile(work / "out" / "pub" / "real-dir" / "a.txt") == "a\n"
+
+  test "a removed link is restored from the cache as a link (restore mode)":
+    when defined(windows):
+      skip("the source tree's relative directory symlink needs a " &
+        "privilege the suite does not assume on Windows")
+    else:
+      let root = createTempDir("t-preserve-link-to-dir-restore", "")
+      defer: removeDir(root)
+      let work = root / "w"
+      createDir(work / "src" / "tree" / "real-dir")
+      writeFile(work / "src" / "tree" / "real-dir" / "a.txt", "a\n")
+      createSymlink("real-dir", work / "src" / "tree" / "dir-link")
+      let g = linkMirrorGraph(work)
+      let config = linkConfigFor("restore mode", root / "cache")
+      let link = work / "out" / "pub" / "dir-link"
+      require runBuild(g, config).byId("pt").status == asSucceeded
+      require symlinkExists(link)
+
+      # A real directory where the link was: a restore that followed the
+      # link, or snapshotted the tree behind it, would leave a directory.
+      removeFile(link)
+      createDir(link)
+      writeFile(link / "stray.txt", "not the link\n")
+      let replaced = runBuild(g, config)
+      checkpoint describe(replaced.byId("pt"))
+      check replaced.byId("pt").status in {asSucceeded, asCacheHit}
+      check symlinkExists(link)
+      check expandSymlink(link) == "real-dir"
+      check not fileExists(work / "out" / "pub" / "real-dir" / "stray.txt")
+
+      # Deleted outright: put back from the record, not by re-running.
+      removeFile(link)
+      let warm = runBuild(g, config)
+      checkpoint describe(warm.byId("pt"))
+      check warm.byId("pt").status == asCacheHit
+      check warm.byId("pt").cacheDecision == cdHit
+      check not warm.byId("pt").launched
+      check symlinkExists(link)
+      check expandSymlink(link) == "real-dir"
+      check readFile(link / "a.txt") == "a\n"
