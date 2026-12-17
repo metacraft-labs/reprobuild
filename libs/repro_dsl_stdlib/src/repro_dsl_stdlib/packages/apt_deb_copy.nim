@@ -53,7 +53,9 @@ const AptDebCopyMutation {.strdefine: "reproAddonMutation".} = ""
   ## ``deb-copy-skips-hash-check`` checks its size but not its SHA-256;
   ## ``deb-copy-predictable-scratch`` extracts into ``<dest>.copy-extract``,
   ## a name anyone who reads the lock can predict, removing whatever is there
-  ## first.
+  ## first; ``deb-copy-pin-lock-visible`` locks a pin-list merge on
+  ## ``<list>.lock``, which the cache reads as a pin list when the list is in
+  ## its pin directory.
 
 const
   AptDebCopyPackagePrefix* = "repro-apt-deb:"
@@ -298,13 +300,19 @@ proc mergeAptDebCopyPins*(path: string;
   ## owner's sweep, not a publisher's. The new list is written beside the
   ## old one under a ``.``-prefixed temporary name and renamed over it, so
   ## the cache never reads half of it, and writers serialise on
-  ## ``<path>.lock``, so two publishers never drop each other's lines.
+  ## ``.<name>.lock`` beside it, so two publishers never drop each other's
+  ## lines. Both names start with ``.``: when ``path`` is a file in the
+  ## cache's pin directory, the daemon skips them (``loadPinSource``), so a
+  ## lock file the daemon's user cannot read never stops its sweep.
   if dirExists(path):
     raise newException(IOError, "the pin list " & path & " is a " &
       "directory; name one file in it")
   let dir = parentDir(absolutePath(path))
   createDir(dir)
-  var held = acquireExclusiveFileLock(path & ".lock")
+  let lockPath =
+    when AptDebCopyMutation == "deb-copy-pin-lock-visible": path & ".lock"
+    else: dir / ("." & extractFilename(path) & ".lock")
+  var held = acquireExclusiveFileLock(lockPath)
   try:
     let before = if fileExists(path): readFile(path) else: ""
     let present = pinListKeys(before)

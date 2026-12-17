@@ -116,6 +116,27 @@ in
       '';
     };
 
+    pinListPath = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/var/lib/repro-binary-cache-pins";
+      description = ''
+        The pin list (`REPRO_BINARY_CACHE_PIN_LIST`): a file, or a directory
+        in which every regular file whose name does not start with `.` is a
+        pin list. Each line is a binary-cache entry key (pinning the entry's
+        payloads and the entries its `depReferences` name) or a payload
+        digest; `#` starts a comment. The daemon re-reads it before every
+        soft-cap sweep, so it is a path on the host, not a store path: a
+        generator (e.g. `repro-harvest-apt --print-pin-keys` over the
+        committed apt closure locks) replaces its files by a rename and the
+        next sweep sees them, with no restart. The files must be readable by
+        the service's DynamicUser (mode 0644, in directories it can search).
+        When the pin list is missing or cannot be read the sweep does not
+        run, so the cache can grow to `hardCapBytes`. Null (default): no pin
+        list, nothing is pinned.
+      '';
+    };
+
     openFirewall = mkOption {
       type = types.bool;
       default = false;
@@ -174,6 +195,27 @@ in
         message =
           "services.mcl-repro-binary-cache: tlsCertFile and tlsKeyFile must "
           + "be set together (both null for plain HTTP, or both a path for HTTPS).";
+      }
+      {
+        # The unit runs with ProtectHome and PrivateTmp, which hide these
+        # trees from it: a pin list there would read as missing, and every
+        # soft-cap sweep would be skipped.
+        assertion =
+          cfg.pinListPath == null
+          || (
+            lib.hasPrefix "/" cfg.pinListPath
+            && !(lib.any (p: cfg.pinListPath == p || lib.hasPrefix "${p}/" cfg.pinListPath) [
+              "/home"
+              "/root"
+              "/run/user"
+              "/tmp"
+              "/var/tmp"
+            ])
+          );
+        message =
+          "services.mcl-repro-binary-cache: pinListPath must be an absolute path "
+          + "outside /home, /root, /run/user, /tmp and /var/tmp, which the "
+          + "hardened unit cannot see.";
       }
     ];
 
@@ -234,7 +276,13 @@ in
           ) "REPRO_BINARY_CACHE_SOFT_CAP_BYTES=${toString cfg.softCapBytes}"
           ++ lib.optional (
             cfg.hardCapBytes != null
-          ) "REPRO_BINARY_CACHE_HARD_CAP_BYTES=${toString cfg.hardCapBytes}";
+          ) "REPRO_BINARY_CACHE_HARD_CAP_BYTES=${toString cfg.hardCapBytes}"
+          # Read in place at every sweep (ProtectSystem=strict leaves it
+          # readable), not staged by LoadCredential, which copies a file once
+          # at start and would freeze the pins until a restart.
+          ++ lib.optional (
+            cfg.pinListPath != null
+          ) "REPRO_BINARY_CACHE_PIN_LIST=${cfg.pinListPath}";
 
         # Hardening — mirror the posture of the atticd/attic host unit.
         NoNewPrivileges = true;

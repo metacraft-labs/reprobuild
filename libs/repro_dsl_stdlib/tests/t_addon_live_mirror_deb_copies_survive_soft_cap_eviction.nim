@@ -17,7 +17,10 @@
 ## copy, though the copies are the oldest blobs left; after the archive
 ## drops every ``.deb``, a fresh store realises the closure from the cache,
 ## and ``--verify-lock-copies`` exits 0. The pin source may be a directory
-## of pin lists, and a payload digest still pins its blob directly.
+## of pin lists whose dot-files are never read, an entry key pins the
+## entries its manifest names in ``depReferences``, -- a writer's temporary file,
+## or the lock ``--pin-list`` takes, unreadable to the daemon -- and a
+## payload digest still pins its blob directly.
 ##
 ## Negative control: the same workload against a server whose pin list
 ## names nothing evicts the copies; realisation then fails with the
@@ -29,7 +32,11 @@
 ## ``repro_binary_cache_server/server``): ``bcache-pins-unresolved`` hands
 ## the sweep the entry keys as read, as the server did before, and
 ## ``bcache-skips-soft-cap`` never sweeps; each turns "pinned by entry key"
-## red.
+## red. ``bcache-pins-skip-deps`` resolves an entry key to its own payloads
+## only, and turns "an entry key pins the entries its depReferences name"
+## red. ``deb-copy-pin-lock-visible`` (in ``apt_deb_copy``) locks a merge on
+## ``<list>.lock``, a name the daemon reads as a pin list, and turns "a pin
+## directory --pin-list writes into still sweeps" red.
 ##
 ## *Mocking.* The archive is a directory served by a fetcher that answers
 ## ``EAptDebUnserved`` (the archive's 404) for a missing file, as
@@ -49,6 +56,7 @@ import repro_peer_cache/auth as peerAuth
 
 import ../../repro_binary_cache_server/src/repro_binary_cache_server/index
 import ../../repro_binary_cache_server/src/repro_binary_cache_server/server
+from ../../repro_binary_cache_server/src/repro_binary_cache_server/key import digestToHex
 
 import repro_harvest_apt {.all.}
 
@@ -62,7 +70,7 @@ const
 var
   confRoot, confPins: string
   serverReady: Channel[int]
-  serverThreads: array[5, Thread[void]]
+  serverThreads: array[8, Thread[void]]
   serverCount = 0
 
 proc serve() {.thread.} =
@@ -138,6 +146,14 @@ proc payloadPaths(root, key: string): seq[string] =
   for p in loadManifest(view, key).payloads:
     result.add(payloadCasPathFor(view, p))
 
+proc fillerIdentity(n: int): CacheEntryIdentity =
+  newCacheEntryIdentity("a18-filler-" & $n, "1", publicInterfaceTriple(),
+                        publicInterfaceToolchain("a18-filler"), $n)
+
+proc fillerKey(n: int): string =
+  ## The entry key of filler ``n``, the same on every server.
+  deriveCacheEntryKeyHex(fillerIdentity(n))
+
 proc publishFiller(url, root: string; keypair: peerAuth.PeerKeypair;
                    n: int): string =
   ## An unpinned entry of one incompressible ``FillerBytes`` file; the CAS
@@ -148,19 +164,38 @@ proc publishFiller(url, root: string; keypair: peerAuth.PeerKeypair;
   var bytes = newString(FillerBytes)
   for i in 0 ..< bytes.len: bytes[i] = char(r.rand(255))
   writeFile(stage / "filler.bin", bytes)
-  let idy = newCacheEntryIdentity("a18-filler-" & $n, "1",
-    publicInterfaceTriple(), publicInterfaceToolchain("a18-filler"), $n)
+  let idy = fillerIdentity(n)
   let key = deriveCacheEntryKeyHex(idy)
   let res = publishInProcess(PublishInProcessRequest(entryKeyHex: key,
     prefixDir: stage, identity: idy, endpoint: url, keypair: keypair))
   doAssert res.ok, "filler " & $n & ": " & res.error
   payloadPaths(root, key)[0]
 
+proc metaIdentity(deps: seq[string]): CacheEntryIdentity =
+  ## A small entry whose manifest names ``deps`` in ``depReferences``.
+  result = newCacheEntryIdentity("a18-meta", "1", publicInterfaceTriple(),
+                                 publicInterfaceToolchain("a18-meta"), "1")
+  result.depClosure = deps
+
+proc publishMeta(url: string; keypair: peerAuth.PeerKeypair;
+                 deps: seq[string]) =
+  let stage = createTempDir("a18-meta-", "")
+  defer: removeDir(stage)
+  writeFile(stage / "meta.txt", "meta\n")
+  let idy = metaIdentity(deps)
+  let res = publishInProcess(PublishInProcessRequest(
+    entryKeyHex: deriveCacheEntryKeyHex(idy), prefixDir: stage,
+    identity: idy, endpoint: url, keypair: keypair))
+  doAssert res.ok, "meta: " & res.error
+
 proc ageTo(path: string; secondsAgo: int) =
   setLastModificationTime(path, fromUnix(getTime().toUnix - secondsAgo))
 
 proc runWorkload(root, pins: string; a: Archive;
-                 keypair: peerAuth.PeerKeypair): Workload =
+                 keypair: peerAuth.PeerKeypair;
+                 metaDeps: seq[string] = @[]): Workload =
+  ## With ``metaDeps``, a small entry naming them in ``depReferences``
+  ## (``metaIdentity``) is published after the copies.
   result.root = root
   result.url = startCache(root, pins)
   result.oldFiller = publishFiller(result.url, root, keypair, 0)
@@ -170,6 +205,8 @@ proc runWorkload(root, pins: string; a: Archive;
     for p in payloadPaths(root, aptDebCopyEntryKeyHex(d)):
       result.copies.add(p)
       result.copyDigests.add(extractFilename(p))
+  if metaDeps.len > 0:
+    publishMeta(result.url, keypair, metaDeps)
   ageTo(result.oldFiller, 7200)
   for p in result.copies: ageTo(p, 3600)
   for n in 1 .. 3:
@@ -213,13 +250,36 @@ suite "a committed lock's .deb copies survive the cache's soft-cap sweep":
   writeFile(root / "pins-none.txt", "# no committed lock names a copy\n")
   createDir(root / "pins-dir")
   writeFile(root / "pins-dir" / "fx.pins", pinText)
-  writeFile(root / "pins-dir" / ".fx.pins-partial.tmp", "")
+  # A writer's half-written temporary file: read, it would pin the oldest
+  # filler, which the sweep must evict.
+  writeFile(root / "pins-dir" / ".fx.pins-partial.tmp", fillerKey(0) & "\n")
+  # A pin directory a publisher keeps with ``--pin-list <dir>/fx.pins``:
+  # every file the merge creates beside the list (its lock) is made
+  # unreadable, as it is to a daemon running as another user than the
+  # publisher (the lock file is the publisher's, mode 0600).
+  let mergedDir = root / "pins-merged"
+  createDir(mergedDir)
+  discard mergeAptDebCopyPins(mergedDir / "fx.pins", [a.lock])
+  var mergeSidecars: seq[string]
+  for kind, f in walkDir(mergedDir):
+    if extractFilename(f) != "fx.pins":
+      mergeSidecars.add(extractFilename(f))
+      setFilePermissions(f, {})
 
   let pinned = runWorkload(root / "pinned", root / "pins-by-key.txt", a,
                            keypair)
   let unpinned = runWorkload(root / "unpinned", root / "pins-none.txt", a,
                              keypair)
   let byDir = runWorkload(root / "by-dir", root / "pins-dir", a, keypair)
+  let byMerged = runWorkload(root / "by-merged", mergedDir, a, keypair)
+  # Pinned only through a dependency: the one pin is an entry whose
+  # manifest names the copies in ``depReferences``.
+  var copyKeys: seq[string]
+  for d in a.lock.debs: copyKeys.add(aptDebCopyEntryKeyHex(d))
+  let metaKey = deriveCacheEntryKeyHex(metaIdentity(copyKeys))
+  writeFile(root / "pins-by-dep.txt", metaKey & "  # a18-meta\n")
+  let byDep = runWorkload(root / "by-dep", root / "pins-by-dep.txt", a,
+                          keypair, metaDeps = copyKeys)
   let noList = runWorkload(root / "no-list", root / "absent-pins.txt", a,
                            keypair)
   # Pinned by payload digest, the form the pin list took before entry keys
@@ -287,8 +347,35 @@ suite "a committed lock's .deb copies survive the cache's soft-cap sweep":
     check ("2 of 2 .deb copies obtainable from " & pinned.url) in r.summary
 
   test "a directory of pin lists pins as one file does":
+    # The dot-file names the oldest filler; it is evicted all the same.
     check not fileExists(byDir.oldFiller)
     check byDir.copiesKept == byDir.copies.len
+
+  test "a pin directory --pin-list writes into still sweeps":
+    # The merge's lock sits beside the list under a name the daemon skips,
+    # so an unreadable lock file never stops the sweep.
+    check mergeSidecars.len > 0   # anti-vacuity: the merge left a lock
+    for name in mergeSidecars:
+      var readable = true
+      try: discard readFile(mergedDir / name)
+      except IOError: readable = false
+      check not readable   # anti-vacuity: the sidecar really is unreadable
+    check not fileExists(byMerged.oldFiller)
+    check byMerged.fillersKept < 4
+    check byMerged.footprint <= SoftCap
+    check byMerged.copiesKept == byMerged.copies.len
+
+  test "an entry key pins the entries its depReferences name":
+    # Anti-vacuity: the pin names no copy itself, only the entry whose
+    # manifest names the copies.
+    check metaKey notin copyKeys
+    let view = BinaryCacheServerState(root: byDep.root)
+    var deps: seq[string]
+    for d in loadManifest(view, metaKey).depReferences: deps.add(digestToHex(d))
+    check sorted(deps) == sorted(copyKeys)
+    check not fileExists(byDep.oldFiller)
+    check byDep.footprint <= SoftCap
+    check byDep.copiesKept == byDep.copies.len
 
   test "a payload digest still pins its blob directly":
     check not fileExists(byDigest.oldFiller)
@@ -353,4 +440,4 @@ suite "a committed lock's .deb copies survive the cache's soft-cap sweep":
     check readFile(path) == text
     for kind, f in walkDir(parentDir(path)):
       check extractFilename(f) in ["pinned-entries.txt",
-                                   "pinned-entries.txt.lock"]
+                                   ".pinned-entries.txt.lock"]

@@ -452,6 +452,11 @@ proc manifestExists*(s: BinaryCacheServerState;
                      entryKeyHex: string): bool =
   fileExists(manifestPathFor(s, entryKeyHex))
 
+const IndexMutation {.strdefine: "reproAddonMutation".} = ""
+  ## ``bcache-pins-skip-deps`` (``-d:reproAddonMutation`` builds only;
+  ## registered in ``repro_addon/mutations``): ``resolvePins`` stops at an
+  ## entry's own payloads and never follows ``depReferences``.
+
 proc resolvePins*(s: BinaryCacheServerState;
                   pins: HashSet[string]): HashSet[string] =
   ## The CAS payload digests ``pins`` protect, the form
@@ -481,8 +486,9 @@ proc resolvePins*(s: BinaryCacheServerState;
       let m = loadManifest(s, key)
       for payload in m.payloads:
         result.incl(payloadDigestHex(payload))
-      for dep in m.depReferences:
-        queue.add(digestToHex(dep))
+      when IndexMutation != "bcache-pins-skip-deps":
+        for dep in m.depReferences:
+          queue.add(digestToHex(dep))
     except CatchableError as e:
       # A manifest that cannot be read protects nothing it names; say so
       # rather than let its payloads go unnoticed.

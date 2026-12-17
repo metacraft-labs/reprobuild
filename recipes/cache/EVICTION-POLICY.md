@@ -43,6 +43,13 @@ Operators tune the caps via environment variables on the
   * `REPRO_BINARY_CACHE_PIN_LIST`: the pin list (below), a file or a
     directory of pin-list files. Unset, nothing is pinned.
 
+On NixOS the module `services.mcl-repro-binary-cache` sets them from
+`softCapBytes`, `hardCapBytes` and `pinListPath`. `pinListPath` is a path
+on the host, read in place at every sweep; it must be readable by the
+unit's DynamicUser and lie outside `/home`, `/root`, `/run/user`, `/tmp`
+and `/var/tmp`, which the hardened unit cannot see (the module asserts
+this).
+
 ## LRU ordering
 
 The policy uses each CAS blob's filesystem **mtime** as the

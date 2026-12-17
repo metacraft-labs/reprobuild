@@ -167,10 +167,12 @@ proc main(asService = false) {.async.} =
     stderr.writeLine("--root or REPRO_BINARY_CACHE_ROOT is required")
     quit(2)
   # A4 P4 / Debt 2 — env-driven cap config. 0 disables the
-  # corresponding cap; the operator handbook documents the per-host
-  # tuning recipe. The pin-list lives at
-  # ``recipes/cache/pinned-entries.txt`` in production; the operator
-  # can override the path via REPRO_BINARY_CACHE_PIN_LIST.
+  # corresponding cap; ``recipes/cache/EVICTION-POLICY.md`` documents the
+  # per-host tuning recipe. The soft cap is on by default (50 GiB).
+  # REPRO_BINARY_CACHE_PIN_LIST names the pin list -- a file or a
+  # directory of pin lists, re-read before every soft-cap sweep (NixOS:
+  # ``services.mcl-repro-binary-cache.pinListPath``). Unset, nothing is
+  # pinned; set but unreadable, no sweep runs.
   let softCap = block:
     let raw = getEnv("REPRO_BINARY_CACHE_SOFT_CAP_BYTES")
     if raw.len == 0: DefaultSoftCapBytes

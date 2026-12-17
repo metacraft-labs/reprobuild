@@ -1998,6 +1998,17 @@
 ##                                            a publish
 ##                                            (``repro_binary_cache_server``,
 ##                                            A18)
+## ``bcache-pins-skip-deps``                  a pinned entry key keeps its
+##                                            own payloads but not the
+##                                            entries its ``depReferences``
+##                                            name
+##                                            (``repro_binary_cache_server``,
+##                                            A18)
+## ``deb-copy-pin-lock-visible``              ``--pin-list`` locks its merge
+##                                            on ``<list>.lock``, which the
+##                                            cache reads as a pin list in
+##                                            its pin directory
+##                                            (``apt_deb_copy``, A18)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3427,7 +3438,11 @@ const
                           # (spec §8.3 item 1, A18;
                           # t_addon_live_mirror_deb_copies_survive_soft_cap_eviction).
                           "bcache-pins-unresolved",
-                          "bcache-skips-soft-cap"]
+                          "bcache-skips-soft-cap",
+                          "bcache-pins-skip-deps",
+                          # A pin-list merge locks on a name the cache's pin
+                          # directory reads (A18; same test).
+                          "deb-copy-pin-lock-visible"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:
