@@ -38,7 +38,9 @@
 ## class's first design: a standalone ``inet repro`` table loaded with
 ## ``nft``, ``/etc/nftables.conf`` left alone): red -- the table's accept
 ## cannot open 9001 through the host's drop, and the first reload's
-## ``flush ruleset`` deletes the table, 9002 opening again.
+## ``flush ruleset`` deletes the table, 9002 opening again. Every read of
+## the files is one that cannot throw, so the run reaches the packet and
+## reload steps and they go red themselves.
 ## ``REPRO_ADDON_MUTATION=firewall-agent-admits``: step 2 goes red.
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1`` (``just e2e_addon_firewall_class``).
@@ -205,10 +207,10 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        "nftables loaded the generation's ruleset" in r.stdout, r.stdout)
   step("the host's file is kept byte for byte at /etc/nftables.conf.distrib",
        g.sha256InGuest("/etc/nftables.conf.distrib") == original, "")
-  let conf = g.run("cat /etc/nftables.conf")
-  let distrib = g.run("cat /etc/nftables.conf.distrib")
+  let conf = g.run("cat /etc/nftables.conf; true")
+  let distrib = g.run("cat /etc/nftables.conf.distrib 2>/dev/null; true")
   step("/etc/nftables.conf is the host's ruleset plus the add-on's include",
-       conf.startsWith(distrib) and
+       distrib.len > 0 and conf.startsWith(distrib) and
        "include \"/etc/nftables.d/repro.nft\"" in conf[distrib.len .. ^1], conf)
   let fw = firewallEntries(g.ledgerOf())
   var classes: seq[string]
