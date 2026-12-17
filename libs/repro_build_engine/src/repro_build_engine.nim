@@ -176,6 +176,7 @@ import repro_build_engine/monitor_flush
 import repro_build_engine/cache_refusal
 import repro_build_engine/net_confine
 export net_confine
+import nimcrypto/[hash, sha2]
 import repro_build_engine/net_destinations
 export net_destinations
 import repro_build_engine/nim_edge_isolation
@@ -5182,22 +5183,65 @@ type
     kind*: BuildActionKind
     reason*: string
 
-proc isFetchPin*(pin: string): bool =
-  ## ``<algorithm>:<hex>``: a lower-case algorithm name and an even number
-  ## of hex digits, at least 32 (128 bits).
-  let colon = pin.find(':')
-  if colon <= 0 or colon + 33 > pin.len:
-    return false
-  for ch in pin[0 ..< colon]:
-    if ch notin {'a' .. 'z', '0' .. '9', '-'}:
-      return false
-  let hex = pin[colon + 1 .. ^1]
-  if hex.len mod 2 != 0:
-    return false
+const FetchPinDigestPrefix = "=sha256:"
+
+proc parseFetchPin*(pin: string): tuple[ok: bool, output, digest: string] =
+  ## A fetch pin, ``<output>=sha256:<64 hex>`` (Sandbox-And-Monitoring.md,
+  ## SRE-M2, "A process `netFetch` edge is a pinned fetch", SEC-865): the
+  ## declared output file and the SHA-256 it must have. ``digest`` is lower
+  ## case.
+  let at = pin.rfind(FetchPinDigestPrefix)
+  if at <= 0:
+    return
+  let hex = pin[at + FetchPinDigestPrefix.len .. ^1]
+  if hex.len != 64:
+    return
   for ch in hex:
     if ch notin HexDigits:
-      return false
-  true
+      return
+  (true, pin[0 ..< at], hex.toLowerAscii)
+
+proc isFetchPin*(pin: string): bool =
+  ## Whether ``pin`` reads ``<output>=sha256:<64 hex>``.
+  parseFetchPin(pin).ok
+
+proc fileSha256(path: string): string =
+  ## The SHA-256 of the file at ``path``, lower-case hex, read in chunks.
+  var ctx: sha256
+  ctx.init()
+  var f = open(path, fmRead)
+  defer: f.close()
+  var buf = newSeq[byte](1 shl 16)
+  while true:
+    let n = f.readBytes(buf, 0, buf.len)
+    if n <= 0: break
+    ctx.update(buf.toOpenArray(0, n - 1))
+  result = toLowerAscii($ctx.finish())
+
+proc fetchPinFailures*(action: BuildAction): seq[string] =
+  ## The pins of ``action`` its outputs do not meet (SEC-865: the engine
+  ## verifies them, a script is not trusted to have). Empty when every
+  ## pinned output exists and has its digest.
+  for pin in action.fetchPins:
+    let parsed = parseFetchPin(pin)
+    if not parsed.ok:
+      result.add("fetch pin '" & pin & "' does not parse")
+      continue
+    let path =
+      if parsed.output.isAbsolute or action.cwd.len == 0: parsed.output
+      else: action.cwd / parsed.output
+    if not fileExists(extendedPath(path)):
+      result.add(parsed.output & " is missing (pinned " & parsed.digest & ")")
+      continue
+    var got = ""
+    try:
+      got = fileSha256(extendedPath(path))
+    except CatchableError as err:
+      result.add(parsed.output & " cannot be read: " & err.msg)
+      continue
+    if got != parsed.digest:
+      result.add(parsed.output & " has sha256 " & got & ", pinned " &
+        parsed.digest)
 
 proc looksLikeHttpDestination(dest: string): bool =
   ## Spelled as an http(s) URL, so meant as a network destination.
@@ -5243,10 +5287,16 @@ proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
           reason: "a netFetch action declares tracked destinations; " &
             "networkEscapeHatch is for a netDenied action"))
     for pin in action.fetchPins:
-      if not isFetchPin(pin):
+      let parsed = parseFetchPin(pin)
+      if not parsed.ok:
         result.add(NetworkPolicyAuditFinding(actionId: action.id,
           kind: action.kind,
-          reason: "fetch pin '" & pin & "' is not <algorithm>:<hex>"))
+          reason: "fetch pin '" & pin & "' is not <output>=sha256:<hex>"))
+      elif parsed.output notin action.outputs:
+        result.add(NetworkPolicyAuditFinding(actionId: action.id,
+          kind: action.kind,
+          reason: "fetch pin '" & pin & "' names '" & parsed.output &
+            "', which is not a declared output"))
     case action.networkMode
     of netFetch:
       if action.kind == bakProcess and action.fetchPins.len == 0:
@@ -5264,7 +5314,17 @@ proc auditNetworkPolicy*(g: BuildGraph): seq[NetworkPolicyAuditFinding] =
           kind: action.kind,
           reason: "netFetch declares no tracked destination"))
       for dest in action.netDestinations:
-        if action.kind == bakProcess and destinationKind(dest) != ndkNetwork:
+        if action.kind == bakProcess and destinationKind(dest) == ndkNetwork and
+            destinationHostIsLiteral(dest):
+          # SEC-865: an IP-literal (or internal) destination needs the root
+          # workspace's approval, which SEC-844 is to define; until then
+          # none is admitted.
+          result.add(NetworkPolicyAuditFinding(actionId: action.id,
+            kind: action.kind,
+            reason: "tracked destination '" & dest & "' names an IP " &
+              "address; an address literal needs root-workspace approval " &
+              "(SEC-844), which no declaration can give yet"))
+        elif action.kind == bakProcess and destinationKind(dest) != ndkNetwork:
           # A process edge reaches the network only through its egress
           # proxy, which grants network destinations alone.
           result.add(NetworkPolicyAuditFinding(actionId: action.id,
@@ -5361,6 +5421,20 @@ proc withNetworkEscapeHatchIdentity*(action: BuildAction): BuildAction =
   ## The identity for an action that declares none. Applied by the engine
   ## before any cache route, with the other launch identities.
   result = action
+  if action.networkMode == netFetch:
+    # SEC-865: a `netFetch` action is keyed on its mode, its tracked
+    # destinations and its pins, as a hatch is keyed on its justification:
+    # a result made with the network never answers an identical
+    # `netDenied` edge, and a changed destination or pin re-keys it.
+    var dests = action.netDestinations
+    dests.sort()
+    var pins = action.fetchPins
+    pins.sort()
+    var framed = "network-fetch-v1\x1e" & toHex(result.weakFingerprint.bytes)
+    for d in dests: framed.add("\x1ed\x1f" & $d.len & "\x1f" & d)
+    for p in pins: framed.add("\x1ep\x1f" & $p.len & "\x1f" & p)
+    result.weakFingerprint = blake3DomainDigest(framed.textBytes(),
+      hdActionFingerprint)
   if action.networkEscapeHatch.len == 0:
     return
   let framed = "network-escape-hatch-v1\x1e" &
@@ -17496,6 +17570,11 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
       result.refuseCache = true
     else:
       result.unenforced = "no monitor driver is configured to confine it"
+      # SEC-865: a `netFetch` process that ran unconfined is never cached,
+      # whatever the configuration (unlike an unmonitored `netDenied`
+      # action, whose cache behaviour this embedding keeps).
+      if action.networkMode == netFetch:
+        result.refuseCache = true
     return
   let report = readNetDeniedReport(action.netDeniedReport)
   try:
@@ -31752,6 +31831,20 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           netCheck.reachedSuppressed)
         runResult.trace(finished.id, "network-fetch-reached",
           netCheck.reached.join(" "))
+      # SEC-865: a pinned fetch is verified by the engine. An unmet pin
+      # fails the action, which is then never cached.
+      if finished.status == asSucceeded and not netRefused and
+          runningItem.action.fetchPins.len > 0:
+        let pinFailures = fetchPinFailures(runningItem.action)
+        if pinFailures.len > 0:
+          let reason = "fetch pins not met: " & pinFailures.join("; ")
+          netRefused = true
+          runResult.results[idx].status = asFailed
+          runResult.results[idx].reason = reason
+          runResult.results[idx].stderr =
+            [runResult.results[idx].stderr, reason].join("\n").strip()
+          statuses[finished.id] = asFailed
+          runResult.trace(finished.id, "network-fetch-pin-mismatch", reason)
       if finished.status == asSucceeded and not netRefused:
         let action = runningItem.action
         invalidateCachedOutputs(action)

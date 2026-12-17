@@ -54,6 +54,7 @@ const
 when defined(linux):
   # The proxy matches with `net_destinations.c`, which that module compiles.
   import ./net_destinations
+  {.compile: "../../c/net_http_head.c".}
   {.compile: "../../c/net_egress_proxy_linux.c".}
   {.compile: "../../c/net_confine_linux.c".}
   {.passL: "-pthread".}

@@ -1,104 +1,134 @@
 ## A `netFetch` process action that reaches a destination outside its
-## tracked set is a violation, not a promotion.
+## tracked set is a violation, not a promotion; and its egress proxy dials
+## only public addresses and forwards only a head it generated.
 ##
 ## Sandbox-And-Monitoring.md, "Run-time `netFetch` destinations as evidence
-## (SRE-M2)", mechanism 2: on Linux a process `netFetch` action is confined
-## as an enforced `netDenied` action is, and reaches the network only through
-## its supervisor's egress proxy, which grants what the action's tracked
-## destinations grant and refuses the rest.
+## (SRE-M2)", mechanism 2, with the SEC-865 amendments of 2026-12-16: on
+## Linux a process `netFetch` action is confined as an enforced `netDenied`
+## action is, and reaches the network only through its supervisor's egress
+## proxy, which grants what the action's tracked destinations allow, dials
+## only public addresses that are not the host's own, refuses an IP-literal
+## destination, and refuses any request head it would not re-emit as it was
+## sent.
 ##
-## THE CASE. Two HTTP origins of this test listen on the host's loopback, A
-## and B. One process action, `netFetch`, pinned, tracking A only
-## (`http://127.0.0.1:<A>/ok` and `https://127.0.0.1:<A>/`), runs a probe
-## that, through the proxy its environment names:
+## The test runs inside an isolated network of its own (`sam_netns_fixture`):
+## origins `a.test:8081` and `b.test:8082` are served at 192.0.2.2 in a
+## sibling network namespace; names for every non-public range, and
+## `own.test` for this namespace's own address, resolve through a private
+## /etc/hosts.
 ##
-## 1. requests `http://127.0.0.1:<A>/ok` (absolute form): 200;
-## 2. tunnels to `127.0.0.1:<A>` (CONNECT) and requests over the tunnel: 200;
-## 3. requests `http://127.0.0.1:<B>/x`: 403 from the proxy;
-## 4. tunnels to `127.0.0.1:<B>`: 403 from the proxy;
-## 5. connects to `127.0.0.1:<B>` directly, around the proxy: refused
-##    (ECONNREFUSED), as under `netDenied`;
-## 6. requests `http://127.0.0.1:<A>/ok` with a forged `Host: evil.test`:
-##    200, and A sees `Host: 127.0.0.1:<A>` (the proxy names the URL's
-##    authority, never the client's);
-## 7. requests `http://127.0.0.1:<A>/ok/%2E%2E/secret`, which a server
-##    resolves to `/secret`: 403 (percent-encoded dot segments are decoded
-##    before matching);
-## 8. tunnels to `127.0.0.1#.evil:<A>`: 400, a target the proxy will not
-##    read loosely;
-## 9. requests `http://localhost:<A>/ok`, tracked by name: 403, because the
-##    name resolves only to a host-internal address.
+## THE CASE. One process action, `netFetch`, pinned, tracking A only
+## (`http://a.test:8081/ok`, `https://a.test:8081/`), runs a probe that,
+## through the proxy its environment names:
+## 1. requests `http://a.test:8081/ok`: 200;
+## 2. tunnels to `a.test:8081` and requests over the tunnel: 200;
+## 3. requests `http://b.test:8082/x`: 403;
+## 4. tunnels to `b.test:8082`: 403;
+## 5. connects to 192.0.2.2:8082 directly, around the proxy: refused;
+## 6. requests A with a forged `Host: evil.test`: 200, and A sees its own
+##    authority;
+## 7. requests `http://a.test:8081/ok/%2E%2E/secret`: 403;
+## 8. tunnels to `a.test#.evil:8081`: 400.
+## The action fails although the probe exits 0; its reason names each
+## refusal and the tracked set; B saw no request; A saw three; the trace
+## carries `network-fetch-violation` and `network-fetch-reached`.
 ##
-## The action fails (`asFailed`) although the probe exits 0. Its reason names
-## B and the tracked set; B saw no request; A saw two; the trace carries
-## `network-fetch-violation` and `network-fetch-reached` naming the two
-## reaches of A.
+## NEGATIVE CONTROL: the same edge with B tracked too: B's two requests go
+## through, and a run with only proxied requests succeeds with the
+## `network-reached` diagnostic.
 ##
-## NEGATIVE CONTROL: the same probe with B tracked too. Every request
-## succeeds, B sees its two requests, the action succeeds, and its evidence
-## carries the `network-reached` diagnostic. So B's zero in the case is the
-## proxy's refusal, not a probe that never asked.
+## THE RANGES (one case each): a tracked name that resolves into each
+## non-public range, or to this namespace's own address, is refused (403,
+## "non-public or host addresses") and the action fails.
+##
+## THE SMUGGLING SHAPES (one case each): a request to tracked A carrying
+## `Transfer-Encoding`, `Transfer-Encoding :`, `Host :`, an obs-fold line,
+## a `Content-Length` with a trailing token, or two `Content-Length`
+## fields is refused (400 or 411), and A sees no request.
+##
+## THE AUDIT: an unpinned process netFetch edge, a malformed pin, a pin
+## naming no declared output, userinfo, a local, delegated or git
+## destination, and an IP-literal destination are each refused.
 ##
 ## Falsifying mutations (each applied, the case observed to fail, reverted):
-## `repro_net_dest_matches` returning 1 for any URL (B is reached and the
-## action succeeds); the engine not passing the destinations to the monitor
-## (`netFetchFlags` returning nothing: the confinement has no proxy, so
-## requests 1 and 2 fail too).
+## `repro_net_dest_matches` granting any URL (B is reached); `netFetchFlags`
+## passing no destinations (requests 1 and 2 fail); the Host field kept
+## from the client (A sees `evil.test`); `nhh_public_address` returning 1
+## (the range cases reach their dial); the obs-fold check removed.
 ##
-## NO MOCKS: real sockets, the real engine, monitor and supervisor; the
-## probe is this test's own executable.
+## NO MOCKS: real namespaces, sockets, curl-free probe of this test's own,
+## the real engine, monitor and supervisor.
 
-import std/[atomics, net, os, posix, strutils, tempfiles, unittest]
+import std/[atomics, base64, net, os, osproc, posix, strutils, tempfiles, unittest]
 
 import repro_build_engine
 import repro_core
 import repro_test_support
 
-const ProbeVerb = "fixture-netfetch-probe"
-const Pin = "sha256:" & repeat("ab", 32)
+import ./sam_netns_fixture
+
+const
+  ProbeVerb = "fixture-netfetch-probe"
+  PortA = 8081
+  PortB = 8082
+  AAuth = "a.test:" & $PortA
+  BAuth = "b.test:" & $PortB
+  Ranges = [
+    ("r-0.test", "0.1.2.3"), ("r-10.test", "10.1.2.3"),
+    ("r-100-64.test", "100.100.1.1"), ("r-127.test", "127.0.0.2"),
+    ("r-169-254.test", "169.254.1.1"), ("r-172-16.test", "172.31.1.1"),
+    ("r-192-168.test", "192.168.1.1"), ("r-multicast.test", "239.1.2.3"),
+    ("r-240.test", "240.0.0.1"), ("r-v6-loopback.test", "::1"),
+    ("r-v6-ula.test", "fd12::1"), ("r-v6-link.test", "fe80::1"),
+    ("r-v6-mapped.test", "::ffff:8.8.8.8"), ("r-nat64.test", "64:ff9b::a00:1"),
+    ("r-6to4.test", "2002:7f00:1::1"), ("own.test", HostSide)]
+  Smuggling = [
+    ("Transfer-Encoding", "Transfer-Encoding: chunked\r\n"),
+    ("whitespace before the colon of Transfer-Encoding",
+     "Transfer-Encoding : chunked\r\n"),
+    ("whitespace before the colon of Host", "Host : evil.test\r\n"),
+    ("an obs-fold line", "X-A: a\r\n b\r\n"),
+    ("a Content-Length with a trailing token", "Content-Length: 0 junk\r\n"),
+    ("two Content-Length fields", "Content-Length: 0\r\nContent-Length: 0\r\n")]
+  Pin = "out.txt=sha256:" & repeat("ab", 32)
+  PinnedBody = "pinned\n"
+  PinnedDigest = "dbdbfc4eea60c31dfdb68830dcf4393aa7e1fb5b64af6377e444c6c42e909203"
+    ## sha256 of PinnedBody
 
 # ---------------------------------------------------------------------------
 # The probe (the action).
 # ---------------------------------------------------------------------------
 
 proc readStatus(s: Socket): int =
-  ## The status code of the response on `s`, or -1.
   try:
-    let line = s.recvLine(timeout = 10_000)
-    let parts = line.split(' ')
-    if parts.len >= 2: result = parseInt(parts[1]) else: result = -1
+    let parts = s.recvLine(timeout = 10_000).split(' ')
+    result = if parts.len >= 2: parseInt(parts[1]) else: -1
   except CatchableError:
     result = -1
 
-proc proxyEndpoint(): (string, Port) =
-  let p = getEnv("http_proxy")
-  let hostPort = p.split("://")[^1].strip(chars = {'/'})
-  let colon = hostPort.rfind(':')
-  (hostPort[0 ..< colon], Port(parseInt(hostPort[colon + 1 .. ^1])))
+proc proxySocket(): Socket =
+  let hp = getEnv("http_proxy").split("://")[^1].strip(chars = {'/'})
+  let colon = hp.rfind(':')
+  result = newSocket()
+  result.connect(hp[0 ..< colon], Port(parseInt(hp[colon + 1 .. ^1])),
+    timeout = 10_000)
 
-proc getThroughProxy(url: string; host = ""): int =
-  ## An absolute-form GET through the proxy; `host` forges the Host header.
+proc getThroughProxy(url: string; extra = ""; host = ""): int =
   try:
-    let (h, p) = proxyEndpoint()
-    let s = newSocket()
+    let s = proxySocket()
     defer: s.close()
-    s.connect(h, p, timeout = 10_000)
     let authority = url.split("://")[1].split('/')[0]
     s.send("GET " & url & " HTTP/1.1\r\nHost: " &
-      (if host.len > 0: host else: authority) &
-      "\r\nConnection: close\r\n\r\n")
+      (if host.len > 0: host else: authority) & "\r\n" & extra &
+      "Connection: close\r\n\r\n")
     readStatus(s)
   except CatchableError:
     -1
 
 proc tunnelThroughProxy(authority: string): int =
-  ## CONNECT, then a GET over the tunnel; the tunnel's status when it is
-  ## refused, else the origin's.
   try:
-    let (h, p) = proxyEndpoint()
-    let s = newSocket()
+    let s = proxySocket()
     defer: s.close()
-    s.connect(h, p, timeout = 10_000)
     s.send("CONNECT " & authority & " HTTP/1.1\r\nHost: " & authority &
       "\r\n\r\n")
     let st = readStatus(s)
@@ -111,7 +141,6 @@ proc tunnelThroughProxy(authority: string): int =
     -1
 
 proc directAttempt(authority: string): int =
-  ## A TCP connect around the proxy: 0 when it connected, else errno.
   let colon = authority.rfind(':')
   var a: Sockaddr_in
   a.sin_family = TSa_Family(AF_INET)
@@ -123,238 +152,235 @@ proc directAttempt(authority: string): int =
   discard posix.close(s)
 
 proc probeMain(args: seq[string]) =
-  ## `<out> get=<url> | tunnel=<host:port> | direct=<host:port> ...`; writes
-  ## `<op>=<result>` per line.
+  ## `<out> op...`: get=<url> | forged=<url> | tunnel=<host:port> |
+  ## direct=<ip:port> | raw=<url>,<base64 extra header lines>.
   var lines: seq[string]
   for arg in args[1 .. ^1]:
     if arg.startsWith("get="): lines.add(arg & " " & $getThroughProxy(arg[4 .. ^1]))
     elif arg.startsWith("forged="):
-      lines.add(arg & " " & $getThroughProxy(arg[7 .. ^1], "evil.test"))
+      lines.add(arg & " " & $getThroughProxy(arg[7 .. ^1], host = "evil.test"))
     elif arg.startsWith("tunnel="):
       lines.add(arg & " " & $tunnelThroughProxy(arg[7 .. ^1]))
     elif arg.startsWith("direct="):
       lines.add(arg & " " & $directAttempt(arg[7 .. ^1]))
+    elif arg.startsWith("raw="):
+      let spec = arg[4 .. ^1]
+      let comma = spec.find(',')
+      lines.add(arg & " " & $getThroughProxy(spec[0 ..< comma],
+        extra = decode(spec[comma + 1 .. ^1])))
   writeFile(args[0], lines.join("\n") & "\n")
+  writeFile(args[0] & ".pin", PinnedBody)
 
 # ---------------------------------------------------------------------------
-# The origins (this test's process, the host's namespaces).
+# The origins (the helper in its sibling namespace).
 # ---------------------------------------------------------------------------
 
-type Origin = object
-  socket: Socket
-  port: int
-  thread: Thread[ptr Origin]
-  requests: Atomic[int]
-  forgedHost: Atomic[int]   ## requests that arrived with `Host: evil.test`
-  stopping: Atomic[bool]
-
-proc serve(o: ptr Origin) {.thread.} =
-  while not o.stopping.load:
+proc serveOrigin(args: (string, int)) {.thread.} =
+  let (log, port) = args
+  let server = newSocket()
+  server.setSockOpt(OptReuseAddr, true)
+  server.bindAddr(Port(port), OriginSide)
+  server.listen()
+  while true:
     var client: Socket
     try:
-      o.socket.accept(client)
+      server.accept(client)
     except CatchableError:
       continue
-    if o.stopping.load:
-      client.close()
-      break
+    var host = ""
+    var first = ""
     try:
-      # Read the head, then answer.
       while true:
         let line = client.recvLine(timeout = 10_000)
         if line in ["", "\r\n"]: break
-        if line.toLowerAscii.startsWith("host:") and "evil" in line:
-          o.forgedHost.atomicInc
-      o.requests.atomicInc
+        if first.len == 0: first = line
+        if line.toLowerAscii.startsWith("host:"): host = line[5 .. ^1].strip()
+      let f = open(log, fmAppend)
+      f.writeLine($port & "\t" & host & "\t" & first)
+      f.close()
       client.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
     except CatchableError:
       discard
     client.close()
 
-proc start(o: var Origin) =
-  o.socket = newSocket()
-  o.socket.setSockOpt(OptReuseAddr, true)
-  o.socket.bindAddr(Port(0), "127.0.0.1")
-  o.socket.listen()
-  o.port = int(o.socket.getLocalAddr()[1])
-  createThread(o.thread, serve, addr o)
+proc originMain(work: string) =
+  configureOriginSide(work)
+  var threads: array[2, Thread[(string, int)]]
+  createThread(threads[0], serveOrigin, (work / "origin.log", PortA))
+  createThread(threads[1], serveOrigin, (work / "origin.log", PortB))
+  sleep(200)
+  writeFile(work / "origin.ready", "")
+  joinThreads(threads)
 
-proc stop(o: var Origin) =
-  o.stopping.store(true)
-  try:
-    let s = newSocket()
-    s.connect("127.0.0.1", Port(o.port), timeout = 2000)
-    s.close()
-  except CatchableError:
-    discard
-  joinThread(o.thread)
-  o.socket.close()
+proc originRequests(work: string; port: int): seq[(string, string)] =
+  ## (Host, request line) of each request the origin on ``port`` served.
+  if not fileExists(work / "origin.log"): return
+  for line in readFile(work / "origin.log").splitLines():
+    let f = line.split('\t')
+    if f.len == 3 and f[0] == $port: result.add((f[1], f[2]))
 
 proc probeResults(path: string): seq[string] =
-  for line in readFile(path).splitLines():
-    if line.len > 0: result.add(line)
+  if fileExists(path):
+    for line in readFile(path).splitLines():
+      if line.len > 0: result.add(line)
 
 when isMainModule:
   let params = commandLineParams()
   if params.len > 0 and params[0] == ProbeVerb:
     probeMain(params[1 .. ^1])
     quit 0
+  if params.len > 1 and params[0] == OriginVerb:
+    originMain(params[1])
+    quit 0
+  when defined(linux):
+    if not isolated():
+      # Run this whole test again in its own user, network and mount
+      # namespace; its suites report from there.
+      quit reexecIsolated(params)
+
+var origins: Process
+let work = createTempDir("samfetch-", "")
+let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
+
+proc ensureNetwork() =
+  if origins.isNil:
+    var hosts = @[("a.test", OriginSide), ("b.test", OriginSide)]
+    for r in Ranges: hosts.add(r)
+    origins = setUpNetwork(work, hosts, [])
+
+proc runProbe(name: string; tracked: seq[string]; ops: seq[string]):
+    BuildRunResult =
+  ensureNetwork()
+  let tools = prepareMonitorTools(repoRoot, work / "monitor", "samfetch")
+  putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
+  let outFile = work / (name & ".txt")
+  var act = action(name, @[getAppFilename(), ProbeVerb, outFile] & ops,
+    cwd = work, outputs = [outFile], commandStatsId = "sam-netfetch",
+    governingLockIdentity = lockIdentityOutsideSolvedGraph())
+  act.networkMode = netFetch
+  act.netDestinations = tracked
+  # The probe writes `<out>.pin` with fixed content: the pin the engine
+  # verifies (SEC-865), apart from the probe's results.
+  act.outputs.add(outFile & ".pin")
+  act.fetchPins = @[outFile & ".pin=sha256:" & PinnedDigest]
+  result = runBuild(graph(@[act]), BuildEngineConfig(
+    cacheRoot: work / ("cache-" & name),
+    runQuotaCliPath: tools.monitorCliPath,
+    monitorCliPath: tools.monitorCliPath,
+    monitorCliArgs: tools.monitorCliArgs, maxParallelism: 1'u32,
+    stdoutLimit: 1024 * 1024, stderrLimit: 1024 * 1024,
+    bypassRunQuota: true))
+  for r in result.results:
+    checkpoint r.id & ": " & $r.status & " " & r.reason & "\n" & r.stderr
+  for t in result.trace:
+    if "network" in t.event:
+      checkpoint "trace " & t.event & " " & t.detail
+  checkpoint readFile(outFile)
+
+let aTracked = @["http://" & AAuth & "/ok", "https://" & AAuth & "/"]
 
 suite "netFetch destinations are enforced at run time on Linux":
-
   when defined(linux):
     test "test_sam_netfetch_undeclared_destination_is_a_violation":
-      let repoRoot = currentSourcePath().parentDir.parentDir.parentDir
-      let work = createTempDir("samfetch-", "")
-      defer: removeDir(work)
-      var a, b: Origin
-      a.start()
-      defer: a.stop()
-      b.start()
-      defer: b.stop()
-      let aAuth = "127.0.0.1:" & $a.port
-      let bAuth = "127.0.0.1:" & $b.port
-      let tools = prepareMonitorTools(repoRoot, work / "monitor", "samfetch")
-      putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
-
-      proc runProbe(name: string; tracked: seq[string];
-                    extra: seq[string] = @[]): BuildRunResult =
-        let outFile = work / (name & ".txt")
-        var act = action(name,
-          @[getAppFilename(), ProbeVerb, outFile,
-            "get=http://" & aAuth & "/ok", "tunnel=" & aAuth,
-            "get=http://" & bAuth & "/x", "tunnel=" & bAuth,
-            "direct=" & bAuth] & extra,
-          cwd = work, outputs = [outFile], commandStatsId = "sam-netfetch",
-          governingLockIdentity = lockIdentityOutsideSolvedGraph())
-        act.networkMode = netFetch
-        act.netDestinations = tracked
-        act.fetchPins = @[Pin]
-        result = runBuild(graph(@[act]), BuildEngineConfig(
-          cacheRoot: work / ("cache-" & name),
-          runQuotaCliPath: tools.monitorCliPath,
-          monitorCliPath: tools.monitorCliPath,
-          monitorCliArgs: tools.monitorCliArgs, maxParallelism: 1'u32,
-          stdoutLimit: 1024 * 1024, stderrLimit: 1024 * 1024,
-          bypassRunQuota: true))
-        for r in result.results:
-          checkpoint r.id & ": " & $r.status & " " & r.reason & "\n" & r.stderr
-        for t in result.trace:
-          if "network" in t.event:
-            checkpoint "trace " & t.event & " " & t.detail
-        if fileExists(outFile):
-          checkpoint readFile(outFile)
-
-      let aTracked = @["http://" & aAuth & "/ok", "https://" & aAuth & "/"]
-
-      # NEGATIVE CONTROL: B tracked too. Everything goes through.
+      # NEGATIVE CONTROL: only proxied requests, B tracked too.
       block control:
-        let run = runProbe("control", aTracked &
-          @["http://" & bAuth & "/", "https://" & bAuth & "/"])
+        let run = runProbe("control", aTracked & @["http://" & BAuth & "/"],
+          @["get=http://" & AAuth & "/ok", "get=http://" & BAuth & "/x"])
         require run.results.len == 1
-        let r = run.results[0]
+        check run.results[0].status == asSucceeded
         check probeResults(work / "control.txt") == @[
-          "get=http://" & aAuth & "/ok 200", "tunnel=" & aAuth & " 200",
-          "get=http://" & bAuth & "/x 200", "tunnel=" & bAuth & " 200",
-          "direct=" & bAuth & " " & $ECONNREFUSED]
-        check a.requests.load == 2
-        check b.requests.load == 2
-        # The direct attempt is still refused and reported: the control
-        # fails on it alone, never on the proxied requests.
-        check r.status == asFailed
-        check ("connect to " & bAuth) in r.reason
-        check ("http://" & bAuth & "/x through") notin r.reason
-        a.requests.store(0)
-        b.requests.store(0)
-
-      # NEGATIVE CONTROL, proxied requests only: B tracked, no direct attempt.
-      block controlClean:
-        let outFile = work / "clean.txt"
-        var act = action("clean",
-          @[getAppFilename(), ProbeVerb, outFile,
-            "get=http://" & aAuth & "/ok", "get=http://" & bAuth & "/x"],
-          cwd = work, outputs = [outFile], commandStatsId = "sam-netfetch",
-          governingLockIdentity = lockIdentityOutsideSolvedGraph())
-        act.networkMode = netFetch
-        act.netDestinations = aTracked & @["http://" & bAuth & "/"]
-        act.fetchPins = @[Pin]
-        let run = runBuild(graph(@[act]), BuildEngineConfig(
-          cacheRoot: work / "cache-clean",
-          runQuotaCliPath: tools.monitorCliPath,
-          monitorCliPath: tools.monitorCliPath,
-          monitorCliArgs: tools.monitorCliArgs, maxParallelism: 1'u32,
-          stdoutLimit: 1024 * 1024, stderrLimit: 1024 * 1024,
-          bypassRunQuota: true))
-        for r in run.results:
-          checkpoint r.id & ": " & $r.status & " " & r.reason & "\n" & r.stderr
-        require run.results.len == 1
-        let r = run.results[0]
-        check r.status == asSucceeded
-        check probeResults(outFile) == @[
-          "get=http://" & aAuth & "/ok 200", "get=http://" & bAuth & "/x 200"]
+          "get=http://" & AAuth & "/ok 200", "get=http://" & BAuth & "/x 200"]
         var diag = ""
-        for d in r.evidence.diagnostics:
+        for d in run.results[0].evidence.diagnostics:
           if d.startsWith("network-reached:"): diag = d
         checkpoint diag
-        check ("http://" & aAuth & "/ok") in diag
-        check ("http://" & bAuth & "/x") in diag
-        a.requests.store(0)
-        b.requests.store(0)
-
-      # THE CASE: only A tracked (and `localhost:<A>` by name).
-      let run = runProbe("case", aTracked &
-        @["http://localhost:" & $a.port & "/"],
-        @["forged=http://" & aAuth & "/ok",
-          "get=http://" & aAuth & "/ok/%2E%2E/secret",
-          "tunnel=127.0.0.1#.evil:" & $a.port,
-          "get=http://localhost:" & $a.port & "/ok"])
+        check ("http://" & AAuth & "/ok") in diag
+        check ("http://" & BAuth & "/x") in diag
+        check originRequests(work, PortB).len == 1
+      let beforeA = originRequests(work, PortA).len
+      let beforeB = originRequests(work, PortB).len
+      # THE CASE: only A tracked.
+      let run = runProbe("case", aTracked, @[
+        "get=http://" & AAuth & "/ok", "tunnel=" & AAuth,
+        "get=http://" & BAuth & "/x", "tunnel=" & BAuth,
+        "direct=" & OriginSide & ":" & $PortB,
+        "forged=http://" & AAuth & "/ok",
+        "get=http://" & AAuth & "/ok/%2E%2E/secret",
+        "tunnel=a.test#.evil:" & $PortA])
       require run.results.len == 1
       let r = run.results[0]
       check probeResults(work / "case.txt") == @[
-        "get=http://" & aAuth & "/ok 200", "tunnel=" & aAuth & " 200",
-        "get=http://" & bAuth & "/x 403", "tunnel=" & bAuth & " 403",
-        "direct=" & bAuth & " " & $ECONNREFUSED,
-        "forged=http://" & aAuth & "/ok 200",
-        "get=http://" & aAuth & "/ok/%2E%2E/secret 403",
-        "tunnel=127.0.0.1#.evil:" & $a.port & " 400",
-        "get=http://localhost:" & $a.port & "/ok 403"]
-      check a.requests.load == 3
-      check a.forgedHost.load == 0
-      check b.requests.load == 0
-      check ("http://" & aAuth & "/secret through the egress proxy") in r.reason
-      check "CONNECT 127.0.0.1#.evil" in r.reason
-      check "host-internal" in r.reason
+        "get=http://" & AAuth & "/ok 200", "tunnel=" & AAuth & " 200",
+        "get=http://" & BAuth & "/x 403", "tunnel=" & BAuth & " 403",
+        "direct=" & OriginSide & ":" & $PortB & " " & $ENETUNREACH,
+        "forged=http://" & AAuth & "/ok 200",
+        "get=http://" & AAuth & "/ok/%2E%2E/secret 403",
+        "tunnel=a.test#.evil:" & $PortA & " 400"]
+      let aSeen = originRequests(work, PortA)[beforeA .. ^1]
+      check aSeen.len == 3
+      for (host, _) in aSeen:
+        check host == AAuth
+      check originRequests(work, PortB).len == beforeB
       check r.status == asFailed
       check "tracked destinations" in r.reason
-      check ("http://" & bAuth & "/x through the egress proxy") in r.reason
-      check ("https://" & bAuth & " through the egress proxy") in r.reason
+      check ("http://" & BAuth & "/x through the egress proxy") in r.reason
+      check ("https://" & BAuth & " through the egress proxy") in r.reason
+      check ("http://" & AAuth & "/secret through the egress proxy") in r.reason
+      check "CONNECT a.test#.evil" in r.reason
       var violation, reached = false
       for t in run.trace:
         if t.actionId == "case" and t.event == "network-fetch-violation":
           violation = true
         if t.actionId == "case" and t.event == "network-fetch-reached":
-          reached = ("http://" & aAuth & "/ok") in t.detail and
-            ("https://" & aAuth) in t.detail and bAuth notin t.detail
+          reached = ("http://" & AAuth & "/ok") in t.detail and
+            ("https://" & AAuth) in t.detail and BAuth notin t.detail
       check violation
       check reached
 
-    test "a process netFetch edge without fetchPins is refused by the audit":
-      var act = action("unpinned", @["/bin/true"],
-        governingLockIdentity = lockIdentityOutsideSolvedGraph())
-      act.networkMode = netFetch
-      act.netDestinations = @["https://example.test/"]
-      let findings = auditNetworkPolicy(graph(@[act]))
-      check findings.len == 1
-      check "pinned fetch" in findings[0].reason
-      act.fetchPins = @["sha256:not-hex"]
+    for (name, address) in Ranges:
+      test "a tracked name resolving to " & address & " (" & name &
+          ") is not dialled":
+        let run = runProbe("range-" & name, @["http://" & name & ":9/"],
+          @["get=http://" & name & ":9/x"])
+        require run.results.len == 1
+        check probeResults(work / ("range-" & name & ".txt")) ==
+          @["get=http://" & name & ":9/x 403"]
+        check run.results[0].status == asFailed
+        check "non-public or host addresses" in run.results[0].reason
+
+    for (shape, extra) in Smuggling:
+      test "a request with " & shape & " is refused":
+        let before = originRequests(work, PortA).len
+        let name = "smuggle-" & $shape.len & "-" & $extra.len
+        let run = runProbe(name, aTracked,
+          @["raw=http://" & AAuth & "/ok," & encode(extra)])
+        require run.results.len == 1
+        let got = probeResults(work / (name & ".txt"))
+        require got.len == 1
+        check got[0].endsWith(" 400") or got[0].endsWith(" 411")
+        check originRequests(work, PortA).len == before
+        check run.results[0].status == asFailed
+
+  test "the audit refuses what a process netFetch edge may not declare":
+    var act = action("audit", @["/bin/true"], outputs = ["out.txt"],
+      governingLockIdentity = lockIdentityOutsideSolvedGraph())
+    act.networkMode = netFetch
+    act.netDestinations = @["https://example.test/"]
+    var findings = auditNetworkPolicy(graph(@[act]))
+    check findings.len == 1
+    check "pinned fetch" in findings[0].reason
+    act.fetchPins = @["sha256:" & repeat("ab", 32)]
+    check auditNetworkPolicy(graph(@[act])).len == 1
+    act.fetchPins = @["other.txt=sha256:" & repeat("ab", 32)]
+    findings = auditNetworkPolicy(graph(@[act]))
+    check findings.len == 1
+    check "not a declared output" in findings[0].reason
+    act.fetchPins = @[Pin]
+    check auditNetworkPolicy(graph(@[act])).len == 0
+    for other in ["https://user@example.test/", "/srv/mirror",
+                  "nix://path:/flake", "git://host/repo",
+                  "http://192.0.2.2:8081/", "https://[2001:db8::1]/",
+                  "http://2130706433/"]:
+      act.netDestinations = @[other]
+      checkpoint other
       check auditNetworkPolicy(graph(@[act])).len == 1
-      act.fetchPins = @[Pin]
-      check auditNetworkPolicy(graph(@[act])).len == 0
-      act.netDestinations = @["https://user@example.test/"]
-      check auditNetworkPolicy(graph(@[act])).len == 1
-      # A process edge reaches the network only through its proxy: a local
-      # or delegated destination grants it nothing and is refused.
-      for other in ["/srv/mirror", "nix://path:/flake", "git://host/repo"]:
-        act.netDestinations = @[other]
-        checkpoint other
-        check auditNetworkPolicy(graph(@[act])).len == 1

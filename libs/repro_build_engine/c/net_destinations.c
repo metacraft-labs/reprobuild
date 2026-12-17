@@ -91,6 +91,35 @@ static void nd_remove_dot_segments(char *path) {
   memcpy(path, out, o + 1);
 }
 
+/* A host is a bracketed IPv6 literal (hex digits, ':' and '.'), or labels
+   of letters, digits and '-' joined by single dots, with at most one
+   trailing dot (SEC-865 fuzzing found a host with a control byte and a
+   doubled trailing dot, which normalized differently a second time). */
+static int nd_valid_host(const char *h) {
+  size_t n = strlen(h);
+  if (n == 0) return 0;
+  if (h[0] == '[') {
+    if (n < 4 || h[n - 1] != ']') return 0;
+    for (size_t i = 1; i + 1 < n; i++) {
+      char c = h[i];
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || c == ':' || c == '.')) return 0;
+    }
+    return 1;
+  }
+  size_t label = 0;
+  for (size_t i = 0; i < n; i++) {
+    char c = h[i];
+    if (c == '.') {
+      if (label == 0) return 0;          /* an empty label: ".." or a leading dot */
+      label = 0;
+      continue;
+    }
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c == '-')) return 0;
+    label++;
+  }
+  return 1;
+}
+
 /* Parse an absolute http(s) URL. `strict` refuses user information, a query
    and a fragment (a destination); otherwise the query and fragment are cut
    off (a requested URL). Returns 1 on success. */
@@ -124,6 +153,8 @@ static int nd_parse(const char *s, int strict, struct nd_url *u) {
   if (hl == 0 || hl >= ND_HOST_MAX) return 0;
   for (size_t i = 0; i < hl; i++) u->host[i] = nd_lower(a[i]);
   u->host[hl] = 0;
+  if (!nd_valid_host(u->host)) return 0;
+  /* One trailing dot (a fully qualified name) is not part of the name. */
   if (hl > 1 && u->host[hl - 1] == '.' && u->host[0] != '[') u->host[hl - 1] = 0;
   if (u->host[0] == 0) return 0;
   if (portp) {
@@ -254,4 +285,29 @@ int repro_net_url_request_target(const char *url, char *out, size_t cap) {
   memcpy(out + pl, q ? q : "", ql);
   out[pl + ql] = 0;
   return 1;
+}
+
+int repro_net_dest_host_is_literal(const char *dest) {
+  struct nd_url u;
+  if (!dest || !nd_parse(dest, 1, &u)) return 0;
+  if (u.host[0] == '[') return 1;                  /* an IPv6 literal */
+  /* Digits, dots and hex forms ("10.0.0.1", "2130706433", "0x7f.1", "127.1")
+     are numeric to the resolver (inet_aton): treat any host made only of
+     digits, dots and an "0x" prefix per part as a literal. A name always has
+     a letter outside such a prefix. */
+  int letter = 0;
+  for (const char *c = u.host; *c; c++) {
+    if (*c >= '0' && *c <= '9') continue;
+    if (*c == '.') continue;
+    if ((*c == 'x') && c > u.host && c[-1] == '0' && (c - 1 == u.host || c[-2] == '.')) continue;
+    if (((*c >= 'a' && *c <= 'f')) ) {
+      /* a hex digit counts only inside an 0x part */
+      const char *b = c;
+      while (b > u.host && b[-1] != '.') b--;
+      if (b[0] == '0' && b[1] == 'x') continue;
+    }
+    letter = 1;
+    break;
+  }
+  return !letter;
 }

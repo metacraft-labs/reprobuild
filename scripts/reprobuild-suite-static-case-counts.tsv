@@ -3376,7 +3376,8 @@ tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reporte
 tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim	nim	1
 tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim	nim	1
 tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim	nim	4
-tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim	nim	2
+tests/integration/test_sam_netfetch_pins_and_cache_identity.nim	nim	3
+tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim	nim	4
 tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim	nim	3
 tests/integration/test_unittest_binaries_answer_test_protocol.nim	nim	3
 tests/test_dev_env_m9_policy.py	python	11
@@ -3729,6 +3730,7 @@ tests/unit/test_release_staged_data_files.py	python	12
 tests/unit/test_release_tag_names_build.py	python	11
 tests/unit/test_reprobuild_suite_inventory.py	python	122
 tests/unit/test_sam_netfetch_destination_matching.nim	nim	1
+tests/unit/test_sam_netfetch_proxy_request_parsing.nim	nim	18
 tests/unit/test_sibling_lock_pins.py	python	18
 tests/unit/test_source_revision.py	python	18
 tests/unit/test_suite_drift_attribution.py	python	12

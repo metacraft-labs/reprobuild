@@ -19,4 +19,7 @@ int repro_net_url_normalize(const char *url, char *out, size_t cap);
 /* The origin-form request target a proxy sends on for `url`: its normalized
    path, then its query as written. Returns 1 on success. */
 int repro_net_url_request_target(const char *url, char *out, size_t cap);
+/* 1 when the destination's host is an IP-address literal (or a numeric
+   spelling the resolver reads as one). */
+int repro_net_dest_host_is_literal(const char *dest);
 #endif

@@ -229,9 +229,11 @@ static int is_exempt(const struct stat *st) {
 static pthread_mutex_t nc_report_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long nc_reached_lines = 0;
 static unsigned long nc_reached_suppressed = 0;
-/* The reached URLs already reported (64-bit FNV-1a), so each appears once:
-   a step that fetches one URL many times does not push others out. */
-static uint64_t nc_reached_seen[NC_MAX_REACHED_LINES];
+/* The reached URLs already reported, compared as whole strings (SEC-865:
+   a hash alone let a colliding URL drop out of the evidence), so each
+   appears once and a step that fetches one URL many times does not push
+   others out. */
+static char *nc_reached_seen[NC_MAX_REACHED_LINES];
 static int nc_proxy_started = 0;
 
 static void report_line(const char *line) {
@@ -310,15 +312,16 @@ static void report_proxy_decision(int reached, const char *what) {
     report_refusal("proxy", what, 0);
     return;
   }
-  uint64_t h = 1469598103934665603ULL;
-  for (const char *c = what; *c; c++) { h ^= (unsigned char)*c; h *= 1099511628211ULL; }
   pthread_mutex_lock(&nc_report_lock);
   int seen = 0;
   for (unsigned long i = 0; i < nc_reached_lines; i++)
-    if (nc_reached_seen[i] == h) { seen = 1; break; }
-  int over = !seen && nc_reached_lines >= NC_MAX_REACHED_LINES;
-  if (over) nc_reached_suppressed++;
-  else if (!seen) nc_reached_seen[nc_reached_lines++] = h;
+    if (strcmp(nc_reached_seen[i], what) == 0) { seen = 1; break; }
+  int over = 0;
+  if (!seen) {
+    char *copy = nc_reached_lines < NC_MAX_REACHED_LINES ? strdup(what) : NULL;
+    if (!copy) { over = 1; nc_reached_suppressed++; }
+    else nc_reached_seen[nc_reached_lines++] = copy;
+  }
   pthread_mutex_unlock(&nc_report_lock);
   if (seen || over) return;
   char u[4352], line[4400];
@@ -982,7 +985,8 @@ static void supervise(pid_t child, int pidfd, int listener) {
   }
   /* The egress proxy's connections made before the action ended are decided
      and reported before the report ends (net_egress_proxy_linux.c). */
-  if (nc_proxy_started) nep_quiesce(3000);
+  /* Longer than the proxy's dial timeout (10 s), with time to resolve. */
+  if (nc_proxy_started) nep_quiesce(30000);
   pthread_mutex_lock(&nc_report_lock);
   unsigned long suppressed = nc_suppressed, reached_suppressed = nc_reached_suppressed;
   pthread_mutex_unlock(&nc_report_lock);

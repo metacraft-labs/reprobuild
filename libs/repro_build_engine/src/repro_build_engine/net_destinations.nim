@@ -30,6 +30,8 @@ proc cDestMatches(dests: cstringArray; n: cint; url: cstring;
   {.importc: "repro_net_dest_matches", cdecl.}
 proc cUrlNormalize(url: cstring; outp: cstring; cap: csize_t): cint
   {.importc: "repro_net_url_normalize", cdecl.}
+proc cHostIsLiteral(dest: cstring): cint
+  {.importc: "repro_net_dest_host_is_literal", cdecl.}
 proc cRequestTarget(url: cstring; outp: cstring; cap: csize_t): cint
   {.importc: "repro_net_url_request_target", cdecl.}
 
@@ -70,3 +72,8 @@ proc requestTarget*(url: string): string =
   var buf = newString(url.len + 64)
   if cRequestTarget(url.cstring, buf.cstring, csize_t(buf.len)) == 1:
     result = $buf.cstring
+
+proc destinationHostIsLiteral*(dest: string): bool =
+  ## Whether the network destination ``dest`` names an IP address (or a
+  ## numeric spelling the resolver reads as one) rather than a host name.
+  cHostIsLiteral(dest.cstring) == 1

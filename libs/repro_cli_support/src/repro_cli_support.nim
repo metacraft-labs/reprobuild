@@ -196,7 +196,7 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
   ## own libraries, and the command gets the loader paths the action
   ## declared, with no shell between the two
   ## (``repro_build_engine.deferRuntimeLibraryEnvForShell``).
-  let taken = takeMonitorPayloadEnv(reproWordsAfterMount(argv, mount))
+  var taken = takeMonitorPayloadEnv(reproWordsAfterMount(argv, mount))
   if taken.netDeniedReport.len > 0:
     # Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
     # Linux (SRE-M1)": confine before anything else. This process returns
@@ -207,6 +207,16 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
       netDeniedExemptSockets(taken.env), taken.netFetchDestinations)
     if entered.entry == nceNoReport:
       stderr.writeLine(programName & ": " & entered.note)
+    if entered.entry != nceConfined and taken.netFetchDestinations.len > 0:
+      # SEC-865: unconfined, 127.0.0.1:<proxy port> is the HOST's loopback,
+      # where any local process may listen. The command runs without the
+      # proxy named (and the engine keeps its result out of the cache).
+      var proxyNames: seq[string] = @[]
+      for pair in netFetchProxyEnv(): proxyNames.add(pair[0])
+      var kept: seq[(string, string)] = @[]
+      for pair in taken.env:
+        if pair[0] notin proxyNames: kept.add(pair)
+      taken.env = kept
   # The source roots the engine withheld from the action
   # (``--payload-unset-env``), which a packaged wrapper may have filled back
   # in before this process started.

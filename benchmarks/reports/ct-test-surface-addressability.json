@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24433,
-      "suite": 5750
+      "case": 24461,
+      "suite": 5754
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29147,
+      "nim-unittest": 29179,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30183,
+    "itemsTotal": 30215,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24433,
-    "casesAddressableThroughTheSurface": 23103,
+    "caseItemsInCatalog": 24461,
+    "casesAddressableThroughTheSurface": 23131,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24397,
+    "distinctCaseIdentities": 24425,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3648,
-      "compared": 3658,
+      "agree": 3650,
+      "compared": 3660,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3658,
+    "sourcesAddressableThroughTheSurface": 3660,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3666,
-    "trackedStaticCaseCount": 23525
+    "trackedNimSuiteSources": 3668,
+    "trackedStaticCaseCount": 23553
   },
   "schemaVersion": 2,
   "surface": {
@@ -3967,6 +3967,7 @@
     "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
     "tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim",
     "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
+    "tests/integration/test_sam_netfetch_pins_and_cache_identity.nim",
     "tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim",
     "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
     "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
@@ -4264,6 +4265,7 @@
     "tests/unit/t_workspace_settings_v1_decode.nim",
     "tests/unit/t_workspace_sync_summary_counts_an_unknown_status.nim",
     "tests/unit/test_sam_netfetch_destination_matching.nim",
+    "tests/unit/test_sam_netfetch_proxy_request_parsing.nim",
     "tools/catalog-harvester/tests/test_gh_releases_source.nim",
     "tools/catalog-harvester/tests/test_harvester_app_name_validation.nim",
     "tools/catalog-harvester/tests/test_harvester_emits_contributions.nim",

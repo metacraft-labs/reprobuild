@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3666,
+    "nimTestBinaries": 3668,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 935,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3731
+    "testEntries": 3733
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2124,10 +2124,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2086,
+      "integration": 2087,
       "platform/destructive": 229,
       "pure unit": 935,
-      "unclassified": 447
+      "unclassified": 448
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2359,9 +2359,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3666,
+    "nimTestBinaryCount": 3668,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3731
+    "testEntryCount": 3733
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -72129,6 +72129,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/test_sam_netfetch_pins_and_cache_identity",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_netfetch_pins_and_cache_identity.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/test_sam_netfetch_undeclared_destination_is_a_violation",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -72143,7 +72162,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -78351,6 +78370,21 @@
       "source": "tests/unit/test_sam_netfetch_destination_matching.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netfetch_proxy_request_parsing",
+      "class": "unclassified",
+      "classificationReason": "binds a fixed OS-global port",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/test_sam_netfetch_proxy_request_parsing.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
