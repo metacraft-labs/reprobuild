@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24460,
-      "suite": 5761
+      "case": 24464,
+      "suite": 5762
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29185,
+      "nim-unittest": 29190,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30221,
+    "itemsTotal": 30226,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,28 +583,28 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24460,
-    "casesAddressableThroughTheSurface": 23130,
+    "caseItemsInCatalog": 24464,
+    "casesAddressableThroughTheSurface": 23134,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24424,
+    "distinctCaseIdentities": 24428,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3654,
-      "compared": 3664,
+      "agree": 3655,
+      "compared": 3665,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3664,
+    "sourcesAddressableThroughTheSurface": 3665,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3672,
-    "trackedStaticCaseCount": 23552
+    "trackedNimSuiteSources": 3673,
+    "trackedStaticCaseCount": 23556
   },
   "schemaVersion": 2,
   "surface": {
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "5ef196dd2a471aa7f7e7549981dd8fa6fe826e7e896c0726720c93c2579f4344"
+    "sha256": "9c867d1833844140fe9e6be115a0fe6cffca794707566bd0cfeb33b5ed0b4d5c"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [
@@ -3574,6 +3574,7 @@
     "tests/integration/t_repro_exec_delivers_posix_signals.nim",
     "tests/integration/t_repro_exec_runquotad_does_not_hold_callers_pipe.nim",
     "tests/integration/t_repro_exec_survives_compile_time_tmpdir_removal.nim",
+    "tests/integration/t_repro_nim_fixture_hatch_fails_closed_under_an_older_engine.nim",
     "tests/integration/t_repro_prompt_is_fast_and_silent_outside_workspace.nim",
     "tests/integration/t_repro_push_carries_what_no_hook_would.nim",
     "tests/integration/t_repro_push_certifies_only_content_that_was_not_tested.nim",
