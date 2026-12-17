@@ -181,7 +181,12 @@ proc reprobuildRuntimeLibraryComponents(targetOs: TargetOs):
     elif targetOs == toDarwin: ".dylib"
     else: ".so"
   for stem in ["librepro_monitor_shim", "librepro_project_dsl_runtime"]:
-    result.add(runtimeLibraryComponent(PrebuiltLib & "/" & stem & ext))
+    # Mode 0o755, the mode they have in the build tree. The role's
+    # default, 0o644, would install them with a different mode in the
+    # deb, rpm, Arch, AppImage and tarball packages than the one they
+    # were built and tested with.
+    result.add(runtimeLibraryComponent(PrebuiltLib & "/" & stem & ext,
+      mode = 0o755))
   if targetOs == toWindows:
     # THE WINDOWS RUNTIME CLOSURE, DECLARED BECAUSE NOTHING WALKS IT.
     # The layer's closure walk is ELF-only, so on Windows the package

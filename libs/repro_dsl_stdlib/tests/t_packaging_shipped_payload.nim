@@ -468,6 +468,58 @@ suite "packaging: the payload behind the wrapper variables":
     check "librepro_monitor_shim.so" in shipped
     check "librepro_project_dsl_runtime.so" in shipped
 
+  test "a runtime library's explicit mode reaches its install edge":
+    # A runtime library takes the role's default mode (0o644) unless its
+    # component names one. The mode a component names must be the mode
+    # its install edge applies; the default must still apply to one that
+    # names none (the control, so this case cannot pass vacuously).
+    resetBuildActionRegistry()
+    let root = payloadRoot("runtime-library-mode")
+    var dist = reprobuildSample()
+    dist.stagingRoot = "build/test-tmp/runtime-library-mode-stage"
+    var kept: seq[DistComponent] = @[]
+    for c in dist.components:
+      if c.role != crRuntimeLibrary: kept.add(c)
+    kept.add(runtimeLibraryComponent(
+      "prebuilt/lib/librepro_monitor_shim.so", mode = 0o755))
+    kept.add(runtimeLibraryComponent(
+      "prebuilt/lib/librepro_project_dsl_runtime.so"))
+    dist.components = kept
+    discard withTreesFrom(dist, root)
+    fillPayload(dist, root)
+    let tree = stageInstallTree(dist, "deb")
+    var modes: seq[(string, string)] = @[]
+    for f in tree.files:
+      if f.role != crRuntimeLibrary: continue
+      var mode = ""
+      for a in argvOf(f.edge):
+        if a in ["0755", "0644"] or a.endsWith("=0755") or
+            a.endsWith("=0644"):
+          mode = a[^4 .. ^1]
+      modes.add((f.rootRelPath.extractFilename, mode))
+    check ("librepro_monitor_shim.so", "0755") in modes
+    check ("librepro_project_dsl_runtime.so", "0644") in modes
+
+  test "the dist recipe installs both runtime libraries at 0o755":
+    # The deb, rpm, Arch, AppImage and tarball packages install these two
+    # libraries through the dist recipe. They must keep the mode they have
+    # in the build tree (0o755), not the role default (0o644).
+    let fixture = repoRootFromTest() &
+      "/tests/fixtures/packaging/reprobuild-dist/repro.nim"
+    let text = readFile(fixture)
+    let start = text.find("proc reprobuildRuntimeLibraryComponents")
+    doAssert start >= 0, "the dist recipe no longer defines " &
+      "reprobuildRuntimeLibraryComponents; update this test"
+    let stop = text.find("\nproc ", start + 1)
+    let body = text[start ..< (if stop < 0: text.len else: stop)]
+    doAssert body.contains("\"librepro_monitor_shim\"") and
+      body.contains("\"librepro_project_dsl_runtime\""),
+      "the runtime-library list no longer names both libraries"
+    let call = body.find("runtimeLibraryComponent(")
+    doAssert call >= 0
+    let callEnd = body.find(")", body.find(")", call) + 1)
+    check body[call .. callEnd].contains("mode = 0o755")
+
   test "a source tree is not wrapped, not RPATH-patched and not a seed":
     # ``crSourceTree`` must skip every arm of the §5 contract. A tree
     # that reached ``patchelf`` would fail the build the way

@@ -903,8 +903,12 @@ proc executableComponent*(buildPath: string;
 
 proc runtimeLibraryComponent*(buildPath: string;
                               producedBy: openArray[BuildActionDef] = [];
-                              installName = ""): DistComponent =
-  component(crRuntimeLibrary, buildPath, producedBy, installName)
+                              installName = ""; mode = 0): DistComponent =
+  ## A ``crRuntimeLibrary`` component. ``mode`` 0 takes the role's default
+  ## (``roleDefaultMode``, 0o644); a library that must keep its build-tree
+  ## mode in the installed tree names it here.
+  component(crRuntimeLibrary, buildPath, producedBy, installName,
+    mode = mode)
 
 proc sourceTreeComponent*(buildPath: string;
                           subdir: string;
