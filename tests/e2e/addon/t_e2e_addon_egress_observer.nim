@@ -425,15 +425,15 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   # product's units never trip it, so for them only the first can hold;
   # under the mutation the step says the burst could trip the limit, the
   # step above says it did.
-  let tripped = b.shipResult == "start-limit-hit" and
+  let limitTripped = b.shipResult == "start-limit-hit" and
     b.stuckAskedAfterSec >= 0.0 and b.stuckAskedAfterSec < 10.0
   step("the burst asked for a sixth start of the shipping service within " &
        "ten seconds of a first start that opened a fresh start-limit window",
        b.quietSec > 10.0 and ((b.waves.len >= 6 and
          b.sixthAskedAfterSec >= 0.0 and b.sixthAskedAfterSec < 9.5) or
-         tripped),
+         limitTripped),
        "quiet " & $b.quietSec & " s before the first start; sixth asked " &
-       $b.sixthAskedAfterSec & " s after it; limit hit " & $tripped &
+       $b.sixthAskedAfterSec & " s after it; limit hit " & $limitTripped &
        " (wave asked " & $b.stuckAskedAfterSec & " s after it, service " &
        b.shipResult & ")\n" & waves)
   # 3b'. The egress units' CONF-1 floor (A11 round 28): both carry
