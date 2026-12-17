@@ -4,9 +4,10 @@
 ## ``system/addon.md`` §"``repro system adopt``").
 ##
 ## On a bootstrapped add-on host, an unowned account (``useradd``, shell
-## ``/bin/sh``) and an unowned file (``/etc/repro-fixture/adopt.conf``,
-## ``theirs``) both differ from the profile (shell ``/usr/sbin/nologin``,
-## content ``ours``). Then:
+## ``/bin/sh``), its unowned group (no members) and an unowned file
+## (``/etc/repro-fixture/adopt.conf``, ``theirs``) all differ from the
+## profile (shell ``/usr/sbin/nologin``, member ``root``, content ``ours``).
+## Then:
 ##
 ## 1. ``repro system adopt <address> --profile <file> --reconcile-drift``
 ##    and the same with ``--accept-drift``, for the account and for the
@@ -17,6 +18,12 @@
 ##    is, each checked right after its own adopt: exit 0, the file
 ##    unchanged and recorded with ``collision = adopt``, and the account's
 ##    passwd line unchanged with the ledger owning it.
+## 3. An adopt holds what an earlier adopt claimed (§11.2 step 3: an adopt
+##    changes only the resource it names, accounts included; the hold once
+##    covered files only): the account is adopted first, then its group,
+##    then the file. After each later adopt the accounts adopted before it
+##    keep their ``/etc/passwd`` and ``/etc/group`` lines, its ledger diff
+##    names no ``update`` of them, and the ledger still owns them.
 ##
 ## Falsifying mutation ``REPRO_ADDON_MUTATION=adopt-accepts-drift-flags``
 ## (adopt declares the flags again and they reach the apply): red, 7 of 14
@@ -26,6 +33,12 @@
 ## unchanged" are red. The account's flagged adopts exit 2 on the adopt-time
 ## collision check ("would be reconcile, not adopted as it is"), so its
 ## passwd line is not rewritten even under the mutation.
+##
+## Falsifying mutation ``REPRO_ADDON_MUTATION=adopt-converges-held-accounts``
+## (the adopt holds files but converges an owned account other than
+## declared): the hold steps of 3 go red -- the group's adopt updates the
+## account (its shell becomes ``/usr/sbin/nologin``), the file's adopt
+## updates the group (``root`` joins it) -- and steps 1 and 2 stay green.
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``
 ## (``just e2e_addon_adopt_refuses_the_drift_flags``).
@@ -44,6 +57,7 @@ const
   FxUser = "repro-a18-adopt"
   FxFile = "/etc/repro-fixture/adopt.conf"
   UserAddress = "user:" & FxUser
+  GroupAddress = "group:" & FxUser
   FileAddress = "systemFile:" & FxFile
   Profile = """addOn {
   managedEtcPrefixes = ["/etc/repro-fixture/"]
@@ -52,6 +66,11 @@ const
 passwd.user {
   name = """" & FxUser & """"
   shell = "/usr/sbin/nologin"
+}
+
+passwd.group {
+  name = """" & FxUser & """"
+  members = ["root"]
 }
 
 fs.systemFile {
@@ -75,6 +94,14 @@ proc ownsResource(ledgerText, resource: string): bool =
     if e.resource == resource: return true
   false
 
+proc diffUpdates(adoptOut, address: string): bool =
+  ## Whether an adopt's ledger diff (its standard output) has an ``update``
+  ## line for ``address`` (``  update<TAB><target><TAB><address>``).
+  for line in adoptOut.splitLines():
+    let f = line.strip().split('\t')
+    if f.len >= 3 and f[0] == "update" and f[2] == address: return true
+  false
+
 proc runBase(b: BaseImage; record: JsonNode): seq[string] =
   var g: Guest
   let steps = newJArray()
@@ -93,6 +120,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     discard g.run("useradd -M -s /bin/sh " & FxUser & " && mkdir -p " &
                   "/etc/repro-fixture && printf 'theirs\\n' > " & FxFile)
     let passwdBefore = g.run("getent passwd " & FxUser)
+    let groupBefore = g.run("getent group " & FxUser)
+    step("the fixture group exists without members (useradd's own group)",
+         groupBefore.strip().endsWith(":"), groupBefore)
     let fileBefore = g.sha256InGuest(FxFile)
     let genBefore = g.run("readlink /var/lib/repro/system/current; true")
     let ledgerBefore = g.ledgerOf()
@@ -115,18 +145,21 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          genBefore)
     step("the ledger is unchanged", g.ledgerOf() == ledgerBefore, "")
     # Positive control: the same adopts without the flag claim each as it
-    # is. Each is checked right after its own adopt: a later adopt of
-    # another address does not hold an adopted account at its state (issue
-    # 2026-12-13-an-adopt-converges-an-account-an-earlier-adopt-claimed-
-    # instead-of-holding-it), which is not what this gate measures.
-    block:
-      let r = g.adoptResource(repro, "adopt-plain", Profile, FileAddress)
-      step("positive control: adopt " & FileAddress & " without a flag: " &
-           "exit 0", r.exitCode == 0, "exit " & $r.exitCode & "\n" &
-           r.stdout & r.stderr)
-      let c = collisionOf(g.ledgerOf(), FileAddress)
-      step("positive control: the file is adopted as it is",
-           c == "adopt" and g.run("cat " & FxFile) == "theirs\n", c)
+    # is, each checked right after its own adopt. The account is adopted
+    # first, then its group, then the file, so each later adopt is also the
+    # hold's case (3): what an earlier adopt claimed is held at its state.
+    proc holds(after: string; r: ExecOut; addresses: openArray[string]) =
+      for a in addresses:
+        let (cmd, before) =
+          if a == UserAddress: ("getent passwd ", passwdBefore)
+          else: ("getent group ", groupBefore)
+        let now = g.run(cmd & FxUser)
+        step("hold: after the adopt of " & after & ", " & a & " keeps its " &
+             "line", now == before, before & " -> " & now)
+        step("hold: the adopt of " & after & " names no update of " & a,
+             not diffUpdates(r.stdout, a), r.stdout)
+        step("hold: the ledger still owns " & a & " after the adopt of " &
+             after, ownsResource(g.ledgerOf(), a), "")
     block:
       let r = g.adoptResource(repro, "adopt-plain", Profile, UserAddress)
       step("positive control: adopt " & UserAddress & " without a flag: " &
@@ -137,6 +170,26 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
       step("positive control: the account is adopted as it is",
            owned and passwdNow == passwdBefore,
            "owned " & $owned & ": " & passwdNow)
+    block:
+      let r = g.adoptResource(repro, "adopt-plain", Profile, GroupAddress)
+      step("positive control: adopt " & GroupAddress & " without a flag: " &
+           "exit 0", r.exitCode == 0, "exit " & $r.exitCode & "\n" &
+           r.stdout & r.stderr)
+      let owned = ownsResource(g.ledgerOf(), GroupAddress)
+      let groupNow = g.run("getent group " & FxUser)
+      step("positive control: the group is adopted as it is",
+           owned and groupNow == groupBefore,
+           "owned " & $owned & ": " & groupNow)
+      holds(GroupAddress, r, [UserAddress])
+    block:
+      let r = g.adoptResource(repro, "adopt-plain", Profile, FileAddress)
+      step("positive control: adopt " & FileAddress & " without a flag: " &
+           "exit 0", r.exitCode == 0, "exit " & $r.exitCode & "\n" &
+           r.stdout & r.stderr)
+      let c = collisionOf(g.ledgerOf(), FileAddress)
+      step("positive control: the file is adopted as it is",
+           c == "adopt" and g.run("cat " & FxFile) == "theirs\n", c)
+      holds(FileAddress, r, [UserAddress, GroupAddress])
   except CatchableError as e:
     fails.add(b.name & ": " & e.msg)
     steps.add(%*{"step": "exception", "ok": false, "detail": e.msg})

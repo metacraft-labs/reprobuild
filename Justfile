@@ -435,8 +435,10 @@ e2e_addon_rollback_pauses_before_commit:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_rollback_pauses_before_commit
 
 # A18 (spec §11.2): `repro system adopt` refuses --reconcile-drift and
-# --accept-drift and writes nothing. Falsifier:
-# REPRO_ADDON_MUTATION=adopt-accepts-drift-flags.
+# --accept-drift and writes nothing; a later adopt holds the accounts an
+# earlier one claimed (step 3). Falsifiers:
+# REPRO_ADDON_MUTATION=adopt-accepts-drift-flags (the refusal) and
+# REPRO_ADDON_MUTATION=adopt-converges-held-accounts (the hold).
 e2e_addon_adopt_refuses_the_drift_flags:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_adopt_refuses_the_drift_flags
 

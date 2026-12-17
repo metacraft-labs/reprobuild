@@ -7322,26 +7322,44 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           else: decideAccount(r, ledgerValue, owns, reconcileDrift,
                               r.address in adoptAddresses)
         decisions[r.address] = dec
+        # `repro system adopt` changes the addressed resource only (§11.2
+        # step 3), accounts as much as files: an account of the current
+        # generation the ledger owns other than its declaration (an earlier
+        # adoption not converged since) would be an update -- a `usermod` or
+        # `groupmod` the operator did not ask for. It is held at the state
+        # it has: left out of this generation's infra apply, as an account
+        # adopted as it is, and the ledger records it as observed. The
+        # saved plan keeps the decision itself, so a replay of the adopt
+        # (``adoptAddresses`` is the plan's) holds it again.
+        let adoptHeld = adoptAddresses.len > 0 and
+          r.address notin adoptAddresses and dec.verdict == cvUpdate and
+          not mutated("adopt-converges-held-accounts")
+        let verdict = if adoptHeld: cvNoOp else: dec.verdict
+        # A held account's write is refused at write time too: the re-check
+        # decides `update`, not the `no-op` recorded here.
         accountChecks.add((r: r, ledgerValue: ledgerValue, owns: owns,
-                           verdict: dec.verdict))
+                           verdict: verdict))
         p.form = "copy"
         p.observation = dec.observation
-        p.verdict = $dec.verdict
-        if dec.verdict == cvAdopt:
+        p.verdict = $verdict
+        if verdict == cvAdopt or adoptHeld:
           # As it is: nothing for the driver to do. No `adopt` collision
           # mark -- that names preserved file bytes, which an account has
           # none of; uninstall keeps every account anyway (§6.4).
           p.skipInfra = true
-        verdictByAddress[r.address] = dec.verdict
+        verdictByAddress[r.address] = verdict
         if dec.acceptedOutOfBand:
           acceptedOutOfBand.add((p.accountKey, r.address))
         result.collisions.add(CollisionLine(address: r.address,
           target: p.accountKey, observation: dec.observation,
-          verdict: $dec.verdict, reason: dec.reason))
-        if dec.verdict != cvNoOp:
-          result.ledgerDiff.add($dec.verdict & "\t" & p.accountKey & "\t" &
+          verdict: $verdict,
+          reason: (if adoptHeld: "held at its current state: `repro " &
+                     "system adopt` changes only the resource it names"
+                   else: dec.reason)))
+        if verdict != cvNoOp:
+          result.ledgerDiff.add($verdict & "\t" & p.accountKey & "\t" &
             r.address)
-        if dec.verdict in {cvUpdate, cvReconcile}:
+        if verdict in {cvUpdate, cvReconcile}:
           # `usermod --groups` sets exactly the declared set: what it drops
           # is reported, never dropped silently.
           let dropped = droppedSupplementaryGroups(r)

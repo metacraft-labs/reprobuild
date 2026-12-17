@@ -1966,6 +1966,12 @@
 ##                                            which converges an unowned
 ##                                            account instead of adopting it
 ##                                            (spec §11.2, A18)
+## ``adopt-converges-held-accounts``          an adopt of one address
+##                                            converges an account of the
+##                                            current generation the ledger
+##                                            owns other than declared (an
+##                                            earlier adoption) instead of
+##                                            holding it (spec §11.2 step 3)
 ## ``deb-copy-skips-lock-check``              a ``.deb`` copy read from the
 ##                                            fleet's binary cache is used
 ##                                            without checking its size and
@@ -3388,6 +3394,12 @@ const
                           # t_addon_adopt_refuses_the_drift_flags,
                           # e2e_addon_adopt_refuses_the_drift_flags).
                           "adopt-accepts-drift-flags",
+                          # An adopt of one address converges an account
+                          # an earlier adopt claimed instead of holding it
+                          # (spec §11.2 step 3;
+                          # t_addon_adopt_refuses_the_drift_flags,
+                          # e2e_addon_adopt_refuses_the_drift_flags).
+                          "adopt-converges-held-accounts",
                           # A fleet cache copy of a `.deb` is used unchecked
                           # (spec §8.3 item 1, A18;
                           # t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb).
