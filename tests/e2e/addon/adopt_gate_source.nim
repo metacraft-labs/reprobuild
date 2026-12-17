@@ -243,6 +243,7 @@ splitlines splitwhitespace stanzaspans startline startswith statedigest
 stderr stdout step stepnostop steps string strip takefingerprint text
 timeoutsec true uid uids1 uids2 unmatched v vaultwardendeb verdicts vw
 vwbind wantadopted work writefile x zero
+vwproc vwadmin
 """
     ## Every name ``runBase`` writes up to the end of the ``try`` body that
     ## holds the frozen statements, as ``normName`` compares them. A value
@@ -405,7 +406,7 @@ suite "gate source":
   SourceStart = "## Gate ``e2e_addon_adopt_hand_configured_service``"
     ## How the file begins.
   GateDigest =
-    "839343495255172ee73e18bec2fa857c35411893a83a2040b2d01024eca492e2"
+    "8ed701b472a2573292b7d1ceaf752fec7a8252b63241ea9bcd1c298a8586136b"
     ## ``codeDigest`` of the gate as reviewed. The structural checks above
     ## are each a freeze of one part of the gate, and seven reviews of
     ## 2026-11-12 each found a part left open: a helper of the gate that

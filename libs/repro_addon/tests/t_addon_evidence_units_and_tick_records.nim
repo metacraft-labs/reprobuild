@@ -43,6 +43,13 @@ let agentIn = AgentUnitsInputs(target: "h1",
   sources: @["http://10.0.2.2:8080/h1/latest.rdm"],
   allowedAddresses: @["10.0.2.2"], pollIntervalSec: 30)
 
+proc sectionLines(unit, section: string): seq[string] =
+  ## The lines of ``[section]`` in a rendered unit.
+  var inSection = false
+  for line in unit.splitLines():
+    if line.startsWith("["): inSection = line == "[" & section & "]"
+    elif inSection and line.len > 0: result.add(line)
+
 suite "generation 0 with an Evidence sink":
   test "the shipping unit: no capabilities, the sink's address only, keys hidden":
     let u = evidenceShipUnit(Exe, ev)
@@ -62,8 +69,17 @@ suite "generation 0 with an Evidence sink":
       check not line.startsWith("ReadWritePaths=")
     check hidden
   test "a burst of records cannot rate-limit the shipping units (F2)":
-    check "StartLimitIntervalSec=0\n" in evidenceShipUnit(Exe, ev)
-    check "TriggerLimitIntervalSec=0\n" in evidenceShipPathUnit()
+    # Spec §10.4 "Shipping": neither unit is rate-limited. Each directive
+    # counts only in the section systemd reads it from (systemd.unit(5),
+    # systemd.path(5)), so each is checked there. This is the deterministic
+    # half of the egress gate's burst step, which proves the behaviour.
+    let ship = evidenceShipUnit(Exe, ev)
+    let path = evidenceShipPathUnit()
+    check "StartLimitIntervalSec=0" in sectionLines(ship, "Unit")
+    check "TriggerLimitIntervalSec=0" in sectionLines(path, "Path")
+    # Once each: no later line sets a limit back.
+    check ship.splitLines().countIt(it.startsWith("StartLimitIntervalSec=")) == 1
+    check path.splitLines().countIt(it.startsWith("TriggerLimitIntervalSec=")) == 1
   test "the store verification runs after boot, idle, bounded":
     let u = storeVerifyUnit(Exe)
     check "IOSchedulingClass=idle\n" in u

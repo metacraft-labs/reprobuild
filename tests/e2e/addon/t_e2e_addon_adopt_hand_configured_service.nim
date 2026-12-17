@@ -48,13 +48,30 @@
 ##    puts the operator's own unit bytes back (the ledger kept them) and
 ##    the environment file the converge reconciled (its preserved bytes,
 ##    restored before the operator's unit starts), the services are
-##    healthy again, and the data directories are still the same.
+##    healthy again, and the data directories are still the same. The
+##    vaultwarden process the rollback itself started (both services are
+##    stopped before it; its start falls inside the rollback's window, with
+##    no restart since) holds the operator's ``ADMIN_TOKEN=`` in its
+##    environment as soon as the rollback returns, and the same process
+##    accepts that token on ``/admin``.
 ##
 ## Falsifying mutations:
 ## - ``REPRO_ADDON_MUTATION=restore-after-start`` (the switch puts the
 ##   operator's environment file back only after it started the units, the
-##   order before the A13 review): the rollback's start of the operator's
-##   vaultwarden fails with the file missing; red;
+##   order before the A13 review). In the link form (the add-on's ``/etc``
+##   objects as links into the static tree, as this gate's bases had them
+##   before §13 decision 206) the file is missing when the rollback starts
+##   the operator's vaultwarden, the start fails and the rollback with it:
+##   "the rollback itself started the operator's vaultwarden" is red. In
+##   the copy form (decision 206: Debian, Ubuntu, Raspberry Pi OS, so every
+##   base this gate runs on now) the file is present but still holds
+##   the converged generation's bytes, which carry no ``ADMIN_TOKEN=``:
+##   vaultwarden starts on them and answers ``/alive``, and the late
+##   restore then writes the operator's bytes, so the file and the health
+##   checks read as the product's do afterwards. "the vaultwarden the
+##   rollback started loaded the restored environment file" reads the
+##   started process's own environment and is red (issue
+##   ``2026-12-17-the-adopt-gate-cannot-tell-a-restore-after-start-on-a-copy-form-base``);
 ## - ``REPRO_ADDON_MUTATION=import-writes-skeleton`` (the import keeps a copy
 ##   of its skeleton under ``/etc``): step 1's fingerprint differs; red.
 ## - ``REPRO_ADDON_MUTATION=narrowed-live-set`` (the switch holds, reloads
@@ -1426,7 +1443,56 @@ proc runBase(m: SnapshotMirror; b: BaseImage; record: JsonNode): seq[string] =
                                 "vaultwarden": [d0Vw, d1Vw]}
 
     # --- 4. Rollback to the adopted generation: the operator's bytes.
+    # Both services are stopped (above), so a vaultwarden process that runs
+    # when the rollback returns is one the rollback started. Its environment
+    # is read at once, before anything else can start another: it must hold
+    # the operator's ADMIN_TOKEN=, which only the restored environment file
+    # carries (the converged one has none). On a copy-form base (§13
+    # decision 206) the file is present either way, and the end state --
+    # the file's bytes, /alive -- is the same whether the restore ran before
+    # step 7 or after it; only the process the start launched tells them
+    # apart (issue 2026-12-17-the-adopt-gate-cannot-tell-a-restore-after-
+    # start-on-a-copy-form-base). The process must be the rollback's own:
+    # started inside its window, never restarted by systemd (a restart
+    # after a late restore would read the restored file), and its
+    # invocation not the one before the rollback. (/proc/uptime counts what
+    # CLOCK_MONOTONIC does on a guest that never suspends; a second of
+    # slack covers the readings' rounding.) The facts from before the
+    # rollback are kept on the guest and the verdict is the guest's own, so
+    # the gate's frozen record (adopt_gate_source) gains only the names
+    # ``vwProc`` and ``vwAdmin``.
+    discard g.run("cut -d' ' -f1 /proc/uptime > /run/a14-rollback-since && " &
+      "systemctl show -P InvocationID vaultwarden.service > /run/a14-rollback-inv")
     let rb = g.exec(repro & " system rollback", timeoutSec = 1200)
+    let vwProc = g.exec("p=$(systemctl show -P MainPID vaultwarden.service); " &
+      "echo \"pid=$p\"; if [ \"${p:-0}\" != 0 ] && tr '\\0' '\\n' < " &
+      "/proc/$p/environ | grep -qxF 'ADMIN_TOKEN=" & adminToken & "'; then " &
+      "echo token=loaded; else echo token=absent; fi; " &
+      "u=$(cut -d' ' -f1 /proc/uptime); s=$(cat /run/a14-rollback-since); " &
+      "i0=$(cat /run/a14-rollback-inv); " &
+      "systemctl show -p ActiveState -p InvocationID -p NRestarts " &
+      "-p ExecMainStartTimestampMonotonic vaultwarden.service; " &
+      "echo \"window=$s..$u invocationBefore=$i0\"; " &
+      "st=$(systemctl show -P ExecMainStartTimestampMonotonic vaultwarden.service); " &
+      "inv=$(systemctl show -P InvocationID vaultwarden.service); " &
+      "if [ \"${p:-0}\" != 0 ] && " &
+      "[ \"$(systemctl show -P ActiveState vaultwarden.service)\" = active ] && " &
+      "[ \"$(systemctl show -P NRestarts vaultwarden.service)\" = 0 ] && " &
+      "[ -n \"$inv\" ] && [ \"$inv\" != \"$i0\" ] && awk -v t=\"${st:-0}\" " &
+      "-v s=\"$s\" -v u=\"$u\" 'BEGIN{exit !(t > 0 && t / 1e6 >= s - 1 && " &
+      "t / 1e6 <= u + 1)}'; then echo rollback-started=yes; " &
+      "else echo rollback-started=no; fi; " &
+      "rm -f /run/a14-rollback-since /run/a14-rollback-inv").stdout
+    record["rollbackVaultwarden"] = %vwProc
+    step("the rollback itself started the operator's vaultwarden (stopped " &
+         "before it; started inside its window, no restart since)",
+         rb.exitCode == 0 and "rollback-started=yes" in vwProc,
+         rb.stdout & rb.stderr & "\n" & vwProc)
+    step("the vaultwarden the rollback started loaded the restored " &
+         "environment file (its process holds the operator's ADMIN_TOKEN=)",
+         "rollback-started=yes" in vwProc and "token=loaded" in vwProc,
+         vwProc & "\n" &
+         g.exec("journalctl -u vaultwarden --no-pager -n 20").stdout)
     let back = g.run("sha256sum /etc/systemd/system/alertmanager.service " &
       "/etc/systemd/system/vaultwarden.service").splitLines()
     var origUnits = ""
@@ -1443,6 +1509,19 @@ proc runBase(m: SnapshotMirror; b: BaseImage; record: JsonNode): seq[string] =
     step("after the rollback both services are healthy",
          g.healthy("http://127.0.0.1:9093/-/healthy") and
          g.healthy("http://127.0.0.1:8000/alive"), "")
+    # The same process answers the operator's token on /admin: the panel
+    # exists only when vaultwarden started with ADMIN_TOKEN= (a start on
+    # the token-free converged file answers 404), and its PID is the one
+    # read above, so no later start can stand in for it.
+    let vwAdmin = g.exec("curl -sf -o /dev/null -X POST -d token=" &
+      adminToken & " http://127.0.0.1:8000/admin && echo admin=ok; " &
+      "echo \"pid=$(systemctl show -P MainPID vaultwarden.service)\"").stdout
+    record["rollbackAdmin"] = %vwAdmin
+    step("the vaultwarden the rollback started accepts the operator's " &
+         "token on /admin, still the same process",
+         "admin=ok" in vwAdmin and
+           vwAdmin.strip().splitLines()[^1] == vwProc.splitLines()[0],
+         vwAdmin & "\n" & vwProc)
     discard g.run("systemctl stop alertmanager.service vaultwarden.service")
     step("after the rollback the state directories are unchanged",
          g.stateDigest(repro, AmState) == d0Am and

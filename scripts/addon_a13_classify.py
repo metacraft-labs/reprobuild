@@ -151,7 +151,11 @@ TARGET = {
     "mutheld": "after the backup the validator is held",
     "muttamper": "the first-boot unit restored the carried state",
     "mutapply": "an apply before the restore is refused",
-    "mutrestore": "rollback restores the operator's unit bytes",
+    # Copy form (§13 decision 206, every base the gate runs on): the file is
+    # present at the start, so the process the rollback started is what is
+    # red. Issue 2026-12-17-the-adopt-gate-cannot-tell-a-restore-after-
+    # start-on-a-copy-form-base.
+    "mutrestore": "the vaultwarden the rollback started loaded the restored",
     "mutholdreboot": "after a reboot the validator is still held",
     "mutkeep": "with its kept disk missing vaultwarden does not start",
     "revexec": "the validator signs on the converted host",
@@ -211,6 +215,10 @@ ALT_TARGETS = {
                    "only its own cycle", "triggered during this tick")],
     "revslash": [("eth-validator.service passes its health check",
                   "Duplicate instances exists in the network")],
+    # Link form: the file is missing at the start, the operator's
+    # vaultwarden does not start and the rollback fails.
+    "mutrestore": [("the rollback itself started the operator's vaultwarden",
+                    "rollback-started=no")],
 }
 
 

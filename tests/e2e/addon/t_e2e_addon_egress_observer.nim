@@ -20,6 +20,12 @@
 ##    to the control address passes the fetch unit's address-family filter,
 ##    is counted by the table, is never recorded as a refused destination,
 ##    and the check's heartbeat says its control tripped.
+## 3b. **A burst does not rate-limit the shipping units** (A11 audit F2).
+##    Thirty refused destinations, their records handed to the drop
+##    directory one per shipping run once the service's start-limit window
+##    has closed: every record leaves and the path unit stays alive, and
+##    the record shows the sixth start was asked for within ten seconds of
+##    the first.
 ## 3c. **The re-assert sees the host's table** (A11 audit session 2, G4).
 ##    A reboot of the healthy host: the re-assert reports ``ok``, with no
 ##    finding about the table. Then the table is deleted and the re-assert
@@ -54,8 +60,15 @@
 ##
 ## Falsifying mutations: ``egress-observer-not-installed`` (the observer
 ## unit never loads the table: steps 2 and 3 go red);
-## ``evidence-path-rate-limited`` (the burst step: the path unit dies on the
-## start limit, A11 audit F2); ``uninstall-keeps-fetch-state`` (the
+## ``evidence-path-rate-limited`` (the burst step: the burst hands its
+## thirty records to the drop directory one per shipping run, the sixth
+## start inside one ten-second window, so the service's default start limit
+## refuses it and the path unit fails with it, on every run whatever the
+## host's speed; A11 audit F2, issue
+## ``2026-12-17-the-egress-gates-burst-step-is-red-under-evidence-path-rate-limited-only-when-the-burst-arrives-slowly``.
+## The rendered units' ``StartLimitIntervalSec=0`` and
+## ``TriggerLimitIntervalSec=0`` are also asserted by the unit suite
+## ``t_addon_evidence_units_and_tick_records``); ``uninstall-keeps-fetch-state`` (the
 ## fetch unit's state directory survives uninstall, A11 audit F5);
 ## ``reassert-nft-in-own-netns`` (the re-assert lists the tables in its own
 ## private network namespace: both steps of 3c go red, session 2 G4);
@@ -84,6 +97,8 @@ import ./evidence_e2e_support
 import repro_peer_cache/auth as peerAuth
 import repro_peer_cache/evidence
 import repro_addon/egress_observer
+from repro_addon/generation0 import EgressDropDir, EvidenceDirPath,
+  EvidenceOutboxPath, EvidenceShipPathUnit, EvidenceShipTimer, EvidenceShipUnit
 
 const
   Gate = "e2e_addon_egress_observer"
@@ -102,6 +117,141 @@ proc tmpMountFacts(g: Guest): string =
   g.exec("grep -E 'MemTotal' /proc/meminfo; findmnt -no OPTIONS /tmp; " &
     "systemctl show tmp.mount -p Options -p ActiveEnterTimestampMonotonic; " &
     "dmesg | grep -iE 'Memory:|Freeing|balloon|hotplug' | tail -8").stdout
+
+const
+  BurstStageDir = EvidenceDirPath & "/gate-burst-stage"
+    ## Root-only, beside the drop directory (one filesystem: a rename moves
+    ## an entry whole); removed when the burst ends.
+
+proc burstStageScript(): string =
+  ## Stop the path unit and the heartbeat timer, wait for any shipping run,
+  ## run the egress check, and move its ``*.evr`` drop entries aside; then
+  ## start both units again. Prints ``staged=<n>`` and what else the drop
+  ## directory held.
+  "set -u; svc=" & EvidenceShipUnit & "; path=" & EvidenceShipPathUnit &
+  "; timer=" & EvidenceShipTimer & "; drop=" & EgressDropDir &
+  "; stage=" & BurstStageDir & "\n" &
+  "systemctl stop $path $timer\n" &
+  "for i in $(seq 1 600); do st=$(systemctl show -P ActiveState $svc); " &
+  "case $st in activating|active|deactivating) sleep 0.1 ;; *) break ;; " &
+  "esac; done\n" &
+  "systemctl start repro-addon-egress-check.service\n" &
+  "mkdir -m 0700 $stage\n" &
+  "for f in $drop/*.evr; do [ -e \"$f\" ] && mv \"$f\" $stage/; done\n" &
+  "echo \"staged=$(ls -A $stage | wc -l)\"\n" &
+  "echo \"dropOther=$(ls -A $drop | tr '\\n' ' ')\"\n" &
+  "systemctl start $timer $path\n"
+
+proc burstWavesScript(): string =
+  ## Wait until the shipping service last started more than 10.5 s ago and
+  ## is not running (its default start-limit window has closed), then hand
+  ## the staged entries back one per wave: each wave waits for a new
+  ## invocation of the service that has finished with the drop directory
+  ## and the outbox empty, for at most 20 s, and stops the burst if the
+  ## path unit failed. Times are ``/proc/uptime`` seconds, the service's
+  ## start its ``InactiveExitTimestampMonotonic`` (the guest never
+  ## suspends, so the two clocks agree). The entries of a stuck wave and
+  ## those after it go back to the drop directory, and the stage is removed.
+  "set -u; svc=" & EvidenceShipUnit & "; path=" & EvidenceShipPathUnit &
+  "; drop=" & EgressDropDir & "; outbox=" & EvidenceOutboxPath &
+  "; stage=" & BurstStageDir & "\n" &
+  "up() { read -r u _ < /proc/uptime; echo \"$u\"; }\n" &
+  "empty() { [ -z \"$(ls -A \"$1\" 2>/dev/null)\" ]; }\n" &
+  "q=0\n" &
+  "for i in $(seq 1 120); do\n" &
+  "  st=$(systemctl show -P ActiveState $svc)\n" &
+  "  last=$(systemctl show -P InactiveExitTimestampMonotonic $svc)\n" &
+  "  q=$(awk -v n=\"$(up)\" -v l=\"${last:-0}\" 'BEGIN{printf \"%.2f\", n - l/1e6}')\n" &
+  "  if [ \"$st\" = inactive ] && empty $drop && empty $outbox && " &
+  "awk -v q=\"$q\" 'BEGIN{exit !(q > 10.5)}'; then break; fi\n" &
+  "  sleep 0.5\n" &
+  "done\n" &
+  "echo \"quiet=$q\"\n" &
+  "k=0\n" &
+  "for f in $stage/*.evr; do\n" &
+  "  [ -e \"$f\" ] || continue\n" &
+  "  k=$((k + 1)); before=$(systemctl show -P InvocationID $svc)\n" &
+  "  t0=$(up); mv \"$f\" $drop/\n" &
+  "  ok=0; inv=$before; st=\n" &
+  "  for i in $(seq 1 400); do\n" &
+  "    st=$(systemctl show -P ActiveState $svc); inv=$(systemctl show -P InvocationID $svc)\n" &
+  "    if [ \"$inv\" != \"$before\" ] && [ \"$st\" = inactive ] && " &
+  "empty $drop && empty $outbox; then ok=1; break; fi\n" &
+  "    [ \"$(systemctl is-failed $path)\" = failed ] && break\n" &
+  "    sleep 0.05\n" &
+  "  done\n" &
+  "  echo \"wave=$k asked=$t0 started=$(systemctl show -P InactiveExitTimestampMonotonic $svc) " &
+  "done=$(up) ok=$ok state=$st inv=$inv\"\n" &
+  "  if [ $ok = 0 ]; then\n" &
+  "    for r in $stage/*.evr; do [ -e \"$r\" ] && mv \"$r\" $drop/; done\n" &
+  "    break\n" &
+  "  fi\n" &
+  "done\n" &
+  "rmdir $stage\n" &
+  "echo \"pathFailed=$(systemctl is-failed $path)\"\n" &
+  "echo \"shipResult=$(systemctl show -P Result $svc)\"\n"
+
+type
+  BurstWave = object
+    asked, done: float     ## /proc/uptime seconds
+    startedUs: int64       ## the service's InactiveExitTimestampMonotonic
+    ok: bool
+  Burst = object
+    staged: int
+    quietSec: float
+    waves: seq[BurstWave]
+    drainedWaves: int
+    allDrained, pathFailed: bool
+    shipResult: string     ## the service's Result= after the burst
+    sixthAskedAfterSec: float  ## -1 when there was no sixth wave
+    stuckAskedAfterSec: float  ## the first undrained wave's; -1 if none
+    startsInWindow: int    ## starts within 10 s of the first (drained waves)
+
+proc parseBurst(text: string): Burst =
+  result.sixthAskedAfterSec = -1.0
+  result.stuckAskedAfterSec = -1.0
+  result.quietSec = -1.0
+  for line in text.splitLines():
+    let l = line.strip()
+    if l.startsWith("staged="):
+      result.staged = try: parseInt(l[7 .. ^1]) except ValueError: -1
+    elif l.startsWith("quiet="):
+      result.quietSec = try: parseFloat(l[6 .. ^1]) except ValueError: -1.0
+    elif l.startsWith("pathFailed="):
+      result.pathFailed = l[11 .. ^1] == "failed"
+    elif l.startsWith("shipResult="):
+      result.shipResult = l[11 .. ^1]
+    elif l.startsWith("wave="):
+      var w = BurstWave(startedUs: -1)
+      for kv in l.splitWhitespace():
+        let eq = kv.find('=')
+        if eq < 0: continue
+        let (k, v) = (kv[0 ..< eq], kv[eq + 1 .. ^1])
+        try:
+          case k
+          of "asked": w.asked = parseFloat(v)
+          of "done": w.done = parseFloat(v)
+          of "started": w.startedUs = parseBiggestInt(v)
+          of "ok": w.ok = v == "1"
+          else: discard
+        except ValueError: discard
+      result.waves.add(w)
+      if w.ok: inc result.drainedWaves
+  result.allDrained = result.waves.len > 0 and
+    result.waves.allIt(it.ok)
+  if result.waves.len > 0 and result.waves[0].ok and
+      result.waves[0].startedUs > 0:
+    let first = float(result.waves[0].startedUs) / 1e6
+    if result.waves.len >= 6:
+      result.sixthAskedAfterSec = result.waves[5].asked - first
+    for w in result.waves:
+      if not w.ok:
+        result.stuckAskedAfterSec = w.asked - first
+        break
+    for w in result.waves:
+      if w.ok and w.startedUs > 0 and
+          float(w.startedUs) / 1e6 - first < 10.0:
+        inc result.startsInWindow
 
 proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
           producer: var Producer) =
@@ -186,17 +336,35 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        not sink.entries().anyIt(it.kind == ekRecord and
          it.record.field("destination") == EgressControlAddress), "")
   # 3b. A burst of records (A11 audit F2): thirty refused destinations from
-  # the fetch slice make the check write thirty records at once. The path
-  # unit must survive the burst and ship them all. The unit's
-  # IPAddressDeny= drops each SYN rather than refusing the connect, so a
-  # connect waits for TCP's retries (measured: 6-7 packets per address, A11
-  # round 26); the thirty run at once, each in its own background subshell,
-  # and are killed after ten seconds, long enough for every one to start
-  # and send its first SYN on a loaded host (a serial `timeout 1 bash` that
-  # did not start within its second sent none, round 25). The
-  # table's set is recorded, so a destination the table never counted is
-  # told apart from a record that did not ship, and the arrival is polled
-  # for three minutes with the time it took recorded.
+  # the fetch slice make the check write thirty records. The path unit must
+  # survive the burst and ship them all. The unit's IPAddressDeny= drops
+  # each SYN rather than refusing the connect, so a connect waits for TCP's
+  # retries (measured: 6-7 packets per address, A11 round 26); the thirty
+  # run at once, each in its own background subshell, and are killed after
+  # ten seconds, long enough for every one to start and send its first SYN
+  # on a loaded host (a serial `timeout 1 bash` that did not start within
+  # its second sent none, round 25). The table's set is recorded, so a
+  # destination the table never counted is told apart from a record that
+  # did not ship.
+  #
+  # What the burst proves is that the shipping service may be started many
+  # times in a few seconds (spec §10.4 "Shipping": no StartLimitIntervalSec=
+  # or TriggerLimitIntervalSec= limit). Thirty records the check writes at
+  # once are drained by one or two runs, which no start limit stops, so the
+  # burst cannot be left to the check's timing (issue
+  # 2026-12-17-the-egress-gates-burst-step-is-red-under-evidence-path-rate-
+  # limited-only-when-the-burst-arrives-slowly). The check writes them with
+  # the path unit and the heartbeat timer stopped; the gate moves its
+  # entries aside, starts both again, waits until the shipping service has
+  # not started for more than its default ten-second start-limit interval,
+  # and then hands the entries back to the drop directory one at a time,
+  # each only once the run it started has finished and left the drop
+  # directory and the outbox empty. Every entry is then its own start of
+  # the service, the first opens a fresh start-limit window, and the record
+  # shows that the sixth start was asked for inside it: systemd's default
+  # (five starts in ten seconds) refuses that start and fails the path unit
+  # with it, whatever the host's speed, while the product's units ship all
+  # thirty.
   let burstSince = sink.headSeq()
   discard g.exec("systemd-run --wait --quiet --slice=" & "system-reproagent.slice" &
     " -p DynamicUser=yes -p IPAddressDeny=any -p IPAddressAllow=10.0.2.2 " &
@@ -211,7 +379,9 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   step("the table counted all thirty burst destinations", burstCounted == 30,
        $burstCounted & " counted: " & burstSet)
   let burstStart = epochTime()
-  discard g.exec("systemctl start repro-addon-egress-check.service")
+  let staged = g.exec(burstStageScript(), timeoutSec = 600).stdout
+  let waves = g.exec(burstWavesScript(), timeoutSec = 900).stdout
+  let b = parseBurst(staged & "\n" & waves)
   var arrived = 0
   var tookSec = -1.0
   while epochTime() - burstStart < 180:
@@ -223,14 +393,49 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     if arrived >= 30:
       tookSec = epochTime() - burstStart
       break
+    # A stuck wave under a start limit ships nothing more: no point waiting.
+    if not b.allDrained and b.pathFailed: break
     sleep(2000)
-  let pathState = g.exec("systemctl is-failed repro-addon-evidence.path").stdout.strip()
+  let pathState = g.exec("systemctl is-failed " & EvidenceShipPathUnit).stdout.strip()
+  let pathShow = g.exec("systemctl show -p Result -p ActiveState " &
+    EvidenceShipPathUnit & " " & EvidenceShipUnit).stdout
   record["burst"] = %*{"arrived": arrived, "pathUnit": pathState,
                        "counted": burstCounted, "tookSec": tookSec,
-                       "refused4": burstSet}
-  step("a burst of thirty records all leave, the path unit alive",
-       arrived >= 30 and pathState != "failed", $arrived & " arrived in " &
-       $tookSec & " s; path " & pathState)
+                       "refused4": burstSet, "staged": b.staged,
+                       "quietSec": b.quietSec, "waves": b.waves.len,
+                       "drained": b.drainedWaves,
+                       "sixthAskedAfterSec": b.sixthAskedAfterSec,
+                       "stuckAskedAfterSec": b.stuckAskedAfterSec,
+                       "shipResult": b.shipResult,
+                       "startsInWindow": b.startsInWindow,
+                       "units": pathShow, "trace": staged & waves}
+  step("a burst of thirty records all leave, each its own start of the " &
+       "shipping service, the path unit alive",
+       arrived >= 30 and pathState != "failed" and b.staged >= 30 and
+         b.allDrained and b.drainedWaves == b.staged,
+       $arrived & " arrived in " & $tookSec & " s; path " & pathState & "; " &
+       $b.drainedWaves & " of " & $b.staged & " waves drained\n" & pathShow &
+       "\n" & waves)
+  # The burst's own vacuity guard: it was dense enough for systemd's
+  # default start limit (5 in 10 s) to refuse a start. Either its sixth
+  # wave was asked for within ten seconds of a first start that opened a
+  # fresh window (a wave is at least one start), or the limit did refuse
+  # one inside that window (a run the path unit's re-check starts counts
+  # too, so a falsifying build can trip before the sixth wave). The
+  # product's units never trip it, so for them only the first can hold;
+  # under the mutation the step says the burst could trip the limit, the
+  # step above says it did.
+  let tripped = b.shipResult == "start-limit-hit" and
+    b.stuckAskedAfterSec >= 0.0 and b.stuckAskedAfterSec < 10.0
+  step("the burst asked for a sixth start of the shipping service within " &
+       "ten seconds of a first start that opened a fresh start-limit window",
+       b.quietSec > 10.0 and ((b.waves.len >= 6 and
+         b.sixthAskedAfterSec >= 0.0 and b.sixthAskedAfterSec < 9.5) or
+         tripped),
+       "quiet " & $b.quietSec & " s before the first start; sixth asked " &
+       $b.sixthAskedAfterSec & " s after it; limit hit " & $tripped &
+       " (wave asked " & $b.stuckAskedAfterSec & " s after it, service " &
+       b.shipResult & ")\n" & waves)
   # 3b'. The egress units' CONF-1 floor (A11 round 28): both carry
   # MemoryDenyWriteExecute= and a syscall filter, and the steps above (the
   # table loaded, the check reading its counters and recording thirty
