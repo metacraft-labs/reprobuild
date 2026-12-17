@@ -538,6 +538,7 @@ libs/repro_core/tests/t_canonical_work_dir.nim	nim	26
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
 libs/repro_core/tests/t_engine_build_info.nim	nim	5
 libs/repro_core/tests/t_go_dep_scanner.nim	nim	13
+libs/repro_core/tests/t_host_nix_executable_is_its_store_path.nim	nim	6
 libs/repro_core/tests/t_installed_prefix_anchors.nim	nim	2
 libs/repro_core/tests/t_jsts_dep_scanner.nim	nim	19
 libs/repro_core/tests/t_link_target_reads_reparse_points.nim	nim	15
@@ -3155,7 +3156,7 @@ tests/integration/t_stats_reads_shared_store.nim	nim	5
 tests/integration/t_status_and_health_surface_a_checkout_without_managed_hooks.nim	nim	1
 tests/integration/t_status_health_add_remove_use_unified_resolver.nim	nim	1
 tests/integration/t_stdlib_catalog_tarball_arms_realize.nim	nim	1
-tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	10
+tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	11
 tests/integration/t_stdlib_python_tarball_arms_realize.nim	nim	1
 tests/integration/t_store_and_registry_deps_carry_coordinates_and_integrity.nim	nim	1
 tests/integration/t_store_bundle_cli.nim	nim	1

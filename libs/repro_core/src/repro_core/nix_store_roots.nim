@@ -401,12 +401,49 @@ proc scanStoreReferences*(paths: openArray[string];
 # Registering roots with Nix
 # ---------------------------------------------------------------------------
 
+proc storeNamedExecutable*(found: string; storeDir = nixStoreDir()): string =
+  ## `found` resolved through every link on its path, and named under
+  ## `storeDir` when the file it reaches is in the store
+  ## (`hostNixExecutable`'s resolution).
+  ##
+  ## Named under `storeDir`, not under the store's own real path: on a host
+  ## where `/nix` or `/nix/store` itself is a link (the store kept on another
+  ## volume), a full resolution would leave `/nix/store`, and the engine,
+  ## which requires the host's Nix to be a `/nix/store` path, would refuse
+  ## the edge that names it. A file outside the store is returned resolved,
+  ## and a path that cannot be resolved (gone since the lookup) as given.
+  let real =
+    try: expandFilename(found)
+    except OSError: return found
+  if real.startsWith(storeDir & "/"):
+    return real
+  let realStore =
+    try: expandFilename(storeDir)
+    except OSError: ""
+  if realStore.len > 0 and realStore != storeDir and
+      real.startsWith(realStore & "/"):
+    return storeDir & real[realStore.len .. ^1]
+  real
+
 proc hostNixExecutable*(explicit = ""; followSymlinks = true): string =
   ## The host's `nix`, or "" when there is none: `explicit` when given, else
   ## the one `REPRO_FOREIGN_ENV_NIX` names (so a test can interpose a counting
   ## wrapper), else the first `nix` on PATH. With `followSymlinks`, a `nix`
-  ## found on PATH is resolved to the file it links to, which on a Nix host
-  ## is its `/nix/store` path.
+  ## found on PATH is resolved to the real file, through every link on its
+  ## path, and named under the store directory even where that directory
+  ## itself is a link (`storeNamedExecutable`), which on a Nix host is its
+  ## `/nix/store` path (Edge-Derived-Identities.md §5.3, the amendment "the
+  ## `nix-eval` edge as built", item 2: "resolved to its real `/nix/store`
+  ## path").
+  ##
+  ## Every link, not only the last component's. `os.findExe` follows a link
+  ## only where the name itself is one, and a multi-user install's
+  ## `/nix/var/nix/profiles/default/bin/nix` need not be: where the default
+  ## profile links to the Nix PACKAGE DIRECTORY (the Determinate installer's
+  ## layout, measured on the fleet's Linux host), `bin/nix` is a regular file
+  ## reached through directory links. Kept as found, it named Nix outside the
+  ## store, and the engine refused every pure flake's `nix-eval` edge as not
+  ## that edge (`isNixPureFlakeEvalEdge` requires a `/nix/store` image).
   ##
   ## Uncontrolled deliberately: this is the developer's own Nix, talking to
   ## the developer's own store, and no execution profile exists for it.
@@ -415,7 +452,10 @@ proc hostNixExecutable*(explicit = ""; followSymlinks = true): string =
   let fromEnv = getEnv("REPRO_FOREIGN_ENV_NIX")
   if fromEnv.len > 0:
     return fromEnv
-  uncontrolledFindExe("nix", followSymlinks = followSymlinks)
+  let found = uncontrolledFindExe("nix", followSymlinks = followSymlinks)
+  if found.len == 0 or not followSymlinks:
+    return found
+  storeNamedExecutable(found)
 
 proc resolveNixStoreExe*(explicit = ""): string =
   ## The `nix-store` to register roots with, or "" when the host has none.

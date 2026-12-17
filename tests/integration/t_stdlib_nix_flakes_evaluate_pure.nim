@@ -46,6 +46,7 @@ import std/[os, osproc, random, streams, strtabs, strutils, tempfiles, times,
 import repro_build_engine
 import repro_core/nix_eval
 import repro_core/nix_store_roots
+import repro_core/process_env
 import repro_core/process_streams
 import repro_test_support
 import repro_test_support/reasoned_skip
@@ -221,9 +222,7 @@ proc runOpenEval(edge: BuildAction; output: string):
   for i in 0 ..< argv.len - 1:
     if argv[i] == "--write-to":
       argv[i + 1] = output
-  let env = newStringTable(modeCaseSensitive)
-  for key, value in envPairs():
-    env[key] = value
+  let env = inheritedEnvTable()
   for entry in edge.env:
     let eq = entry.find('=')
     env[entry[0 ..< eq]] = entry[eq + 1 .. ^1]
@@ -699,3 +698,67 @@ suite "the stdlib Nix flakes evaluate pure":
         let relocked = runEval(nixEvalEdges(expression, store), store)
         check relocked.launched
         check relocked.status == asSucceeded
+
+  test "a host Nix reached through a linked profile directory is still the edge":
+    # A multi-user install puts `/nix/var/nix/profiles/default/bin` on PATH.
+    # Where the default profile links to the Nix PACKAGE DIRECTORY (the
+    # Determinate installer's layout, measured on the fleet's Linux host),
+    # `bin/nix` is a regular file reached through directory links, so only
+    # resolving the whole path reaches `/nix/store`. Named outside the store,
+    # the stdlib rust flake's `nix-eval` edge was refused by the engine as
+    # "not the pure-flake edge" on every cold build: `repro build` and
+    # `repro test` failed in tool provisioning, before any action of the
+    # project ran. Built here in a temporary directory from the host's real
+    # Nix, so the case does not depend on how this host installed it.
+    if pureFlakeSkipReason().len > 0:
+      skip(pureFlakeSkipReason())
+    else:
+      let real = expandFilename(findExe("nix"))
+      check real.startsWith("/nix/store/")
+      let profile = root / "profiles" / "default"
+      createDir(parentDir(profile))
+      createSymlink(parentDir(parentDir(real)), profile)
+      let onPath = profile / "bin" / lastPathPart(real)
+      # The shape the defect needs: the name on PATH is not itself a link.
+      check fileExists(onPath)
+      check not symlinkExists(onPath)
+      let savedPath = getEnv("PATH")
+      let hadForeign = existsEnv("REPRO_FOREIGN_ENV_NIX")
+      let savedForeign = getEnv("REPRO_FOREIGN_ENV_NIX")
+      putEnv("PATH", parentDir(onPath) & $PathSep & savedPath)
+      delEnv("REPRO_FOREIGN_ENV_NIX")
+      try:
+        check hostNixExecutable() == real
+        # The stdlib flake the observed builds provisioned, evaluated from a
+        # copy so that the checkout is never written.
+        let source = findRepoRoot() / StdlibNixRel / "rust-1.94.0"
+        let flake = root / "rust-flake"
+        createDir(flake)
+        for kind, path in walkDir(source):
+          if kind == pcFile:
+            copyFile(path, flake / lastPathPart(path))
+        let edges = nixEvalEdges(flake / "default.nix", store)
+        check edges.mode == nemPureFlake
+        let eval = edges.actions[^1]
+        check real in eval.argv
+        check real in eval.inputs
+        # Unmonitored, the engine runs a monitored-policy edge only when it
+        # IS the pure-flake edge; any other is refused.
+        let unmonitored = runEval(edges, store)
+        check unmonitored.status == asSucceeded
+        if unmonitored.status != asSucceeded:
+          echo unmonitored.stderr
+          for line in unmonitored.evidence.diagnostics:
+            echo line
+        when defined(linux):
+          # Under the real monitor its tree evidence is accepted: no refusal.
+          let monitored = monitoredRun(edges.actions,
+            root / "profile-monitored-cache").resultOf(eval.id)
+          check monitored.status == asSucceeded
+          for line in monitored.evidence.diagnostics:
+            check "only the nix-eval edge" notin line
+          check "only the nix-eval edge" notin monitored.stderr
+      finally:
+        putEnv("PATH", savedPath)
+        if hadForeign:
+          putEnv("REPRO_FOREIGN_ENV_NIX", savedForeign)

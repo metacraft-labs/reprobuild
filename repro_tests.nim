@@ -6373,6 +6373,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_core_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_core/tests/t_host_nix_executable_is_its_store_path.nim",
+    binary: "build/test-bin/t_host_nix_executable_is_its_store_path",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: var root: string"),
+  TestSpec(
     source: "libs/repro_core/tests/t_installed_prefix_anchors.nim",
     binary: "build/test-bin/t_installed_prefix_anchors",
     defines: @[],
