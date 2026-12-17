@@ -143,8 +143,11 @@ proc probeDuring(g: Guest; action: string; seconds = 14):
     "else echo \"$p closed $rc\"; fi; done; done > " & ProbeLog & "'" &
     "; systemd-run --unit=fwc-sample --collect /bin/bash -c 'end=$(( " &
     "$(date +%s) + " & $seconds & " )); while [ $(date +%s) -lt $end ]; " &
-    "do nft list chain inet filter input 2>/dev/null | grep -c repro-fw-; " &
-    "done > " & SampleLog & "'")
+    "do out=$(nft list chain inet filter input 2>&1); rc=$?; " &
+    "if [ $rc -ne 0 ]; then echo \"err $rc $(echo $out | " &
+    "head -c 160)\"; else n=$(echo \"$out\" | grep -c repro-fw-); " &
+    "if [ $n -eq 2 ]; then echo 2; else echo \"short $n $(echo $out | " &
+    "head -c 400)\"; fi; fi; done > " & SampleLog & "'")
   discard g.exec("sleep 1")
   discard g.exec(action, timeoutSec = 300)
   discard g.exec("while systemctl is-active -q fwc-probe.service || " &
@@ -152,16 +155,31 @@ proc probeDuring(g: Guest; action: string; seconds = 14):
                  "sleep 1; done", timeoutSec = 120)
   (g.run("cat " & ProbeLog), g.run("cat " & SampleLog))
 
-proc sampleSummary(samples: string): tuple[reads, full: int; other: string] =
-  ## How many reads saw both of the add-on's rules, and what else was seen.
+proc sampleSummary(samples: string):
+    tuple[reads, full, short, missing, failed: int; detail: string] =
+  ## The sampler's reads, by what each says about the add-on's rules:
+  ## ``full`` (both in the host's chain), ``short`` (the chain listed
+  ## without them: a gap), ``missing`` (``nft`` found no chain -- the whole
+  ## ruleset flushed, also a gap), ``failed`` (any other ``nft`` error, a
+  ## read that says nothing). An earlier sampler that dropped nft's errors
+  ## counted a failed read as a gap (debian-13-amd64 at 01a0557f80: 2 of
+  ## 2833 reads, while every packet probe held).
   var others: seq[string]
   for line in samples.splitLines():
     let l = line.strip()
     if l.len == 0: continue
     inc result.reads
     if l == "2": inc result.full
-    elif l notin others: others.add(l)
-  result.other = others.join(",")
+    elif l.startsWith("short"): inc result.short
+    elif l.startsWith("err") and "No such file or directory" in l:
+      inc result.missing
+    else:
+      inc result.failed
+    if l != "2" and l notin others and others.len < 5: others.add(l)
+  result.detail = $result.full & " of " & $result.reads & " reads held " &
+    "both rules; " & $result.short & " short, " & $result.missing &
+    " found no chain, " & $result.failed & " failed reads" &
+    (if others.len > 0: ": " & others.join(" | ") else: "")
 
 proc loadedRules(g: Guest): string =
   g.run("nft list ruleset | grep -o 'repro-fw-[a-z0-9-]*' | sort | " &
@@ -258,13 +276,14 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     "systemctl reload nftables.service; sleep 2; done")
   record["probesDuringReload"] = %during
   record["samplesDuringReload"] = %samples
+  record["samplesDuringReloadSummary"] = %sampleSummary(samples).detail
   let ss = sampleSummary(samples)
   step("vacuity: the probe loop and the sampler ran through the reloads",
        during.count("9001 ") >= 5 and during.count("9002 ") >= 5 and
-       ss.reads >= 20, $ss.reads & " samples\n" & during)
-  step("during five reloads every read of the host's chain held both rules",
-       ss.reads > 0 and ss.full == ss.reads,
-       $ss.full & " of " & $ss.reads & " reads; other counts: " & ss.other)
+       ss.full >= 20, ss.detail & "\n" & during)
+  step("during five reloads no read of the host's chain found the add-on's " &
+       "rules missing (none short, none without the chain)",
+       ss.short == 0 and ss.missing == 0, ss.detail)
   step("during five reloads 9002 never opened and 9001 never closed",
        "9002 open" notin during and "9001 closed" notin during, during)
   let afterReload = g.ports()
@@ -277,6 +296,7 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
     "systemctl restart nftables.service")
   record["probesDuringRestart"] = %duringRestart
   record["samplesDuringRestart"] = %restartSamples
+  record["samplesDuringRestartSummary"] = %sampleSummary(restartSamples).detail
   let afterRestart = g.ports()
   step("after a restart of nftables.service the rules hold",
        afterRestart == "9001 open, 9002 closed, 9003 open", afterRestart)
