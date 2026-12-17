@@ -39635,6 +39635,80 @@ proc certificatePlanPart*(snapshot: ProviderGraphSnapshot;
   for action in inferred:
     result.actionDeps[action.id] = action.deps
 
+proc testMemberNames(snapshot: ProviderGraphSnapshot;
+                     names: openArray[string]): Table[string, string] =
+  ## The names among ``names`` that ``repro test`` reads as a member of the
+  ## project's ``test`` target, each mapped to the member selector it
+  ## selects instead (``test#<name>``): ``repro test foo`` builds and runs
+  ## ``foo``, the test, not only what ``foo`` names for ``repro build``.
+  ##
+  ## A test declared in the two-edge shape is why this exists. The build
+  ## edge that produces the test program owns the program's basename as its
+  ## implicit target name; the execute edge (``<pkg>.test_execute.<stem>``),
+  ## the member of ``test``, registers none. Resolved as ``repro build``
+  ## resolves it, the bare stem selected the build edge, so the run built
+  ## the program, never ran it, and counted the build edge as the
+  ## selection's one test command: ``executed=1 passed=1`` for a test whose
+  ## command fails.
+  ##
+  ## ``names`` are the names the run selects in the project its anchor
+  ## names, after selector resolution: a typed ``sib:foo`` or ``./sub#foo``
+  ## arrives here as ``foo``, in the sibling's or the subproject's graph.
+  ## A name is mapped only when that project has a ``test`` target, the name
+  ## is not itself an action id or a build target, and carries neither
+  ## ``#`` nor ``:``. Its member is looked up in ``test`` and in every
+  ## collection nested in it, directly or through another, by the build's
+  ## own ``<collection>#<member>`` selection
+  ## (``selectProviderActionsAndRoots``: the member's action id, else the
+  ## one member whose action id ends in ``.<name>`` or whose implicit name
+  ## is ``<name>``). The name is mapped when exactly one test command
+  ## answers to it across those collections; it becomes
+  ## ``<collection>#<name>`` for the collection that holds it. Every other
+  ## name is left as written and resolves as ``repro build`` resolves it.
+  result = initTable[string, string]()
+  var candidates: seq[string]
+  for name in names:
+    if name.len > 0 and name != TestCollectionSelector and
+        name.find({'#', ':'}) < 0 and candidates.find(name) < 0:
+      candidates.add(name)
+  if candidates.len == 0:
+    return
+  let graph = declaredCertificateGraph(snapshot)
+  if not graph.targets.hasKey(TestCollectionSelector):
+    return
+  var actionIds = initHashSet[string]()
+  for action in graph.actions:
+    actionIds.incl(action.id)
+  # ``test`` and the collections nested in it, breadth first, each once.
+  var collections = @[TestCollectionSelector]
+  var next = 0
+  while next < collections.len:
+    for nested in graph.targets[collections[next]].targets:
+      if graph.targets.hasKey(nested) and collections.find(nested) < 0:
+        collections.add(nested)
+    inc next
+  for name in candidates:
+    if name in actionIds or graph.targets.hasKey(name):
+      continue
+    var picks: seq[tuple[selector, root: string]]
+    for collection in collections:
+      let member = collection & "#" & name
+      try:
+        # Only the root is read, so the declared actions need no dependency
+        # inference here: the roots do not depend on the closure.
+        let picked = selectProviderActionsAndRoots(snapshot, graph.actions,
+          graph.targets, [member])
+        if picked.roots.len == 1:
+          picks.add((member, picked.roots[0]))
+      except BuildTargetUnknownError, BuildTargetAmbiguousError:
+        discard
+    var roots: seq[string]
+    for pick in picks:
+      if roots.find(pick.root) < 0:
+        roots.add(pick.root)
+    if roots.len == 1:
+      result[name] = picks[0].selector
+
 proc certificateNodeMembers*(part: CertificatePlanPart;
                              nodeKind: CertificateNodeKind;
                              node: string): seq[string] =
@@ -102678,6 +102752,19 @@ proc selectorSpelling(name: string; spellings: openArray[string]): string =
     let classified = classifyBuildSelector(typed)
     if classified.kind == bskQualified and classified.name == name:
       return typed
+  # A name ``repro test`` mapped to the member it names
+  # (``testMemberNames``: ``bad`` became ``test#bad``) is shown as typed.
+  let hashPos = name.rfind('#')
+  if hashPos > 0 and hashPos < name.high:
+    let member = name[hashPos + 1 .. ^1]
+    for typed in spellings:
+      if typed == member:
+        return typed
+      if typed.find('#') >= 0 and splitTarget(typed).fragment == member:
+        return typed
+      let classified = classifyBuildSelector(typed)
+      if classified.kind == bskQualified and classified.name == member:
+        return typed
   name
 
 proc reportSelectorsCertifyingNothing(part: CertificatePlanPart;
@@ -103094,13 +103181,27 @@ proc prepareCertifyingPlan(opts: ReproTestShardOpts; mode: ToolProvisioningMode;
     let typedSelectors =
       if result.selectors.len == 0: @[TestCollectionSelector]
       else: result.selectors
-    let resolved = parseAndResolveSelectors(typedSelectors, "repro test")
-    result.anchorSelector = resolved.target
+    var resolved = parseAndResolveSelectors(typedSelectors, "repro test")
+    result.info = prepareBuildGraphInspection(resolved.target, mode,
+      publicCliPath, selectDefaultAction = false, workRoot = workRoot,
+      lowerGraph = false, bypassRunQuotaExplicit = bypassRunQuota)
     # The name the build selects through the anchor, exactly as the build
     # derives it (``parseBuildTarget``): a legacy ``<dir>#<module>`` anchor
     # selects a module, not an action, and a fragment-less path selects no
     # name at all, which the plan then reads as the whole default graph.
-    let anchorName = parseBuildTarget(resolved.target).selectedActionId
+    var anchorName = parseBuildTarget(resolved.target).selectedActionId
+    # A name that names a member of ``test`` selects that member
+    # (``testMemberNames``), in the plan and in the build alike: the build
+    # is handed ``buildSelectors``, derived below from the mapped names.
+    let members = testMemberNames(result.info.snapshot,
+      @[anchorName] & resolved.extraNameSelectors)
+    if members.hasKey(anchorName):
+      anchorName = members[anchorName]
+      resolved.target = splitTarget(resolved.target).base & "#" & anchorName
+    for extra in resolved.extraNameSelectors.mitems:
+      if members.hasKey(extra):
+        extra = members[extra]
+    result.anchorSelector = resolved.target
     if anchorName.len > 0:
       result.names.add(anchorName)
     for typed in typedSelectors:
@@ -103109,9 +103210,6 @@ proc prepareCertifyingPlan(opts: ReproTestShardOpts; mode: ToolProvisioningMode;
       if result.names.find(name) < 0:
         result.names.add(name)
     result.buildSelectors = anchoredBuildSelectors(resolved)
-    result.info = prepareBuildGraphInspection(resolved.target, mode,
-      publicCliPath, selectDefaultAction = false, workRoot = workRoot,
-      lowerGraph = false, bypassRunQuotaExplicit = bypassRunQuota)
     result.part = certificatePlanPart(result.info.snapshot,
       result.info.projectRoot, result.names)
   except BuildTargetUnknownError, BuildTargetAmbiguousError:
@@ -103166,11 +103264,6 @@ proc collectingBuild(opts: ReproTestShardOpts; selectors: seq[string];
       graphAugmenter = augmenter)
   result.delivered = collector.delivered
   result.records = collector.records
-
-proc plainTestSelectors(selectors: seq[string]): seq[string] =
-  ## What ``plainTestBuild`` hands the build for ``selectors``.
-  if selectors.len == 0: @[TestCollectionSelector]
-  else: testCollectionSelectors(selectors)
 
 # ---------------------------------------------------------------------------
 # The closing count of a run. The line itself, and why it is spelled as it
@@ -103271,8 +103364,11 @@ proc countedTestBuild(opts: ReproTestShardOpts; publicCliPath: string): int =
     return
   of cpoReady:
     discard
-  let built = collectingBuild(opts, plainTestSelectors(opts.selectors),
-    publicCliPath)
+  # The build is handed the selectors the plan resolved (``buildSelectors``),
+  # as the certifying run's is, so the build runs exactly the test commands
+  # the counts count: a name that names a member of ``test`` selects that
+  # member in both (``testMemberNames``).
+  let built = collectingBuild(opts, plan.buildSelectors, publicCliPath)
   discard reportTestCounts(plan, certifyingPlanTestCommands(plan),
     built.records, reused = false)
   built.code
@@ -103382,9 +103478,10 @@ proc executeCertifyingPlan(opts: ReproTestShardOpts; publicCliPath: string;
       reportShardNotJudged(result, scope, partial, elsewhere)
     else:
       # Collected, so the run's closing count can classify every test
-      # command (``runCertifyingTestBuild``).
-      let built = collectingBuild(opts, plainTestSelectors(plan.selectors),
-        publicCliPath)
+      # command (``runCertifyingTestBuild``). The plan's resolved selectors,
+      # not the typed ones: a name that names a member of ``test`` selects
+      # that member (``testMemberNames``), here as in the plan.
+      let built = collectingBuild(opts, selectors, publicCliPath)
       result.code = built.code
       result.delivered = built.delivered
       result.records = built.records

@@ -35821,6 +35821,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g15",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_repro_test_bare_name_runs_the_test_command.nim",
+    binary: "build/test-bin/t_repro_test_bare_name_runs_the_test_command",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g15",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_repro_test_ends_with_test_counts.nim",
     binary: "build/test-bin/t_repro_test_ends_with_test_counts",
     defines: @[],
@@ -36502,7 +36514,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g15",
+    group: "t_group_tests_integration_g16",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_rqe_cg5_record_run_refusals.nim",

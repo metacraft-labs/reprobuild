@@ -2992,6 +2992,7 @@ tests/integration/t_repro_reap_verb_is_dispatched.nim	nim	4
 tests/integration/t_repro_runquota_refuses_a_daemon_without_sub_leases.nim	nim	11
 tests/integration/t_repro_runtime_dlopen_without_library_path.nim	nim	4
 tests/integration/t_repro_state_never_dirties_a_committed_lock_repo.nim	nim	3
+tests/integration/t_repro_test_bare_name_runs_the_test_command.nim	nim	1
 tests/integration/t_repro_test_ends_with_test_counts.nim	nim	1
 tests/integration/t_repro_test_issues_certificate_by_default_in_clean_state.nim	nim	2
 tests/integration/t_repro_test_of_a_project_path_runs_that_projects_tests.nim	nim	1
