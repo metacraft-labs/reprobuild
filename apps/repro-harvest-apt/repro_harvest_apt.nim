@@ -51,6 +51,18 @@
 ##                                   REPRO_BINARY_CACHE_KEY_PATH and
 ##                                   _CERT_PATH; ReproOS-Add-On-Mode.md §8.3
 ##                                   item 1)
+##     --pin-list <path>            (with --publish-lock: first add the
+##                                   lock's copy keys to the cache's pin
+##                                   list at <path>, keeping every line
+##                                   already there)
+##     --print-pin-keys <path>      (print the pin-list lines that keep
+##                                   every .deb copy the lock names; may
+##                                   repeat, the lines of all the locks
+##                                   sorted and de-duplicated)
+##     --verify-lock-copies <path>  (check every .deb copy the lock names
+##                                   is obtainable from the configured
+##                                   binary cache and matches the lock; may
+##                                   repeat; prints each missing SHA-256)
 ##
 ## ## Exit codes
 ##
@@ -61,6 +73,10 @@
 ##   4  — index parsing / closure-walk failure.
 ##   5  — catalog emission failure (I/O error on write).
 ##
+## ``--publish-lock`` and ``--verify-lock-copies`` exit 3 when a copy could
+## not be made or is not obtainable; ``--print-pin-keys`` exits 4 on a lock
+## it cannot parse.
+##
 ## ## Why ``repro-harvest-apt`` instead of folding into ``repro``
 ##
 ## The harvester is rarely invoked by operators directly; the realize
@@ -69,7 +85,7 @@
 ## ``repro`` binary — its sha256 is the C2 ``harvesterRevision`` input
 ## the foreign_common composer feeds into the catalog identity.
 
-import std/[options, os, strutils, tables, times]
+import std/[options, os, sets, strutils, tables, times]
 
 import blake3
 
@@ -77,6 +93,7 @@ import repro_dsl_stdlib/packages/foreign_apt
 import repro_dsl_stdlib/packages/apt_index
 import repro_dsl_stdlib/packages/apt_closure
 import repro_dsl_stdlib/packages/apt_deb_copy
+import repro_binary_cache_client/caches_config
 import repro_binary_cache_client/engine_publisher
 from repro_peer_cache/auth import loadOrGenerateKeypair
 import repro_system_apply/types as sysTypes
@@ -108,6 +125,9 @@ type
     emitLock: string       ## --emit-lock: write a closure lock here
     noEssential: bool      ## --no-essential: omit the Essential set
     publishLock: string    ## --publish-lock: copy this lock's .debs
+    pinList: string        ## --pin-list: add its copy keys here first
+    printPinKeys: seq[string]     ## --print-pin-keys: these locks' pins
+    verifyLockCopies: seq[string] ## --verify-lock-copies: these locks
 
   CliError = object of CatchableError
 
@@ -176,6 +196,12 @@ proc parseArgs(argv: seq[string] = commandLineParams()):
     of "no-essential": result.noEssential = true
     of "publish-lock":
       result.publishLock = if hasInline: val else: nextValue(flag)
+    of "pin-list":
+      result.pinList = if hasInline: val else: nextValue(flag)
+    of "print-pin-keys":
+      result.printPinKeys.add(if hasInline: val else: nextValue(flag))
+    of "verify-lock-copies":
+      result.verifyLockCopies.add(if hasInline: val else: nextValue(flag))
     of "arch":
       result.arch = if hasInline: val else: nextValue(flag)
     of "rate-ms":
@@ -200,11 +226,19 @@ proc parseArgs(argv: seq[string] = commandLineParams()):
       raise newException(CliError, "unknown option: --" & flag)
     inc i
 
-  if result.publishLock.len > 0:
+  let lockModes = ord(result.publishLock.len > 0) +
+    ord(result.printPinKeys.len > 0) + ord(result.verifyLockCopies.len > 0)
+  if lockModes > 1:
+    raise newException(CliError, "--publish-lock, --print-pin-keys and " &
+      "--verify-lock-copies are separate runs; give one of them")
+  if result.pinList.len > 0 and result.publishLock.len == 0:
+    raise newException(CliError, "--pin-list is only taken with --publish-lock")
+  if lockModes == 1:
     if result.source.len > 0 or result.outputDir.len > 0 or
         result.emitLock.len > 0:
-      raise newException(CliError, "--publish-lock takes a committed lock " &
-        "and no --source, --output-dir or --emit-lock")
+      raise newException(CliError, "--publish-lock, --print-pin-keys and " &
+        "--verify-lock-copies take committed locks and no --source, " &
+        "--output-dir or --emit-lock")
     return
   if result.source.len == 0:
     raise newException(CliError, "--source is required")
@@ -471,6 +505,13 @@ proc runPublishLock(args: HarvesterArgs): int =
       "key: REPRO_BINARY_CACHE_KEY_PATH and REPRO_BINARY_CACHE_CERT_PATH " &
       "naming existing files")
   let lock = parseAptClosureLock(readFile(args.publishLock))
+  if args.pinList.len > 0:
+    # Pinned before any copy is published: a copy published first could be
+    # evicted by the sweep its own publish (or another's) runs before its
+    # key reached the list.
+    let added = mergeAptDebCopyPins(args.pinList, [lock])
+    stderr.writeLine args.pinList, ": ", added, " of ", lock.debs.len,
+      " copy keys added"
   let keypair = loadOrGenerateKeypair(env.certPath, env.keyPath)
   let reps = publishAptDebCopies(lock, env.endpoint, keypair)
   var failed = 0
@@ -481,6 +522,57 @@ proc runPublishLock(args: HarvesterArgs): int =
   stderr.writeLine args.publishLock, ": ", reps.len - failed, " of ",
     reps.len, " .deb copies in ", env.endpoint
   if failed > 0: 3 else: 0
+
+proc renderPinKeys(args: HarvesterArgs): string =
+  ## ``--print-pin-keys``: the pin-list lines that keep every ``.deb`` copy
+  ## the given locks name (``aptDebCopyPinLines``), one per line. The
+  ## output depends on the locks alone, so a generator that writes it to
+  ## the cache's pin list (``REPRO_BINARY_CACHE_PIN_LIST``) for every
+  ## committed lock and every lock a retained generation names keeps
+  ## exactly the copies §8.3 item 1 keeps. Raises ``EAptClosureLock`` on a
+  ## lock it cannot parse.
+  var locks: seq[AptClosureLock]
+  for path in args.printPinKeys:
+    locks.add(parseAptClosureLock(readFile(path)))
+  for line in aptDebCopyPinLines(locks):
+    result.add(line & "\n")
+
+type VerifyLockCopiesResult = object
+  missing*: seq[string]  ## ``missing <sha256> <name> <version> <lock>: <why>``
+  summary*: string      ## one line for stderr
+  exitCode*: int        ## 0 every copy obtainable, 3 one is not
+
+proc verifyLockCopies(args: HarvesterArgs): VerifyLockCopiesResult =
+  ## ``--verify-lock-copies``: whether every ``.deb`` copy the given locks
+  ## name is obtainable from the configured binary cache now, checked as
+  ## the realiser checks it (``verifyAptDebCopies``; the caches and their
+  ## trusted keys are ``caches.conf`` and ``REPRO_BINARY_CACHE_URL``, as for
+  ## realisation). One ``missing`` line, printed on stdout, per copy that
+  ## is not; exit 3 when any is, 0 when every copy is there.
+  let cfg = resolveTrustedCacheConfig()
+  if cfg.configError.len > 0:
+    raise newException(CliError, "the binary-cache configuration cannot " &
+      "be read: " & cfg.configError)
+  if not cfg.configured:
+    raise newException(CliError, "--verify-lock-copies needs a binary " &
+      "cache: REPRO_BINARY_CACHE_URL or a caches.conf entry")
+  var missing, total = 0
+  var seen = initHashSet[string]()
+  for path in args.verifyLockCopies:
+    let lock = parseAptClosureLock(readFile(path))
+    for r in verifyAptDebCopies(lock, cfg.endpoints):
+      inc total
+      if r.status == adcPresent: continue
+      inc missing
+      seen.incl(r.sha256)
+      result.missing.add("missing " & r.sha256 & " " & r.name & " " &
+        r.version & " " & path & ": " & r.detail)
+  var urls: seq[string]
+  for ep in cfg.endpoints: urls.add(ep.baseUrl)
+  result.summary = $(total - missing) & " of " & $total &
+    " .deb copies obtainable from " & urls.join(", ") &
+    (if missing > 0: "; " & $seen.len & " distinct SHA-256 missing" else: "")
+  result.exitCode = if missing > 0: 3 else: 0
 
 proc runHarvest*(args: HarvesterArgs) =
   var spec = parseAptSourceSpec(args.source)
@@ -597,10 +689,19 @@ Usage:
     [--components <a,b>]       components to read (default --component)
     [--emit-lock <path>]       write a package(apt) closure lock
     [--no-essential]           with --emit-lock: omit the Essential set
-  repro-harvest-apt --publish-lock <path>
+  repro-harvest-apt --publish-lock <path> [--pin-list <file>]
                                copy every .deb of a committed lock into the
                                fleet's binary cache (REPRO_BINARY_CACHE_URL,
-                               _KEY_PATH, _CERT_PATH)
+                               _KEY_PATH, _CERT_PATH); with --pin-list, first
+                               add the copies' keys to the cache's pin list
+  repro-harvest-apt --print-pin-keys <lock> [--print-pin-keys <lock>...]
+                               print the pin-list lines (entry key + comment)
+                               that keep every .deb copy the locks name,
+                               sorted and de-duplicated
+  repro-harvest-apt --verify-lock-copies <lock> [--verify-lock-copies <lock>...]
+                               check every .deb copy the locks name is
+                               obtainable from the binary cache and matches
+                               the lock; print each missing SHA-256, exit 3
 
 Examples:
   repro-harvest-apt --source apt:git@debian/bookworm:20260601T000000Z \
@@ -621,6 +722,7 @@ Exit codes:
   3   network / cache error
   4   index parse / closure walk error
   5   catalog emission error
+  --publish-lock and --verify-lock-copies exit 3 when a copy is missing.
 """
 
 when isMainModule:
@@ -640,6 +742,33 @@ when isMainModule:
     except CliError as ex:
       stderr.writeLine "error: ", ex.msg
       quit(1)
+    except CatchableError as ex:
+      stderr.writeLine "error: ", ex.msg
+      quit(3)
+
+  if args.printPinKeys.len > 0:
+    try:
+      stdout.write(renderPinKeys(args))
+      quit(0)
+    except EAptClosureLock as ex:
+      stderr.writeLine "closure lock error: ", ex.msg
+      quit(4)
+    except CatchableError as ex:
+      stderr.writeLine "error: ", ex.msg
+      quit(5)
+
+  if args.verifyLockCopies.len > 0:
+    try:
+      let r = verifyLockCopies(args)
+      for line in r.missing: echo line
+      stderr.writeLine r.summary
+      quit(r.exitCode)
+    except CliError as ex:
+      stderr.writeLine "error: ", ex.msg
+      quit(1)
+    except EAptClosureLock as ex:
+      stderr.writeLine "closure lock error: ", ex.msg
+      quit(4)
     except CatchableError as ex:
       stderr.writeLine "error: ", ex.msg
       quit(3)

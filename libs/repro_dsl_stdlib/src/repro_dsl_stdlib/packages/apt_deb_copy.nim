@@ -23,14 +23,24 @@
 ## when the endpoint lists trusted signers, be signed by one of them. A copy
 ## that fails any check is discarded and the archive is tried next. The copy
 ## supplies bytes; it never decides which bytes.
+##
+## **How a copy is kept.** The cache's soft-cap sweep never evicts a payload
+## its pin list protects, and an entry key in that list protects every
+## payload of its entry (``repro_binary_cache_server.resolvePins``). The pin
+## lines of a set of locks are ``aptDebCopyPinLines``; a publisher adds a
+## lock's lines to the list with ``mergeAptDebCopyPins`` before it copies,
+## and the list's owner regenerates it from every committed lock and every
+## generation a host can roll back to. ``verifyAptDebCopies`` says whether
+## each copy a lock names is obtainable now.
 
-import std/[options, os, strutils, tempfiles]
+import std/[algorithm, options, os, sets, strutils, tables, tempfiles]
 
 import repro_binary_cache_client/cache_key
 import repro_binary_cache_client/http_pool
 import repro_binary_cache_client/in_process
 import repro_binary_cache_client/manifest_codec
 import repro_binary_cache_client/types
+import repro_core/file_lock
 import repro_peer_cache/auth as peerAuth
 
 import ./apt_closure
@@ -242,4 +252,112 @@ proc publishAptDebCopies*(lock: AptClosureLock; endpoint: string;
     finally:
       if stage.len > 0:
         try: removeDir(stage) except CatchableError: discard
+    result.add(rep)
+
+# ---------------------------------------------------------------------------
+# Keeping the copies: the cache's pin list.
+# ---------------------------------------------------------------------------
+
+proc aptDebCopyPinLines*(locks: openArray[AptClosureLock]): seq[string] =
+  ## The pin-list lines that keep every ``.deb`` copy ``locks`` name: one
+  ## ``<entry key>  # <name> <version> <architecture>`` line per distinct
+  ## copy, sorted by key. The format is the cache's pin list
+  ## (``repro_local_store.parsePinList`` reads the key and ignores the
+  ## comment), so the output of the same locks is the same bytes wherever it
+  ## is computed. A ``.deb`` two locks name is one line, commented with the
+  ## first lock's member.
+  var byKey = initOrderedTable[string, string]()
+  for lock in locks:
+    for d in lock.debs:
+      let key = aptDebCopyEntryKeyHex(d)
+      if key notin byKey:
+        byKey[key] = d.name & " " & d.version & " " & d.architecture
+  var keys: seq[string]
+  for key in byKey.keys: keys.add(key)
+  keys.sort()
+  for key in keys:
+    result.add(key & "  # " & byKey[key])
+
+proc pinListKeys(text: string): HashSet[string] =
+  ## The keys of a pin list, read as ``parsePinList`` reads them: the first
+  ## token of each line that is not blank or a ``#`` comment, lower-cased.
+  result = initHashSet[string]()
+  for line in text.splitLines:
+    let t = line.strip()
+    if t.len == 0 or t[0] == '#': continue
+    var stop = 0
+    while stop < t.len and t[stop] notin {' ', '\t', '#'}: inc stop
+    if stop > 0: result.incl(t[0 ..< stop].toLowerAscii())
+
+proc mergeAptDebCopyPins*(path: string;
+                          locks: openArray[AptClosureLock]): int =
+  ## Add the pin lines of ``locks`` (``aptDebCopyPinLines``) that the pin
+  ## list at ``path`` lacks, and return how many were added. Every line
+  ## already there, comments included, is kept as it was: the list may name
+  ## other entries, and removing what no committed lock names is its
+  ## owner's sweep, not a publisher's. The new list is written beside the
+  ## old one under a ``.``-prefixed temporary name and renamed over it, so
+  ## the cache never reads half of it, and writers serialise on
+  ## ``<path>.lock``, so two publishers never drop each other's lines.
+  if dirExists(path):
+    raise newException(IOError, "the pin list " & path & " is a " &
+      "directory; name one file in it")
+  let dir = parentDir(absolutePath(path))
+  createDir(dir)
+  var held = acquireExclusiveFileLock(path & ".lock")
+  try:
+    let before = if fileExists(path): readFile(path) else: ""
+    let present = pinListKeys(before)
+    var added: seq[string]
+    for line in aptDebCopyPinLines(locks):
+      if line.split(' ', 1)[0] notin present: added.add(line)
+    if added.len == 0:
+      return 0
+    var text = before
+    if text.len > 0 and not text.endsWith("\n"): text.add('\n')
+    for line in added: text.add(line & "\n")
+    let (f, tmp) = createTempFile("." & extractFilename(path) & "-", ".tmp",
+                                  dir)
+    try:
+      f.write(text)
+      f.flushFile()
+      f.close()
+      setFilePermissions(tmp, {fpUserRead, fpUserWrite, fpGroupRead,
+                               fpOthersRead})
+      moveFile(tmp, path)
+    except CatchableError:
+      try: f.close() except CatchableError: discard
+      try: removeFile(tmp) except CatchableError: discard
+      raise
+    result = added.len
+  finally:
+    releaseExclusiveFileLock(held)
+
+proc verifyAptDebCopies*(lock: AptClosureLock;
+                         endpoints: seq[SubstituteEndpoint]):
+    seq[AptDebCopyReport] =
+  ## Whether each ``.deb`` ``lock`` names is obtainable from the fleet's
+  ## cache now, checked as the realiser checks it (``fetchAptDebCopy``:
+  ## the manifest's signature and signer, the payload, the size and the
+  ## SHA-256 against the lock), from each of ``endpoints`` in turn. One
+  ## report per member: ``adcPresent`` when an endpoint serves a copy that
+  ## passes, ``adcFailed`` otherwise, with every endpoint's reason.
+  for d in lock.debs:
+    var rep = AptDebCopyReport(name: d.name, version: d.version,
+                               sha256: d.sha256, status: adcFailed)
+    if endpoints.len == 0:
+      rep.detail = "no binary cache is configured"
+    var why: seq[string]
+    for ep in endpoints:
+      let scratch = createTempDir("repro-apt-deb-verify-", "")
+      try:
+        let miss = fetchAptDebCopy(ep, d, scratch / "copy.deb")
+        if miss.isNone:
+          rep.status = adcPresent
+          break
+        why.add(ep.baseUrl & ": " & miss.get)
+      finally:
+        try: removeDir(scratch) except CatchableError: discard
+    if rep.status == adcFailed and why.len > 0:
+      rep.detail = why.join("; ")
     result.add(rep)

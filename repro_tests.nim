@@ -7333,6 +7333,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: let root = createTempDir(\"a18-deb-copy-\", \"\")"),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_addon_live_mirror_deb_copies_survive_soft_cap_eviction.nim",
+    binary: "build/test-bin/t_addon_live_mirror_deb_copies_survive_soft_cap_eviction",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "per-file config libs/repro_dsl_stdlib/tests/t_addon_live_mirror_deb_copies_survive_soft_cap_eviction.nim.cfg"),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_apt_deb_reader_streams.nim",
     binary: "build/test-bin/t_apt_deb_reader_streams",
     defines: @[],

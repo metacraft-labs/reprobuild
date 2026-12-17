@@ -86,17 +86,20 @@ type
       ## synchronously by the publish handler (Debt 2): an incoming
       ## payload that would push the on-disk footprint past
       ## ``hardCapBytes`` is rejected with HTTP 507. Soft-cap
-      ## eviction runs asynchronously after each successful
-      ## publish. Both caps are zero-disabled when
+      ## eviction (``server.enforceSoftCap``) runs at the end of each
+      ## successful publish, before the next request is served. Both caps are zero-disabled when
       ## ``softCapBytes`` / ``hardCapBytes`` is 0 (test harnesses
       ## that don't want cap behaviour).
     pinListPath*: string
-      ## Optional on-disk pin-list path. When non-empty, the
-      ## eviction policy reloads pins from this path before each
-      ## hard-cap projection so an operator can refresh the pin set
-      ## without restarting the daemon. Empty string disables
-      ## reload (the in-memory ``evictionPolicy.pins`` is used
-      ## verbatim).
+      ## Optional pin source: a file, or a directory whose regular files
+      ## are each a pin list (``loadPinSource``). When non-empty, the
+      ## soft-cap sweep (``enforceSoftCap``) re-reads it before it evicts,
+      ## so an operator refreshes the pin set by replacing the file (or a
+      ## file in the directory) with a rename, without restarting the
+      ## daemon. Empty string disables reload (the in-memory
+      ## ``evictionPolicy.pins`` is used verbatim). Either way the pins
+      ## are resolved by ``resolvePins`` before the sweep: an entry key
+      ## protects every payload its manifest names.
     allowedSigners*: peerAuth.TrustAnchors
       ## Windows-Runner-Binary-Cache-Deploy M6 — publish-authorization
       ## allowlist. When this anchor set is **non-empty**, ``handlePublish``
@@ -192,6 +195,46 @@ proc writeCacheInfo*(s: BinaryCacheServerState) =
   writeFile(path, cast[string](bytes))
 
 # ---------------------------------------------------------------------------
+# Pin source.
+# ---------------------------------------------------------------------------
+
+type
+  PinSource* = object
+    ok*: bool
+      ## Every pin list the source names was read. When false, ``pins``
+      ## is incomplete and the soft-cap sweep must not trust it.
+    pins*: HashSet[string]
+      ## Lower-case hex lines (``parsePinList``): entry keys, payload
+      ## digests, or both.
+    error*: string
+
+proc loadPinSource*(path: string): PinSource =
+  ## Reads the pin source at ``path``: a pin-list file, or a directory in
+  ## which every regular file whose name does not start with ``.`` is one
+  ## (so a generator can keep one file per committed lock or retained
+  ## generation, and replace each by a rename; a writer's ``.``-prefixed
+  ## temporary file is never read half-written). ``ok`` is false when the
+  ## path does not exist or a list cannot be read: a sweep that went on
+  ## with what it did read would evict a copy whose pin it missed.
+  result.pins = initHashSet[string]()
+  try:
+    if dirExists(path):
+      for kind, entry in walkDir(path):
+        if kind notin {pcFile, pcLinkToFile} or
+            extractFilename(entry).startsWith("."):
+          continue
+        for pin in parsePinList(readFile(entry)):
+          result.pins.incl(pin)
+    elif fileExists(path):
+      result.pins = parsePinList(readFile(path))
+    else:
+      result.error = "pin list " & path & " does not exist"
+      return
+    result.ok = true
+  except CatchableError as e:
+    result.error = "pin list " & path & ": " & e.msg
+
+# ---------------------------------------------------------------------------
 # Init.
 # ---------------------------------------------------------------------------
 
@@ -211,10 +254,11 @@ proc openBinaryCacheServer*(root: string;
   ##
   ## ``pinListPath`` is the on-disk path to ``pinned-entries.txt``
   ## (typically ``recipes/cache/pinned-entries.txt`` in production,
-  ## or a per-test file). When non-empty the file is parsed once at
-  ## startup AND re-read by the hard-cap projection so the operator
-  ## can refresh pins without restarting the daemon. Pass empty to
-  ## disable file-based reload (in-memory pin set still respected).
+  ## or a per-test file), or a directory of such files. When non-empty
+  ## it is parsed once at startup AND re-read by every soft-cap sweep
+  ## so the operator can refresh pins without restarting the daemon.
+  ## Pass empty to disable file-based reload (in-memory pin set still
+  ## respected).
   createDir(root)
   createDir(root / ManifestsSubdir)
   # A `storeManifest` interrupted between writing its temporary file and
@@ -235,7 +279,7 @@ proc openBinaryCacheServer*(root: string;
     else: root / PayloadCasSubdir
 
   let initialPins =
-    if pinListPath.len > 0: loadPinList(pinListPath)
+    if pinListPath.len > 0: loadPinSource(pinListPath).pins
     else: initHashSet[string]()
 
   let payloadStore = openStore(root / PayloadCasSubdir)
@@ -408,21 +452,43 @@ proc manifestExists*(s: BinaryCacheServerState;
                      entryKeyHex: string): bool =
   fileExists(manifestPathFor(s, entryKeyHex))
 
-proc listManifestKeys*(s: BinaryCacheServerState): seq[string] =
-  ## Walks the manifests subdir and returns every ``<key-hex>``
-  ## without the trailing extension. Used by the integration tests
-  ## and the admin CLI.
-  result = @[]
-  for shard in walkDir(s.manifestsRoot):
-    if shard.kind != pcDir:
+proc resolvePins*(s: BinaryCacheServerState;
+                  pins: HashSet[string]): HashSet[string] =
+  ## The CAS payload digests ``pins`` protect, the form
+  ## ``evictToSoftCap`` compares (``LruEvictionPolicy.pins``). A pin is
+  ## kept as given, so a payload digest pins its blob directly. A pin that
+  ## names a manifest this cache holds (an entry key) pins the entry's
+  ## closure (``recipes/cache/EVICTION-POLICY.md``, "Pin protection"):
+  ## every payload its manifest lists and, transitively, every entry its
+  ## ``depReferences`` name that this cache holds. Resolved at each sweep,
+  ## so an entry key pinned before its entry is published protects it once
+  ## it is.
+  result = initHashSet[string]()
+  var visited = initHashSet[string]()
+  var queue: seq[string]
+  for raw in pins:
+    let pin = raw.toLowerAscii()
+    result.incl(pin)
+    queue.add(pin)
+  while queue.len > 0:
+    let key = queue.pop()
+    if key in visited or key.len != 64 or not key.allCharsInSet(HexDigits):
       continue
-    for entry in walkDir(shard.path):
-      if entry.kind != pcFile:
-        continue
-      if not entry.path.endsWith(ManifestExt):
-        continue
-      let leaf = extractFilename(entry.path)
-      result.add(leaf[0 ..< leaf.len - ManifestExt.len])
+    visited.incl(key)
+    if not fileExists(manifestPathFor(s, key)):
+      continue
+    try:
+      let m = loadManifest(s, key)
+      for payload in m.payloads:
+        result.incl(payloadDigestHex(payload))
+      for dep in m.depReferences:
+        queue.add(digestToHex(dep))
+    except CatchableError as e:
+      # A manifest that cannot be read protects nothing it names; say so
+      # rather than let its payloads go unnoticed.
+      stderr.writeLine("repro-binary-cache: pinned entry " & key &
+        ": its manifest cannot be read (" & e.msg & "); its payloads " &
+        "are not pinned")
 
 # ---------------------------------------------------------------------------
 # Payload CRUD.

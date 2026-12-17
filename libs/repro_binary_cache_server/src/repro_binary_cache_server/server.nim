@@ -248,6 +248,64 @@ proc parseMultipart*(body: openArray[byte];
       break
 
 # ---------------------------------------------------------------------------
+# Soft-cap sweep.
+# ---------------------------------------------------------------------------
+
+const BinaryCacheMutation {.strdefine: "reproAddonMutation".} = ""
+  ## The falsifying mutations this module carries (``-d:reproAddonMutation``
+  ## builds only; registered in ``repro_addon/mutations``):
+  ## ``bcache-pins-unresolved`` hands ``evictToSoftCap`` the pin list as
+  ## read, so an entry key protects no payload; ``bcache-skips-soft-cap``
+  ## never sweeps after a publish.
+
+proc enforceSoftCap*(s: BinaryCacheServerState): LruEvictionReport =
+  ## Evicts the oldest unpinned CAS payloads until the footprint is back
+  ## under ``evictionPolicy.softCapBytes`` (``evictToSoftCap``), and
+  ## reconciles ``payloadFootprintBytes`` with what is left. A no-op when
+  ## the soft cap is disabled (``0``) or not exceeded.
+  ##
+  ## The pins are re-read from ``pinListPath`` (when set) and resolved by
+  ## ``resolvePins``: the pin list names binary-cache entry keys (a
+  ## committed lock's ``.deb`` copies, ``repro-harvest-apt
+  ## --print-pin-keys``) as well as payload digests, and the sweep keeps
+  ## every payload a pinned entry's manifest lists. When the pin list
+  ## cannot be read the sweep does not run: evicting without the pins
+  ## would drop exactly the copies they keep.
+  ##
+  ## Concurrency: the server is one asynchronous event loop and this
+  ## procedure does not yield, so no other handler runs during a sweep. A
+  ## ``GET /payloads/<hex>`` already streaming holds its blob open
+  ## (``handleGetPayload`` opens it before it answers), and on POSIX an
+  ## unlinked file stays readable through an open handle, so a sweep never
+  ## truncates a payload in flight; on Windows the open handle makes the
+  ## unlink fail and the blob is skipped.
+  result.bytesBefore = s.payloadFootprintBytes
+  result.bytesAfter = s.payloadFootprintBytes
+  let softCap = s.evictionPolicy.softCapBytes
+  when BinaryCacheMutation == "bcache-skips-soft-cap":
+    return
+  if softCap <= 0 or s.payloadFootprintBytes <= softCap:
+    return
+  if s.pinListPath.len > 0:
+    let source = loadPinSource(s.pinListPath)
+    if not source.ok:
+      stderr.writeLine("repro-binary-cache: soft-cap sweep skipped (" &
+        source.error & "); the cache stays over its soft cap of " &
+        $softCap & " bytes")
+      return
+    s.evictionPolicy.pins = source.pins
+  var policy = s.evictionPolicy
+  when BinaryCacheMutation != "bcache-pins-unresolved":
+    policy.pins = resolvePins(s, s.evictionPolicy.pins)
+  result = evictToSoftCap(policy, s.store)
+  s.payloadFootprintBytes = result.bytesAfter
+  if result.evictedCount > 0 or result.bytesAfter > softCap:
+    stderr.writeLine("repro-binary-cache: soft-cap sweep evicted " &
+      $result.evictedCount & " payloads (" & $result.evictedBytes &
+      " bytes), kept " & $result.skippedPinned & " pinned; " &
+      $result.bytesAfter & " of " & $softCap & " bytes")
+
+# ---------------------------------------------------------------------------
 # Publish handler.
 # ---------------------------------------------------------------------------
 
@@ -272,6 +330,10 @@ proc handlePublish*(s: BinaryCacheServerState;
   ## response. We document the conservativeness in
   ## ``EVICTION-POLICY.md`` and leave the dedup-aware variant for
   ## a future milestone.
+  ##
+  ## Soft cap: once the manifest is stored, ``enforceSoftCap`` evicts the
+  ## oldest unpinned payloads until the footprint is back under
+  ## ``evictionPolicy.softCapBytes``.
   if req.manifestBytes.len == 0:
     raise newException(PublishError, "publish missing manifest part")
   let manifest = decodeManifest(req.manifestBytes)
@@ -300,15 +362,6 @@ proc handlePublish*(s: BinaryCacheServerState;
     for blob in req.payloadBlocks:
       incoming += int64(blob.len)
     let current = s.payloadFootprintBytes
-    # Refresh pins from disk if a pin-list path is configured so
-    # the operator can adjust pin coverage without bouncing the
-    # daemon. The pin set isn't used in the projection itself but
-    # we keep it fresh for the soft-cap sweep that may run
-    # immediately after a successful publish.
-    if s.pinListPath.len > 0:
-      try:
-        s.evictionPolicy.pins = loadPinList(s.pinListPath)
-      except CatchableError: discard
     if willExceedHardCap(s.evictionPolicy, current, incoming):
       raise newException(PublishCapacityError,
         "publish rejected: hard-cap=" & $s.evictionPolicy.hardCapBytes &
@@ -340,6 +393,10 @@ proc handlePublish*(s: BinaryCacheServerState;
   # All checks pass. Persist the manifest under
   # ``manifests/<ab>/<key>.manifest``.
   discard storeManifest(s, manifest)
+  # Back under the soft cap before the next request is served. The sweep
+  # runs after the manifest is stored, so an entry key pinned before its
+  # entry was published already protects the payloads just stored.
+  discard enforceSoftCap(s)
   return manifest
 
 # ---------------------------------------------------------------------------
@@ -411,11 +468,16 @@ proc handleGetPayload(s: BinaryCacheServerState;
     except ValueError as e:
       await req.respond(Http400, "malformed payload hex: " & e.msg)
       return
-  if not payloadExists(s, prefixId):
+  # The blob is opened before anything is sent: a soft-cap sweep that
+  # evicts it while this response streams (``enforceSoftCap``) unlinks a
+  # file this handle keeps readable, and one that evicted it before is a
+  # plain 404, never a 200 whose body cannot follow.
+  var f: File
+  if not open(f, s.store.casPath(prefixId), fmRead):
     await req.respond(Http404, "payload not found")
     return
-  let casPath = s.store.casPath(prefixId)
-  let totalBytes = getFileSize(casPath)
+  defer: f.close()
+  let totalBytes = getFileSize(f)
   # Build the response prefix: status line + headers + blank.
   var prefix = "HTTP/1.1 200 OK\c\L"
   prefix.add("Content-Type: " & PayloadContentType & "\c\L")
@@ -427,8 +489,6 @@ proc handleGetPayload(s: BinaryCacheServerState;
   # A2.5 spec § Architecture, we want the receive-side pipeline to
   # observe bytes as they cross the wire, not as one big buffer.
   const FrameBytes = 262144
-  var f = open(casPath, fmRead)
-  defer: f.close()
   var buf = newString(FrameBytes)
   var remaining = totalBytes
   while remaining > 0:

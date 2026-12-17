@@ -1986,6 +1986,18 @@
 ##                                            into ``<dest>.copy-extract``,
 ##                                            removing what is there first
 ##                                            (``apt_deb_copy``, A18)
+## ``bcache-pins-unresolved``                 the binary cache's soft-cap
+##                                            sweep compares the pin list
+##                                            as read with payload digests,
+##                                            so a pinned entry key keeps
+##                                            no payload
+##                                            (``repro_binary_cache_server``,
+##                                            spec §8.3 item 1, A18)
+## ``bcache-skips-soft-cap``                  the binary cache never sweeps
+##                                            back under its soft cap after
+##                                            a publish
+##                                            (``repro_binary_cache_server``,
+##                                            A18)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3409,7 +3421,13 @@ const
                           # local user can predict and plant (A18;
                           # t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb).
                           "deb-copy-skips-hash-check",
-                          "deb-copy-predictable-scratch"]
+                          "deb-copy-predictable-scratch",
+                          # The binary cache's soft-cap sweep keeps no
+                          # payload of a pinned entry key, or never runs
+                          # (spec §8.3 item 1, A18;
+                          # t_addon_live_mirror_deb_copies_survive_soft_cap_eviction).
+                          "bcache-pins-unresolved",
+                          "bcache-skips-soft-cap"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

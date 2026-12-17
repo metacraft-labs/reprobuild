@@ -15,9 +15,13 @@ The eviction policy enforces two caps:
   * **Soft cap (default 50 GiB).** After every successful publish,
     if the on-disk footprint exceeds this value the policy evicts
     the oldest unpinned blobs (by mtime ascending) until the
-    footprint is back below cap. Asynchronous: the publish completes
-    BEFORE the eviction sweep runs so the publishing client doesn't
-    pay the eviction cost in its request latency.
+    footprint is back below cap. The sweep (`enforceSoftCap` in
+    `libs/repro_binary_cache_server/src/repro_binary_cache_server/server.nim`)
+    runs at the end of the publish, before its response, so the
+    next request sees a cache back under the cap. It does not yield
+    to the event loop, so no other request runs during it; a payload
+    already streaming to a client stays readable, because the GET
+    handler opens the blob before it answers.
   * **Hard cap (default 100 GiB).** Synchronous. The publish handler
     rejects an incoming write whose projected post-publish footprint
     would exceed this value. The producer sees a structured `507
@@ -36,6 +40,8 @@ Operators tune the caps via environment variables on the
 
   * `REPRO_BINARY_CACHE_SOFT_CAP_BYTES` (default `53687091200`)
   * `REPRO_BINARY_CACHE_HARD_CAP_BYTES` (default `107374182400`)
+  * `REPRO_BINARY_CACHE_PIN_LIST`: the pin list (below), a file or a
+    directory of pin-list files. Unset, nothing is pinned.
 
 ## LRU ordering
 
@@ -56,9 +62,30 @@ binary-cache entry-key hex (one per line; `#` comments tolerated;
 case-insensitive). A pin protects the entry's whole closure: its
 manifest, its payload blobs and, transitively, every entry its
 manifest names in `depReferences`, with their manifests and payloads.
-The daemon resolves the closure when it loads the pin list and again
-after every publish, and an eviction sweep never removes a blob in a
-pinned closure, even when it is the oldest blob in the store. The initial set covers the R4-R9 bootstrap
+A line may also be a payload's BLAKE3 digest, which pins that blob
+alone. The daemon reads the pin list named by
+`REPRO_BINARY_CACHE_PIN_LIST` and resolves the closures
+(`resolvePins` in `index.nim`) at every sweep, and an eviction sweep
+never removes a blob in a pinned closure, even when it is the oldest
+blob in the store. An entry key pinned before its entry is published
+protects the entry from the first sweep after it is.
+
+`REPRO_BINARY_CACHE_PIN_LIST` may name a directory instead of a file:
+every regular file in it whose name does not start with `.` is a pin
+list, and the pins are their union. A generator then keeps one file
+per source (a committed lock, a retained generation) and replaces each
+by writing a `.`-prefixed temporary file and renaming it. When the pin
+list (or any file in the directory) cannot be read, the sweep does not
+run and the daemon logs why: evicting without the pins would drop
+exactly what they keep.
+
+A committed lock against an apt archive with no snapshot service
+(ReproOS Add-On Mode §8.3 item 1) is kept by pinning its `.deb`
+copies: `repro-harvest-apt --print-pin-keys <lock>` prints one entry-key
+line per copy, and `repro-harvest-apt --publish-lock <lock> --pin-list
+<file>` adds them to `<file>` before it copies. `repro-harvest-apt
+--verify-lock-copies <lock>` exits non-zero naming every copy the cache
+cannot serve. The initial set covers the R4-R9 bootstrap
 chain — re-bootstrapping any of these from scratch is expensive
 (hex0 requires the upstream stage0-posix repository; gcc-15.2.0
 takes ~90 min wall-clock per host variant; kernel + systemd are
@@ -72,12 +99,12 @@ To pin a new entry:
      `repro-binary-cache-client derive-key`).
   2. Append the entry-key hex to `pinned-entries.txt` with a comment
      line above.
-  3. Reload the daemon (signal-driven, no restart required —
-     TODO: wire `SIGHUP` to the daemon's pin-list reload path).
+  3. Nothing else: the next sweep reads the list again. Replace the
+     file by a rename, so a sweep never reads half of it.
 
-To unpin an entry: delete its line from `pinned-entries.txt` and
-reload the daemon. The next eviction sweep may evict the entry if it
-is now the oldest unpinned blob and the cap is exceeded.
+To unpin an entry: delete its line from `pinned-entries.txt`. The next
+eviction sweep may evict the entry if it is now the oldest unpinned
+blob and the cap is exceeded.
 
 ## Monitoring
 

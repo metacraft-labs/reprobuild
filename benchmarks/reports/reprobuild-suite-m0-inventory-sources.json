@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3673,
+    "nimTestBinaries": 3674,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 936,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3738
+    "testEntries": 3739
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2128,7 +2128,7 @@
       "integration": 2091,
       "platform/destructive": 229,
       "pure unit": 936,
-      "unclassified": 448
+      "unclassified": 449
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2360,9 +2360,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3673,
+    "nimTestBinaryCount": 3674,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3738
+    "testEntryCount": 3739
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -21666,6 +21666,28 @@
       "source": "libs/repro_dsl_stdlib/tests/t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_live_mirror_deb_copies_survive_soft_cap_eviction",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_binary_cache_server",
+        "repro_dsl_stdlib",
+        "repro_harvest_apt",
+        "repro_local_store",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_addon_live_mirror_deb_copies_survive_soft_cap_eviction.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24464,
-      "suite": 5762
+      "case": 24480,
+      "suite": 5765
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29190,
+      "nim-unittest": 29209,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30226,
+    "itemsTotal": 30245,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24464,
-    "casesAddressableThroughTheSurface": 23134,
+    "caseItemsInCatalog": 24480,
+    "casesAddressableThroughTheSurface": 23150,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24428,
+    "distinctCaseIdentities": 24444,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3655,
-      "compared": 3665,
+      "agree": 3656,
+      "compared": 3666,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3665,
+    "sourcesAddressableThroughTheSurface": 3666,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3673,
-    "trackedStaticCaseCount": 23556
+    "trackedNimSuiteSources": 3674,
+    "trackedStaticCaseCount": 23572
   },
   "schemaVersion": 2,
   "surface": {
@@ -1211,6 +1211,7 @@
     "libs/repro_dsl_stdlib/tests/t_addon_apt_closure_runs_its_alternatives.nim",
     "libs/repro_dsl_stdlib/tests/t_addon_apt_closure_trixie_armhf.nim",
     "libs/repro_dsl_stdlib/tests/t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb.nim",
+    "libs/repro_dsl_stdlib/tests/t_addon_live_mirror_deb_copies_survive_soft_cap_eviction.nim",
     "libs/repro_dsl_stdlib/tests/t_apt_deb_reader_streams.nim",
     "libs/repro_dsl_stdlib/tests/t_apt_install_store_identity_is_byte_keyed.nim",
     "libs/repro_dsl_stdlib/tests/t_c1_dsl_parse.nim",
