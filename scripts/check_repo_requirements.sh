@@ -276,17 +276,19 @@ require_contains .github/workflows/benchmark.yml "ref: 5ac5a800ca0b284e76670759a
 require_contains .github/workflows/benchmark.yml "cmake --build build --target cmake"
 require_contains .github/workflows/benchmark.yml "run: nix develop --command just bench --quick"
 require_contains .github/workflows/benchmark.yml "actions/upload-artifact@v4"
-require_contains .github/workflows/benchmark.yml "benchmark-action/github-action-benchmark@v1"
-require_contains .github/workflows/benchmark.yml "issues: write"
 require_contains .github/workflows/benchmark.yml "max-parallel: 1"
-require_contains .github/workflows/benchmark.yml "tool: customSmallerIsBetter"
-require_contains .github/workflows/benchmark.yml "auto-push: false"
-require_contains .github/workflows/benchmark.yml "save-data-file: false"
-require_contains .github/workflows/benchmark.yml "comment-always: true"
-require_contains .github/workflows/benchmark.yml "auto-push: true"
-require_contains .github/workflows/benchmark.yml "gh-pages-branch: gh-pages"
-require_contains .github/workflows/benchmark.yml "benchmark-data-dir-path: perf/bench/"
-require_contains .github/workflows/benchmark.yml "alert-threshold: '120%'"
+# Results are recorded in, and compared with, the RunQuota fleet store
+# (continuous-benchmarking policy § 4): the job's OIDC token proves the
+# run's provenance, and no job may write a baseline itself.
+require_contains .github/workflows/benchmark.yml "runquota bench record --suite reprobuild-quick"
+require_contains .github/workflows/benchmark.yml "runquota bench compare --suite reprobuild-quick --threshold 120%"
+require_contains .github/workflows/benchmark.yml "<!-- runquota-bench:reprobuild-quick:"
+require_contains .github/workflows/benchmark.yml "id-token: write"
+require_contains .github/workflows/benchmark.yml "pull-requests: write"
+require_contains .github/workflows/benchmark.yml "contents: read"
+if grep -q "contents: write" .github/workflows/benchmark.yml; then
+  fail ".github/workflows/benchmark.yml must not grant contents: write (no job writes a baseline)"
+fi
 require_contains scripts/collect-benchmark-metrics.sh "REPROBUILD_BENCH_SUITES"
 require_contains scripts/collect-benchmark-metrics.sh "run-m23-benchmark.sh"
 require_contains scripts/collect-benchmark-metrics.sh "run-cmake-generator-competitiveness-benchmark.sh"

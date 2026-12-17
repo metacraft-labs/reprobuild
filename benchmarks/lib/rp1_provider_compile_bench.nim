@@ -20,7 +20,8 @@
 ## The RP7 close-out wires the session round-trip (RP2), cold-vs-warm consumer
 ## build (RP3), and the other composition suites into the shared
 ## ``scripts/collect-benchmark-metrics.sh`` default suite list, with the
-## 20%-regression gate on the gh-pages baseline per continuous-benchmarking.md.
+## 20%-regression gate on the fleet store's baseline (`runquota bench compare`)
+## per continuous-benchmarking.md.
 
 import std/[json, os, strutils, times]
 

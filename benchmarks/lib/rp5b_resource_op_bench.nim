@@ -20,7 +20,7 @@
 ##   rp5b_resource_op_bench [--quick] [--out <path>]
 ##
 ## TODO(RP7): fold this into the shared provider-runtime bench suite + wire the
-## 20%-regression gh-pages gate per continuous-benchmarking.md.
+## 20%-regression gate (`runquota bench compare`) per continuous-benchmarking.md.
 
 import std/[json, options, os, strutils, times]
 

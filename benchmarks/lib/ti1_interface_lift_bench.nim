@@ -14,7 +14,8 @@
 ##   ti1_interface_lift_bench [--quick] [--out <path>]
 ##
 ## TODO(RP7): fold this into the shared suite loop + wire the 20%-regression
-## gate on the gh-pages baseline per continuous-benchmarking.md.
+## gate on the fleet store's baseline (`runquota bench compare`) per
+## continuous-benchmarking.md.
 
 import std/[json, os, strutils, times]
 

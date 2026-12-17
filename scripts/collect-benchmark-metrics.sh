@@ -49,6 +49,8 @@ html_escape() {
   printf '%s' "${value}"
 }
 
+# One timed run of a command: the interchange entry (continuous-benchmarking
+# policy § 2) says so itself, as one sample whose smaller value is better.
 add_result() {
   local name="$1"
   local unit="$2"
@@ -60,7 +62,7 @@ add_result() {
   escaped_name="$(json_escape "${name}")"
   escaped_unit="$(json_escape "${unit}")"
   escaped_extra="$(json_escape "${extra}")"
-  printf '{"name":"%s","unit":"%s","value":%s,"extra":"%s"}\n' \
+  printf '{"name":"%s","unit":"%s","value":%s,"direction":"smaller","samples":1,"shape":"one run","extra":"%s"}\n' \
     "${escaped_name}" "${escaped_unit}" "${value}" "${escaped_extra}" >>"${results_jsonl}"
   printf '<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>\n' \
     "$(html_escape "${name}")" "${value}" "$(html_escape "${unit}")" "$(html_escape "${extra}")" >>"${rows_html}"
@@ -130,14 +132,26 @@ def format_value(value):
     return round(numeric, 6)
 
 
-def append_metric(name, unit, value, extra):
+def append_metric(name, unit, value, extra, samples=1, shape="one run",
+                  direction="smaller"):
+    # The benchmark interchange entry (continuous-benchmarking policy § 2):
+    # each carries its own direction, and how many runs it summarises and
+    # how. A suite that reports its own sample count and shape passes them;
+    # otherwise the value is one run.
     formatted = format_value(value)
     if formatted is None:
         return
+    try:
+        samples = max(1, int(samples))
+    except (TypeError, ValueError):
+        samples = 1
     record = {
         "name": name,
         "unit": unit,
         "value": formatted,
+        "direction": direction,
+        "samples": samples,
+        "shape": str(shape) if shape else "one run",
         "extra": extra,
     }
     with results_jsonl.open("a", encoding="utf-8") as handle:
@@ -172,14 +186,19 @@ if kind == "m23":
             f"quick={quick}; suite={suite}; direction={direction}; "
             f"status={metric.get('status', 'unknown')}; source={source_name}"
         )
+        samples = metric.get("samples", 1)
+        shape = metric.get("shape", "one run")
         if direction == "lower-is-better":
-            append_metric(f"Reprobuild {suite}: {metric_name}", unit, value, extra)
+            append_metric(f"Reprobuild {suite}: {metric_name}", unit, value,
+                          extra, samples, shape)
         elif direction == "higher-is-better" and unit == "actions/sec" and value > 0:
             append_metric(
                 f"Reprobuild {suite}: generated action latency",
                 "ms/action",
                 1000.0 / value,
                 extra + f"; original={value} actions/sec",
+                samples,
+                shape,
             )
 elif kind in ("rp1", "rp2", "rp3", "rp5b", "ti1", "ti3"):
     # RP1, RP2, RP3, RP5b, TI1 and TI3 share the same metric-array JSON shape
@@ -206,7 +225,9 @@ elif kind in ("rp1", "rp2", "rp3", "rp5b", "ti1", "ti3"):
             f"status={metric.get('status', 'unknown')}; "
             f"providerArtifactId={provider_artifact_id}; source={source_name}"
         )
-        append_metric(f"Reprobuild {suite}: {metric_name}", unit, value, extra)
+        append_metric(f"Reprobuild {suite}: {metric_name}", unit, value, extra,
+                      metric.get("samples", 1), metric.get("shape", "one run"),
+                      "bigger" if direction == "higher-is-better" else "smaller")
 elif kind == "cmake":
     profile = data.get("profile", mode)
     metadata = data.get("metadata", {})

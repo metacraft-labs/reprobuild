@@ -29,7 +29,8 @@
 
 ## Benchmarks
 
-- `just bench` writes github-action-benchmark JSON to
+- `just bench` writes the benchmark interchange JSON (each entry with its
+  own `direction`, `samples` and `shape`) to
   `bench-results/benchmark_results.json` and the self-contained HTML report to
   `bench-results/report.html`.
 - `just bench --quick` is the CI/local abbreviated policy suite. It runs the M0

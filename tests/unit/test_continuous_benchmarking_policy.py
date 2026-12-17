@@ -85,13 +85,25 @@ def assert_exact_composition_metrics(test_case, records):
     for record, (name, unit, suite, source) in zip(
         records, EXPECTED_COMPOSITION_METRICS
     ):
-        test_case.assertEqual(set(record), {"name", "unit", "value", "extra"})
+        test_case.assertEqual(
+            set(record),
+            {"name", "unit", "value", "direction", "samples", "shape",
+             "extra"},
+        )
         test_case.assertEqual(record["name"], name)
         test_case.assertEqual(record["unit"], unit)
         test_case.assertIsInstance(record["value"], (int, float))
         test_case.assertNotIsInstance(record["value"], bool)
         test_case.assertTrue(math.isfinite(record["value"]))
         test_case.assertIsInstance(record["extra"], str)
+        # The interchange entry's own fields: every composition gate metric
+        # is a time, so smaller is better.
+        test_case.assertEqual(record["direction"], "smaller")
+        test_case.assertIsInstance(record["samples"], int)
+        test_case.assertNotIsInstance(record["samples"], bool)
+        test_case.assertGreaterEqual(record["samples"], 1)
+        test_case.assertIsInstance(record["shape"], str)
+        test_case.assertNotEqual(record["shape"], "")
 
         metadata = parse_metric_extra(record["extra"])
         test_case.assertEqual(
@@ -158,10 +170,20 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
 
         self.assertGreaterEqual(len(records), 3)
         for record in records:
-            self.assertEqual(set(record), {"name", "unit", "value", "extra"})
+            # The benchmark interchange entry (policy § 2): its own
+            # direction, and the runs it summarises and how.
+            self.assertEqual(
+                set(record),
+                {"name", "unit", "value", "direction", "samples", "shape",
+                 "extra"},
+            )
             self.assertIsInstance(record["name"], str)
             self.assertIsInstance(record["unit"], str)
             self.assertIsInstance(record["value"], (int, float))
+            self.assertIn(record["direction"], ("smaller", "bigger"))
+            self.assertIsInstance(record["samples"], int)
+            self.assertGreaterEqual(record["samples"], 1)
+            self.assertIsInstance(record["shape"], str)
             self.assertIsInstance(record["extra"], str)
         self.assertTrue((ROOT / "bench-results" / "report.html").exists())
         self.assertIn("running Reprobuild M0 benchmark suite", result.stderr)
@@ -267,6 +289,9 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
                     "name": name,
                     "unit": unit,
                     "value": value,
+                    "direction": "smaller",
+                    "samples": 1,
+                    "shape": "one run",
                     "extra": (
                         f"quick=true; suite={suite}; "
                         "direction=lower-is-better; status=measured; "
@@ -289,6 +314,12 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
                 lambda records: records[0].update(value=float("inf")),
             ),
             ("wrong unit", lambda records: records[6].update(unit="ms")),
+            (
+                "bigger is better",
+                lambda records: records[0].update(direction="bigger"),
+            ),
+            ("no samples", lambda records: records[0].update(samples=0)),
+            ("no direction", lambda records: records[0].pop("direction")),
             (
                 "extra record field",
                 lambda records: records[0].update(unexpected="field"),
@@ -408,15 +439,19 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
         self.assertIn("metacraft-labs/reprobuild-cmake", workflow)
         self.assertIn("ref: 5ac5a800ca0b284e76670759a23f5beb72e0fbe6", workflow)
         self.assertIn("run: nix develop --command just bench --quick", workflow)
-        self.assertIn("benchmark-action/github-action-benchmark@v1", workflow)
-        self.assertIn("tool: customSmallerIsBetter", workflow)
-        self.assertIn("auto-push: false", workflow)
-        self.assertIn("save-data-file: false", workflow)
-        self.assertIn("comment-always: true", workflow)
-        self.assertIn("auto-push: true", workflow)
-        self.assertIn("gh-pages-branch: gh-pages", workflow)
-        self.assertIn("benchmark-data-dir-path: perf/bench/", workflow)
-        self.assertIn("alert-threshold: '120%'", workflow)
+        # Recorded in, and compared with, the RunQuota fleet store
+        # (continuous-benchmarking policy § 4); no job writes a baseline.
+        self.assertIn("runquota bench record --suite reprobuild-quick", workflow)
+        self.assertIn(
+            "runquota bench compare --suite reprobuild-quick --threshold 120%",
+            workflow,
+        )
+        self.assertIn("<!-- runquota-bench:reprobuild-quick:", workflow)
+        self.assertIn("id-token: write", workflow)
+        self.assertIn("pull-requests: write", workflow)
+        self.assertNotIn("contents: write", workflow)
+        self.assertNotIn("github-action-benchmark", workflow)
+        self.assertNotIn("gh-pages", workflow)
 
     def test_agents_lists_available_benchmark_targets(self):
         agents = (ROOT / "AGENTS.md").read_text()
