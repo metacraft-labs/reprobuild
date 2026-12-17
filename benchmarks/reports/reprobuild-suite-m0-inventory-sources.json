@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3674,
+    "nimTestBinaries": 3675,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 936,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3739
+    "testEntries": 3740
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2128,7 +2128,7 @@
       "integration": 2091,
       "platform/destructive": 229,
       "pure unit": 936,
-      "unclassified": 449
+      "unclassified": 450
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2360,9 +2360,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3674,
+    "nimTestBinaryCount": 3675,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3739
+    "testEntryCount": 3740
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10583,6 +10583,25 @@
       "source": "libs/repro_addon/tests/t_addon_adopt_refuses_the_drift_flags.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_addon_adopt_replay_holds_a_file_an_earlier_adopt_claimed",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_infra",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_adopt_replay_holds_a_file_an_earlier_adopt_claimed.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -1972,6 +1972,14 @@
 ##                                            owns other than declared (an
 ##                                            earlier adoption) instead of
 ##                                            holding it (spec §11.2 step 3)
+## ``adopt-replay-converges-held-file``       the replay of an interrupted
+##                                            adopt (no adopt addresses of
+##                                            its own) converges a file an
+##                                            earlier adopt claimed instead
+##                                            of holding it: the file hold
+##                                            reads the options' addresses,
+##                                            not the plan's (spec §11.2
+##                                            step 3)
 ## ``deb-copy-skips-lock-check``              a ``.deb`` copy read from the
 ##                                            fleet's binary cache is used
 ##                                            without checking its size and
@@ -3423,6 +3431,10 @@ const
                           # t_addon_adopt_refuses_the_drift_flags,
                           # e2e_addon_adopt_refuses_the_drift_flags).
                           "adopt-converges-held-accounts",
+                          # The replay of an interrupted adopt converges a
+                          # file an earlier adopt claimed (spec §11.2 step 3;
+                          # t_addon_adopt_replay_holds_a_file_an_earlier_adopt_claimed).
+                          "adopt-replay-converges-held-file",
                           # A fleet cache copy of a `.deb` is used unchecked
                           # (spec §8.3 item 1, A18;
                           # t_addon_live_mirror_closure_realises_after_the_archive_drops_a_deb).

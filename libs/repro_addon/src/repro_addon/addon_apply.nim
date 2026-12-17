@@ -7492,9 +7492,15 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       # i.e. a write the operator did not ask for. It is held at the bytes
       # it has instead.
       # (A unit with an apt closure is rendered from its lock, so it cannot
-      # be pinned to other bytes and is not held.)
-      let adoptHeld = opts.adoptAddresses.len > 0 and
-        r.address notin opts.adoptAddresses and dec.verdict == cvUpdate and
+      # be pinned to other bytes and is not held.) The saved plan keeps the
+      # decision itself (``update``), so a replay of the adopt -- the
+      # re-assert unit's, which names no address of its own -- holds it
+      # again by the plan's addresses (``adoptAddresses``).
+      let heldBy = when mutated("adopt-replay-converges-held-file"):
+                     opts.adoptAddresses
+                   else: adoptAddresses
+      let adoptHeld = heldBy.len > 0 and
+        r.address notin heldBy and dec.verdict == cvUpdate and
         not (r.kind == srkSystemdSystemUnit and r.suAptClosureLock.len > 0)
       # An unresolved `.pacnew` or `.pacsave` beside the path (spec §7.8,
       # §13 decision 4; threat model T47): the profile's change to the
@@ -7731,7 +7737,8 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   # as it is. Anything else (the target is absent, package-owned, or
   # owned with other bytes, so the apply would write) refuses here,
   # before any byte is written or a generation committed (spec §11.2).
-  for a in opts.adoptAddresses:
+  # A replay of the adopt checks the addresses its plan names.
+  for a in adoptAddresses:
     let v = verdictByAddress.getOrDefault(a, cvCreate)
     if v notin {cvAdopt, cvNoOp}:
       raise newAddonCollisionError("refusing to adopt " & a &
