@@ -26,6 +26,11 @@
 ##   addon-floor`` (``runSinkCli``) and taken by ``floor_record.
 ##   recoverFloor``, the host side of ``repro system addon floor-recover``
 ##   (whose own wrapper adds only the root check and the host's key paths);
+## * the split agent's fetch unit: ``runAgentFetch`` with the verdict of
+##   root's floor gate (``writeFloorGateVerdict``, ``readFloorGate``, the two
+##   halves of ``agent-floor-gate`` and ``agent-fetch``) in a scratch
+##   directory, owned by the test's user in place of root; and the fetch
+##   unit as ``agentFetchUnit`` renders it;
 ## * bootstrap: ``verifyBootstrapFloor`` and ``writeBootstrapFloor``, the two
 ##   steps ``runAddonBootstrap`` runs, against a scratch agent state
 ##   directory (the rest of bootstrap writes the host's real roots, which a
@@ -36,7 +41,9 @@
 ## refuses ...", "an operator's plan or apply of the agent's manifest
 ## refuses a lost floor ...", "the full engine's agent on an add-on host
 ## refuses ...",
-## "the lost floor is re-established ..."); ``floor-recovery-unverified``
+## "the lost floor is re-established ..."); ``agent-fetch-ignores-floor-gate``
+## ("with root's verdict that the floor is lost, the fetch fetches, reads
+## and decodes no manifest"); ``floor-recovery-unverified``
 ## ("an export whose floor was changed is refused", "an export for another
 ## target is refused"); ``floor-recovery-lowers-floor`` ("a recovery never
 ## lowers a floor that is there"); ``bootstrap-skips-floor`` ("bootstrap
@@ -69,6 +76,7 @@ import repro_addon/evidence_seq
 import repro_addon/evidence_ship
 import repro_addon/evidence_sink_cli
 import repro_addon/floor_record
+import repro_addon/generation0
 import repro_addon/operator_apply
 import repro_addon/addon_apply
 import repro_addon/tick_evidence
@@ -282,6 +290,144 @@ suite "an enrolled agent refuses a lost floor":
     # floor.
     writeFile(conf, "this is not key = value\nnonsense\n")
     check agentEnrolledFor(Target, conf)
+
+suite "the split agent's fetch unit reads no manifest with a lost floor":
+  # The fetch unit is a dynamic user that cannot read the floor; its first
+  # step, as root, is the floor gate (``agent-floor-gate``), which leaves a
+  # verdict for this run that the fetch reads before anything else
+  # (spec §9.1, threat model T2).
+  let me = getuid()
+
+  proc fetchSources(dir: string): seq[string] =
+    ## A valid sequence 3, an HTTP source and a file that does not decode:
+    ## a fetch that read any of them would stage a manifest, report a
+    ## source error or a rejection -- not the floor.
+    writeFile(root / "garbage.rdm", "not a manifest")
+    @[manifestFile(dir, 3), "http://manifests.invalid/m.rdm",
+      root / "garbage.rdm"]
+
+  proc countingDeps(fetched: ref int): AgentDeps =
+    result.httpGet = proc(url: string; timeoutMs: int):
+        tuple[ok: bool; missing: bool; body: seq[byte]; error: string] {.gcsafe.} =
+      {.cast(gcsafe).}: inc fetched[]
+      (false, false, @[], "must not be fetched")
+
+  test "root's floor gate names the floor as the apply unit reads it":
+    let st = scratch("gate-floor")
+    let cfg = agentCfg(st, @[])
+    check floorVerdict(cfg) == "missing"
+    createDir(sequenceStatePath(cfg).parentDir)
+    writeFile(sequenceStatePath(cfg), "")
+    check floorVerdict(cfg) == "unreadable"
+    writeFile(sequenceStatePath(cfg), "five\n")
+    check floorVerdict(cfg) == "unreadable"
+    writeFile(st / "elsewhere", "9\n")
+    removeFile(sequenceStatePath(cfg))
+    createSymlink(st / "elsewhere", sequenceStatePath(cfg))
+    check floorVerdict(cfg) == "unreadable"
+    removeFile(sequenceStatePath(cfg))
+    writeLastAppliedSequence(cfg, 7)
+    check floorVerdict(cfg) == "7"
+
+  test "with root's verdict that the floor is lost, the fetch fetches, reads and decodes no manifest":
+    for floor in ["missing", "unreadable"]:
+      let dir = scratch("gate")
+      writeFloorGateVerdict(dir, "run-1", floor, owner = me)
+      let gate = readFloorGate(dir, "run-1", owner = me)
+      check not gate.ok
+      check floor in gate.why
+      let fetched = new int
+      let staging = scratch("gate-staging")
+      let r = runAgentFetch(AgentConf(target: Target,
+        sources: fetchSources(scratch("gate-src"))), anchors, staging,
+        countingDeps(fetched), gate)
+      check fetched[] == 0
+      check r.kind == "aoFloorMissing"
+      let latest = readFile(staging / StagingLatestName).strip()
+      check not fileExists(staging / latest / StagedManifestName)
+      check readFile(staging / latest / StagingResultName).startsWith(
+        "aoFloorMissing\nfloor_missing\n")
+      # The apply unit takes the refusal as the fetch unit's word: a
+      # source error, never an outcome the fetch unit could raise for it.
+      let copy = scratch("gate-copy")
+      discard copyLatestStaging(staging, copy)
+      check stagedResult(copy, Target).kind == aoSourceError
+
+  test "with root's verdict naming a floor, the fetch selects and stages the manifest":
+    # The positive control of the case above: the valid manifest, fetched
+    # (alone: the other two sources fail the selection on their own).
+    let dir = scratch("gate-ok")
+    writeFloorGateVerdict(dir, "run-2", "5", owner = me)
+    let gate = readFloorGate(dir, "run-2", owner = me)
+    check gate.ok
+    let fetched = new int
+    let staging = scratch("gate-ok-staging")
+    let r = runAgentFetch(AgentConf(target: Target,
+      sources: @[manifestFile(scratch("gate-ok-src"), 3)]), anchors, staging,
+      countingDeps(fetched), gate)
+    check r.kind == "staged"
+    let latest = readFile(staging / StagingLatestName).strip()
+    check fileExists(staging / latest / StagedManifestName)
+
+  test "the fetch fails closed on any verdict that is not root's for this run":
+    let dir = scratch("gate-closed")
+    # None at all, and a directory with none in it.
+    check not readFloorGate(dir, "run-3", owner = me).ok
+    createDir(dir)
+    check not readFloorGate(dir, "run-3", owner = me).ok
+    writeFloorGateVerdict(dir, "run-3", "5", owner = me)
+    check readFloorGate(dir, "run-3", owner = me).ok
+    # Another run's verdict, and a run without an invocation id.
+    check not readFloorGate(dir, "run-4", owner = me).ok
+    check not readFloorGate(dir, "", owner = me).ok
+    # Not owned by the owner the fetch demands (root, in the unit).
+    if me != Uid(0):
+      check not readFloorGate(dir, "run-3").ok
+    # A verdict others may write, and a directory others may write.
+    let verdict = dir / FloorGateVerdictName
+    setFilePermissions(verdict, {fpUserRead, fpUserWrite, fpGroupRead,
+      fpGroupWrite, fpOthersRead, fpOthersWrite})
+    check not readFloorGate(dir, "run-3", owner = me).ok
+    setFilePermissions(verdict, {fpUserRead, fpUserWrite, fpGroupRead,
+      fpOthersRead})
+    check readFloorGate(dir, "run-3", owner = me).ok
+    setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec,
+      fpGroupRead, fpGroupWrite, fpGroupExec, fpOthersRead, fpOthersExec})
+    check not readFloorGate(dir, "run-3", owner = me).ok
+    # A verdict that is a link to one that would pass.
+    let other = scratch("gate-other")
+    writeFloorGateVerdict(other, "run-3", "5", owner = me)
+    writeFloorGateVerdict(dir, "run-3", "5", owner = me)
+    removeFile(verdict)
+    createSymlink(other / FloorGateVerdictName, verdict)
+    check not readFloorGate(dir, "run-3", owner = me).ok
+    # A verdict without a floor, or with something else in its place.
+    writeFloorGateVerdict(dir, "run-3", "", owner = me)
+    check not readFloorGate(dir, "run-3", owner = me).ok
+    writeFloorGateVerdict(dir, "run-3", "5; 0", owner = me)
+    check not readFloorGate(dir, "run-3", owner = me).ok
+
+  test "root's gate replaces whatever else is at its directory's path":
+    let dir = scratch("gate-replaced")
+    let elsewhere = scratch("gate-elsewhere")
+    createDir(elsewhere)
+    createSymlink(elsewhere, dir)
+    writeFloorGateVerdict(dir, "run-5", "5", owner = me)
+    check not symlinkExists(dir)
+    check dirExists(dir)
+    check not fileExists(elsewhere / FloorGateVerdictName)
+    check readFloorGate(dir, "run-5", owner = me).ok
+
+  test "the fetch unit's first step is root's floor gate, before its fetch":
+    for observed in [false, true]:
+      let u = agentFetchUnit("/repro/store/x/bin/repro", AgentUnitsInputs(),
+                             observed)
+      let gate = u.find("ExecStartPre=+/repro/store/x/bin/repro system " &
+                        "addon agent-floor-gate\n")
+      check gate >= 0
+      check gate < u.find("ExecStart=/repro/store/x/bin/repro system " &
+                          "addon agent-fetch\n")
+      check fetchUnitExe(u) == "/repro/store/x/bin/repro"
 
 suite "floor-missing is evidence":
   test "the tick's detection is DET-AO-7's floor-missing, off-host only":

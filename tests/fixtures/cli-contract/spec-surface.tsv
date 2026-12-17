@@ -2261,6 +2261,7 @@ flag	repro system addon agent-tick	--allowed-signers
 flag	repro system addon agent-tick	--source
 flag	repro system addon agent-tick	--target
 command	repro system addon agent-fetch
+command	repro system addon agent-floor-gate
 command	repro system addon agent-apply
 command	repro system addon agent-enrol
 flag	repro system addon agent-enrol	--agent-state

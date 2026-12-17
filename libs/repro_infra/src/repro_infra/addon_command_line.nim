@@ -345,6 +345,9 @@ proc addonCommands*(withTestSleep = false): NimNode {.compileTime.} =
     subcmd "agent-fetch":
       help "The fetch unit: select, compile, " &
           "substitute and download into its staging area"
+    subcmd "agent-floor-gate":
+      help "The fetch unit's root first step: " &
+          "its verdict on the sequence floor for this run"
     subcmd "agent-apply":
       help "The apply unit: copy the staging area, " &
           "verify everything again, apply"

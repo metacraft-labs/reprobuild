@@ -329,6 +329,7 @@ COVERED_COMMANDS = [
     "system addon agent-repin",
     "system addon agent-tick",
     "system addon agent-fetch",
+    "system addon agent-floor-gate",
     "system addon agent-apply",
     "system addon agent-enrol",
     "system addon handback-reannotate",

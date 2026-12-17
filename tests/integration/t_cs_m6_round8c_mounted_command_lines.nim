@@ -213,6 +213,7 @@ when defined(linux):
           @["system", "addon", "store-verify", "--background"],
           @["system", "addon", "egress-check"],
           @["system", "addon", "agent-fetch"],
+          @["system", "addon", "agent-floor-gate"],
           @["system", "addon", "agent-apply"],
           @["system", "addon", "agent-tick", "--source", "s"],
           @["system", "addon", "image-assemble", "--payload", "/p"],

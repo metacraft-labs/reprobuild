@@ -250,7 +250,7 @@ suite "agent split: the staging hand-off":
     writeFile(src / "m.rdm", s)
     let staging = root / "staging"
     let r = runAgentFetch(AgentConf(target: "h1", sources: @[src / "m.rdm"]),
-                          anchors, staging, AgentDeps())
+                          anchors, staging, AgentDeps(), FloorGate(ok: true))
     check r.kind == "staged"
     let latest = readFile(staging / StagingLatestName).strip()
     check readFile(staging / latest / StagedManifestName) == s
@@ -261,7 +261,8 @@ suite "agent split: the staging hand-off":
   test "no manifest stages the fetch's own outcome":
     let staging = root / "staging-empty"
     let r = runAgentFetch(AgentConf(target: "h1",
-      sources: @[root / "absent.rdm"]), anchors, staging, AgentDeps())
+      sources: @[root / "absent.rdm"]), anchors, staging, AgentDeps(),
+      FloorGate(ok: true))
     check r.kind == "aoWaiting"
     let copy = root / "copy-empty"
     discard copyLatestStaging(staging, copy)

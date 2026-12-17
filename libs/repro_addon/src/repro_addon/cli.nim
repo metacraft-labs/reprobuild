@@ -715,6 +715,8 @@ proc runAddonVerb*(c: ReproAddonCommandLineSystemAddon): int =
         t.allowedSigners)
     of AddonVerb.agentFetch:
       return runAgentFetchCommand()
+    of AddonVerb.agentFloorGate:
+      return runAgentFloorGateCommand()
     of AddonVerb.agentApply:
       return runAgentApplyCommand()
     of AddonVerb.resume:

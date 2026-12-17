@@ -8,7 +8,10 @@
 ##       anchors; downloads every ``.deb`` an apt closure lock names; and
 ##       publishes all of it as one staging directory. It never reads the
 ##       recipient key or the sequence floor and never writes outside its
-##       state directory.
+##       state directory. Its first step, ``agent-floor-gate``, runs as
+##       root (``ExecStartPre=+``): it reads the floor and leaves a verdict
+##       for this run, and with the floor lost or unreadable the fetch
+##       fetches, reads and decodes no manifest.
 ##   repro system addon agent-apply   (``repro-agent-apply.service``)
 ##       Root, with no network. Copies the newest staging directory into
 ##       its own directory through ``O_NOFOLLOW`` descriptors and from then
@@ -379,8 +382,68 @@ proc stageDebs(canonical: string; dir: string; notes: var seq[string];
         try: removeFile(dest) except CatchableError: discard
         notes.add(d.name & ": " & e.msg)
 
+# ---------------------------------------------------------------------------
+# The floor gate: the fetch unit's root first step (spec §9.1).
+# ---------------------------------------------------------------------------
+
+const
+  FloorGateDir* = "/run/repro-agent-floor-gate"
+    ## Where ``agent-floor-gate`` leaves its verdict for the fetch that
+    ## follows it. Root's own directory: the fetch unit's dynamic user reads
+    ## it and can create, change or remove nothing in it.
+  FloorGateVerdictName* = "verdict"
+  MaxFloorGateVerdictBytes = 4096
+
+type FloorGate* = object
+  ## What the fetch unit knows of the sequence floor: root's verdict on it
+  ## for this run (``readFloorGate``). The fetch unit never reads the floor.
+  ok*: bool
+  why*: string  ## why nothing may be fetched, when not ``ok``
+
+proc agentFloorConfig*(conf: AgentConf): AgentConfig =
+  ## The apply unit's sequence floor of ``conf.target``: an enrolled
+  ## agent's, so a lost one is never read as 0.
+  # Falsifying build: the sequence floor kept in the fetch unit's state
+  # directory, where its dynamic user can rewrite it.
+  let floorDir = when mutated("agent-floor-in-fetch-state"):
+                   applyStagingRoot().parentDir / "floor"
+                 else: ""
+  AgentConfig(target: conf.target, stateDir: AgentStateDir,
+    floorDir: floorDir, floorRequired: true)
+
+proc floorVerdict*(cfg: AgentConfig): string =
+  ## The floor as the apply unit would read it: its decimal, ``missing``
+  ## (``floorMissing``) or ``unreadable`` (anything
+  ## ``readLastAppliedSequence`` refuses: empty, not a number, a link, a
+  ## directory). Never raises.
+  if floorMissing(cfg): return "missing"
+  try: $readLastAppliedSequence(cfg)
+  except CatchableError: "unreadable"
+
+proc writeFloorGateVerdict*(dir, invocation, floor: string;
+                            owner = Uid(0)) =
+  ## Root's half: ``dir`` as ``owner``'s own directory, 0755 (anything else
+  ## at that path -- a link, a file, a directory another user owns or may
+  ## write -- is removed first), and the verdict written into it by rename,
+  ## 0644: the unit's invocation id and the floor (``floorVerdict``).
+  var st: Stat
+  if lstat(dir.cstring, st) == 0:
+    if not S_ISDIR(st.st_mode) or st.st_uid != owner or
+        (st.st_mode.int and 0o022) != 0:
+      if S_ISDIR(st.st_mode): removeDir(dir)
+      else: removeFile(dir)
+  if not dirExists(dir):
+    createDir(dir)
+  setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec, fpGroupRead,
+    fpGroupExec, fpOthersRead, fpOthersExec})
+  let tmp = dir / ("." & FloorGateVerdictName & "-" & $getCurrentProcessId())
+  writeFile(tmp, "invocation " & invocation & "\nfloor " & floor & "\n")
+  setFilePermissions(tmp, {fpUserRead, fpUserWrite, fpGroupRead, fpOthersRead})
+  moveFile(tmp, dir / FloorGateVerdictName)
+
 proc runAgentFetch*(conf: AgentConf; anchors: TrustAnchors;
                     stagingRoot: string; deps: AgentDeps;
+                    floorGate: FloorGate;
                     fetchTimeoutMs = 30_000;
                     egressControl = true): FetchReport =
   ## One fetch: select, stage and publish (see the module header).
@@ -405,6 +468,17 @@ proc runAgentFetch*(conf: AgentConf; anchors: TrustAnchors;
   let dir = stagingRoot / (".build-" & $getCurrentProcessId())
   if dirExists(dir): removeDir(dir)
   createDir(dir)
+  # A lost or unreadable sequence floor (spec §9.1, threat model T2): no
+  # manifest is fetched, read or decoded. Root's verdict (``floorGate``) is
+  # all the fetch unit knows of the floor; the apply unit checks the floor
+  # again itself.
+  when not mutated("agent-fetch-ignores-floor-gate"):
+    if not floorGate.ok:
+      let msg = "nothing was fetched: " & floorGate.why
+      writeResult(dir, $aoFloorMissing, msg, "floor_missing")
+      result = FetchReport(kind: $aoFloorMissing, message: msg)
+      result.stagingDir = publishStaging(stagingRoot, dir)
+      return
   let cfg = AgentConfig(target: conf.target, sources: conf.sources,
     anchors: anchors, fetchTimeoutMs: fetchTimeoutMs)
   let sel = selectManifest(cfg, deps)
@@ -526,6 +600,52 @@ proc readAllFd(fd: cint; limit: int64): string =
     if result.len.int64 > limit:
       raise newException(EAgentStaging, "the staging area exceeds " &
         $MaxStagedBytes & " bytes")
+
+proc readFloorGate*(dir, invocation: string; owner = Uid(0)): FloorGate =
+  ## The fetch unit's half: whether root's verdict for THIS run
+  ## (``invocation``, the unit's ``$INVOCATION_ID``) names a floor the
+  ## apply unit can read. Fails closed: no verdict, one from another run,
+  ## one in a directory or file that is not ``owner``'s alone, or one that
+  ## does not parse is "nothing may be fetched", never "no floor to check".
+  proc refuse(why: string): FloorGate = FloorGate(ok: false, why: why)
+  if invocation.len == 0:
+    return refuse("this run has no invocation id ($INVOCATION_ID): the " &
+      "fetch runs only as repro-agent-fetch.service, after its floor gate")
+  var st: Stat
+  if lstat(dir.cstring, st) != 0 or not S_ISDIR(st.st_mode) or
+      st.st_uid != owner or (st.st_mode.int and 0o022) != 0:
+    return refuse("the floor gate's directory " & dir & " is absent or " &
+      "not root's alone: no verdict on the sequence floor")
+  let path = dir / FloorGateVerdictName
+  let fd = posix.open(path.cstring, O_RDONLY or ONoFollow or OCloExec)
+  if fd < 0:
+    return refuse("no floor gate verdict at " & path)
+  var text = ""
+  try:
+    if fstat(fd, st) != 0 or not S_ISREG(st.st_mode) or
+        st.st_uid != owner or (st.st_mode.int and 0o022) != 0 or
+        st.st_size > MaxFloorGateVerdictBytes:
+      return refuse("the floor gate verdict " & path & " is not a small " &
+        "regular file root alone may write")
+    text = readAllFd(fd, MaxFloorGateVerdictBytes)
+  except CatchableError as e:
+    return refuse("the floor gate verdict " & path & " cannot be read: " &
+      e.msg)
+  finally:
+    discard posix.close(fd)
+  var inv, floor = ""
+  for line in text.splitLines():
+    if line.startsWith("invocation "): inv = line["invocation ".len .. ^1]
+    elif line.startsWith("floor "): floor = line["floor ".len .. ^1]
+  if inv != invocation:
+    return refuse("the floor gate verdict is not this run's (invocation " &
+      inv & ", this run " & invocation & ")")
+  if floor.len == 0 or floor.len > 20 or not floor.allCharsInSet(Digits):
+    return refuse("the sequence floor is " &
+      (if floor.len > 0: floor else: "not named") & " (root's floor gate)" &
+      ": until it is re-established (`repro system addon floor-recover`) " &
+      "no manifest is fetched, decoded or applied")
+  FloorGate(ok: true)
 
 proc streamCopyFd(src: cint; dest: string; mode: int; budget: var int64) =
   ## Copy the open regular file ``src`` to the new file ``dest`` in
@@ -1033,12 +1153,45 @@ proc runAgentFetchCommand*(): int =
   try:
     let conf = loadAgentConf()
     let r = runAgentFetch(conf, peerAuth.loadTrustAnchors(DeploySignersPath),
-                          fetchStagingRoot(), AgentDeps())
+                          fetchStagingRoot(), AgentDeps(),
+                          readFloorGate(FloorGateDir,
+                                        getEnv("INVOCATION_ID")))
     stdout.write("fetch: " & r.kind & ": " & r.message & "\nstaged: " &
                  r.stagingDir & "\n")
     0
   except CatchableError as e:
     stderr.write("repro system addon agent-fetch: " & e.msg & "\n")
+    1
+
+proc runAgentFloorGateCommand*(): int =
+  ## ``repro system addon agent-floor-gate``: the fetch unit's first step,
+  ## as root (``ExecStartPre=+``). Reads the sequence floor of the target
+  ## ``agent.conf`` names, as the apply unit reads it, and leaves the
+  ## verdict for this run of the unit (``$INVOCATION_ID``) in
+  ## ``FloorGateDir``. Exit 0 when the verdict is written, whatever it
+  ## says: a fetch after a lost floor publishes its refusal, and the apply
+  ## unit it starts records the lost floor. Otherwise the unit stops here
+  ## and nothing is fetched: 2 when it is not run as root in a unit, 1 when
+  ## no verdict can be written.
+  const Me = "repro system addon agent-floor-gate"
+  if getuid() != 0:
+    stderr.write(Me & ": run it as root (the fetch unit's ExecStartPre=+)\n")
+    return 2
+  let invocation = getEnv("INVOCATION_ID")
+  if invocation.len == 0:
+    stderr.write(Me & ": no $INVOCATION_ID: it runs as the first step of " &
+      "repro-agent-fetch.service, whose fetch reads its verdict\n")
+    return 2
+  try:
+    let cfg = agentFloorConfig(loadAgentConf())
+    let floor = floorVerdict(cfg)
+    writeFloorGateVerdict(FloorGateDir, invocation, floor)
+    if not floor.allCharsInSet(Digits):
+      stderr.write(Me & ": the sequence floor " & sequenceStatePath(cfg) &
+        " is " & floor & ": this run fetches no manifest\n")
+    0
+  except CatchableError as e:
+    stderr.write(Me & ": " & e.msg & "\n")
     1
 
 proc stagedResult*(copyDir: string; target: string): AgentOutcome =
@@ -1075,17 +1228,12 @@ proc runAgentApplyCommand*(): int =
     ctx.compiler = conf.profileCompiler
     ctx.compilerSha256 = try: sha256OfFile(conf.profileCompiler)
                          except CatchableError: "(unreadable)"
-  # Falsifying build: the sequence floor kept in the fetch unit's state
-  # directory, where its dynamic user can rewrite it.
-  let floorDir = when mutated("agent-floor-in-fetch-state"):
-                   applyStagingRoot().parentDir / "floor"
-                 else: ""
+  let floorCfg = agentFloorConfig(conf)
+  let floorDir = floorCfg.floorDir
   # A lost floor (spec §9.1, threat model G58): this unit's agent is
   # enrolled for the target agent.conf names, so the tick refuses before the
   # staging area is even copied -- no staged manifest is read or decoded,
   # whatever the fetch unit published.
-  let floorCfg = AgentConfig(target: conf.target, stateDir: AgentStateDir,
-    floorDir: floorDir, floorRequired: true)
   if floorMissing(floorCfg):
     var noCopy = AgentApplyContext()
     let anchors = try: peerAuth.loadTrustAnchors(DeploySignersPath)

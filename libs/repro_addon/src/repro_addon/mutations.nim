@@ -385,6 +385,9 @@
 ##                                            ``IPAddressDeny=`` pair
 ## ``agent-floor-in-fetch-state``             the sequence floor lives in the
 ##                                            fetch unit's state directory
+## ``agent-fetch-ignores-floor-gate``         the fetch unit fetches and
+##                                            decodes a manifest whatever
+##                                            root's floor gate says
 ## ``agent-compiles-in-apply``                the apply unit compiles a source
 ##                                            profile itself, as root
 ## ``agent-rereads-staging``                  the apply unit re-reads the
@@ -2075,6 +2078,11 @@ const
                           "floor-recovery-unverified",
                           "floor-recovery-lowers-floor",
                           "bootstrap-skips-floor",
+                          # The split agent's fetch unit with a lost floor
+                          # (spec §9.1, threat model T2): t_addon_floor_
+                          # missing, e2e_addon_lost_floor_refuses_older_
+                          # manifest.
+                          "agent-fetch-ignores-floor-gate",
                           # The review of both (G57, G58): what the harvest
                           # may number, the floor's carriers and regression,
                           # the initial floor, the counter's mode, and the

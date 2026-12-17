@@ -11554,8 +11554,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_floor_missing.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 25,
+      "sourceSuiteCount": 6,
+      "staticCaseCount": 31,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

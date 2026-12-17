@@ -335,8 +335,12 @@ proc runEngineFetchStage*(target: string; sources: seq[string];
     let anchors = loadAllowedSigners(credentialPath(allowedSigners))
     let conf = AgentConf(target: target, sources: resolved,
                          profileCompiler: profileCompiler)
+    # No floor gate verdict here: the engine agent's root half, which can
+    # read its floor, starts this fetch only when the floor is there
+    # (``runDeployAgentCommand``), and its apply reads the floor again.
     let r = runAgentFetch(conf, anchors, fetchStagingRoot(), AgentDeps(),
-                          fetchTimeoutMs, egressControl = false)
+                          FloorGate(ok: true), fetchTimeoutMs,
+                          egressControl = false)
     stdout.write("fetch: " & r.kind & ": " & r.message & "\nstaged: " &
                  r.stagingDir & "\n")
     0

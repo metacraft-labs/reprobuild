@@ -88,7 +88,7 @@ libs/repro_addon/tests/t_addon_fingerprint.nim	nim	24
 libs/repro_addon/tests/t_addon_fingerprint_exclusion_digest.nim	nim	16
 libs/repro_addon/tests/t_addon_firewall_class.nim	nim	25
 libs/repro_addon/tests/t_addon_floor_boot_ordering_cycle.nim	nim	21
-libs/repro_addon/tests/t_addon_floor_missing.nim	nim	25
+libs/repro_addon/tests/t_addon_floor_missing.nim	nim	31
 libs/repro_addon/tests/t_addon_floor_round10.nim	nim	33
 libs/repro_addon/tests/t_addon_floor_round11.nim	nim	16
 libs/repro_addon/tests/t_addon_floor_round12.nim	nim	48

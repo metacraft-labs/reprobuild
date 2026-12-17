@@ -192,6 +192,7 @@ const
     "repro system addon rotate-recipient-key",
     "repro system addon image-assemble", "repro system addon agent-repin",
     "repro system addon agent-tick", "repro system addon agent-fetch",
+    "repro system addon agent-floor-gate",
     "repro system addon agent-apply", "repro system addon agent-enrol",
     "repro system addon handback-reannotate",
     "repro system addon migration-plan",

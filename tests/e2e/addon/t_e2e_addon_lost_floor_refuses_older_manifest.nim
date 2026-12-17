@@ -10,20 +10,29 @@
 ##    validly signed, unexpired sequence 3: the tick refuses it by the floor
 ##    (C2, ``aoConverged`` "not newer"), applies nothing, and no
 ##    ``floor-missing`` record reaches the sink.
+##    The producer's log shows the fetch unit fetched the manifest (the
+##    positive control of step 2's "fetched nothing").
 ## 2. THE LOST FLOOR. ``<target>.seq`` is deleted (it stands for a disk
-##    restore) while sequence 3 is still served: the tick refuses
-##    (``aoFloorMissing``, exit 2, ``floor_missing``), the current
-##    generation and the managed file are unchanged, the ``addon-rollback``
-##    / ``floor-missing`` detection reaches the sink, and the sink's
-##    ``addon-check`` raises DET-AO-7 ``floor-missing``.
+##    restore) while sequence 3 is still served: the fetch unit's root
+##    first step (``agent-floor-gate``) finds the floor missing, the fetch
+##    makes no request of the producer and stages no manifest, only its
+##    refusal; the tick refuses (``aoFloorMissing``, exit 2,
+##    ``floor_missing``), the current generation and the managed file are
+##    unchanged, the ``addon-rollback`` / ``floor-missing`` detection
+##    reaches the sink, and the sink's ``addon-check`` raises DET-AO-7
+##    ``floor-missing``.
 ## 3. RECOVERY. On the sink host, ``repro-evidence-sink addon-floor``
 ##    exports the host's highest reported floor (5); in the guest
 ##    ``repro system addon floor-recover`` re-establishes it. Sequence 3 is
 ##    then refused by the floor, and sequence 6 applies.
 ##
-## Falsifying mutation (``REPRO_ADDON_MUTATION=floor-missing-reads-as-zero``,
-## an agent mutation compiled into the add-on binary): the enrolled agent
-## reads its lost floor as 0, so step 2 applies sequence 3 -- red.
+## Falsifying mutations, each compiled into the add-on binary:
+## ``REPRO_ADDON_MUTATION=floor-missing-reads-as-zero`` (an agent
+## mutation): the enrolled agent reads its lost floor as 0, so step 2
+## applies sequence 3 -- red. ``agent-fetch-ignores-floor-gate``: the fetch
+## unit fetches whatever root's floor gate says, so in step 2 the producer
+## serves the manifest and the fetch stages it -- red (the apply unit's own
+## check still refuses it).
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``.
 ##
@@ -43,6 +52,7 @@ import ./evidence_e2e_support
 const
   Gate = "e2e_addon_lost_floor_refuses_older_manifest"
   Managed = "/etc/repro/a19-floor"
+  FetchStaging = "/var/lib/private/repro-agent-fetch/staging"
   GuestExport = "/root/addon/floor.export"
 
 proc currentGeneration(g: Guest): string =
@@ -67,6 +77,16 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
       $it.senderHostId == host and it.record.detector == "addon-rollback" and
       it.record.trigger == "floor-missing")
   proc managedText(): string = g.exec("cat " & Managed).stdout
+  proc manifestRequests(): int =
+    ## The requests for the target's manifest the producer has served.
+    let log = g.runDir / "producer.log"
+    if not fileExists(log): return 0
+    readFile(log).splitLines().countIt(
+      ("GET /" & AgentTarget & "/latest.rdm") in it)
+  proc stagedLatest(): tuple[manifest: bool; result: string] =
+    let latest = FetchStaging & "/$(cat " & FetchStaging & "/latest)"
+    (g.exec("test -e " & latest & "/manifest.rdm").exitCode == 0,
+     g.exec("head -n 1 " & latest & "/result 2>/dev/null").stdout.strip())
   proc floorText(): string = g.exec("cat " & SeqFloor).stdout.strip()
 
   let enrolled = addonCheck()
@@ -90,7 +110,12 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   var since = sink.headSeq()
   discard producer.publish(PublishSpec(sequence: 3,
     profileText: canonicalFile(Managed, "three\n")))
+  let requestsBefore = manifestRequests()
   let tc = g.tickUnits()
+  record["controlRequests"] = %(manifestRequests() - requestsBefore)
+  step("control: with the floor present, the fetch unit fetched the manifest",
+       manifestRequests() > requestsBefore and stagedLatest().manifest,
+       $(manifestRequests() - requestsBefore) & " requests; " & tc.fetchLog)
   step("control: with the floor present, sequence 3 is refused by the floor",
        tc.outcome == "aoConverged" and "not newer" in tc.message, $tc)
   ship()
@@ -104,9 +129,22 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
   # 2. THE LOST FLOOR: a restore without the floor, sequence 3 still served.
   since = sink.headSeq()
   discard g.exec("rm -f " & SeqFloor)
+  let lostBefore = manifestRequests()
   let tm = g.tickUnits()
   discard g.exec("systemctl reset-failed repro-agent-apply.service")
   record["lostFloorTick"] = %($tm)
+  record["lostFloorRequests"] = %(manifestRequests() - lostBefore)
+  record["lostFloorFetchLog"] = %tm.fetchLog
+  step("the fetch unit's root floor gate found the floor missing",
+       "agent-floor-gate: the sequence floor " & SeqFloor & " is missing" in
+         tm.fetchLog, tm.fetchLog)
+  step("the fetch unit fetched no manifest: the producer served it no request",
+       manifestRequests() == lostBefore,
+       $(manifestRequests() - lostBefore) & " requests; " & tm.fetchLog)
+  let staged = stagedLatest()
+  step("the fetch unit staged no manifest, only its refusal",
+       not staged.manifest and staged.result == "aoFloorMissing",
+       $staged & " " & tm.fetchLog)
   step("the tick refuses with the floor lost (aoFloorMissing, exit 2)",
        tm.outcome == "aoFloorMissing" and tm.exitCode == 2 and
          tm.errorCode == "floor_missing", $tm & tm.applyLog)

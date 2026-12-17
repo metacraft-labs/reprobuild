@@ -88,7 +88,7 @@ proc fetchUnitMain(procs, stagingRoot, refused: string) =
   if procs.len > 0: writeFile(procs, $getCurrentProcessId())
   let anchors = peerAuth.newTrustAnchors()
   discard runAgentFetch(AgentConf(target: "h1"), anchors, stagingRoot,
-                        AgentDeps())
+                        AgentDeps(), FloorGate(ok: true))
   sendUdp(refused)
 
 proc enterNamespaces() =

@@ -1677,7 +1677,10 @@ proc unobservedFetchUnit(reproExe: string; a: AgentUnitsInputs): string =
   ## capabilities, a read-only system, no access to the add-on's state
   ## (the recipient key, the sequence floor), and egress to the pinned
   ## origin addresses only. Its one product is the staging directory;
-  ## when it succeeds, systemd starts the apply unit.
+  ## when it succeeds, systemd starts the apply unit. Its first step runs
+  ## as root (``+``, none of the confinement below applies to it): the
+  ## floor gate, whose verdict the fetch reads before it fetches anything
+  ## (``agent_split.readFloorGate``).
   let egress =
     when mutated("agent-fetch-unrestricted-egress"): ""
     else:
@@ -1709,6 +1712,7 @@ proc unobservedFetchUnit(reproExe: string; a: AgentUnitsInputs): string =
   "\n" &
   "[Service]\n" &
   "Type=oneshot\n" &
+  "ExecStartPre=+" & reproExe & " system addon agent-floor-gate\n" &
   "ExecStart=" & reproExe & " system addon agent-fetch\n" &
   "DynamicUser=yes\n" &
   "StateDirectory=" & AgentFetchStateName & "\n" &
