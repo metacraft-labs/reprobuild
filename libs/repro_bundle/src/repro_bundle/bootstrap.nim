@@ -25,12 +25,28 @@
 ## holds as valid, and a plain `http://` source or GitHub transport is
 ## refused, with every curl limited to https:// (and file://).
 
-import std/[json, strutils]
+import std/[json, sequtils, strutils]
 import ./nix_half
 import ./github
+import ./transfer
+import ./signing
 
 proc q(s: string): string =
   "'" & s.replace("'", "'\\''") & "'"
+
+const GithubGetShell = """
+# github_get PATH REF DEST. The token goes to the source's own host: for a
+# github: source the API, so with a token every file is read through the
+# contents API, and raw.githubusercontent.com is never asked.
+github_get() {
+  if [ -n "${TOKEN:-}" ]; then
+    fetch "$API/repos/$GH_REPO/contents/$1?ref=${2//\//%2F}" "$3" 1 application/vnd.github.raw
+  else
+    fetch "$RAW/$GH_REPO/$2/$1" "$3" 0 2>/dev/null \
+      || fetch "$API/repos/$GH_REPO/contents/$1?ref=${2//\//%2F}" "$3" 0 application/vnd.github.raw
+  fi
+}
+"""
 
 proc renderRestoreScript*(latest: JsonNode; hasNix: bool; h: NixHalf;
                           latestSha256: string): string =
@@ -53,6 +69,10 @@ proc renderRestoreScript*(latest: JsonNode; hasNix: bool; h: NixHalf;
 # <source> is the bundle's URL or directory (<base>/<bundle>), or
 # github:OWNER/REPO@COMMIT/<bundle> for a bundle published to GitHub. The
 # flags are passed on to `repro bundle restore` (for example --activate).
+# A private source's token comes from $REPRO_BUNDLE_TOKEN or --token-fd=N
+# and is sent to the source's own host only; --signer-keys=FILE has
+# latest.json verified before any half is fetched. Neither verifies this
+# script: the line that runs it does (`repro bundle setup-script`).
 #
 # Restores the bundle's Nix half without repro and without evaluation, then
 # runs `repro bundle restore` from that half for the sources and native-store
@@ -62,14 +82,32 @@ proc renderRestoreScript*(latest: JsonNode; hasNix: bool; h: NixHalf;
 set -uo pipefail
 SRC="${1:-${REPRO_BUNDLE_BASE:-}}"
 [ $# -gt 0 ] && shift
+# --token-fd is this script's own; the token reaches repro on a fresh
+# descriptor. --signer-keys is checked here and passed on.
+TOKEN_FD=""; SIGNER_KEYS=""; PASS=()
+for a in "$@"; do
+  case "$a" in
+    --token-fd=*) TOKEN_FD="${a#--token-fd=}" ;;
+    --signer-keys=*) SIGNER_KEYS="${a#--signer-keys=}"; PASS+=("$a") ;;
+    *) PASS+=("$a") ;;
+  esac
+done
+# Not root: /var/log is not ours, so the user's state directory.
 LOG="${REPRO_BUNDLE_LOG:-/var/log/repro-bundle.log}"
-{ mkdir -p "$(dirname "$LOG")" && touch "$LOG"; } 2>/dev/null || LOG=/dev/null
+{ mkdir -p "$(dirname "$LOG")" && touch "$LOG"; } 2>/dev/null \
+  || { [ -z "${REPRO_BUNDLE_LOG:-}" ] && [ -n "${HOME:-}" ] \
+       && LOG="${XDG_STATE_HOME:-$HOME/.local/state}/repro-bundle.log" \
+       && { mkdir -p "$(dirname "$LOG")" && touch "$LOG"; } 2>/dev/null; } \
+  || LOG=/dev/null
 exec > >(tee -a "$LOG") 2>&1
 start=$(date +%s)
+SYSTEM=""" & q(system) & "\n" & """
 log() { echo "[repro-bundle +$(( $(date +%s) - start ))s] $*"; }
 done_with() { log "$*"; [ "${REPRO_BUNDLE_STRICT:-0}" = 1 ] && exit 1; exit 0; }
-echo "[repro-bundle] $(date -u +%FT%TZ) bundle=""" & q(name) & """ source=$SRC"
+echo "[repro-bundle] $(date -u +%FT%TZ) bundle=""" & q(name) & """ source=$SRC user=$(id -un 2>/dev/null || id -u)"
 [ -n "$SRC" ] || done_with "usage: restore.sh <bundle-url-dir-or-github-source> [repro bundle restore flags]"
+""" & TokenShell & FetchShell & VerifyShell & """
+read_token || done_with "$TOKEN_ERR"
 SRC="${SRC%/}"
 # Nothing in a bundle is signed: its parts are checked against hashes from the
 # same place. A plain http:// source would let anyone on the path choose them.
@@ -85,6 +123,7 @@ store=(); [ "$ROOT" != / ] && store=(--store "$ROOT")
 case "$SRC" in
   github:*)
     GH="${SRC#github:}"; GH_REPO="${GH%%@*}"; GH_REST="${GH#*@}"; GH_COMMIT="${GH_REST%%/*}"
+    GH_BUNDLE="${GH_REST#*/}"
     RAW="${REPRO_BUNDLE_GITHUB_RAW:-https://raw.githubusercontent.com}"
     API="${REPRO_BUNDLE_GITHUB_API:-https://api.github.com}"
     for v in "REPRO_BUNDLE_GITHUB_RAW=$RAW" "REPRO_BUNDLE_GITHUB_API=$API"; do
@@ -95,7 +134,21 @@ case "$SRC" in
     done ;;
 esac
 # nix.sh reads variables a setup script may not have; -u would end the script.
-set +u; [ -r /etc/profile.d/nix.sh ] && . /etc/profile.d/nix.sh >/dev/null 2>&1; set -u
+# A single-user installation's is in the user's profile.
+set +u
+if [ -r /etc/profile.d/nix.sh ]; then . /etc/profile.d/nix.sh >/dev/null 2>&1
+elif [ -n "${HOME:-}" ] && [ -r "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
+  . "$HOME/.nix-profile/etc/profile.d/nix.sh" >/dev/null 2>&1
+fi
+set -u
+""" & GithubGetShell & """# get_file REL DEST: <bundle>/REL from the source, whatever its kind.
+get_file() {
+  case "$SRC" in
+    github:*) github_get "$GH_BUNDLE/$1" "$GH_COMMIT" "$2" ;;
+    https://*) fetch "$SRC/$1" "$2" 1 ;;
+    *) cat -- "${SRC#file://}/$1" > "$2" ;;
+  esac
+}
 """
   if hasNix:
     let rel = system & "/" & NixHalfDir & "/" & h.id
@@ -128,10 +181,35 @@ set +u; [ -r /etc/profile.d/nix.sh ] && . /etc/profile.d/nix.sh >/dev/null 2>&1;
     s.add("SUMS=" & q(sums) & "\nSIZES=" & q(sizes) & "\nREFS=" & q(refs) &
       "\n")
     s.add("""
+# Given the publisher's keys, latest.json must be signed by one of them and
+# be the one this script was made from, before any half is fetched (§7.2).
+if [ -n "$SIGNER_KEYS" ]; then
+  command -v ssh-keygen >/dev/null || done_with "ssh-keygen (OpenSSH 8.1 or later) is needed to verify the bundle's signature; nothing fetched"
+  vdir=$(mktemp -d "${TMPDIR:-/tmp}/repro-bundle-verify.XXXXXX") || done_with "cannot create a scratch directory"
+  allowed_signers "$SIGNER_KEYS" "$vdir/signers" || done_with "refusing the signer keys $SIGNER_KEYS: expected OpenSSH public keys, one per line"
+  get_file "$SYSTEM/latest.json" "$vdir/latest.json" || done_with "cannot read latest.json from $SRC; nothing fetched"
+  get_file "$SYSTEM/latest.json.sig" "$vdir/latest.json.sig" 2>/dev/null || : > "$vdir/latest.json.sig"
+  verify_sig "$vdir/latest.json" "$vdir/latest.json.sig" "$vdir/signers" \
+    || done_with "refusing latest.json from $SRC: it carries no signature by the signer keys in $SIGNER_KEYS; nothing fetched"
+  [ "$(sha256sum < "$vdir/latest.json" | cut -d' ' -f1)" = "$LATEST_SHA256" ] \
+    || done_with "refusing latest.json from $SRC: it is not the one this restore.sh was made from; nothing fetched"
+  rm -rf "$vdir"
+  log "latest.json is signed by the signer keys"
+fi
 command -v nix-store >/dev/null || done_with "nix is not installed; nothing restored"
+at=""; [ "$ROOT" != / ] && at="${ROOT%/}"
+if [ "$ROOT" = / ]; then state="${NIX_STATE_DIR:-/nix/var/nix}"; else state="$at/nix/var/nix"; fi
 if nix-store "${store[@]}" --check-validity "${ROOTS[@]}" >/dev/null 2>&1; then
   log "nix half already present"
 else
+  # A store this user cannot write is reported now, not after the download
+  # (Workspace-Bundles.md §7.3).
+  writable() { local p="$1"; while [ -n "$p" ] && [ "$p" != / ] && [ ! -d "$p" ]; do p=$(dirname "$p"); done; [ -w "${p:-/}" ]; }
+  for d in "$at/nix/store" "$state"; do
+    writable "$d" || done_with "cannot restore the nix half, nothing was downloaded: $d is not writable (or creatable) by $(id -un 2>/dev/null || id -u); restore as root, or as the owner of a single-user Nix installation (a multi-user store takes root)"
+  done
+  [ ! -d "$state/db" ] || [ -w "$state/db" ] \
+    || done_with "cannot restore the nix half, nothing was downloaded: $state/db is not writable by $(id -un 2>/dev/null || id -u); a multi-user store takes root"
   mkdir -p "$ROOT"
   avail=$(df --output=avail -B1 "$( [ "$ROOT" = / ] && [ -d /nix ] && echo /nix || echo "$ROOT" )" | tail -1)
   need=$(( NIX_UNPACKED + (1 << 30) ))
@@ -150,16 +228,16 @@ else
       log "nix half: $(( NIX_COMPRESSED >> 20 )) MiB to download, $(( NIX_UNPACKED >> 20 )) MiB to unpack"
       case "$SRC" in
         github:*)
-          get() { curl -fsSL --retry 3 $CURL_PROTO -o "$work/$1" "$RAW/$GH_REPO/$2/$1" 2>/dev/null \
-                    || curl -fsSL --retry 3 $CURL_PROTO -H 'Accept: application/vnd.github.raw' \
-                         -o "$work/$1" "$API/repos/$GH_REPO/contents/$1?ref=${2//\//%2F}"; }
-          export -f get; export work RAW API GH_REPO CURL_PROTO
-          printf '%s' "$REFS" | tr '\t\n' '\0\0' | xargs -0 -n2 -P "$PARALLEL" bash -c 'get "$0" "$1"' \
+          # The token, when there is one, reaches only the xargs children.
+          export -f fetch github_get; export work RAW API GH_REPO CURL_PROTO
+          printf '%s' "$REFS" | tr '\t\n' '\0\0' \
+            | TOKEN="$TOKEN" xargs -0 -n2 -P "$PARALLEL" bash -c 'github_get "$0" "$1" "$work/$0"' \
             || done_with "nix half download from $GH_REPO failed" ;;
         *)
+          export -f fetch; export work CURL_PROTO SRC NIX_DIR
           printf '%s' "$SUMS" | awk '{print $2}' \
-            | xargs -P "$PARALLEL" -I{} curl -fsS --retry 3 $CURL_PROTO -o "$work/{}" "$SRC/$NIX_DIR/{}" \
-            || done_with "nix half download failed" ;;
+            | TOKEN="$TOKEN" xargs -P "$PARALLEL" -I{} bash -c 'fetch "$SRC/$NIX_DIR/$0" "$work/$0" 1' {} \
+            || done_with "nix half download from $SRC failed$( [ -n "$TOKEN" ] || echo ' (a private source needs REPRO_BUNDLE_TOKEN or --token-fd)')" ;;
       esac ;;
     *)
       # At most each file's declared size is copied: a part replaced by
@@ -263,7 +341,10 @@ else
       if (n in kind) fail("member \"" n "\" occurs more than once")
       if (t == "h") {
         p = placed(g); if (p != "") fail("hard link \"" n "\": its target \"" g "\" " p)
-        if (!(g in kind) || kind[g] != "-") fail("hard link \"" n "\" names \"" g "\", which is not an earlier regular-file member")
+        # An optimised store hard-links identical symlinks: a second name
+        # of a symlink is a symlink (Workspace-Bundles.md §7 step 3.2).
+        if (!(g in kind) || (kind[g] != "-" && kind[g] != "l")) fail("hard link \"" n "\" names \"" g "\", which is not an earlier regular-file or symlink member")
+        if (kind[g] == "l") t = "l"
       }
       kind[n] = t; if (t == "l") links++
     }
@@ -277,7 +358,6 @@ else
         }
       }
     }' "$meta/listing") || done_with "refusing the nix half before restoring it, nothing was written: ${problem:-the member check failed}"
-  at=""; [ "$ROOT" != / ] && at="${ROOT%/}"
   xargs nix-store "${store[@]}" --check-validity --print-invalid < "$meta/paths" > "$meta/unlocked" \
     || done_with "nix-store --check-validity failed"
   mkdir -p "$at/nix/store" || done_with "cannot create $at/nix/store"
@@ -287,7 +367,6 @@ else
     ulimit -Sn $(( n + 64 )) 2>/dev/null \
       || done_with "restoring $n store paths holds a lock on each, but the open-file limit is $lim; raise it (ulimit -n) to at least $(( n + 64 ))"
   fi
-  if [ "$ROOT" = / ]; then state="${NIX_STATE_DIR:-/nix/var/nix}"; else state="$at/nix/var/nix"; fi
   # A rerun with nothing invalid writes nothing: no state directory, no gc.lock.
   [ "$n" -eq 0 ] || mkdir -p "$state" || done_with "cannot create $state"
   # Nix's PathLocks: in sorted order, an exclusive flock on <path>.lock,
@@ -386,13 +465,107 @@ extra=(); [ "$ROOT" != / ] && extra=(--nix-root="$ROOT")
 # or none: a local source directory may be writable by others, who could
 # otherwise replace it now that the Nix half has been verified, and choose
 # the other halves and the shell environment --activate installs.
-"$R" bundle restore "$SRC" --after-bootstrap --latest-sha256="$LATEST_SHA256" "${extra[@]}" "$@" || done_with "repro bundle restore failed (exit $?)"
+# The token reaches repro through a pipe on a fresh descriptor, never in
+# an argument or the environment.
+if [ -n "$TOKEN" ]; then
+  "$R" bundle restore "$SRC" --after-bootstrap --latest-sha256="$LATEST_SHA256" "${extra[@]}" "${PASS[@]}" --token-fd=3 3< <(printf '%s' "$TOKEN") || done_with "repro bundle restore failed (exit $?)"
+else
+  "$R" bundle restore "$SRC" --after-bootstrap --latest-sha256="$LATEST_SHA256" "${extra[@]}" "${PASS[@]}" || done_with "repro bundle restore failed (exit $?)"
+fi
 log "done"
 """)
   else:
     s.add("""
 R="$(command -v repro)" || done_with "this bundle has no Nix half to bootstrap from; install repro first"
-"$R" bundle restore "$SRC" "$@" || done_with "repro bundle restore failed (exit $?)"
+if [ -n "$TOKEN" ]; then
+  "$R" bundle restore "$SRC" "${PASS[@]}" --token-fd=3 3< <(printf '%s' "$TOKEN") || done_with "repro bundle restore failed (exit $?)"
+else
+  "$R" bundle restore "$SRC" "${PASS[@]}" || done_with "repro bundle restore failed (exit $?)"
+fi
 log "done"
 """)
   s
+
+proc renderSetupScript*(source: string; signerKeys: seq[string];
+                        restoreArgs: seq[string] = @[]): string =
+  ## The setup script that runs a signed bundle's `restore.sh`
+  ## (Workspace-Bundles.md §7.2), for `source`: `https://…/<bundle>` or
+  ## `github:OWNER/REPO/<bundle>` (whose `latest` it resolves itself). It
+  ## fetches `restore.sh` and `restore.sh.sig` into a private directory,
+  ## verifies them against `signerKeys` (OpenSSH public keys, carried in the
+  ## script itself, since a script cannot vouch for itself), and only then
+  ## runs `restore.sh` with `--signer-keys` and `restoreArgs`; otherwise it
+  ## runs nothing and exits 1. A private source's token is read from
+  ## `REPRO_BUNDLE_TOKEN` and handed to `restore.sh` on a descriptor.
+  if signerKeys.len == 0:
+    raise newException(ValueError, "a setup script needs the signer keys")
+  for k in signerKeys:
+    if not k.allCharsInSet(Letters + Digits + {'-', '.', '@', '+', '/', '=',
+        ' '}):
+      raise newException(ValueError, "not an OpenSSH public key: " & k.escape)
+  let src = source.strip(chars = {'/'}, leading = false)
+  var how = ""
+  if src.startsWith("github:"):
+    let parts = src["github:".len .. ^1].split('/')
+    if parts.len < 3 or '@' in parts[1] or parts.anyIt(it.len == 0):
+      raise newException(ValueError, "expected github:OWNER/REPO/BUNDLE " &
+        "(the script resolves `latest` itself), got " & source.escape)
+    how = "GH_REPO=" & q(parts[0] & "/" & parts[1]) & "\nGH_BUNDLE=" &
+      q(parts[2 .. ^1].join("/")) & "\n" & """
+RAW="${REPRO_BUNDLE_GITHUB_RAW:-https://raw.githubusercontent.com}"
+API="${REPRO_BUNDLE_GITHUB_API:-https://api.github.com}"
+REMOTE="${REPRO_BUNDLE_GITHUB_REMOTE:-https://github.com}"
+for v in "$RAW" "$API" "$REMOTE"; do
+  case "$v" in https://*|file://*) ;; *) fail "refusing the GitHub transport $v: https:// only" ;; esac
+done
+""" & GithubGetShell & """
+if [ -n "$TOKEN" ]; then
+  fetch "$API/repos/$GH_REPO/commits/latest" "$d/commit" 1 application/vnd.github.sha \
+    || fail "cannot resolve latest of github:$GH_REPO"
+  GH_COMMIT=$(tr -d '[:space:]' < "$d/commit")
+else
+  GH_COMMIT=$(GIT_ALLOW_PROTOCOL=https:file git ls-remote "$REMOTE/$GH_REPO" refs/heads/latest | cut -f1)
+fi
+case "$GH_COMMIT" in ''|*[!0-9a-f]*) fail "cannot resolve latest of github:$GH_REPO" ;; esac
+RUN_SRC="github:$GH_REPO@$GH_COMMIT/$GH_BUNDLE"
+get() { github_get "$GH_BUNDLE/$SYSTEM/$1" "$GH_COMMIT" "$2"; }
+"""
+  elif src.toLowerAscii().startsWith("https://"):
+    how = """RUN_SRC="$SRC"
+get() { fetch "$SRC/$SYSTEM/$1" "$2" 1; }
+"""
+  else:
+    raise newException(ValueError, "a setup script fetches over https:// " &
+      "or from github:, not " & source.escape)
+  var args = ""
+  for a in restoreArgs: args.add(" " & q(a))
+  var keys = ""
+  for k in signerKeys: keys.add(k & "\n")
+  result = """#!/usr/bin/env bash
+# Generated by `repro bundle setup-script`: fetch a bundle's restore.sh,
+# verify its signature against the keys below, and only then run it
+# (reprobuild docs/workspace-bundles.md, "Signed bundles").
+set -uo pipefail
+SRC=""" & q(src) & "\n" & """
+CURL_PROTO="--proto =https,file --proto-redir =https"
+fail() { echo "[repro-bundle] $*; nothing was run" >&2; exit 1; }
+""" & TokenShell & FetchShell & VerifyShell & """
+TOKEN_FD=""; read_token || fail "$TOKEN_ERR"
+command -v ssh-keygen >/dev/null || fail "ssh-keygen (OpenSSH 8.1 or later) is needed to verify the bundle"
+case "$(uname -m)" in arm64) m=aarch64 ;; *) m=$(uname -m) ;; esac
+SYSTEM="$m-$(uname -s | tr '[:upper:]' '[:lower:]')"
+d=$(mktemp -d "${TMPDIR:-/tmp}/repro-bundle-setup.XXXXXX") || fail "cannot create a private directory"
+trap 'rm -rf "$d"' EXIT
+printf '%s' """ & q(keys) & """ > "$d/keys"
+allowed_signers "$d/keys" "$d/signers" || fail "the signer keys are not OpenSSH public keys"
+""" & how & """
+get restore.sh "$d/restore.sh" || fail "cannot read restore.sh from $SRC"
+get restore.sh.sig "$d/restore.sh.sig" 2>/dev/null || : > "$d/restore.sh.sig"
+verify_sig "$d/restore.sh" "$d/restore.sh.sig" "$d/signers" \
+  || fail "refusing restore.sh from $SRC: it carries no signature by the signer keys"
+if [ -n "$TOKEN" ]; then
+  bash "$d/restore.sh" "$RUN_SRC" --signer-keys="$d/keys"""" & args & """ --token-fd=3 3< <(printf '%s' "$TOKEN")
+else
+  bash "$d/restore.sh" "$RUN_SRC" --signer-keys="$d/keys"""" & args & "\n" & """
+fi
+"""

@@ -120098,7 +120098,7 @@ proc runBundleCliCommand(conf: ReproCommandLineBundle): int =
       partSize: c.partSize, nativeRoots: c.nativeRoot,
       allShells: c.allShells, noNix: c.noNix, noSources: c.noSources,
       noNative: c.noNative, freezeDevEnv: c.freezeDevEnv,
-      checkStable: c.checkStable, storeRoot: c.storeRoot,
+      checkStable: c.checkStable, signKey: c.signKey, storeRoot: c.storeRoot,
       actionCacheRoot: c.actionCacheRoot, emitJson: c.json), hooks)
   of ReproCommandLineBundleCommand.publish:
     let c = conf.publish
@@ -120112,9 +120112,14 @@ proc runBundleCliCommand(conf: ReproCommandLineBundle): int =
       activationFile: c.activationFile, bashrcFile: c.bashrcFile,
       allowDevEnv: c.allowDevEnv, parallel: c.parallel, staging: c.staging,
       nixRoot: c.nixRoot, afterBootstrap: c.afterBootstrap,
-      latestSha256: c.latestSha256,
+      latestSha256: c.latestSha256, profileFile: c.profileFile,
+      tokenFd: c.tokenFd, signerKeys: c.signerKeys,
       storeRoot: c.storeRoot, actionCacheRoot: c.actionCacheRoot,
       emitJson: c.json), hooks)
+  of ReproCommandLineBundleCommand.setupScript:
+    let c = conf.setupScript
+    return runBundleCommand("setup-script", BundleArgs(positional: c.source,
+      signerKeys: c.signerKeys, activate: c.activate), hooks)
   of ReproCommandLineBundleCommand.inspect:
     let c = conf.inspect
     return runBundleCommand("inspect", BundleArgs(positional: c.source,

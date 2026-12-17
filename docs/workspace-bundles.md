@@ -124,8 +124,61 @@ curl --proto '=https' -fsS https://raw.githubusercontent.com/OWNER/REPO/COMMIT/<
 
 `repro bundle restore github:OWNER/REPO/<bundle>` resolves `latest` with
 `git ls-remote` itself. Files are read from `raw.githubusercontent.com`,
-falling back to the contents API; only a public repository is readable before
-a session's credentials exist.
+falling back to the contents API.
+
+## Private sources
+
+A source that answers only an authenticated reader (a private repository,
+a bucket behind a token) is read with a bearer token, given in
+`REPRO_BUNDLE_TOKEN` or on a descriptor (`--token-fd=N`), never as a flag
+value. Both `restore.sh` and `repro bundle restore` take it:
+
+```sh
+REPRO_BUNDLE_TOKEN="$token" bash restore.sh https://<host>/PREFIX/<bundle> --activate
+repro bundle restore github:OWNER/REPO/<bundle> --token-fd=3 3< token-file
+```
+
+The token goes only to the source's own host: an `https://` source's
+origin, or a `github:` source's API, through which every file is read and
+`latest` resolved (`raw.githubusercontent.com` and `git ls-remote` are not
+used with a token). A request that carries it follows no redirect; a
+redirect's `https://` location (an asset store's signed URL) is fetched in a
+second request without it. curl reads it from a config on its standard
+input, so it is on no command line, and the restore writes it nowhere.
+`restore.sh` hands it to the `repro` it runs on a descriptor.
+
+## Signed bundles
+
+`repro bundle create … --sign-key=KEY` signs `latest.json` and
+`restore.sh` with an OpenSSH key (`ssh-keygen -Y sign`, namespace
+`repro-bundle`) and writes `latest.json.sig` and `restore.sh.sig`;
+`publish` uploads them with their files. A script cannot vouch for itself,
+so the setup line verifies `restore.sh` before running it.
+`repro bundle setup-script` prints that line:
+
+```sh
+repro bundle setup-script https://<host>/PREFIX/<bundle> \
+  --signer-keys=publisher.pub --activate > setup.sh
+```
+
+The script carries the public keys, fetches `restore.sh` and its
+signature, checks them with `ssh-keygen -Y verify`, and runs `restore.sh`
+with `--signer-keys`, which verifies `latest.json` and checks it is the one
+`restore.sh` was made from before any half is fetched. `repro bundle restore
+--signer-keys=FILE` verifies `latest.json` the same way. An altered or
+unsigned file, or one signed by another key or in another namespace, is
+refused before anything is fetched or run. A signature proves who made a
+bundle, not that it is the newest: a writer of the source can serve an
+older signed pair.
+
+## Without root
+
+A user without root (a CI runner, a cloud agent's user) restores into a
+store they own (a single-user Nix installation) and activates into their
+own files (below). A store they cannot write, such as a multi-user Nix
+installation's, is reported before anything is downloaded. `restore.sh`
+logs to `${XDG_STATE_HOME:-~/.local/state}/repro-bundle.log` when it cannot
+write `/var/log`.
 
 ## How a restore works
 
@@ -147,8 +200,12 @@ SHA-256 sums, and needs only `bash`, `curl`, `tar`, `sha256sum`, `df`,
    never `nix/` or `nix/store/` themselves, nothing outside the store). It
    also refuses a member that is not a file, directory, symlink or hard
    link, a name with a `.` or `..` component, a name carried twice, a member
-   below a symlink member, a hard link to anything but an earlier file
-   member, and a registered path that is not a single store-path name. The
+   below a symlink member, a hard link to anything but an earlier file or
+   symlink member, and a registered path that is not a single store-path
+   name. A store optimised by Nix (`auto-optimise-store`) hard-links
+   identical symlinks, and tar carries the second name as a hard link to
+   the first; such a name is a symlink once unpacked, so nothing may lie
+   below it either. The
    part hashes come from the same unsigned file as the parts, so this check
    is what confines the unpack;
 5. takes Nix's own lock (`<path>.lock`, an exclusive `flock`) on each of
@@ -194,11 +251,16 @@ path with a `.git` component in any letter case is refused, so is a member below
 hard link member with letter case ignored, and the restore writes its marker
 and the exclude lines without following a symlink.
 Like the Nix half, the sources are unpacked with no owner and no special,
-group- or world-write bit from the archive. With `--activate`, it
-writes `/etc/profile.d/zz-repro-bundle.sh`, which enters the primary dev
+group- or world-write bit from the archive. With `--activate`, run as root,
+it writes `/etc/profile.d/zz-repro-bundle.sh`, which enters the primary dev
 shell in every new shell without evaluating anything, and a marked line in
-`/etc/bash.bashrc` that sources it, for shells that are not login shells. The
-file guards against being entered twice.
+`/etc/bash.bashrc` that sources it, for shells that are not login shells. Run
+as any other user, it writes `${XDG_CONFIG_HOME:-~/.config}/repro-bundle/activate.sh`
+and a marked line in `~/.bashrc` and in the login profile (the first of
+`~/.bash_profile`, `~/.bash_login`, `~/.profile`, or a new `~/.profile`). The
+file guards against being entered twice. After the shell's environment it
+runs the shell's `shellHook`, output discarded, as `nix develop` does, so
+variables a flake exports there are set.
 
 `restore.sh` is meant to run as a setup script, where a failure would stop
 the machine from starting. It logs to `/var/log/repro-bundle.log`
@@ -209,6 +271,7 @@ the machine from starting. It logs to `/var/log/repro-bundle.log`
 ```text
 <bundle>/<system>/latest.json            every half's manifest
 <bundle>/<system>/restore.sh             the bootstrap
+<bundle>/<system>/*.sig                  their signatures, with --sign-key
 <bundle>/<system>/nix/<id>/              part-NNNN, registration, nix.json
 <bundle>/<system>/native-store/<id>/     part-NNNN, native-store.json
 <bundle>/sources/<id>/                   part-NNNN, sources.json
@@ -255,9 +318,9 @@ captures differ.
   closure is complete.
 - devenv-based flakes are evaluated with `--override-input devenv-root
   file+file://<checkout>/.devenv/root`, as their `.envrc` does.
-- A bundle is trusted exactly as far as the place it is fetched from: parts
-  and entries are verified against the manifest, and the manifest is not
-  signed. What a hostile host can no longer do is write outside the bundle's
+- A bundle is trusted exactly as far as the place it is fetched from,
+  unless it is signed and restored with `--signer-keys` (see Signed
+  bundles): parts and entries are verified against the manifest. What a hostile host can no longer do is write outside the bundle's
   declared paths: the Nix half is confined to the store paths it registers
   (and never touches a valid one), and the native-store half to exactly the
   entries its contents list declares (see [Native-Store Bundles](store-bundles.md) §5). Nor

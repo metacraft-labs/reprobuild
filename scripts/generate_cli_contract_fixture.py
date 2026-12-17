@@ -107,6 +107,7 @@ COVERED_COMMANDS = [
     "bundle create",
     "bundle publish",
     "bundle restore",
+    "bundle setup-script",
     "bundle inspect",
     "reap",
     "launch-plan",

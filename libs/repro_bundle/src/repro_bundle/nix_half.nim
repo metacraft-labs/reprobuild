@@ -176,9 +176,12 @@ proc nixHalfId*(paths: seq[string]): string =
   sorted.sort()
   sha256Hex(NixIdDomain & "\n" & sorted.join("\n") & "\n")[0 ..< 32]
 
-proc unpackedSize(paths: seq[string]): int64 =
+proc storeArgs(root: string): seq[string] =
+  if root.len > 0 and root != "/": @["--store", root] else: @[]
+
+proc unpackedSize(paths: seq[string]; root = "/"): int64 =
   let node = parseJson(mustRun(requireExe("nix"),
-    @["path-info", "--json"] & paths))
+    storeArgs(root) & @["path-info", "--json"] & paths))
   if node.kind == JObject:
     for _, v in node:
       if v.kind == JObject: result += v{"narSize"}.getBiggestInt()
@@ -222,12 +225,12 @@ proc findZstd(paths: seq[string]): string =
       return p
 
 proc packNixHalf*(paths: seq[string]; partial: string; level: int;
-                  partSize: int64): tuple[parts: seq[BundlePart];
+                  partSize: int64; root = "/"): tuple[parts: seq[BundlePart];
                     registration: BundlePart;
                     unpackedBytes, compressedBytes: int64] =
   ## Write the store paths' `nix-store --dump-db` registration and their
   ## compressed tar stream, split into parts, into the fresh directory
-  ## `partial` (§2.1).
+  ## `partial` (§2.1). `root` is the store's root: "/" but in tests.
   removeDir(partial)
   createDir(partial)
   let listPath = partial / ".paths"
@@ -238,16 +241,18 @@ proc packNixHalf*(paths: seq[string]; partial: string; level: int;
   # `--dump-db` run directly and bounded (`mustRunNixStore`), then
   # compressed: through `$(…)` in a shell it was unbounded, and its argv is
   # the same list either way.
-  let db = mustRunNixStore(@["--dump-db"] & paths, cheap = true)
+  let db = mustRunNixStore(storeArgs(root) & @["--dump-db"] & paths,
+    cheap = true)
   discard mustRunShell(zstdCompressCommand(zstdExe, 19, 0) & " > " &
     quoteShell(partial / "registration"), "compressing the registration",
     stdinData = db)
   let regBytes = readFile(partial / "registration")
   result.registration = BundlePart(file: "registration", bytes: regBytes.len,
     sha256: sha256Hex(regBytes))
-  result.unpackedBytes = unpackedSize(paths)
+  result.unpackedBytes = unpackedSize(paths, root)
   let pipeline = quoteShell(requireExe("tar")) &
-    " --format=posix -C / -cf - -T " & quoteShell(listPath) & " | " &
+    " --format=posix -C " & quoteShell(if root.len > 0: root else: "/") &
+    " -cf - -T " & quoteShell(listPath) & " | " &
     zstdCompressCommand(zstdExe, level, 0)
   (result.parts, result.compressedBytes) = writeCompressedParts(pipeline,
     partial, partSize)
@@ -322,9 +327,6 @@ proc shellRoots*(h: NixHalf): seq[string] =
   for s in h.shells:
     result.add(s.input)
     result.add(s.env)
-
-proc storeArgs(root: string): seq[string] =
-  if root.len > 0 and root != "/": @["--store", root] else: @[]
 
 proc nixHalfPresent*(h: NixHalf; root = "/"): bool =
   let r = runNixStore(storeArgs(root) & @["--check-validity"] & h.shellRoots,
@@ -546,11 +548,13 @@ proc nixListingProblem*(listingPath: string;
   ## written by a Nix half whose registration names `registered` (relative
   ## `nix/store/<name>`): it passes the rules every half applies
   ## (`tar_members.admit`, `finish`), and it and any hard link's target lie
-  ## inside a registered path. Otherwise the reason, naming the member.
+  ## inside a registered path. Otherwise the reason, naming the member. A
+  ## hard link may name an earlier symlink member, as an optimised store
+  ## holds them (Workspace-Bundles.md §7 step 3.2).
   var members = initMemberSet()
   try:
     for (_, m) in listingMembers(listingPath):
-      var problem = members.admit(m)
+      var problem = members.admit(m, linksToSymlinks = true)
       if problem.len == 0:
         problem = nixMemberProblem(memberPath(m), registered)
       if problem.len == 0 and m.kind == 'h':

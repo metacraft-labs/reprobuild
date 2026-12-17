@@ -351,6 +351,7 @@ flag	repro bundle create	--out
 flag	repro bundle create	--part-size
 flag	repro bundle create	--primary
 flag	repro bundle create	--repro
+flag	repro bundle create	--sign-key
 flag	repro bundle create	--store-root
 flag	repro bundle create	--workspace-root
 flag	repro bundle create	--zstd
@@ -372,11 +373,17 @@ flag	repro bundle restore	--json
 flag	repro bundle restore	--latest-sha256
 flag	repro bundle restore	--nix-root
 flag	repro bundle restore	--parallel
+flag	repro bundle restore	--profile-file
+flag	repro bundle restore	--signer-keys
 flag	repro bundle restore	--staging
 flag	repro bundle restore	--store-root
+flag	repro bundle restore	--token-fd
 flag	repro bundle restore	--workspace
 env	repro bundle restore	REPROBUILD_ACTION_CACHE_ROOT
 env	repro bundle restore	REPRO_STORE_ROOT
+command	repro bundle setup-script
+flag	repro bundle setup-script	--activate
+flag	repro bundle setup-script	--signer-keys
 command	repro bundle inspect
 flag	repro bundle inspect	--json
 command	repro reap

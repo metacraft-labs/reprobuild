@@ -3544,6 +3544,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         boolFlag checkStable is bool,
           help = "Capture every shell environment twice and refuse when the " &
             "captures differ"
+        flag signKey is string, format = equals,
+          help = "An OpenSSH private key to sign `latest.json` and " &
+            "`restore.sh` with (`ssh-keygen -Y sign`)"
         `bundleStoreRoots`
         boolFlag json is bool, help = "Print the bundle's `latest.json`"
         pos selector is string,
@@ -3569,6 +3572,17 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "The profile script --activate writes"
         flag bashrcFile is string, format = equals,
           help = "The shell startup file that sources the profile script"
+        flag profileFile is string, format = equals,
+          help = "The login profile that sources the profile script (not " &
+            "root: default the first of `~/.bash_profile`, " &
+            "`~/.bash_login`, `~/.profile`)"
+        flag tokenFd is Option[int], format = equals,
+          help = "A descriptor to read a private source's bearer token from " &
+            "(or set `$REPRO_BUNDLE_TOKEN`); sent only to the source's own " &
+            "host"
+        flag signerKeys is string, format = equals,
+          help = "A file of the publisher's OpenSSH public keys: refuse a " &
+            "`latest.json` not signed by one of them"
         boolFlag allowDevEnv is bool,
           help = "Allow the frozen development environments the bundle " &
             "carries"
@@ -3587,6 +3601,14 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
         boolFlag json is bool, help = "Print the report as JSON"
         pos source is string, help = "A bundle directory or URL, or " &
           "`github:OWNER/REPO[@REF]/BUNDLE`"
+      subcmd "setup-script", help = "Print the setup script that verifies " &
+          "a signed bundle's `restore.sh` and runs it":
+        flag signerKeys is string, format = equals,
+          help = "A file of the publisher's OpenSSH public keys (required)"
+        boolFlag activate is bool,
+          help = "Have `restore.sh` activate the bundle"
+        pos source is string, help = "`https://…/BUNDLE` or " &
+          "`github:OWNER/REPO/BUNDLE`"
       subcmd "inspect", help = "Print the roots to provision, the producing " &
           "repro and the selection of a bundle, writing nothing":
         boolFlag json is bool, help = "Print the report as JSON " &

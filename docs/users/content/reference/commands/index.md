@@ -90,7 +90,7 @@ Commands fall into four side-effect classes:
 | `repro locking` | `explain`, `adopt-manifest` | Explain or adopt the workspace's locking configuration. |
 | `repro flake` | `override-args`, `refresh-lock`, `override-status` | Compute the Nix flake overrides of the develop set. |
 | `repro gateway` | `pre-receive`, `post-receive`, `migrate` | Run a push-gateway hook entry point. |
-| `repro bundle` | `create`, `publish`, `restore`, `inspect` | Create, publish and restore workspace bundles (docs/workspace-bundles.md). |
+| `repro bundle` | `create`, `publish`, `restore`, `setup-script`, `inspect` | Create, publish and restore workspace bundles (docs/workspace-bundles.md). |
 | `repro catalog` | `generate`, `verify`, `publish` | Publish a catalog's interface artifacts, or generate and verify a Nimble package index. |
 | `repro nimble` | `verify`, `check`, `develop`, `gitlink-audit` | Work with the Nimble packages a lock pins. |
 

@@ -13,11 +13,14 @@
 import std/[json, os, posix, strutils, tempfiles, times]
 import repro_core/ambient_execution
 import repro_local_store/store_bundle
-import repro_bundle/[exec, select, nix_half, sources_half, bootstrap, github]
+import repro_bundle/[exec, select, nix_half, sources_half, bootstrap, github,
+                    transfer, signing]
 
 export exec.BundleError, select.BundleMember, select.resolveMembers,
   select.nativeSelection, nix_half.NixHalf, nix_half.NixHalfOptions,
-  sources_half.SourcesHalf
+  sources_half.SourcesHalf, transfer.curlQuote, transfer.downloadConfig,
+  transfer.download, transfer.bundleToken, transfer.TokenVariable,
+  bootstrap.renderSetupScript, signing.signerKeyLines, signing.SignatureSuffix
 
 type
   CreateOptions* = object
@@ -35,6 +38,9 @@ type
     devEnvs*: seq[FrozenDevEnv]
     level*: int
     partSize*: int64
+    signKey*: string
+      ## An OpenSSH private key: when set, `latest.json` and `restore.sh`
+      ## are signed with it (Workspace-Bundles.md §7.2).
 
   HalfReport* = object
     kind*: string
@@ -49,6 +55,7 @@ type
     system*: string
     latestPath*: string
     restoreScript*: string
+    signatures*: seq[string]  ## the `.sig` files written, with `signKey`
     halves*: seq[HalfReport]
     members*: seq[BundleMember]
     unpackedBytes*: int64
@@ -64,7 +71,20 @@ type
     parallel*: int
     activate*: bool
     activationFile*: string
-    bashrcFile*: string    ## default /etc/bash.bashrc
+      ## default: /etc/profile.d/zz-repro-bundle.sh as root, else
+      ## ${XDG_CONFIG_HOME:-~/.config}/repro-bundle/activate.sh
+    bashrcFile*: string    ## default: /etc/bash.bashrc as root, else ~/.bashrc
+    profileFile*: string
+      ## the login profile that sources a user's activation file (default,
+      ## when `activationFile` is defaulted too: the first of
+      ## ~/.bash_profile, ~/.bash_login, ~/.profile that exists, else
+      ## ~/.profile); root's is /etc/profile.d itself
+    token*: string
+      ## A private source's bearer token (`bundleToken`), sent only to the
+      ## source's own host (Workspace-Bundles.md §7.1).
+    signerKeys*: string
+      ## A file of the publisher's OpenSSH public keys: when set,
+      ## `latest.json` must carry a signature by one of them (§7.2).
     afterBootstrap*: bool
     latestSha256*: string  ## when set, the only latest.json accepted
       ## (`restore.sh` passes the one it was generated beside)
@@ -88,6 +108,7 @@ type
     frozenDevEnv*: string
     activationFile*: string
     bashrcFile*: string
+    profileFile*: string
     notes*: seq[string]
     native*: ImportReport
     phaseSeconds*: seq[tuple[phase: string, seconds: float]]
@@ -211,6 +232,9 @@ proc createBundle*(opts: CreateOptions): CreateReport =
   # The bootstrap is written last: it is what a session fetches first, and
   # it names only halves that are complete.
   result.latestPath = systemDir / LatestName
+  # A signature from an earlier create would no longer match.
+  removeFile(systemDir / LatestName & SignatureSuffix)
+  removeFile(systemDir / RestoreScriptName & SignatureSuffix)
   let latestText = pretty(latest) & "\n"
   writeFile(result.latestPath & ".partial", latestText)
   moveFile(result.latestPath & ".partial", result.latestPath)
@@ -223,6 +247,10 @@ proc createBundle*(opts: CreateOptions): CreateReport =
     {fpUserRead, fpUserWrite, fpUserExec, fpGroupRead, fpGroupExec,
      fpOthersRead, fpOthersExec})
   moveFile(result.restoreScript & ".partial", result.restoreScript)
+  if opts.signKey.len > 0:
+    for f in [result.latestPath, result.restoreScript]:
+      signFile(opts.signKey, f)
+      result.signatures.add(f & SignatureSuffix)
 
 # ---------------------------------------------------------------------------
 # inspect (docs/store-bundles.md §7)
@@ -351,52 +379,14 @@ proc freeBytes*(path: string): int64 =
     return high(int64)
   int64(st.f_bavail) * int64(st.f_frsize)
 
-proc curlQuote*(value: string): string =
-  ## `value` as a double-quoted string in curl's `-K` config syntax: `\\`
-  ## and `"` escaped. A control character is refused rather than escaped:
-  ## no legitimate URL, path or header holds one, and an unescaped newline
-  ## would end the value and start a directive of the caller's choosing
-  ## (Workspace-Bundles.md §7 step 2). The refusal names the character's
-  ## position, never the value: on the publish side the value can be a
-  ## credential (`authConfig`), such as a secret read with a trailing newline.
-  result = "\""
-  for i, c in value:
-    case c
-    of '\\', '"':
-      result.add('\\')
-      result.add(c)
-    of '\0' .. '\x1f', '\x7f':
-      bundleFail("refusing a curl config value with the control character " &
-        ($c).escape & " at offset " & $i & " of " & $value.len)
-    else:
-      result.add(c)
-  result.add('"')
-
-proc downloadConfig*(urls: seq[tuple[url, dest: string]]): string =
-  ## The `curl -K -` config for `urls`: one url/output pair per transfer,
-  ## every value quoted by `curlQuote`.
-  for (url, dest) in urls:
-    result.add("url = " & curlQuote(url) & "\noutput = " & curlQuote(dest) &
-      "\n")
-
-proc download*(urls: seq[tuple[url, dest: string]]; parallel: int) =
-  ## Parallel `curl` transfers. curl honours HTTPS_PROXY and the system CA
-  ## bundle (SSL_CERT_FILE), which the session needs. Only https:// and
-  ## file:// are fetched, and a redirect only to https:// (`CurlProtocols`).
-  if urls.len == 0: return
-  let cfg = downloadConfig(urls)
-  # --globoff: a URL reaches curl as itself, never as a `{a,b}` or `[1-9]`
-  # pattern that fans out into transfers the manifest does not name.
-  discard mustRun(requireExe("curl"), @["-fsS", "--globoff", "--retry", "3"] &
-    @CurlProtocols & @["--parallel", "--parallel-max", $max(1, parallel),
-    "-K", "-"], stdinData = cfg)
-
 type
   SourceKind = enum skDir, skUrl, skGithub
   Source = object
     kind: SourceKind
     base: string          ## directory or URL of the bundle (skDir, skUrl)
     gh: GithubSource      ## skGithub
+    token: string         ## a private source's bearer token (§7.1)
+    name: string          ## the source as given, for messages
 
 proc isHalfId(s: string): bool =
   s.len == 32 and s.allCharsInSet({'0' .. '9', 'a' .. 'f'})
@@ -441,23 +431,34 @@ proc fetchHalf(src: Source; staging: string; node: JsonNode;
     var urls: seq[tuple[url, dest: string]]
     for f in wanted:
       urls.add((src.base & "/" & rel & "/" & f, result / f))
-    download(urls, parallel)
+    download(urls, parallel, src.token, source = src.name)
   of skGithub:
     let files = halfFiles(manifestName, parts, extra)
     var jobs: seq[tuple[path, gitRef, dest: string]]
     for f in wanted:
       jobs.add((f, githubRefOf(src.gh.bundle, rel, files, f), result / f))
-    githubDownload(src.gh.repo, jobs, parallel)
+    githubDownload(src.gh.repo, jobs, parallel, src.token)
   of skDir: discard
 
 proc readLatest(source, system: string; staging: string;
-                expectedSha256 = ""):
+                expectedSha256 = ""; token = ""; signerKeys = ""):
     tuple[src: Source; latest: JsonNode] =
   ## The bundle's latest.json, read once. With `expectedSha256` (restore.sh's
   ## `--latest-sha256`), any other latest.json is refused before a field of
   ## it is used: the caller holds the parsed copy and never reads the source's
-  ## latest.json again (Workspace-Bundles.md §7, §9).
+  ## latest.json again (Workspace-Bundles.md §7, §9). With `signerKeys`, so
+  ## is one that does not carry a signature by one of those keys (§7.2).
+  ## `token` is sent to the source's own host only (§7.1).
   var text = ""
+  var signature = ""
+  var keys: seq[string]
+  if signerKeys.len > 0:
+    let keysText =
+      try: readFile(signerKeys)
+      except IOError as e:
+        bundleFail("cannot read the signer keys " & signerKeys & ": " & e.msg)
+    keys = signerKeyLines(keysText)
+  if keys.len > 0: discard requireExe("ssh-keygen")
   let expected = expectedSha256.toLowerAscii()
   if expected.len > 0 and (expected.len != 64 or
       not expected.allCharsInSet({'0' .. '9', 'a' .. 'f'})):
@@ -465,12 +466,20 @@ proc readLatest(source, system: string; staging: string;
       expectedSha256.escape)
   refuseHttp(source)
   if isGithubSource(source):
-    let gh = parseGithubSource(source)
-    result.src = Source(kind: skGithub, gh: gh)
+    let gh = parseGithubSource(source, token)
+    result.src = Source(kind: skGithub, gh: gh, token: token, name: source)
     let dest = staging / LatestName
     githubDownload(gh.repo, @[(gh.bundle & "/" & system & "/" & LatestName,
-      gh.gitRef, dest)], 1)
+      gh.gitRef, dest)], 1, token)
     text = readFile(dest)
+    if keys.len > 0:
+      # A signature that cannot be read is no signature, refused below.
+      try:
+        githubDownload(gh.repo, @[(gh.bundle & "/" & system & "/" &
+          LatestName & SignatureSuffix, gh.gitRef, dest & SignatureSuffix)],
+          1, token)
+        signature = readFile(dest & SignatureSuffix)
+      except BundleError, IOError: discard
   else:
     var base = source.strip(chars = {'/'}, leading = false)
     var latestRef = base / system / LatestName
@@ -481,15 +490,31 @@ proc readLatest(source, system: string; staging: string;
       base = base["file://".len .. ^1]
       latestRef = latestRef["file://".len .. ^1]
     if isUrl(base):
-      result.src = Source(kind: skUrl, base: base)
+      result.src = Source(kind: skUrl, base: base, token: token, name: source)
       let dest = staging / LatestName
-      download(@[(base & "/" & system & "/" & LatestName, dest)], 1)
+      download(@[(base & "/" & system & "/" & LatestName, dest)], 1, token,
+        source = source)
       text = readFile(dest)
+      if keys.len > 0:
+        # A signature that cannot be read is no signature, refused below.
+        try:
+          download(@[(base & "/" & system & "/" & LatestName &
+            SignatureSuffix, dest & SignatureSuffix)], 1, token,
+            source = source)
+          signature = readFile(dest & SignatureSuffix)
+        except BundleError, IOError: discard
     else:
-      result.src = Source(kind: skDir, base: base)
+      result.src = Source(kind: skDir, base: base, name: source)
       if not fileExists(latestRef):
         bundleFail("no bundle at " & latestRef)
       text = readFile(latestRef)
+      if keys.len > 0 and fileExists(latestRef & SignatureSuffix):
+        signature = readFile(latestRef & SignatureSuffix)
+  if keys.len > 0:
+    let scratch = privateScratchDir("repro-bundle-verify-")
+    defer: removeScratchDir(scratch)
+    verifySignature(text, signature, keys, scratch,
+      LatestName & " from " & source)
   if expected.len > 0 and sha256Hex(text) != expected:
     bundleFail("refusing " & LatestName & " from " & source & ": its SHA-256 " &
       "is " & sha256Hex(text) & ", not the " & expected & " of the " &
@@ -515,6 +540,54 @@ proc ensureZstdOnPath(h: NixHalf) =
       fileExists(h.zstd / "bin" / "zstd"):
     putEnv("PATH", h.zstd / "bin" & ":" & getEnv("PATH"))
 
+proc restoringUser(): string =
+  let name = getEnv("USER", getEnv("LOGNAME"))
+  (if name.len > 0: name & " (uid " & $geteuid() & ")"
+   else: "uid " & $geteuid())
+
+proc nixWriteProblem*(nixRoot: string): string =
+  ## "" when this user can write the Nix store and Nix's state directory a
+  ## Nix half is restored into (`nixRoot`, "/" in production), or create
+  ## them; otherwise what cannot be written, by whom (Workspace-Bundles.md
+  ## §7.3). Checked before anything is downloaded.
+  let rooted = nixRoot.len > 0 and nixRoot != "/"
+  let store = (if rooted: nixRoot / "nix" / "store" else: "/nix/store")
+  let state = (if rooted: nixRoot / "nix" / "var" / "nix"
+               else: getEnv("NIX_STATE_DIR", "/nix/var/nix"))
+  var dirs = @[store, state]
+  if dirExists(state / "db"): dirs.add(state / "db")
+  for dir in dirs:
+    var p = dir
+    while p.len > 1 and not dirExists(p): p = p.parentDir
+    if access(p.cstring, W_OK) != 0:
+      return (if p == dir: dir & " is not writable"
+              else: dir & " does not exist and cannot be created (" & p &
+                " is not writable)") & " by " & restoringUser() &
+        ": a Nix half is restored into a store its restorer can write, " &
+        "so restore as root, or as the owner of a single-user Nix " &
+        "installation; a multi-user (daemon) store takes root"
+  ""
+
+proc loginProfileOf(home: string): string =
+  ## The login profile bash reads for a user: the first of these that
+  ## exists, else a new ~/.profile.
+  for name in [".bash_profile", ".bash_login", ".profile"]:
+    if fileExists(home / name): return home / name
+  home / ".profile"
+
+proc sourceOnce(startup, file: string) =
+  ## One marked line in `startup` that sources `file`; none added when it
+  ## is there already.
+  let marker = "# repro bundle activation: " & file
+  let current = (if fileExists(startup): readFile(startup) else: "")
+  if marker in current: return
+  createDir(startup.parentDir)
+  var f = open(startup, fmAppend)
+  defer: f.close()
+  f.write((if current.len > 0 and not current.endsWith("\n"): "\n" else: "") &
+    marker & "\n[ -f " & quoteShell(file) & " ] && . " & quoteShell(file) &
+    "\n")
+
 proc restoreBundle*(opts: RestoreOptions): RestoreReport =
   var phaseStart = epochTime()
   template phase(name: string) =
@@ -525,7 +598,7 @@ proc restoreBundle*(opts: RestoreOptions): RestoreReport =
   let probeDir = createTempDir("repro-bundle-latest-", "")
   defer: removeDir(probeDir)
   let (src, latest) = readLatest(opts.source, system, probeDir,
-    opts.latestSha256)
+    opts.latestSha256, opts.token, opts.signerKeys)
   let halves = latest["halves"]
   # §7 step 2: every half's directory is checked before anything is fetched
   # or written, the halves already present included. A half this restorer
@@ -580,6 +653,13 @@ proc restoreBundle*(opts: RestoreOptions): RestoreReport =
     bundleFail("not enough disk for the workspace halves: they unpack to " &
       $(wsBytes shr 20) & " MiB and " & ws.parentDir & " has " &
       $(freeBytes(ws.parentDir) shr 20) & " MiB free (1 GiB margin required)")
+  # §7.3: a store this user cannot write is reported now, not after a
+  # download of the whole half.
+  if needNix:
+    let problem = nixWriteProblem(nixRoot)
+    if problem.len > 0:
+      bundleFail("cannot restore the Nix half, nothing was downloaded: " &
+        problem)
   phase("plan")
   let remote = src.kind != skDir
   let staging = (if remote: chooseStaging(opts.staging, compressed) else: "")
@@ -636,8 +716,18 @@ proc restoreBundle*(opts: RestoreOptions): RestoreReport =
   for env in result.native.devEnvs:
     if result.frozenDevEnv.len == 0: result.frozenDevEnv = env.scriptPath
   if opts.activate:
+    # §7 step 6, §7.3: root activates every user's shells through /etc; any
+    # other user activates their own, through files in their home.
+    let asRoot = geteuid() == 0
+    let home = getEnv("HOME")
+    if not asRoot and home.len == 0 and (opts.activationFile.len == 0 or
+        opts.bashrcFile.len == 0):
+      bundleFail("cannot activate the bundle for " & restoringUser() &
+        ": HOME is not set, and only root activates through /etc")
+    let configHome = getEnv("XDG_CONFIG_HOME", home / ".config")
     let file = (if opts.activationFile.len > 0: opts.activationFile
-                else: "/etc/profile.d/zz-repro-bundle.sh")
+                elif asRoot: "/etc/profile.d/zz-repro-bundle.sh"
+                else: configHome / "repro-bundle" / "activate.sh")
     # A login shell may read both the profile file and bash.bashrc; the guard
     # applies it once.
     var text = "# Written by `repro bundle restore --activate`.\n" &
@@ -645,6 +735,13 @@ proc restoreBundle*(opts: RestoreOptions): RestoreReport =
       "export __REPRO_BUNDLE_ACTIVE=1\n"
     if result.primaryEnv.len > 0:
       text.add(". " & quoteShell(result.primaryEnv) & "\n")
+      # The dev shell's own hook, as `nix develop` runs it: the captured
+      # environment assigns `shellHook` but never runs it (the capture drops
+      # its `eval` line), and a flake may export variables there, such as
+      # tool paths a test suite needs. Its output is discarded, and its
+      # failure does not end the shell.
+      text.add("if [ -n \"${shellHook:-}\" ]; then eval \"$shellHook\" " &
+        ">/dev/null 2>&1 || true; fi\n")
     if result.frozenDevEnv.len > 0:
       text.add("[ -f " & quoteShell(result.frozenDevEnv) & " ] && . " &
         quoteShell(result.frozenDevEnv) & "\n")
@@ -653,18 +750,21 @@ proc restoreBundle*(opts: RestoreOptions): RestoreReport =
     result.activationFile = file
     # Claude Code's tool shells are not login shells: they never read
     # /etc/profile.d, but they read /etc/bash.bashrc. One marked line there.
+    # A user's activation file is read by nothing on its own: one marked
+    # line in ~/.bashrc and one in their login profile.
     let bashrc = (if opts.bashrcFile.len > 0: opts.bashrcFile
-                  else: "/etc/bash.bashrc")
-    let marker = "# repro bundle activation: " & file
-    let current = (if fileExists(bashrc): readFile(bashrc) else: "")
-    if marker notin current:
-      createDir(bashrc.parentDir)
-      var f = open(bashrc, fmAppend)
-      f.write((if current.len > 0 and not current.endsWith("\n"): "\n" else: "") &
-        marker & "\n[ -f " & quoteShell(file) & " ] && . " & quoteShell(file) &
-        "\n")
-      f.close()
+                  elif asRoot: "/etc/bash.bashrc"
+                  else: home / ".bashrc")
+    sourceOnce(bashrc, file)
     result.bashrcFile = bashrc
+    # An activation file named by the caller is sourced from a login
+    # profile only when one is named too.
+    let profile = (if opts.profileFile.len > 0: opts.profileFile
+                   elif asRoot or opts.activationFile.len > 0: ""
+                   else: loginProfileOf(home))
+    if profile.len > 0:
+      sourceOnce(profile, file)
+      result.profileFile = profile
 
 # ---------------------------------------------------------------------------
 # publish (§6)
@@ -792,7 +892,8 @@ proc publishBundle*(opts: PublishOptions): PublishReport =
           for k, d in walkDir(sysDir / sub):
             if k == pcDir and fileExists(d / manifest):
               halves.add((sysName / sub / extractFilename(d), manifest))
-      for f in [LatestName, RestoreScriptName]:
+      for f in [LatestName, LatestName & SignatureSuffix, RestoreScriptName,
+                RestoreScriptName & SignatureSuffix]:
         if fileExists(sysDir / f):
           latestFiles.add((sysDir / f, bundle / sysName / f))
     let r = publishGithub(dir, bundle, repo, halves, latestFiles)
@@ -839,7 +940,11 @@ proc publishBundle*(opts: PublishOptions): PublishReport =
     uploadFiles(opts, @[(sysDir / LatestName,
       bundleUrl & "/" & sysRel & "/" & LatestName)], "no-cache",
       "application/json")
-    if fileExists(sysDir / RestoreScriptName):
-      uploadFiles(opts, @[(sysDir / RestoreScriptName,
-        bundleUrl & "/" & sysRel & "/" & RestoreScriptName)], "no-cache",
-        "text/x-shellscript")
+    # Each signature right after its file (§6, §7.2): a reader whose reads
+    # straddle this publish is refused and reads again.
+    for f in [LatestName & SignatureSuffix, RestoreScriptName,
+              RestoreScriptName & SignatureSuffix]:
+      if fileExists(sysDir / f):
+        uploadFiles(opts, @[(sysDir / f, bundleUrl & "/" & sysRel & "/" & f)],
+          "no-cache", (if f == RestoreScriptName: "text/x-shellscript"
+                       else: "text/plain"))

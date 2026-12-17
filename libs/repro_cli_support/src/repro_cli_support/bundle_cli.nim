@@ -50,6 +50,10 @@ type
     allowDevEnv*: bool         ## `restore --allow-dev-env`
     afterBootstrap*: bool      ## `restore --after-bootstrap`
     latestSha256*: string      ## `restore --latest-sha256`
+    profileFile*: string       ## `restore --profile-file`
+    tokenFd*: Option[int]      ## `restore --token-fd`
+    signerKeys*: string        ## `restore|setup-script --signer-keys`
+    signKey*: string           ## `create --sign-key`
     storeRoot*: string         ## `--store-root`
     actionCacheRoot*: string   ## `--action-cache-root`
     emitJson*: bool            ## `--json`
@@ -98,7 +102,8 @@ else:
           return 2
         var opts = CreateOptions(workspaceRoot: ws, selector: a.positional,
           outDir: outDir, name: a.name, nix: not a.noNix,
-          sources: not a.noSources, native: not a.noNative)
+          sources: not a.noSources, native: not a.noNative,
+          signKey: a.signKey)
         opts.nixOptions = NixHalfOptions(allShells: a.allShells,
           primary: a.primary, zstd: a.zstd, repro: a.repro,
           checkStable: a.checkStable)
@@ -133,6 +138,7 @@ else:
             " (the restoring disk must hold this)"
           echo "latest:  " & r.latestPath
           echo "restore: " & r.restoreScript
+          for sig in r.signatures: echo "signed:  " & sig
         return 0
       of "publish":
         if a.to.len == 0:
@@ -157,8 +163,12 @@ else:
           activationFile: a.activationFile,
           bashrcFile: a.bashrcFile,
           afterBootstrap: a.afterBootstrap, latestSha256: a.latestSha256,
+          profileFile: a.profileFile, signerKeys: a.signerKeys,
           storeRoot: storeRoot,
           actionCacheRoot: acRoot)
+        # §7.1: from the descriptor or the environment, never a flag value.
+        ro.token = bundleToken((if a.tokenFd.isSome: a.tokenFd.get else: -1),
+          getEnv(TokenVariable))
         if a.parallel.isSome: ro.parallel = a.parallel.get
         ro.importNative = proc (dir: string; manifest: JsonNode;
                                 bundleId: string): ImportReport =
@@ -178,6 +188,7 @@ else:
             "workspaceDir": r.workspaceDir, "primaryEnv": r.primaryEnv,
             "frozenDevEnv": r.frozenDevEnv,
             "activationFile": r.activationFile, "bashrcFile": r.bashrcFile,
+            "profileFile": r.profileFile,
             "notes": r.notes, "phaseSeconds": phases,
             "native": {"verifiedEntries": r.native.verifiedEntries,
               "rewitnessedRecords": r.native.rewitnessedRecords,
@@ -192,7 +203,17 @@ else:
           for n in r.notes: echo "note: " & n
           if r.activationFile.len > 0:
             echo "activated via " & r.activationFile & " (sourced from " &
-              r.bashrcFile & ")"
+              r.bashrcFile & (if r.profileFile.len > 0: " and " &
+                r.profileFile else: "") & ")"
+        return 0
+      of "setup-script":
+        if a.signerKeys.len == 0:
+          stderr.writeLine("repro bundle setup-script: --signer-keys=FILE " &
+            "is required")
+          return 2
+        echo renderSetupScript(a.positional,
+          signerKeyLines(readFile(a.signerKeys)),
+          (if a.activate: @["--activate"] else: @[]))
         return 0
       of "inspect":
         # docs/store-bundles.md §7 / docs/workspace-bundles.md: verified, and

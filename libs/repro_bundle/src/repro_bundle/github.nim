@@ -21,10 +21,18 @@
 ## Publishing may push to any remote git accepts (an `ssh://` one, say); it
 ## is the publisher's own credentials and choice, and holding it to https://
 ## would gain little: a plain-http push can be rewritten on the path anyway.
+##
+## A private repository is read with a bearer token (Workspace-Bundles.md
+## §7.1): every file through the contents API and `latest` through
+## `GET /repos/<repo>/commits/latest`, so the token goes to the API host
+## alone, never to raw.githubusercontent.com or the git remote, and never
+## across a redirect (`transfer.download`).
 
 import std/[algorithm, os, strtabs, strutils, tempfiles]
 import repro_local_store/store_bundle
-import ./exec
+import ./[exec, transfer]
+
+export transfer.CurlProtocols
 
 const
   GithubBatch* = 20
@@ -37,11 +45,6 @@ const
 proc githubRemoteBase*(): string =
   getEnv("REPRO_BUNDLE_GITHUB_REMOTE", "https://github.com").strip(
     chars = {'/'}, leading = false)
-
-const CurlProtocols* = ["--proto", "=https,file", "--proto-redir", "=https"]
-  ## Every bundle download: https:// or file:// only, and a redirect only to
-  ## https://, so a server cannot downgrade a transfer to plain http
-  ## (https://curl.se/docs/manpage.html#--proto).
 
 proc downloadBase(variable, default: string): string =
   ## `variable`'s value or `default`, refused unless it is https:// or
@@ -127,9 +130,28 @@ proc lsRemoteHead*(repo, branch: string): string =
     if fields.len == 2: return fields[0]
   ""
 
-proc parseGithubSource*(s: string): GithubSource =
+proc refPath(gitRef: string): string =
+  ## A ref as the contents API's `ref` query value: its slashes escaped.
+  gitRef.replace("/", "%2F")
+
+proc apiLatestCommit(repo, branch, token: string): string =
+  ## The commit `branch` points at, asked of the API with the token
+  ## (`commits/<branch>`, `Accept: application/vnd.github.sha`).
+  let scratch = createTempDir("repro-bundle-ref-", "")
+  defer: removeDir(scratch)
+  download(@[(githubApiBase() & "/repos/" & repo & "/commits/" & branch,
+    scratch / "sha")], 1, token, @["Accept: application/vnd.github.sha"],
+    "github:" & repo)
+  result = readFile(scratch / "sha").strip()
+  if result.len notin [40, 64] or
+      not result.allCharsInSet({'0' .. '9', 'a' .. 'f'}):
+    bundleFail("the API of github:" & repo & " named no commit for `" &
+      branch & "`")
+
+proc parseGithubSource*(s: string; token = ""): GithubSource =
   ## `github:OWNER/REPO[@REF]/BUNDLE`. Without `@REF`, `latest` is pinned to
-  ## its current commit: raw.githubusercontent.com caches branch URLs.
+  ## its current commit: raw.githubusercontent.com caches branch URLs. With
+  ## a token, the commit is asked of the API, the one host the token goes to.
   var rest = s["github:".len .. ^1].strip(chars = {'/'})
   let parts = rest.split('/')
   if parts.len < 3:
@@ -141,6 +163,8 @@ proc parseGithubSource*(s: string): GithubSource =
     repoName = repoName[0 ..< at]
   result.repo = parts[0] & "/" & repoName
   result.bundle = parts[2 .. ^1].join("/")
+  if result.gitRef.len == 0 and token.len > 0:
+    result.gitRef = apiLatestCommit(result.repo, LatestBranch, token)
   if result.gitRef.len == 0:
     result.gitRef = lsRemoteHead(result.repo, LatestBranch)
     if result.gitRef.len == 0:
@@ -149,11 +173,21 @@ proc parseGithubSource*(s: string): GithubSource =
 
 proc githubDownload*(repo: string;
                      jobs: seq[tuple[path, gitRef, dest: string]];
-                     parallel: int) =
+                     parallel: int; token = "") =
   ## Each file from raw.githubusercontent.com (which serves a public
   ## repository to anyone, including a setup script), falling back to the
   ## contents API (a private repository attached to a running session).
+  ## With a token, every file from the contents API, with the token, and
+  ## nothing from raw.githubusercontent.com (§7.1).
   if jobs.len == 0: return
+  if token.len > 0:
+    var urls: seq[tuple[url, dest: string]]
+    for (path, gitRef, dest) in jobs:
+      urls.add((githubApiBase() & "/repos/" & repo & "/contents/" & path &
+        "?ref=" & refPath(gitRef), dest))
+    download(urls, parallel, token, @["Accept: application/vnd.github.raw"],
+      "github:" & repo)
+    return
   var list = ""
   for (path, gitRef, dest) in jobs:
     list.add(dest & "\0" & path & "\0" & gitRef & "\0")

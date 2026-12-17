@@ -82,7 +82,7 @@ const
     "repro cache derive-key", "repro cache gen-key", "repro cache key",
     "repro cache explain", "repro cache sharing", "repro bundle",
     "repro bundle create", "repro bundle publish", "repro bundle restore",
-    "repro bundle inspect",
+    "repro bundle setup-script", "repro bundle inspect",
     "repro reap", "repro launch-plan", "repro launch-plan show",
     "repro launch-plan id", "repro cert-signer", "repro cert-signer serve",
     "repro cert-signer registration", "repro self", "repro self install",

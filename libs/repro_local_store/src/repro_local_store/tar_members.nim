@@ -234,7 +234,8 @@ proc kindOf*(s: MemberSet; name: string): char =
   ## The type letter of the admitted member `name`, or '\0'.
   s.kinds.getOrDefault(name, '\0')
 
-proc admit*(s: var MemberSet; m: TarMember): string =
+proc admit*(s: var MemberSet; m: TarMember;
+            linksToSymlinks = false): string =
   ## Check `m` against the rules every bundle half applies, and record it.
   ## "" when it is acceptable, otherwise the reason, naming the member:
   ## * its type is a file, a hard link, a symlink or a directory;
@@ -243,7 +244,12 @@ proc admit*(s: var MemberSet; m: TarMember): string =
   ## * a hard link's target obeys the same rules and is an earlier
   ##   regular-file member (GNU tar always archives a file before the links
   ##   to it; a link to a name not yet extracted would link whatever is
-  ##   already on disk there).
+  ##   already on disk there). With `linksToSymlinks`, an earlier symlink
+  ##   member too: Nix's store optimisation hard-links identical symlinks,
+  ##   and tar archives the second name as a hard link to the first
+  ##   (Workspace-Bundles.md §7 step 3.2). Extracted, that name is a second
+  ##   name of the symlink (`link(2)` does not follow one), so it is
+  ##   recorded as a symlink member, and nothing may lie beneath it either.
   ## The symlink-ancestor rule needs every name, so it is in `finish`.
   if m.kind notin CarriedKinds:
     return "member " & quoted(m.name) & " has type '" & m.kind &
@@ -259,9 +265,16 @@ proc admit*(s: var MemberSet; m: TarMember): string =
     if targetProblem.len > 0:
       return "hard link " & quoted(m.name) & " names " &
         quoted(m.linkTarget) & ", " & targetProblem
-    if s.kinds.getOrDefault(m.linkTarget, '\0') != '-':
+    let targetKind = s.kinds.getOrDefault(m.linkTarget, '\0')
+    if targetKind == 'l' and linksToSymlinks:
+      # A second name of a symlink is a symlink.
+      s.kinds[name] = 'l'
+      inc s.symlinks
+      return ""
+    if targetKind != '-':
       return "hard link " & quoted(m.name) & " names " &
-        quoted(m.linkTarget) & ", which is not an earlier regular-file member"
+        quoted(m.linkTarget) & ", which is not an earlier regular-file " &
+        (if linksToSymlinks: "or symlink member" else: "member")
   s.kinds[name] = m.kind
   if m.kind == 'l':
     inc s.symlinks

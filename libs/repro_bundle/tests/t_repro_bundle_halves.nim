@@ -41,9 +41,11 @@
 import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, osproc, sequtils, streams, strutils, tempfiles,
             unittest]
-from std/posix import Stat, lstat, umask
+from std/posix import Stat, lstat, umask, geteuid
 import repro_bundle
-import repro_bundle/[nix_half, sources_half, select, bootstrap, github]
+import repro_bundle/[nix_half, sources_half, select, bootstrap, github,
+                    signing, transfer]
+import repro_local_store/tar_members
 import repro_local_store/store_bundle
 import repro_test_support/reasoned_skip
 import repro_core/host_nix_calls
@@ -382,7 +384,7 @@ const RestoreScriptTools = ["bash", "sh", "curl", "nix-store", "nix-hash", "tar"
   "flock", "comm", "wc", "stat",
   "zstd", "sha256sum", "df", "awk", "xargs", "mktemp", "sort", "join", "cmp",
   "diff", "cut", "sed", "tr", "cat", "chmod", "rm", "mkdir", "touch", "tee",
-  "date", "dirname", "tail", "head"]
+  "date", "dirname", "tail", "head", "id", "ssh-keygen", "uname", "git"]
 
 proc restoreScriptPath(top: string): string =
   ## A PATH holding the tools restore.sh may use and no `repro`, as on a
@@ -2047,6 +2049,12 @@ proc handoffOptions(args: seq[string]): RestoreOptions =
       result.activationFile = a["--activation-file=".len .. ^1]
     elif a.startsWith("--bashrc-file="):
       result.bashrcFile = a["--bashrc-file=".len .. ^1]
+    elif a.startsWith("--profile-file="):
+      result.profileFile = a["--profile-file=".len .. ^1]
+    elif a.startsWith("--signer-keys="):
+      result.signerKeys = a["--signer-keys=".len .. ^1]
+    elif a.startsWith("--token-fd="):
+      discard  # the token itself arrives on that descriptor
     else: doAssert false, "unexpected handoff argument " & a
 
 suite "the bootstrap's handoff reads the latest.json restore.sh was made from":
@@ -2499,3 +2507,943 @@ suite "a sources half's modes are not the archive's":
       checkpoint "modes the archive set: " & bad.join(", ")
       check bad.len == 0
       check modeBits(ws / "lib" / "a") == 0o755
+
+# ---------------------------------------------------------------------------
+# Restore prerequisites for cloud environments (Workspace-Bundles.md §7.1 to
+# §7.3, §7 step 3.2 and step 6): private sources, optimised stores, signed
+# pointers, and restoring without root.
+# Everything here is synthetic: a made-up token, a key made for the run, and
+# HTTPS servers on loopback with a certificate `openssl` makes for them.
+# ---------------------------------------------------------------------------
+
+const SyntheticToken = "tok_SYNTHETIC.only-for-tests~0123456789+/="
+  ## No service issues this; it only has to be recognisable in a grep.
+
+const PrivateServer = """
+import http.server, os, socketserver, ssl, sys, threading, urllib.parse
+cert, key, logdir, root, token = sys.argv[1:6]
+# The API host (127.0.0.1) answers only `Authorization: Bearer <token>`
+# (any request when token is "-"). It serves the small files itself and
+# redirects every part to the asset host (localhost, another host and port),
+# which answers anyone. Both record each request with its Authorization.
+#   /u/<rel>                                  root/u/<rel>
+#   /api/repos/<o>/<r>/contents/<p>?ref=<ref> root/gh/<o>/<r>/<ref>/<p>
+#   /api/repos/<o>/<r>/commits/latest         root/latest-sha
+SMALL = (".json", ".sig", ".sh")
+def log(name, line):
+    with open(os.path.join(logdir, name), "a") as f:
+        f.write(line + "\n")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def send(self, code, body=b"", loc=None):
+        self.send_response(code)
+        if loc: self.send_header("Location", loc)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def file(self, path):
+        try:
+            with open(path, "rb") as f: data = f.read()
+        except OSError:
+            return self.send(404)
+        self.send(200, data)
+class Api(H):
+    def do_GET(self):
+        auth = self.headers.get("Authorization", "-")
+        log("api-hits", "%s\t%s" % (self.path, auth))
+        if token != "-" and auth != "Bearer " + token:
+            return self.send(401)
+        u = urllib.parse.urlsplit(self.path)
+        to = "https://localhost:%d/asset/" % asset.server_address[1]
+        if u.path.startswith("/u/"):
+            rel = u.path[3:]
+            if rel.endswith(SMALL):
+                return self.file(os.path.join(root, "u", rel))
+            return self.send(302, loc=to + "u/" + rel)
+        if u.path.startswith("/api/repos/"):
+            rest = u.path[len("/api/repos/"):].split("/", 3)
+            if len(rest) >= 3 and rest[2] == "commits":
+                return self.file(os.path.join(root, "latest-sha"))
+            if len(rest) == 4 and rest[2] == "contents":
+                ref = urllib.parse.parse_qs(u.query).get("ref", [""])[0]
+                rel = "/".join([rest[0], rest[1], ref, rest[3]])
+                if rest[3].endswith(SMALL):
+                    return self.file(os.path.join(root, "gh", rel))
+                return self.send(302, loc=to + "gh/" + urllib.parse.quote(rel))
+        self.send(404)
+class Asset(H):
+    def do_GET(self):
+        log("asset-hits", "%s\t%s" % (self.path,
+            self.headers.get("Authorization", "-")))
+        p = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path)
+        if p.startswith("/asset/"):
+            return self.file(os.path.join(root, p[len("/asset/"):]))
+        self.send(404)
+class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(cert, key)
+asset = Server(("127.0.0.1", 0), Asset)
+asset.socket = ctx.wrap_socket(asset.socket, server_side=True)
+api = Server(("127.0.0.1", 0), Api)
+api.socket = ctx.wrap_socket(api.socket, server_side=True)
+threading.Thread(target=asset.serve_forever, daemon=True).start()
+print("READY %d %d" % (api.server_address[1], asset.server_address[1]), flush=True)
+api.serve_forever()
+"""
+
+type PrivateFixture = object
+  server: Process
+  api: string      ## https://127.0.0.1:PORT, which wants the token
+  asset: string    ## https://localhost:PORT, the redirect target
+  caBundle: string
+  logDir: string
+  root: string     ## what the servers serve: <root>/u, <root>/gh
+
+proc startPrivateFixture(top, token: string): PrivateFixture =
+  ## Two https:// servers on loopback, as `PrivateServer` describes, with a
+  ## certificate for both 127.0.0.1 and localhost.
+  let openssl = findExe("openssl")
+  let python = findExe("python3")
+  doAssert openssl.len > 0 and python.len > 0,
+    "openssl (in the dev shell) and python3 are needed"
+  result.logDir = top / "private-log"
+  result.root = top / "srv"
+  createDir(result.logDir)
+  createDir(result.root / "u")
+  createDir(result.root / "gh")
+  result.caBundle = top / "private-cert.pem"
+  let key = top / "private-key.pem"
+  discard sh(quoteShell(openssl) & " req -x509 -newkey rsa:2048 -nodes" &
+    " -days 2 -subj /CN=localhost" &
+    " -addext subjectAltName=DNS:localhost,IP:127.0.0.1" &
+    " -keyout " & quoteShell(key) & " -out " & quoteShell(result.caBundle) &
+    " 2>&1")
+  writeFile(top / "private-server.py", PrivateServer)
+  result.server = startProcess(python, args = ["-I", top /
+    "private-server.py", result.caBundle, key, result.logDir, result.root,
+    token], options = {poStdErrToStdOut})
+  var ready = ""
+  try: ready = result.server.outputStream.readLine()
+  except IOError: discard
+  if not ready.startsWith("READY "):
+    result.server.kill()
+    discard result.server.waitForExit()
+    # readall-ok: diagnostic from a server that left or was stopped
+    let early = ready & result.server.outputStream.readAll()
+    result.server.close()
+    doAssert false, "private fixture did not start:\n" & early
+  let ports = ready["READY ".len .. ^1].split(' ')
+  result.api = "https://127.0.0.1:" & ports[0]
+  result.asset = "https://localhost:" & ports[1]
+
+proc stop(f: PrivateFixture) =
+  f.server.kill()
+  discard f.server.waitForExit()
+  f.server.close()
+
+proc requests(f: PrivateFixture; name: string): seq[tuple[path, auth: string]] =
+  ## Every request `name` ("api-hits", "asset-hits") recorded, with the
+  ## Authorization header it carried ("-" for none).
+  let p = f.logDir / name
+  if fileExists(p):
+    for line in readFile(p).splitLines():
+      let t = line.find('\t')
+      if t > 0: result.add((line[0 ..< t], line[t + 1 .. ^1]))
+
+proc clearRequests(f: PrivateFixture) =
+  for n in ["api-hits", "asset-hits"]: removeFile(f.logDir / n)
+
+template withEnv(pairs: openArray[(string, string)]; body: untyped) =
+  ## `body` with each variable of `pairs` set ("" unsets it), and the
+  ## caller's values put back after.
+  block:
+    var before: seq[(string, bool, string)]
+    for (k, v) in pairs:
+      before.add((k, existsEnv(k), getEnv(k)))
+      if v.len > 0: putEnv(k, v) else: delEnv(k)
+    try:
+      body
+    finally:
+      for (k, had, v) in before:
+        if had: putEnv(k, v) else: delEnv(k)
+
+proc argvLoggingTools(top, log: string): string =
+  ## Like `restoreScriptPath`, but each tool is a wrapper that appends its
+  ## command line to `log` before running the real one: what any user of the
+  ## machine could read in /proc while it runs.
+  result = top / "argv-tools"
+  createDir(result)
+  let bash = findExe("bash")
+  for tool in RestoreScriptTools:
+    let exe = findExe(tool, followSymlinks = false)
+    if exe.len == 0 or fileExists(result / tool): continue
+    writeFile(result / tool, "#!" & bash & "\nprintf '%s\\n' \"" & tool &
+      " $*\" >> " & quoteShell(log) & "\nexec " & quoteShell(exe) &
+      " \"$@\"\n")
+    setFilePermissions(result / tool, {fpUserRead, fpUserWrite, fpUserExec})
+
+proc filesHolding(roots: openArray[string]; needle: string): seq[string] =
+  ## Every regular file under `roots` (files or directories, links not
+  ## followed) whose bytes contain `needle`.
+  for r in roots:
+    if fileExists(r) and not symlinkExists(r):
+      if needle in readFile(r): result.add(r)
+    elif dirExists(r):
+      for p in walkDirRec(r, yieldFilter = {pcFile}):
+        try:
+          if needle in readFile(p): result.add(p)
+        except IOError: discard
+
+proc recordingRepro(tools, argsFile, tokenFile: string) =
+  ## The `repro` restore.sh hands over to: it records its arguments, and
+  ## the token on descriptor 3 when it is given `--token-fd=3`.
+  writeFile(tools / "repro", "#!/bin/sh\nprintf '%s\\n' \"$@\" > " &
+    quoteShell(argsFile) & "\ncase \" $* \" in *\" --token-fd=3 \"*) cat <&3 > " &
+    quoteShell(tokenFile) & " ;; esac\n")
+  setFilePermissions(tools / "repro", {fpUserRead, fpUserWrite, fpUserExec})
+
+proc nixHalfBundle(top, bundle: string; envBody: string):
+    tuple[h: NixHalf; latest: string; envPath: string] =
+  ## A bundle of one Nix half at `bundle` (latest.json and restore.sh as
+  ## `create` writes them), whose primary shell environment is a store path
+  ## holding `envBody`.
+  let tree = top / "nix-payload"
+  createDir(tree)
+  writeFile(tree / "env.sh", envBody)
+  writeFile(tree / "lib.so", "lib\n")
+  let a = nixStoreAdd(tree)
+  let b = nixStoreAdd(tree / "env.sh")
+  let system = hostSystem()
+  let id = "0123456789abcdef0123456789abcdef"
+  let partsDir = bundle / system / NixHalfDir / id
+  let packed = packNixHalf(@[a, b], partsDir, 3, 128 * 1024)
+  result.h = NixHalf(id: id, system: system,
+    zstd: storePathOf(expandFilename(findExe("zstd"))), paths: @[a, b],
+    unpackedBytes: packed.unpackedBytes,
+    compressedBytes: packed.compressedBytes, parts: packed.parts,
+    registration: packed.registration,
+    shells: @[BundleShell(name: "t:default", input: a, env: b)],
+    primary: "t:default")
+  var nix = result.h.toJson
+  nix["dir"] = %(system / NixHalfDir / id)
+  result.latest = pretty(%*{"schema": BundleSchema, "name": "demo",
+    "system": system, "workspace_dir": top / "ws", "halves": {"nix": nix}}) &
+    "\n"
+  result.envPath = b
+  writeFile(bundle / system / LatestName, result.latest)
+  writeFile(bundle / system / RestoreScriptName, renderRestoreScript(
+    parseJson(result.latest), true, result.h, sha256Hex(result.latest)))
+
+proc synthKey(top, name: string): tuple[priv, pub: string] =
+  ## An ed25519 key made for this run.
+  result.priv = top / name
+  result.pub = top / (name & ".pub")
+  discard sh("ssh-keygen -q -t ed25519 -N '' -C synthetic-" & name & " -f " &
+    quoteShell(result.priv))
+
+proc haveTools(tools: openArray[string]): bool =
+  for t in tools:
+    if findExe(t).len == 0: return false
+  true
+
+# --- U1 ---------------------------------------------------------------------
+# Red-then-green, recorded in the commit: with `transfer.download`'s second
+# transfer given the token's header as well, the asset host's log shows it
+# and the first two cases fail; with restore.sh's `fetch` doing the same,
+# the third does.
+
+suite "a private source is read with a token sent only to its host":
+  test "restore_from_a_private_source_with_a_token: an https:// source":
+    if not haveTools(["git", "zstd", "curl", "openssl", "python3"]):
+      skip("git, zstd, curl, openssl and python3 are needed")
+    else:
+      let top = createTempDir("repro-bundle-private-", "")
+      defer: removeDir(top)
+      let f = startPrivateFixture(top, SyntheticToken)
+      defer: f.stop()
+      let ws = top / "ws"
+      fixtureWorkspace(ws)
+      discard createBundle(CreateOptions(workspaceRoot: ws, selector: "demo",
+        outDir: f.root / "u", sources: true, level: 1))
+      let src = f.api & "/u/demo"
+      withEnv([("CURL_CA_BUNDLE", f.caBundle), ("NO_PROXY", "127.0.0.1,localhost"),
+               ("no_proxy", "127.0.0.1,localhost"), (TokenVariable, "")]):
+        # Without the token: refused, naming the source and the need.
+        var refused = ""
+        try: discard restoreBundle(RestoreOptions(source: src,
+          workspaceDir: top / "none" / "ws"))
+        except BundleError as e: refused = e.msg
+        checkpoint "without a token: " & refused
+        check src in refused
+        check "HTTP 401" in refused
+        check "needs a token" in refused
+        check not dirExists(top / "none")
+        # With a token the source does not accept.
+        refused = ""
+        try: discard restoreBundle(RestoreOptions(source: src,
+          workspaceDir: top / "wrong" / "ws", token: "not-the-token"))
+        except BundleError as e: refused = e.msg
+        check "refused the token" in refused
+        check not dirExists(top / "wrong")
+        # With it.
+        f.clearRequests()
+        let r = restoreBundle(RestoreOptions(source: src,
+          workspaceDir: top / "ok" / "ws", token: SyntheticToken))
+        check r.restored == @["sources"]
+        check readFile(top / "ok" / "ws" / "lib" / "src" / "lib.nim") ==
+          "echo 1\n"
+        let api = f.requests("api-hits")
+        let asset = f.requests("asset-hits")
+        checkpoint "api: " & $api
+        checkpoint "asset: " & $asset
+        check api.anyIt(it.path.endsWith("/" & LatestName))
+        check api.allIt(it.auth == "Bearer " & SyntheticToken)
+        # Positive control: the parts really were redirected, so the asset
+        # host was asked, and never with the token.
+        check asset.anyIt(it.path.startsWith("/asset/u/demo/sources/"))
+        check asset.allIt(it.auth == "-")
+      # And the token is read from a descriptor, or the environment, never
+      # both, and never one with a character that could end a header.
+      let tokenFile = top / "token.in"
+      writeFile(tokenFile, SyntheticToken & "\n")
+      let fh = open(tokenFile, fmRead)
+      check bundleToken(fh.getFileHandle.int, "") == SyntheticToken
+      fh.close()
+      check bundleToken(-1, SyntheticToken) == SyntheticToken
+      check bundleToken(-1, "") == ""
+      let fh2 = open(tokenFile, fmRead)
+      expect BundleError:
+        discard bundleToken(fh2.getFileHandle.int, SyntheticToken)
+      fh2.close()
+      for bad in ["a\"b", "a b", "a\nb", "a\\b"]:
+        expect BundleError:
+          discard bundleToken(-1, bad)
+
+  test "restore_from_a_private_source_with_a_token: a github: source":
+    if not haveTools(["git", "zstd", "curl", "openssl", "python3"]):
+      skip("git, zstd, curl, openssl and python3 are needed")
+    else:
+      let top = createTempDir("repro-bundle-private-gh-", "")
+      defer: removeDir(top)
+      let f = startPrivateFixture(top, SyntheticToken)
+      defer: f.stop()
+      let ws = top / "ws"
+      fixtureWorkspace(ws)
+      let outDir = top / "out"
+      discard createBundle(CreateOptions(workspaceRoot: ws, selector: "demo",
+        outDir: outDir, sources: true, level: 1))
+      let remotes = top / "remotes"
+      createDir(remotes / "acme")
+      discard sh("git init -q --bare " & quoteShell(remotes / "acme" / "bundles"))
+      withEnv([("REPRO_BUNDLE_GITHUB_REMOTE", "file://" & remotes)]):
+        discard publishBundle(PublishOptions(bundleDir: outDir / "demo",
+          target: "github:acme/bundles"))
+      snapshotBranches(remotes / "acme" / "bundles", f.root / "gh",
+        "acme/bundles")
+      writeFile(f.root / "latest-sha", sh("git -C " &
+        quoteShell(remotes / "acme" / "bundles") & " rev-parse latest"))
+      # The git remote is unreachable and raw.githubusercontent.com is the
+      # asset host, which answers only /asset/: with a token, neither may
+      # be needed.
+      withEnv([("CURL_CA_BUNDLE", f.caBundle), ("NO_PROXY", "127.0.0.1,localhost"),
+               ("no_proxy", "127.0.0.1,localhost"), (TokenVariable, ""),
+               ("REPRO_BUNDLE_GITHUB_REMOTE", "file://" & top / "nowhere"),
+               ("REPRO_BUNDLE_GITHUB_RAW", f.asset & "/raw"),
+               ("REPRO_BUNDLE_GITHUB_API", f.api & "/api")]):
+        let r = restoreBundle(RestoreOptions(source: "github:acme/bundles/demo",
+          workspaceDir: top / "fresh" / "ws", token: SyntheticToken))
+        check r.restored == @["sources"]
+        check readFile(top / "fresh" / "ws" / "lib" / "src" / "lib.nim") ==
+          "echo 1\n"
+        let api = f.requests("api-hits")
+        let asset = f.requests("asset-hits")
+        checkpoint "api: " & $api
+        checkpoint "asset: " & $asset
+        check api.anyIt(it.path == "/api/repos/acme/bundles/commits/latest")
+        check api.anyIt(it.path.startsWith("/api/repos/acme/bundles/contents/demo/"))
+        check api.allIt(it.auth == "Bearer " & SyntheticToken)
+        check asset.anyIt(it.path.startsWith("/asset/gh/"))
+        check asset.allIt(it.auth == "-")
+        check not asset.anyIt(it.path.startsWith("/raw/"))
+
+  test "restore_never_writes_the_token: restore.sh, its handoff and every command line":
+    if not haveTools(["nix-store", "nix-hash", "zstd", "curl", "openssl",
+        "python3", "flock"]):
+      skip("nix-store, nix-hash, zstd, curl, openssl, python3 and flock are needed")
+    else:
+      let top = createTempDir("repro-bundle-private-sh-", "")
+      defer:
+        discard execCmdEx("chmod -R u+w " & quoteShell(top))
+        removeDir(top)
+      let f = startPrivateFixture(top, SyntheticToken)
+      defer: f.stop()
+      let bundle = f.root / "u" / "demo"
+      let (_, latest, envPath) = nixHalfBundle(top, bundle,
+        "export T_REPRO_PRIVATE=1\n")
+      let system = hostSystem()
+      let argvLog = top / "argv.log"
+      let tools = argvLoggingTools(top, argvLog)
+      let argsFile = top / "handoff.args"
+      let tokenOut = top / "handoff.token"
+      recordingRepro(tools, argsFile, tokenOut)
+      let script = bundle / system / RestoreScriptName
+      let src = f.api & "/u/demo"
+      let base = "env -i PATH=" & quoteShell(tools) & " TMPDIR=" &
+        quoteShell(top) & " REPRO_BUNDLE_STRICT=1 CURL_CA_BUNDLE=" &
+        quoteShell(f.caBundle)
+      # Without the token: refused, naming the source; nothing restored.
+      let noRoot = top / "no-root"
+      let noLog = top / "no.log"
+      let (noOut, noCode) = execCmdEx(base & " REPRO_BUNDLE_LOG=" &
+        quoteShell(noLog) & " REPRO_BUNDLE_NIX_ROOT=" & quoteShell(noRoot) &
+        " bash " & quoteShell(script) & " " & quoteShell(src))
+      checkpoint "without a token: exit " & $noCode & "\n" & noOut
+      doAssert fileExists(noLog), noOut
+      check noCode != 0
+      check ("nix half download from " & src & " failed") in readFile(noLog)
+      check "REPRO_BUNDLE_TOKEN or --token-fd" in readFile(noLog)
+      check not pathValid(noRoot, envPath)
+      # With the token in the environment, then on a descriptor.
+      let tokenIn = top / "token.in"
+      writeFile(tokenIn, SyntheticToken & "\n")
+      var logs: seq[string]
+      var roots: seq[string]
+      for (label, how) in [("env", " REPRO_BUNDLE_TOKEN=" &
+                              quoteShell(SyntheticToken) & " bash " &
+                              quoteShell(script) & " " & quoteShell(src)),
+                           ("fd", " bash " & quoteShell(script) & " " &
+                              quoteShell(src) & " --token-fd=7 7<" &
+                              quoteShell(tokenIn))]:
+        f.clearRequests()
+        removeFile(argsFile)
+        removeFile(tokenOut)
+        let root = top / ("root-" & label)
+        let log = top / ("restore-" & label & ".log")
+        let (output, code) = execCmdEx(base & " REPRO_BUNDLE_LOG=" &
+          quoteShell(log) & " REPRO_BUNDLE_NIX_ROOT=" & quoteShell(root) & how)
+        checkpoint label & ": exit " & $code & "\n" &
+          (if fileExists(log): readFile(log) else: output)
+        check code == 0
+        check "nix half restored" in readFile(log)
+        check pathValid(root, envPath)
+        let args = readFile(argsFile).strip().splitLines()
+        check "--token-fd=3" in args
+        check not args.anyIt(SyntheticToken in it)
+        check readFile(tokenOut) == SyntheticToken
+        let api = f.requests("api-hits")
+        let asset = f.requests("asset-hits")
+        checkpoint "api: " & $api
+        checkpoint "asset: " & $asset
+        check api.allIt(it.auth == "Bearer " & SyntheticToken)
+        check asset.anyIt(it.path.startsWith("/asset/u/demo/" & system & "/nix/"))
+        check asset.allIt(it.auth == "-")
+        logs.add(log)
+        roots.add(root)
+      # Both at once: refused before anything is fetched.
+      let bothLog = top / "both.log"
+      f.clearRequests()
+      let (_, bothCode) = execCmdEx(base & " REPRO_BUNDLE_LOG=" &
+        quoteShell(bothLog) & " REPRO_BUNDLE_NIX_ROOT=" &
+        quoteShell(top / "both-root") & " REPRO_BUNDLE_TOKEN=" &
+        quoteShell(SyntheticToken) & " bash " & quoteShell(script) & " " &
+        quoteShell(src) & " --token-fd=7 7<" & quoteShell(tokenIn))
+      check bothCode != 0
+      check "refusing both REPRO_BUNDLE_TOKEN and --token-fd" in readFile(bothLog)
+      check f.requests("api-hits").len == 0
+      # The handoff, as the `repro` restore.sh ran would make it, through
+      # the same argv-logging tools, activating into files of this test's.
+      let opts0 = handoffOptions(readFile(argsFile).strip().splitLines())
+      var opts = opts0
+      opts.token = readFile(tokenOut)
+      opts.activate = true
+      opts.activationFile = top / "etc" / "zz-repro-bundle.sh"
+      opts.bashrcFile = top / "etc" / "bash.bashrc"
+      opts.workspaceDir = top / "ws"
+      withEnv([("PATH", tools & ":" & getEnv("PATH")),
+               ("CURL_CA_BUNDLE", f.caBundle), ("NO_PROXY", "127.0.0.1,localhost"),
+               ("no_proxy", "127.0.0.1,localhost"), (TokenVariable, "")]):
+        let r = restoreBundle(opts)
+        check r.primaryEnv == envPath
+      check sha256Hex(latest).len == 64
+      # Nothing the restore wrote holds the token, and no command line did.
+      let argv = readFile(argvLog)
+      check "curl " in argv  # positive control: the wrappers really ran
+      check SyntheticToken notin argv
+      let holding = filesHolding(logs & roots & @[noLog, bothLog,
+        top / "etc", top / "ws", argsFile], SyntheticToken)
+      checkpoint "files holding the token: " & $holding
+      check holding.len == 0
+
+# --- U4 ---------------------------------------------------------------------
+# Red-then-green, recorded in the commit: with `admit`'s `linksToSymlinks`
+# ignored, or restore.sh's awk accepting only regular-file targets, the first
+# case is refused by that entry point ("not an earlier regular-file member":
+# every restore of a half made on an optimised store, before the fix). With
+# a hard link to a
+# symlink not counted as a symlink, the second case writes outside the
+# store.
+
+proc optimisedStore(top: string): tuple[root: string; paths: seq[string]] =
+  ## Two store paths in a store of their own, under `<top>/src-root`, run
+  ## through Nix's real store optimisation: identical symlinks (relative and
+  ## absolute) and identical files within a path and across the two end up
+  ## as one inode each.
+  result.root = top / "src-root"
+  let a = top / "opt-a"
+  createDir(a / "lib")
+  writeFile(a / "lib" / "libm.so.6.2.2", "mpfr\n")
+  createSymlink("libm.so.6.2.2", a / "lib" / "libm.so")
+  createSymlink("libm.so.6.2.2", a / "lib" / "libm.so.6")
+  writeFile(a / "lib" / "same-1", "same\n")
+  writeFile(a / "lib" / "same-2", "same\n")
+  let b = top / "opt-b"
+  createDir(b / "bin")
+  createSymlink("libm.so.6.2.2", b / "bin" / "also")
+  createSymlink("/nix/store/absolute-target", b / "bin" / "abs-1")
+  createSymlink("/nix/store/absolute-target", b / "bin" / "abs-2")
+  writeFile(b / "bin" / "same-3", "same\n")
+  let opts = " --option min-free 0 --option auto-optimise-store false"
+  for d in [a, b]:
+    result.paths.add(sh("nix-store --store " & quoteShell(result.root) & opts &
+      " --add " & quoteShell(d) & " 2>/dev/null").strip())
+  discard sh("nix-store --store " & quoteShell(result.root) & opts &
+    " --optimise 2>&1")
+
+proc linkCount(path: string): int =
+  var st: Stat
+  doAssert lstat(path.cstring, st) == 0, path
+  int(st.st_nlink)
+
+proc relink(stream: string): seq[tuple[name, target: string]] =
+  ## The hard-link members of the tar listing `stream`, by name and target.
+  for line in stream.splitLines():
+    if line.startsWith("h"):
+      let q = line.find('"')
+      let infix = line.find("\" link to \"")
+      if q >= 0 and infix > q:
+        result.add((line[q + 1 ..< infix], line[infix + 11 .. ^2]))
+
+suite "a Nix half made on an optimised store restores":
+  test "restore_of_an_optimised_store_nix_half: hard-linked symlinks, by both entry points":
+    if not haveTools(["nix-store", "nix-hash", "zstd", "flock"]):
+      skip("nix-store, nix-hash, zstd and flock are needed to restore a Nix half")
+    else:
+      let top = createTempDir("repro-bundle-optimised-", "")
+      defer:
+        discard execCmdEx("chmod -R u+w " & quoteShell(top))
+        removeDir(top)
+      let (src, paths) = optimisedStore(top)
+      # Anti-vacuity: the store really holds a symlink with several names,
+      # and the half's stream carries a hard link to a symlink member.
+      let libso = src & paths[0] / "lib" / "libm.so"
+      check symlinkExists(libso)
+      check linkCount(libso) > 1
+      let bundle = top / "bundle"
+      let partsDir = bundle / "x86_64-linux" / NixHalfDir / "opt"
+      let packed = packNixHalf(paths, partsDir, 3, 128 * 1024, root = src)
+      var h = NixHalf(id: "opt", system: "x86_64-linux",
+        zstd: storePathOf(expandFilename(findExe("zstd"))), paths: paths,
+        unpackedBytes: packed.unpackedBytes,
+        compressedBytes: packed.compressedBytes, parts: packed.parts,
+        registration: packed.registration,
+        shells: @[BundleShell(name: "t:default", input: paths[0],
+          env: paths[1])])
+      var cat = "cat"
+      for p in h.parts: cat.add(" " & quoteShell(partsDir / p.file))
+      let listing = sh(cat & " | zstd -q -dc --long=27 | LC_ALL=C tar -tvf -" &
+        " --quoting-style=c --numeric-owner")
+      var symlinkNames: seq[string]
+      for line in listing.splitLines():
+        if line.startsWith("l"):
+          let q = line.find('"')
+          symlinkNames.add(line[q + 1 ..< line.find("\" -> \"")])
+      let toSymlinks = relink(listing).filterIt(it.target in symlinkNames)
+      checkpoint listing
+      check toSymlinks.len >= 2
+      proc matchesSource(root: string): bool =
+        result = true
+        for p in paths:
+          let want = sh("nix-store --store " & quoteShell(src) &
+            " -q --hash " & p).strip()
+          let got = sh("nix-store --store " & quoteShell(root) &
+            " -q --hash " & p).strip()
+          if want != got or sh("nix-hash --type sha256 --base32 " &
+              quoteShell(root & p)).strip() != sh("nix-hash --type sha256 " &
+              "--base32 " & quoteShell(src & p)).strip():
+            echo "    ", p, " differs: ", want, " / ", got
+            result = false
+        if expandSymlink(root & paths[0] / "lib" / "libm.so.6") !=
+            "libm.so.6.2.2": result = false
+        if expandSymlink(root & paths[1] / "bin" / "abs-2") !=
+            "/nix/store/absolute-target": result = false
+      # `repro bundle restore`'s path, into a fresh host's store.
+      let root = top / "fresh-root"
+      restoreNixHalf(h, partsDir, root)
+      check pathValid(root, paths[0])
+      check pathValid(root, paths[1])
+      check storeVerifies(root).ok
+      check matchesSource(root)
+      # restore.sh's.
+      let shRoot = top / "sh-root"
+      let (_, log) = runRestoreSh(top, h, shRoot, bundle)
+      check "nix half restored" in log
+      check "not an earlier regular-file" notin log
+      check pathValid(shRoot, paths[1])
+      check storeVerifies(shRoot).ok
+      check matchesSource(shRoot)
+
+  test "a hard link to a symlink is a symlink: nothing below it is written":
+    if not haveTools(["nix-store", "nix-hash", "zstd", "flock", "python3"]):
+      skip("nix-store, nix-hash, zstd, flock and python3 are needed")
+    else:
+      let top = createTempDir("repro-bundle-optimised-hostile-", "")
+      defer:
+        discard execCmdEx("chmod -R u+w " & quoteShell(top))
+        removeDir(top)
+      # Unit level: the rule, and that it is the Nix half's alone.
+      var s = initMemberSet()
+      check s.admit(TarMember(kind: 'l', name: "p/l", linkTarget: "/etc"),
+        linksToSymlinks = true) == ""
+      check s.admit(TarMember(kind: 'h', name: "p/h", linkTarget: "p/l"),
+        linksToSymlinks = true) == ""
+      check s.admit(TarMember(kind: '-', name: "p/h/passwd"),
+        linksToSymlinks = true) == ""
+      check "lies below the symlink member \"p/h\"" in s.finish()
+      var t = initMemberSet()
+      check t.admit(TarMember(kind: 'l', name: "p/l", linkTarget: "x")) == ""
+      check "not an earlier regular-file member" in t.admit(TarMember(
+        kind: 'h', name: "p/h", linkTarget: "p/l"))
+      var u = initMemberSet()
+      check u.admit(TarMember(kind: 'd', name: "p/d/"),
+        linksToSymlinks = true) == ""
+      check "regular-file or symlink" in u.admit(TarMember(kind: 'h',
+        name: "p/h", linkTarget: "p/d"), linksToSymlinks = true)
+      # Both entry points, against a stream a hostile host could serve: an
+      # honest half, then a symlink out of the store, a hard link to it,
+      # and a file below the hard link.
+      let (a, b, c, _) = addPayloadPaths(top)
+      let bundle = top / "bundle"
+      let honestDir = bundle / "x86_64-linux" / NixHalfDir / "honest"
+      let honest = packedHalf(@[a, b, c], honestDir, "honest", a, b)
+      let outside = top / "outside"
+      createDir(outside)
+      let id = "hostile"
+      let dir = bundle / "x86_64-linux" / NixHalfDir / id
+      createDir(dir)
+      let tarPath = top / "hostile.tar"
+      var create = "tar --format=posix -C / -cf " & quoteShell(tarPath)
+      for p in honest.paths: create.add(" " & quoteShell(p[1 .. ^1]))
+      discard sh(create)
+      writeFile(top / "append.py", "import io, sys, tarfile\n" &
+        "path, base, outside = sys.argv[1:4]\n" &
+        "with tarfile.open(path, 'a', format=tarfile.PAX_FORMAT) as t:\n" &
+        "    l = tarfile.TarInfo(base + '/esc'); l.type = tarfile.SYMTYPE; l.linkname = outside; t.addfile(l)\n" &
+        "    h = tarfile.TarInfo(base + '/esc2'); h.type = tarfile.LNKTYPE; h.linkname = base + '/esc'; t.addfile(h)\n" &
+        "    f = tarfile.TarInfo(base + '/esc2/planted'); data = b'planted\\n'; f.size = len(data); t.addfile(f, io.BytesIO(data))\n")
+      discard sh("python3 -I " & quoteShell(top / "append.py") & " " &
+        quoteShell(tarPath) & " " & quoteShell(a[1 .. ^1]) & " " &
+        quoteShell(outside))
+      let (parts, total) = writeCompressedParts("cat " & quoteShell(tarPath) &
+        " | zstd -q -c -3 --long=27", dir, 128 * 1024)
+      copyFile(honestDir / honest.registration.file,
+        dir / honest.registration.file)
+      var hostile = honest
+      hostile.id = id
+      hostile.parts = parts
+      hostile.compressedBytes = total
+      var refused = ""
+      try: restoreNixHalf(hostile, dir, top / "lib-root")
+      except BundleError as e: refused = e.msg
+      checkpoint "restoreNixHalf: " & refused
+      check "lies below the symlink member" in refused
+      let (code, log) = runRestoreSh(top, hostile, top / "sh-root", bundle)
+      check code != 0
+      check "lies below the symlink member" in log
+      check not fileExists(outside / "planted")
+
+# --- U6 and shellHook ---------------------------------------------------------
+# Red-then-green, recorded in the commit: with activation's defaults back to
+# /etc for every user, the first case fails writing /etc/profile.d (this test
+# never runs as root); without the precheck, the second reports the failure
+# only after the half was copied; without the `shellHook` line, the login
+# shell lacks T_REPRO_HOOK.
+
+suite "a user without root restores and activates":
+  test "restore_and_activate_as_a_non_root_user: restore.sh --activate, then a login shell":
+    if geteuid() == 0:
+      skip("run as root: this case is about a user who cannot write /etc")
+    elif not haveTools(["nix-store", "nix-hash", "zstd", "flock"]):
+      skip("nix-store, nix-hash, zstd and flock are needed to restore a Nix half")
+    else:
+      let top = createTempDir("repro-bundle-nonroot-", "")
+      defer:
+        discard execCmdEx("chmod -R u+w " & quoteShell(top))
+        removeDir(top)
+      let bundle = top / "bundle"
+      # The dev shell's environment, as `nix print-dev-env` captures one: it
+      # assigns `shellHook` and never runs it.
+      let (_, _, envPath) = nixHalfBundle(top, bundle,
+        "unset shellHook\nexport T_REPRO_ENV=from-env\n" &
+        "shellHook='export T_REPRO_HOOK=from-hook; echo noisy-hook'\n" &
+        "export shellHook\n")
+      let home = top / "home"
+      createDir(home)
+      writeFile(home / ".bashrc", "# the user's own\n")
+      let tools = restoreScriptPath(top)
+      let argsFile = top / "handoff.args"
+      recordingRepro(tools, argsFile, top / "unused.token")
+      let root = top / "root"
+      let script = bundle / hostSystem() / RestoreScriptName
+      # No REPRO_BUNDLE_LOG: /var/log is not this user's, so the log goes
+      # to the user's state directory.
+      let (output, code) = execCmdEx("env -i PATH=" & quoteShell(tools) &
+        " HOME=" & quoteShell(home) & " TMPDIR=" & quoteShell(top) &
+        " REPRO_BUNDLE_STRICT=1 REPRO_BUNDLE_NIX_ROOT=" & quoteShell(root) &
+        " bash " & quoteShell(script) & " " & quoteShell(bundle) &
+        " --activate")
+      let log = home / ".local" / "state" / "repro-bundle.log"
+      checkpoint "restore.sh exit " & $code & "\n" & output
+      check code == 0
+      check fileExists(log)
+      check "nix half restored" in readFile(log)
+      check pathValid(root, envPath)
+      let opts = handoffOptions(readFile(argsFile).strip().splitLines())
+      check opts.activate
+      check opts.activationFile.len == 0
+      let etcBefore = fileExists("/etc/profile.d/zz-repro-bundle.sh")
+      var r: RestoreReport
+      withEnv([("HOME", home), ("XDG_CONFIG_HOME", "")]):
+        r = restoreBundle(opts)
+      let activation = home / ".config" / "repro-bundle" / "activate.sh"
+      check r.activationFile == activation
+      check r.bashrcFile == home / ".bashrc"
+      check r.profileFile == home / ".profile"
+      check fileExists(activation)
+      check "eval \"$shellHook\"" in readFile(activation)
+      check readFile(home / ".bashrc").startsWith("# the user's own\n")
+      check readFile(home / ".bashrc").count("# repro bundle activation: " &
+        activation) == 1
+      check readFile(home / ".profile").count("# repro bundle activation: " &
+        activation) == 1
+      check fileExists("/etc/profile.d/zz-repro-bundle.sh") == etcBefore
+      # Again: nothing added twice.
+      withEnv([("HOME", home), ("XDG_CONFIG_HOME", "")]):
+        discard restoreBundle(opts)
+      check readFile(home / ".profile").count("# repro bundle activation: " &
+        activation) == 1
+      # A new login shell of this user has the bundle's dev shell, the
+      # hook's variables included, and the hook's output is not shown.
+      let (shellOut, shellCode) = execCmdEx("env -i HOME=" & quoteShell(home) &
+        " PATH=" & quoteShell(tools) & " bash -l -c " &
+        quoteShell("echo \"env=$T_REPRO_ENV hook=$T_REPRO_HOOK\""))
+      checkpoint shellOut
+      check shellCode == 0
+      check "env=from-env hook=from-hook" in shellOut
+      check "noisy-hook" notin shellOut
+      # A login profile of bash's own is used when there is one.
+      let home2 = top / "home2"
+      createDir(home2)
+      writeFile(home2 / ".bash_profile", "# mine\n")
+      withEnv([("HOME", home2), ("XDG_CONFIG_HOME", "")]):
+        let r2 = restoreBundle(opts)
+        check r2.profileFile == home2 / ".bash_profile"
+      check not fileExists(home2 / ".profile")
+
+  test "a store this user cannot write is reported before anything is downloaded":
+    if geteuid() == 0:
+      skip("run as root: root can write any store")
+    elif not haveTools(["nix-store", "nix-hash", "zstd", "flock"]):
+      skip("nix-store, nix-hash, zstd and flock are needed to restore a Nix half")
+    else:
+      let top = createTempDir("repro-bundle-nonroot-store-", "")
+      defer:
+        discard execCmdEx("chmod -R u+w " & quoteShell(top))
+        removeDir(top)
+      let bundle = top / "bundle"
+      let (h, _, envPath) = nixHalfBundle(top, bundle, "export T=1\n")
+      # A store owned by someone else: here a read-only directory.
+      let locked = top / "locked"
+      createDir(locked)
+      setFilePermissions(locked, {fpUserRead, fpUserExec})
+      let root = locked / "root"
+      let script = bundle / hostSystem() / RestoreScriptName
+      let log = top / "restore.log"
+      let (_, code) = execCmdEx(restoreShEnv(top, root, log) & " bash " &
+        quoteShell(script) & " " & quoteShell(bundle))
+      let text = readFile(log)
+      checkpoint text
+      check code != 0
+      check "nothing was downloaded" in text
+      check "is not writable" in text
+      check "to copy from" notin text  # the half was never staged
+      var refused = ""
+      try: discard restoreBundle(RestoreOptions(source: bundle,
+        nixRoot: root, workspaceDir: top / "ws"))
+      except BundleError as e: refused = e.msg
+      checkpoint refused
+      check "nothing was downloaded" in refused
+      check "not writable" in refused
+      check h.parts.len > 0
+      check not pathValid(top / "never", envPath)
+
+# --- U5 ---------------------------------------------------------------------
+# Red-then-green, recorded in the commit: with `verifySignature` returning
+# early, the altered latest.json restores; with the setup script's
+# `verify_sig` made `true`, the altered restore.sh runs and plants its
+# marker; with restore.sh's signer-keys block removed, its altered
+# latest.json is found only at the handoff, after the Nix half was fetched.
+
+suite "a signed pointer is verified before anything is fetched or run":
+  test "restore_refuses_an_unsigned_or_altered_pointer: repro bundle restore":
+    if not haveTools(["git", "zstd", "ssh-keygen"]):
+      skip("git, zstd and ssh-keygen are needed")
+    else:
+      let top = createTempDir("repro-bundle-signed-", "")
+      defer: removeDir(top)
+      let ws = top / "ws"
+      fixtureWorkspace(ws)
+      let (priv, pub) = synthKey(top, "publisher")
+      let (otherPriv, otherPub) = synthKey(top, "other")
+      let created = createBundle(CreateOptions(workspaceRoot: ws,
+        selector: "demo", outDir: top / "out", sources: true, level: 1,
+        signKey: priv))
+      check created.signatures.len == 2
+      for sig in created.signatures: check fileExists(sig)
+      let bundle = top / "out" / "demo"
+      let latestPath = created.latestPath
+      let honest = readFile(latestPath)
+      proc attempt(label: string; keys = pub): string =
+        try:
+          discard restoreBundle(RestoreOptions(source: bundle,
+            workspaceDir: top / label / "ws", signerKeys: keys))
+        except BundleError as e:
+          result = e.msg
+      # Signed, verified, restored.
+      check attempt("good") == ""
+      check fileExists(top / "good" / "ws" / "lib" / "src" / "lib.nim")
+      # Altered after signing.
+      writeFile(latestPath, honest.replace("\"demo\"", "\"demo2\""))
+      let altered = attempt("altered")
+      checkpoint altered
+      check "does not verify" in altered
+      check not dirExists(top / "altered")
+      writeFile(latestPath, honest)
+      # Signed by a key that is not the publisher's.
+      check "does not verify" in attempt("other-key", otherPub)
+      check not dirExists(top / "other-key")
+      # Signed in another namespace.
+      let sigPath = latestPath & SignatureSuffix
+      let goodSig = readFile(sigPath)
+      discard sh("cp " & quoteShell(latestPath) & " " & quoteShell(top / "l.json") &
+        " && ssh-keygen -q -Y sign -f " & quoteShell(priv) & " -n git " &
+        quoteShell(top / "l.json"))
+      writeFile(sigPath, readFile(top / "l.json.sig"))
+      check "does not verify" in attempt("namespace")
+      check not dirExists(top / "namespace")
+      # No signature at all.
+      removeFile(sigPath)
+      check "carries no signature" in attempt("unsigned")
+      check not dirExists(top / "unsigned")
+      writeFile(sigPath, goodSig)
+      check attempt("again") == ""
+      # A keys file that is not one is refused, not read as "no keys".
+      writeFile(top / "bad.keys", "not a key\n")
+      check "expected an OpenSSH public key" in attempt("badkeys", top / "bad.keys")
+      discard otherPriv
+
+  test "restore_refuses_an_unsigned_or_altered_pointer: the setup script and restore.sh":
+    if not haveTools(["nix-store", "nix-hash", "zstd", "flock", "curl",
+        "openssl", "python3", "ssh-keygen"]):
+      skip("nix-store, nix-hash, zstd, flock, curl, openssl, python3 and ssh-keygen are needed")
+    else:
+      let top = createTempDir("repro-bundle-signed-sh-", "")
+      defer:
+        discard execCmdEx("chmod -R u+w " & quoteShell(top))
+        removeDir(top)
+      let f = startPrivateFixture(top, "-")
+      defer: f.stop()
+      let system = hostSystem()
+      let bundle = f.root / "u" / "demo"
+      let (_, latest, envPath) = nixHalfBundle(top, bundle, "export T=1\n")
+      let (priv, pub) = synthKey(top, "publisher")
+      let (otherPriv, otherPub) = synthKey(top, "other")
+      let latestPath = bundle / system / LatestName
+      let scriptPath = bundle / system / RestoreScriptName
+      signFile(priv, latestPath)
+      signFile(priv, scriptPath)
+      let honestScript = readFile(scriptPath)
+      let honestScriptSig = readFile(scriptPath & SignatureSuffix)
+      let src = f.api & "/u/demo"
+      let tools = restoreScriptPath(top)
+      let argsFile = top / "handoff.args"
+      recordingRepro(tools, argsFile, top / "unused.token")
+      let setup = top / "setup.sh"
+      writeFile(setup, renderSetupScript(src,
+        signerKeyLines(readFile(pub)), @["--activate"]))
+      check execCmdEx("bash -n " & quoteShell(setup)).exitCode == 0
+      proc runSetup(label: string): tuple[code: int; output: string] =
+        f.clearRequests()
+        removeFile(argsFile)
+        let (output, code) = execCmdEx("env -i PATH=" & quoteShell(tools) &
+          " TMPDIR=" & quoteShell(top) & " REPRO_BUNDLE_STRICT=1" &
+          " REPRO_BUNDLE_LOG=" & quoteShell(top / (label & ".log")) &
+          " REPRO_BUNDLE_NIX_ROOT=" & quoteShell(top / ("root-" & label)) &
+          " CURL_CA_BUNDLE=" & quoteShell(f.caBundle) & " bash " &
+          quoteShell(setup) & " 2>&1")
+        result = (code, output & (if fileExists(top / (label & ".log")):
+                                    readFile(top / (label & ".log")) else: ""))
+        checkpoint label & ": exit " & $code & "\n" & result.output
+      proc partsAsked(): bool =
+        f.requests("api-hits").anyIt("/nix/" in it.path) or
+          f.requests("asset-hits").len > 0
+      # Signed and untouched: verified, run, restored, and the handoff is
+      # told to verify latest.json as well.
+      let good = runSetup("good")
+      check good.code == 0
+      check "latest.json is signed by the signer keys" in good.output
+      check pathValid(top / "root-good", envPath)
+      check readFile(argsFile).splitLines().anyIt(it.startsWith("--signer-keys="))
+      # restore.sh altered after signing: never run, nothing fetched.
+      let marker = top / "ran"
+      writeFile(scriptPath, honestScript.replace("set -uo pipefail\n",
+        "set -uo pipefail\ntouch " & quoteShell(marker) & "\n"))
+      let altered = runSetup("altered")
+      check altered.code != 0
+      check "refusing restore.sh" in altered.output
+      check not fileExists(marker)
+      check not partsAsked()
+      check not fileExists(argsFile)
+      # Signed by another key.
+      signFile(otherPriv, scriptPath)
+      let other = runSetup("other")
+      check other.code != 0
+      check "refusing restore.sh" in other.output
+      check not fileExists(marker)
+      # No signature.
+      writeFile(scriptPath, honestScript)
+      removeFile(scriptPath & SignatureSuffix)
+      let unsigned = runSetup("unsigned")
+      check unsigned.code != 0
+      check "refusing restore.sh" in unsigned.output
+      check not partsAsked()
+      writeFile(scriptPath & SignatureSuffix, honestScriptSig)
+      # restore.sh verified, latest.json altered: refused by restore.sh
+      # before the Nix half is fetched.
+      writeFile(latestPath, latest.replace("\"demo\"", "\"demo2\""))
+      let alteredLatest = runSetup("altered-latest")
+      check alteredLatest.code != 0
+      check "refusing latest.json" in alteredLatest.output
+      check not partsAsked()
+      check not pathValid(top / "root-altered-latest", envPath)
+      writeFile(latestPath, latest)
+      # The renderer refuses what it cannot make safe.
+      expect ValueError:
+        discard renderSetupScript(src, @[])
+      expect ValueError:
+        discard renderSetupScript("http://example.invalid/demo",
+          signerKeyLines(readFile(pub)))
+      expect ValueError:
+        discard renderSetupScript("github:acme/bundles@abc/demo",
+          signerKeyLines(readFile(pub)))
+      discard otherPub
