@@ -56,6 +56,7 @@ import ./collision
 import ./attestation
 import ./etc_write
 import ./evidence
+import ./firewall_class
 import ./evidence_ship
 import ./fingerprint
 import ./generation0
@@ -2288,6 +2289,22 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
       result.undone.incl(entryKey(sc))
     except CatchableError as ex:
       result.errors.add("sysctl " & sc.path & ": " & ex.msg)
+  # The firewall class (spec §4.1, §6.4): its files went back to the
+  # host's own in steps 3 and 4; the host's manager loads them again, so the
+  # live ruleset is the host's own too and no rule of the add-on's outlives
+  # it. A manager that is not running loads them when it starts.
+  var firewallManagers: seq[FirewallManager]
+  for f in byClass[lcEtcFile]:
+    if isFirewallCarrier(f.resource) and entryKey(f) in result.undone:
+      let m = managerOfCarrierPath(f.path)
+      if m != fmNone and m notin firewallManagers: firewallManagers.add(m)
+  for m in firewallManagers:
+    try:
+      let (loaded, note) = reloadFirewall(m, hostRunner(), unitIsActive)
+      result.removed.add("firewall: " &
+        (if loaded: $m & " loaded the host's own ruleset again" else: note))
+    except CatchableError as ex:
+      result.errors.add("firewall " & $m & ": " & ex.msg)
   # The add-on's nftables table: its unit's stop (step 1) deleted it; one
   # still there is deleted now -- that table alone (``nft_tables``).
   for t in byClass[lcNftTable]:

@@ -442,6 +442,10 @@ e2e_addon_rollback_pauses_before_commit:
 e2e_addon_adopt_refuses_the_drift_flags:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_adopt_refuses_the_drift_flags
 
+# A18 deliverable 4: linux.firewallRule through the host's firewall manager.
+e2e_addon_firewall_class:
+    bash ./scripts/run_addon_gate.sh t_e2e_addon_firewall_class
+
 e2e_addon_tick_observes_a_fresh_cycle:
     bash ./scripts/run_addon_gate.sh t_e2e_addon_tick_observes_a_fresh_cycle
 

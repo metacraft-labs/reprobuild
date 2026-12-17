@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3675,
+    "nimTestBinaries": 3677,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 936,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3740
+    "testEntries": 3742
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2126,7 +2126,7 @@
     "classificationCounts": {
       "graph-fixture": 34,
       "integration": 2091,
-      "platform/destructive": 229,
+      "platform/destructive": 231,
       "pure unit": 936,
       "unclassified": 450
     },
@@ -2360,9 +2360,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3675,
+    "nimTestBinaryCount": 3677,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3740
+    "testEntryCount": 3742
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -11504,6 +11504,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_addon_firewall_class",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_infra",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_addon",
+      "requiresReproBinary": false,
+      "source": "libs/repro_addon/tests/t_addon_firewall_class.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 25,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_addon_floor_boot_ordering_cycle",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -12273,7 +12292,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_profile_kinds_through_the_switch.nim",
       "sourceSuiteCount": 11,
-      "staticCaseCount": 18,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -42677,6 +42696,24 @@
       "owner": "tests/e2e",
       "requiresReproBinary": false,
       "source": "tests/e2e/addon/t_e2e_addon_fetch_unit_reaches_only_its_origins.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_e2e_addon_firewall_class",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_addon",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": false,
+      "source": "tests/e2e/addon/t_e2e_addon_firewall_class.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,

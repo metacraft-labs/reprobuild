@@ -2017,6 +2017,24 @@
 ##                                            cache reads as a pin list in
 ##                                            its pin directory
 ##                                            (``apt_deb_copy``, A18)
+## ``firewall-own-table``                     the firewall class loads a
+##                                            standalone ``inet repro`` table
+##                                            with ``nft`` and leaves
+##                                            ``/etc/nftables.conf`` alone, so
+##                                            ``nftables.service``'s reload
+##                                            deletes it (spec §4.1, A18
+##                                            deliverable 4;
+##                                            t_addon_firewall_class,
+##                                            e2e_addon_firewall_class)
+## ``firewall-skips-validation``              the rendered ruleset is written
+##                                            without the manager's parser
+##                                            (``nft -c -f``) judging it first
+## ``firewall-guesses-manager``               a host running two firewall
+##                                            managers gets the first found
+##                                            instead of a refusal
+## ``firewall-agent-admits``                  a deploy-agent apply carries
+##                                            ``linux.firewallRule`` and the
+##                                            class's files (§13 decision 6)
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3454,7 +3472,14 @@ const
                           "bcache-pins-skip-deps",
                           # A pin-list merge locks on a name the cache's pin
                           # directory reads (A18; same test).
-                          "deb-copy-pin-lock-visible"]
+                          "deb-copy-pin-lock-visible",
+                          # The firewall class (spec §4.1, §7.2 step 6, §13
+                          # decision 6; A18 deliverable 4;
+                          # t_addon_firewall_class, e2e_addon_firewall_class).
+                          "firewall-own-table",
+                          "firewall-skips-validation",
+                          "firewall-guesses-manager",
+                          "firewall-agent-admits"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

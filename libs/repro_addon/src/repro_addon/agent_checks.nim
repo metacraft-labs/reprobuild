@@ -443,7 +443,8 @@ proc managementPathRefusalOf(p: SystemProfile;
             "systemd applies to a unit of the management path (as " &
             applied.replace(InstanceStandIn, "<instance>") & ".d/)"
     of srkLinuxFirewallRule:
-      return r.address & " is of the firewall class"
+      when not mutated("firewall-agent-admits"):
+        return r.address & " is of the firewall class"
     of srkLinuxTmpfilesRule:
       # What the lines act on, not the fragment's name: a rule on
       # /run/nologin or the network classes' runtime state, and -- though

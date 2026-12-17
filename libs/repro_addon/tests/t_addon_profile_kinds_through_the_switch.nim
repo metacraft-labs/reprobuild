@@ -7,7 +7,9 @@
 ## carries all four; this file pins the decisions that need no root:
 ##
 ## * the scope check accepts the four and still refuses the kinds §8.3
-##   lists as invalid (and the firewall class, refused until §13 Q6);
+##   lists as invalid; the opt-in firewall class is admitted for
+##   operator applies and refused in agent applies (§13 decision 6;
+##   ``t_addon_firewall_class``);
 ## * their names are checked before anything is observed;
 ## * a tool's wrapper and launcher manifest are the bytes its driver
 ##   renders, under the tool's address;
@@ -30,6 +32,7 @@ import repro_elevation/posix_system_driver
 import repro_infra
 import repro_infra/addon_diagnostics
 import repro_addon/addon_apply
+import repro_addon/agent_checks
 import repro_addon/agent_record
 import repro_addon/collision
 
@@ -63,9 +66,19 @@ suite "the kinds §8.3 lists are in the add-on's scope":
         atCommand: "ipmitool", atAptClosureLock: Lock,
         atProgram: "/usr/bin/ipmitool")])
     checkScope(prof)               # raises EAddOnOutOfScope at 59c075685f
-    for k in [srkLinuxFirewallRule, srkLinuxUdevRule, srkOsHostname,
-              srkFsSystemDirectory]:
+    for k in [srkLinuxUdevRule, srkOsHostname, srkFsSystemDirectory]:
       check unmanagedKindReason(SystemResource(kind: k)).len > 0
+
+  test "the firewall class is in an operator apply's scope, not an agent's":
+    let fw = SystemResource(kind: srkLinuxFirewallRule,
+      address: "firewallRule:allow-9001", lfwName: "allow-9001",
+      lfwChain: "inet filter input", lfwProtocol: "tcp",
+      lfwDirection: "inbound", lfwLocalPort: "9001", lfwAction: "accept")
+    check unmanagedKindReason(fw) == ""
+    checkScope(SystemProfile(resources: @[fw]))
+    check "is of the firewall class" in managementPathRefusal(
+      SystemProfile(resources: @[fw]),
+      proc(u: string): seq[string] {.gcsafe.} = @[u])
 
   test "their names are checked first":
     check addOnNameError(timer("backup.timer")) == ""

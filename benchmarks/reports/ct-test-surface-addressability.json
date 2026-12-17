@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24493,
-      "suite": 5770
+      "case": 24520,
+      "suite": 5775
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29227,
+      "nim-unittest": 29259,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30263,
+    "itemsTotal": 30295,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24493,
-    "casesAddressableThroughTheSurface": 23163,
+    "caseItemsInCatalog": 24520,
+    "casesAddressableThroughTheSurface": 23190,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24457,
+    "distinctCaseIdentities": 24484,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3657,
-      "compared": 3667,
+      "agree": 3659,
+      "compared": 3669,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3667,
+    "sourcesAddressableThroughTheSurface": 3669,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3675,
-    "trackedStaticCaseCount": 23585
+    "trackedNimSuiteSources": 3677,
+    "trackedStaticCaseCount": 23612
   },
   "schemaVersion": 2,
   "surface": {
@@ -679,6 +679,7 @@
     "libs/repro_addon/tests/t_addon_evidence_units_and_tick_records.nim",
     "libs/repro_addon/tests/t_addon_fingerprint.nim",
     "libs/repro_addon/tests/t_addon_fingerprint_exclusion_digest.nim",
+    "libs/repro_addon/tests/t_addon_firewall_class.nim",
     "libs/repro_addon/tests/t_addon_floor_boot_ordering_cycle.nim",
     "libs/repro_addon/tests/t_addon_floor_missing.nim",
     "libs/repro_addon/tests/t_addon_floor_round10.nim",
@@ -2353,6 +2354,7 @@
     "tests/e2e/addon/t_e2e_addon_exclusive_never_overlaps.nim",
     "tests/e2e/addon/t_e2e_addon_fetch_substitutes_only_from_bootstrap_anchors.nim",
     "tests/e2e/addon/t_e2e_addon_fetch_unit_reaches_only_its_origins.nim",
+    "tests/e2e/addon/t_e2e_addon_firewall_class.nim",
     "tests/e2e/addon/t_e2e_addon_floor_effective_unit_is_checked.nim",
     "tests/e2e/addon/t_e2e_addon_floor_held_until_checked.nim",
     "tests/e2e/addon/t_e2e_addon_floor_reapplies_after_restarts.nim",

@@ -948,6 +948,8 @@ proc renderAddonSections*(r: AddonApplyResult): string =
   for n in r.reportedNotes: result.add("reported: " & n & "\n")
   # The network class's report and what its guard did (spec §4.5, §8.5).
   for l in r.networkPlan: result.add(l & "\n")
+  # The firewall class's report (spec §4.1, §7.2 step 6).
+  for l in r.firewallPlan: result.add(l & "\n")
   for n in r.guardNotes: result.add("network guard: " & n & "\n")
   if r.baseIdentity.id.len > 0:
     # The base the plan was computed against (§7.4) and, after a

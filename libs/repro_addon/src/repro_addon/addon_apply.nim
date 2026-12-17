@@ -100,6 +100,7 @@ import ./addon_secrets
 import ./base_identity
 import ./etc_write
 import ./evidence
+import ./firewall_class
 import ./fingerprint
 import ./generation0
 import ./handback
@@ -384,6 +385,9 @@ type
       ## The `network` class's report (spec §4.5, §8.5): the observed
       ## links, addresses and routes, the guard's timeout, keep and
       ## out-of-band sets, and each address the probe checks.
+    firewallPlan*: seq[string]
+      ## The `firewall` class's report (spec §4.1, §7.2 step 6): the host's
+      ## firewall manager, where each rule goes, and what step 6 loaded.
     guardNotes*: seq[string]
       ## What the network guard did: the guard binary's verification or
       ## repair, the arm, the disarm or the revert, every timer stopped.
@@ -462,11 +466,11 @@ const
     ## The resource kinds an add-on generation may carry in this release:
     ## the ``etcFile``, ``unit``, ``dropIn``, ``diversion``, ``sysusers``,
     ## ``tmpfiles``, ``sysctl`` and ``unitState`` classes of spec §4.1
-    ## (``secret`` arrives with A7, ``firewall`` is opt-in and refused in
-    ## agent applies until §13 Q6).
+    ## (``secret`` arrives with A7; the opt-in ``firewall`` and ``network``
+    ## classes compose into these, below).
   AddonProfileKinds* = AddonManagedKinds + {srkSystemdSystemTimer,
                         srkPasswdUser, srkPasswdGroup, srkLinuxAddOnTool,
-                        srkLinuxNetworkLink}
+                        srkLinuxNetworkLink, srkLinuxFirewallRule}
     ## What an add-on profile may declare (spec §8.3, "As implemented (A6)"):
     ## the managed kinds, and the four the composition carries through them
     ## (``reshape``): a ``systemd.systemTimer`` is the ``unit`` class's
@@ -474,7 +478,10 @@ const
     ## accounts the infra drivers converge (subset semantics), ledgered as
     ## accounts; a ``linux.addOnTool`` is applied by its driver, and its
     ## wrapper and launcher manifest are ledgered as the ``etcFile``s they
-    ## are (§4.1).
+    ## are (§4.1). A ``linux.firewallRule`` is the opt-in ``firewall``
+    ## class, operator applies only (§13 decision 6): it composes into the
+    ## host firewall manager's files (``firewall_class``), ledgered as the
+    ## ``etcFile``s (and the diversion) they are.
   LinkFormKinds* = {srkFsSystemFile, srkSystemdSystemDropIn, srkLinuxSysctl}
     ## The kinds materialised as links into the static tree (spec §7.2
     ## step 4). The driver declares it per kind, and only an
@@ -1388,6 +1395,9 @@ proc addOnNameError*(r: SystemResource): string =
           "' is not an account name of [A-Za-z0-9._-]"
     of srkLinuxNetworkLink:
       result = interfaceNameError("linux.networkLink name", r.nlName)
+    of srkLinuxFirewallRule:
+      var spec: FirewallRuleSpec
+      result = firewallRuleError(r, spec)
     of srkSystemdSystemTimer:
       result = systemdUnitNameError("systemd.systemTimer name", r.stName)
       if result.len == 0 and not r.stName.endsWith(".timer"):
@@ -1490,6 +1500,23 @@ proc checkScope*(user: SystemProfile;
   ## be applied by the infra layer and then fail when the ledger is built
   ## (which would leave an unledgered object behind for uninstall to miss).
   let prefixes = managedPrefixes(user)
+  # The firewall class owns its manager's files (spec §4.1, §9.1): with a
+  # rule in the profile, a file or diversion of one of them would be a
+  # second writer of the path.
+  var firewallRule = ""
+  for r in user.resources:
+    if r.kind == srkLinuxFirewallRule: firewallRule = r.address
+  if firewallRule.len > 0:
+    for r in user.resources:
+      let path = case r.kind
+        of srkFsSystemFile: r.sfPath
+        of srkLinuxDpkgDiversion: r.ddPath
+        else: ""
+      if path.len > 0 and isFirewallClassFile(path):
+        raise newAddOnOutOfScope($r.kind & ".path", "", r.address,
+          path & " is a file of the firewall class, which " & firewallRule &
+          " puts in the profile; the class writes the firewall manager's " &
+          "files itself (spec §4.1), so declare the rule, not the file")
   # The prefixes themselves, as the parser checks them, for a profile
   # built in memory (a non-canonical one, a class or unit directory).
   for pfx in user.addOn.managedEtcPrefixes:
@@ -4836,7 +4863,8 @@ proc addOnToolCarriers*(r: SystemResource): seq[SystemResource] =
       sfPath: manifestPath,
       sfContent: renderAddOnToolManifest(prefix, r.atProgram))]
 
-proc reshape(user: SystemProfile; dropIns: var HashSet[string]):
+proc reshape(user: SystemProfile; dropIns: var HashSet[string];
+             firewall: seq[SystemResource] = @[]):
     seq[SystemResource] =
   ## The operator's resources as the apply carries them: a
   ## ``collision = dropIn`` unit becomes the drop-in file it writes
@@ -4845,11 +4873,23 @@ proc reshape(user: SystemProfile; dropIns: var HashSet[string]):
   ## depends on unless the profile already declares one for the path. A
   ## ``systemd.systemTimer`` is the unit it writes (keeping its address);
   ## a ``linux.addOnTool`` is preceded by the two files it writes
-  ## (``addOnToolCarriers``).
+  ## (``addOnToolCarriers``). The ``linux.firewallRule`` resources are
+  ## replaced, where the first stood, by the firewall class's carriers
+  ## (``firewall``: ``composeFirewall`` for this generation, the ledger's
+  ## for a stored one); without them the rules compose to nothing.
+  var resources: seq[SystemResource]
+  var firewallPlaced = false
+  for r in user.resources:
+    if r.kind == srkLinuxFirewallRule:
+      if not firewallPlaced:
+        resources.add(firewall)
+        firewallPlaced = true
+    else:
+      resources.add(r)
   var diverted = initHashSet[string]()
-  for r in user.resources:
+  for r in resources:
     if r.kind == srkLinuxDpkgDiversion: diverted.incl(r.ddPath)
-  for r in user.resources:
+  for r in resources:
     case r.kind
     of srkSystemdSystemUnit:
       if r.suCollision == "dropIn":
@@ -7031,7 +7071,56 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           "directory): put its bytes back, or uninstall and bootstrap again")
   let newDriver: DriverFactory = proc(): CollisionDriver = driver
   var dropIns = initHashSet[string]()
-  var userResources = reshape(user, dropIns)
+  # --- The `firewall` class (spec §4.1, §7.2 step 6; §13 decision 6 and
+  # the owner's ruling of 2026-12-17): the profile's rules, rendered into
+  # the host's own firewall manager. An agent apply neither writes it nor
+  # takes it away: a profile with a rule, or a current generation that
+  # holds the class's files, needs an operator apply.
+  var firewall: FirewallComposition
+  var firewallRuleAddress = ""
+  for r in user.resources:
+    if r.kind == srkLinuxFirewallRule and firewallRuleAddress.len == 0:
+      firewallRuleAddress = r.address
+  var firewallHeld = ""
+  for e in previous.entries:
+    if isFirewallCarrier(e.resource) and firewallHeld.len == 0:
+      firewallHeld = e.path
+  if (firewallRuleAddress.len > 0 or firewallHeld.len > 0) and
+      agentRefusalApplies(opts, purpose, replaying) and
+      not mutated("firewall-agent-admits"):
+    raise newException(AddonNeedsOperator, $adManagementPath &
+      ": refused in a deploy-agent apply: " &
+      (if firewallRuleAddress.len > 0: firewallRuleAddress &
+         " is of the firewall class"
+       else: "the current generation holds " & firewallHeld &
+         " for the firewall class, and this one would change it") &
+      "; the management path (sshd, the firewall and the network) is " &
+      "written only by an operator apply (spec §7.5, §13 decision 6); " &
+      "nothing was written")
+  if firewallRuleAddress.len > 0:
+    firewall = composeFirewall(user.resources, observeFirewallHost(), driver)
+    result.firewallPlan.add(firewall.plan)
+    # The manager's own parser judges the ruleset before step 5 writes a
+    # byte of it, so a ruleset it would refuse never replaces the live one.
+    # A plan writes nothing (the check needs a scratch file), a revert or
+    # replay finishes a switch already decided.
+    if purpose in ["apply", "rollback"] and not replaying and
+        not opts.recordOnly and not opts.planOnly:
+      let scratch = stateDir / "firewall-check"
+      var why = ""
+      try:
+        why = validateFirewall(firewall, scratch, hostRunner())
+      finally:
+        removeDir(scratch)
+      if why.len > 0:
+        raise newAddonCollisionError("refusing " & firewallRuleAddress &
+          ": " & why & "; nothing was written")
+      result.firewallPlan.add("firewall: " & $firewall.manager &
+        "'s parser accepts the rendered ruleset")
+    elif opts.planOnly:
+      result.firewallPlan.add("firewall: the apply checks the rendered " &
+        "ruleset with " & $firewall.manager & "'s parser before writing it")
+  var userResources = reshape(user, dropIns, firewall.carriers)
   for r in userResources:
     # A pre-bootstrap input is kept as found, by no resource; a resource
     # at its path would silently displace the carried-forward entry.
@@ -7794,7 +7883,17 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   if previousUserText.len > 0:
     previousUser = parseStoredUserProfile(previousUserText, stateDir)
     var prevDropIns = initHashSet[string]()
-    let previousShaped = reshape(previousUser, prevDropIns)
+    # The firewall class's carriers of the stored generation are the ones
+    # its ledger records: what it wrote is removed, whatever the host's
+    # manager is now.
+    var prevFirewall: seq[SystemResource]
+    for r in previousUser.resources:
+      if r.kind == srkLinuxFirewallRule:
+        var es: seq[tuple[class, path, resource: string]]
+        for e in previous.entries: es.add(($e.class, e.path, e.resource))
+        prevFirewall = firewallCarriersOf(es)
+        break
+    let previousShaped = reshape(previousUser, prevDropIns, prevFirewall)
     when not mutated("retargeted-address-accepted"):
       let moved = retargetedAddresses(previousShaped, composed.resources)
       if moved.len > 0:
@@ -8908,6 +9007,19 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
       changedSysctl.add(p.targetPath)
   for e in removedSysctl:
     changedSysctl.add(e.path)
+  # The firewall managers whose files this switch changes (spec §7.2 step
+  # 6): one that loses the class's files first, then the one that gains
+  # them. A replay loads again whatever the interrupted switch wrote.
+  var firewallReloads: seq[FirewallManager]
+  for r in removed:
+    if isFirewallCarrier(r.address) and r.kind == srkFsSystemFile:
+      let m = managerOfCarrierPath(r.sfPath)
+      if m != fmNone and m notin firewallReloads: firewallReloads.add(m)
+  for p in plans:
+    if isFirewallCarrier(p.r.address) and not p.skipInfra and
+        (p.verdict != $cvNoOp or replaying) and
+        firewall.manager notin firewallReloads and firewall.manager != fmNone:
+      firewallReloads.add(firewall.manager)
   var anyUnitChange = needReloadAfterRemoval or removedUnits.len > 0
   for p in plans:
     if p.r.kind in {srkSystemdSystemUnit, srkSystemdSystemDropIn} and
@@ -8986,6 +9098,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
           "--reconcile-drift removes it)")
       why.join("; ")
   var hookSysctl: seq[tuple[key, value: string]]
+  var firewallStepNotes: seq[string]   # what step 6 loaded (the firewall class)
   var netWrites: NetworkWrites    # the network class's writes (step 4-5)
   var hookGuardNotes: seq[string]  # what the guard did in the after-hook
   var hookGeneration = ""
@@ -9445,6 +9558,14 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         applySysctlFragments(changedSysctl)
         for k in sysctlKeys:
           hookSysctl.add((key: k, value: observeSysctlInHostNamespaces(k)))
+        # The firewall class's files are loaded by the host's own manager
+        # (spec §7.2 step 6): it checks them again and reloads, so its
+        # ruleset, the host's tables and the add-on's rules load together.
+        if not opts.recordOnly:
+          for m in firewallReloads:
+            let (loaded, note) = reloadFirewall(m, hostRunner(), unitIsActive)
+            firewallStepNotes.add("firewall: step 6: " &
+              (if loaded: $m & " loaded the generation's ruleset" else: note))
       except CatchableError as ex:
         problems.add("step 6 (fragment tools): " & ex.msg)
       # --- Step 6, secrets (milestone A7; ``addon_secrets``): the
@@ -10402,6 +10523,7 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
   result.failedAtFloor = hookFailedAtFloor
 
   result.guardNotes.add(hookGuardNotes)
+  result.firewallPlan.add(firewallStepNotes)
   if not result.infra.committed and guarded and marker.guardAttempt.len > 0:
     # A disarmed guard is only ever committed (§13 decision 117): a commit
     # that failed after the disarm leaves the marker `disarmed`, reported,
