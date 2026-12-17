@@ -122,20 +122,46 @@ proc prepareProbes(g: Guest) =
                   "http.server --bind " & HostAddr & " " & $p)
   discard g.exec("sleep 2")
 
-proc probeDuring(g: Guest; action: string; seconds = 14): string =
-  ## Probe 9001 and 9002 from the namespace in a loop while ``action``
-  ## runs; the loop's log, one ``<port> open|closed`` line per probe.
-  discard g.run("rm -f " & ProbeLog & "; systemd-run --unit=fwc-probe " &
+const SampleLog = "/root/fwc-sample.log"
+
+proc probeDuring(g: Guest; action: string; seconds = 14):
+    tuple[probes, samples: string] =
+  ## While ``action`` runs: probe 9001 and 9002 from the namespace in a
+  ## loop (one ``<port> open|closed <exit>`` line per probe), and sample the
+  ## host's input chain (the number of the add-on's rules in it, one line
+  ## per read). A probe waits 2 s: a dropped SYN never connects however
+  ## long it waits, and on a loaded host a 0.5 s wait misread one accepted
+  ## connect as closed (debian-12-amd64 at 8ffd25661f). The sampler reads
+  ## the ruleset itself, so a gap shorter than a probe still shows.
+  discard g.run("rm -f " & ProbeLog & " " & SampleLog &
+    "; systemd-run --unit=fwc-probe " &
     "--collect /bin/bash -c 'end=$(( $(date +%s) + " & $seconds & " )); " &
     "while [ $(date +%s) -lt $end ]; do for p in 9001 9002; do " &
-    "if ip netns exec fwc timeout 0.5 bash -c \"exec 3<>/dev/tcp/" &
-    HostAddr & "/$p\" 2>/dev/null; then echo \"$p open\"; " &
-    "else echo \"$p closed\"; fi; done; done > " & ProbeLog & "'")
+    "ip netns exec fwc timeout 2 bash -c \"exec 3<>/dev/tcp/" &
+    HostAddr & "/$p\" 2>/dev/null; rc=$?; " &
+    "if [ $rc -eq 0 ]; then echo \"$p open 0\"; " &
+    "else echo \"$p closed $rc\"; fi; done; done > " & ProbeLog & "'" &
+    "; systemd-run --unit=fwc-sample --collect /bin/bash -c 'end=$(( " &
+    "$(date +%s) + " & $seconds & " )); while [ $(date +%s) -lt $end ]; " &
+    "do nft list chain inet filter input 2>/dev/null | grep -c repro-fw-; " &
+    "done > " & SampleLog & "'")
   discard g.exec("sleep 1")
   discard g.exec(action, timeoutSec = 300)
-  discard g.exec("while systemctl is-active -q fwc-probe.service; do " &
+  discard g.exec("while systemctl is-active -q fwc-probe.service || " &
+                 "systemctl is-active -q fwc-sample.service; do " &
                  "sleep 1; done", timeoutSec = 120)
-  g.run("cat " & ProbeLog)
+  (g.run("cat " & ProbeLog), g.run("cat " & SampleLog))
+
+proc sampleSummary(samples: string): tuple[reads, full: int; other: string] =
+  ## How many reads saw both of the add-on's rules, and what else was seen.
+  var others: seq[string]
+  for line in samples.splitLines():
+    let l = line.strip()
+    if l.len == 0: continue
+    inc result.reads
+    if l == "2": inc result.full
+    elif l notin others: others.add(l)
+  result.other = others.join(",")
 
 proc loadedRules(g: Guest): string =
   g.run("nft list ruleset | grep -o 'repro-fw-[a-z0-9-]*' | sort | " &
@@ -228,11 +254,17 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        "repro-fw-allow-9001 repro-fw-deny-9002", g.loadedRules())
 
   # 4. The distribution's own reloads and restarts.
-  let during = g.probeDuring("for i in 1 2 3 4 5; do systemctl reload " &
-                             "nftables.service; sleep 2; done")
+  let (during, samples) = g.probeDuring("for i in 1 2 3 4 5; do " &
+    "systemctl reload nftables.service; sleep 2; done")
   record["probesDuringReload"] = %during
-  step("vacuity: the probe loop ran through the reloads",
-       during.count("9001 ") >= 5 and during.count("9002 ") >= 5, during)
+  record["samplesDuringReload"] = %samples
+  let ss = sampleSummary(samples)
+  step("vacuity: the probe loop and the sampler ran through the reloads",
+       during.count("9001 ") >= 5 and during.count("9002 ") >= 5 and
+       ss.reads >= 20, $ss.reads & " samples\n" & during)
+  step("during five reloads every read of the host's chain held both rules",
+       ss.reads > 0 and ss.full == ss.reads,
+       $ss.full & " of " & $ss.reads & " reads; other counts: " & ss.other)
   step("during five reloads 9002 never opened and 9001 never closed",
        "9002 open" notin during and "9001 closed" notin during, during)
   let afterReload = g.ports()
@@ -240,9 +272,11 @@ proc body(g: Guest; repro: string; step: StepFn; record: JsonNode;
        "9001 open, 9002 closed, 9003 open", afterReload)
   step("after the reloads each rule is loaded once", g.loadedRules() ==
        "repro-fw-allow-9001 repro-fw-deny-9002", g.loadedRules())
-  let duringRestart = g.probeDuring("systemctl restart nftables.service; " &
-                                    "sleep 2; systemctl restart nftables.service")
+  let (duringRestart, restartSamples) = g.probeDuring(
+    "systemctl restart nftables.service; sleep 2; " &
+    "systemctl restart nftables.service")
   record["probesDuringRestart"] = %duringRestart
+  record["samplesDuringRestart"] = %restartSamples
   let afterRestart = g.ports()
   step("after a restart of nftables.service the rules hold",
        afterRestart == "9001 open, 9002 closed, 9003 open", afterRestart)
