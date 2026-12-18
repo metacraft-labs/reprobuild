@@ -85,6 +85,7 @@ import repro_core/variant_assignments
 from ct_test_nim_unittest/tests_fragment import PerTestRequest,
   PerTestCompile, TestsFragmentProducerName, producerListArgv,
   producerCheckArgv
+from repro_project_dsl/selector_names import recipeSourceDeclaresPackage
 from repro_project_dsl/engine_recipe_skew import parseEngineRecipeSkew,
   engineRecipeSkewRemedy, compareVersions
 from repro_interface_artifacts/engine_sdk_mismatch import EngineSdkMismatch,
@@ -105767,6 +105768,19 @@ const SolverDeclarationSitesSuffix = ".sites"
   ## MUST match ``repro_dsl_stdlib/configurables/variants.SolverDeclarationSitesSuffix``
   ## — appended to the emit path to name the declaration-site sidecar.
 
+const UsesResolvedWithoutSiblingSuffix = ".non-sibling-uses"
+  ## MUST match ``repro_dsl_stdlib/configurables/variants.UsesResolvedWithoutSiblingSuffix``
+  ## — appended to the emit path to name the sidecar listing the selectors
+  ## the evaluated recipe's macro expansion resolved without their workspace
+  ## sibling.
+
+proc parseUsesResolvedWithoutSibling(text: string): seq[string] =
+  ## One selector per line (``variants.renderUsesResolvedWithoutSibling``).
+  for line in text.splitLines():
+    let selector = line.strip()
+    if selector.len > 0 and selector notin result:
+      result.add(selector)
+
 proc parseSolverDeclarationSites(text: string): Table[string, string] =
   ## ``<package>\t<site>`` lines (``variants.renderSolverDeclarationSites``).
   ## Only the site is returned; the sibling recipe files that may follow it
@@ -105846,6 +105860,15 @@ type CompiledProviderSolverInputs = object
     ## ``foldProviderSolverInputs``; the lock writer turns it into each
     ## entry's ``depends`` (``lockedDepsForWorkspace``), so a lock records the
     ## dependency GRAPH its recipes declare and not only the set.
+  usesResolvedWithoutSibling: seq[string]
+    ## The selectors among THIS provider's recipe's ``uses:`` that its macro
+    ## expansion resolved without the workspace sibling of that name: a
+    ## package its own project declares (``package foo:`` in an imported
+    ## ``foo_tools.nim`` for ``uses: "foo"``), or a catalog interface ahead of
+    ## a namesake sibling. Read from the sidecar the provider writes
+    ## (``UsesResolvedWithoutSiblingSuffix``). The fold leaves the sibling out
+    ## too: it discovers none for them, records no miss and no edge. Never
+    ## merged across providers: it is relative to the recipe that wrote it.
   declarationSites: Table[string, string]
     ## Where THIS provider's recipe registered each parent package
     ## (``variants.SolverDeclarationSite`` spelled as text), read from the
@@ -106189,11 +106212,13 @@ proc solverInputsFromCompiledProvider(projectDir: string;
     # the wrong thing is the defect class this campaign exists to catch, and
     # it had got inside the feature's own diagnostics.
     return result
-  let scratchRoot = getTempDir() /
-    ("repro-lock-provider-" & $getCurrentProcessId())
+  # A fresh directory (``createTempDir``: a new, unpredictable name that did
+  # not exist before; its mode is the default under the umask), not a name
+  # derived from the pid: the provider writes its solver inputs and the
+  # ``.non-sibling-uses`` sidecar here, and the fold acts on what it reads
+  # back, so no other process can have placed a file there beforehand.
+  let scratchRoot = createTempDir("repro-lock-provider-", "")
   try:
-    removeDir(extendedPath(scratchRoot))
-    createDir(extendedPath(scratchRoot))
     defer:
       try: removeDir(extendedPath(scratchRoot))
       except CatchableError: discard
@@ -106342,6 +106367,19 @@ proc solverInputsFromCompiledProvider(projectDir: string;
               $initialized.code & ": " & initialized.output)
     finally:
       delEnv(SolverInputsEmitEnvVar)
+    # Read before either early return below: a provider that emitted no
+    # solve still resolved its ``uses:``, and a fold handed an answer
+    # without these selectors would walk to the very siblings the expansion
+    # left out.
+    let nonSiblingPath = emitPath & UsesResolvedWithoutSiblingSuffix
+    let nonSiblingUses =
+      if fileExists(extendedPath(nonSiblingPath)):
+        parseUsesResolvedWithoutSibling(readFile(extendedPath(nonSiblingPath)))
+      else: @[]
+    if result.isSome:
+      var withResolutions = result.get()
+      withResolutions.usesResolvedWithoutSibling = nonSiblingUses
+      result = some(withResolutions)
     if not fileExists(extendedPath(emitPath)):
       return result
     let text = readFile(extendedPath(emitPath))
@@ -106358,6 +106396,7 @@ proc solverInputsFromCompiledProvider(projectDir: string;
       variants: parsed.variants,
       packages: parsed.packages,
       text: text,
+      usesResolvedWithoutSibling: nonSiblingUses,
       declarationSites: sites,
       declarationFiles: parseSolverDeclarationFiles(sitesText),
       toolUses: artifact.projectInterface.toolUses,
@@ -106492,6 +106531,24 @@ proc sourceProviderRecipeDirForSolverFold*(
   of rrSiblingMissing:
     ""
 
+proc siblingDeclaresPackage(selector, owner: string): bool =
+  ## Whether the workspace sibling ``uses:`` discovery finds for ``selector``
+  ## from the recipe directory ``owner`` has a recipe that declares the
+  ## package ``selector`` names (``recipeSourceDeclaresPackage``, the test the
+  ## ``package`` macro applies to the same text).
+  let dir = discoverProducerSourceRoot(selector, owner)
+  if dir.len == 0:
+    return false
+  for base in ["repro.nim", "reprobuild.nim"]:
+    let recipe = dir / base
+    if fileExists(extendedPath(recipe)):
+      let text =
+        try: readFile(extendedPath(recipe))
+        except CatchableError: ""
+      if recipeSourceDeclaresPackage(text, selector):
+        return true
+  false
+
 proc foldProviderSolverInputs(projectDir: string;
                               aggregate: var CompiledProviderSolverInputs) =
   ## Resource contracts cross repository boundaries without importing their
@@ -106544,6 +106601,13 @@ proc foldProviderSolverInputs(projectDir: string;
           if at notin known: known.add(at)
         registeredFrom[pkg.name] = known
   noteRegistrations(aggregate)
+  # The selectors each folded recipe's macro expansion resolved without their
+  # workspace sibling, by the recipe's directory
+  # (``usesResolvedWithoutSibling``): a package the recipe's own project
+  # declares, or a catalog interface ahead of a namesake. The fold takes the
+  # same answer and leaves the sibling out.
+  var ownerNonSiblingUses = {root: aggregate.usesResolvedWithoutSibling}.toTable
+  var nonSiblingEdges: seq[UsesEdge] = @[]
   # Which selectors resolved to a recipe from SOME owner. Discovery walks up
   # from the naming recipe's directory, so the same selector can miss from one
   # owner and hit from another; only a selector no owner reached is reported.
@@ -106554,13 +106618,40 @@ proc foldProviderSolverInputs(projectDir: string;
   while cursor < pending.len:
     let (owner, useDef) = pending[cursor]
     inc cursor
-    if useDef.packageSelector.len > 0:
+    # The sidecar is honoured only where the macro's own rule could have
+    # written it: the sibling discovery reaches does NOT declare the package
+    # the selector names (it is a namesake, or there is none). Any module
+    # compiled into a provider can call the registrar, an imported sibling
+    # recipe included. Were a listed selector taken on trust, a recipe could
+    # drop a sibling that declares the package from the lock, and the
+    # pre-push dependency-set check, deriving through this fold, would agree
+    # with the shorter set. This check cannot keep a NAMESAKE in (one whose
+    # recipe declares its packages through a template or an import, or that
+    # declares another package): for those the fold relies on the macro's
+    # verdict, as the macro itself does.
+    let withoutSibling = useDef.packageSelector.len > 0 and
+      useDef.packageSelector in ownerNonSiblingUses.getOrDefault(owner) and
+      not siblingDeclaresPackage(useDef.packageSelector, owner)
+    if withoutSibling:
+      # Not the sibling: the owner's own package or the catalog's. A
+      # workspace that merely registers a repository of that name (one not
+      # even checked out) must not turn the owner's own package into a
+      # develop-set sibling the lock writer then refuses. No sibling recipe is
+      # folded for it, no miss reported and no lock entry made; only a
+      # from-source recipe, as for any tool, below.
+      let edge: UsesEdge = (owner: owner, selector: useDef.packageSelector)
+      if edge notin nonSiblingEdges: nonSiblingEdges.add(edge)
+    elif useDef.packageSelector.len > 0:
       let edge: UsesEdge = (owner: owner, selector: useDef.packageSelector)
       if edge notin edges: edges.add(edge)
-    var recipeDir = discoverProducerSourceRoot(useDef.packageSelector, owner)
+    var recipeDir =
+      if withoutSibling: ""
+      else: discoverProducerSourceRoot(useDef.packageSelector, owner)
     if recipeDir.len == 0 and fromSource and useDef.executableName.len > 0:
       let outcome = tryResolveFromSourceTool(useDef, recipeRoot)
       recipeDir = sourceProviderRecipeDirForSolverFold(outcome)
+    if recipeDir.len == 0 and withoutSibling:
+      continue
     if recipeDir.len == 0:
       # Not silently: this used to be a bare `continue`, and a develop-set
       # sibling that was not checked out vanished from the solve with its
@@ -106611,6 +106702,7 @@ proc foldProviderSolverInputs(projectDir: string;
       continue
     var producerInputs = provider.get()
     ownerProvisioning[recipeDir] = producerInputs.defaultToolProvisioning
+    ownerNonSiblingUses[recipeDir] = producerInputs.usesResolvedWithoutSibling
     # The sibling's provider imported its own ``uses:`` producers' recipes at
     # macro expansion, and a back-edge to the root among them imported
     # whatever checkout of the root sits beside the sibling. A package it
@@ -106646,10 +106738,14 @@ proc foldProviderSolverInputs(projectDir: string;
     var pathTool = false
     for edge in pathToolEdges:
       if edge.selector == selector: pathTool = true
+    var ownResolved = false
+    for edge in nonSiblingEdges:
+      if edge.selector == selector: ownResolved = true
     var stillNamed = false
     for edge in edges:
       if edge.selector == selector: stillNamed = true
-    if not pathTool or stillNamed: keptSelectors.add(selector)
+    if (not pathTool and not ownResolved) or stillNamed:
+      keptSelectors.add(selector)
   aggregate.usesSelectors = keptSelectors
   # Drop what only a PATH-tool namesake's recipe registered.
   if pathToolDirs.len > 0:
@@ -107143,9 +107239,12 @@ proc usesDiscoveryCanReach(selector, owner, checkout: string): bool =
       if at.len > 0 and cmpPaths(os.normalizedPath(at), target) == 0:
         return true
   proc walkReaches(anchor: string): bool =
-    # The same bound and order as ``findSiblingProjectFile``'s walk.
+    # The same bound and order as ``findSiblingProjectFile``'s walk
+    # (``nearestWorkspaceSibling``): never above the enclosing workspace root.
+    let boundary = siblingWalkBoundary(anchor)
     var dir = anchor
-    for _ in 0 ..< 16:
+    for _ in 0 ..< MaxWorkspaceSiblingDepth:
+      if boundary.len > 0 and dir == boundary: break
       let parent = dir.parentDir
       if parent.len == 0 or parent == dir: break
       if cmpPaths(os.normalizedPath(parent / selector), target) == 0:

@@ -63,7 +63,7 @@ from repro_core/dependency_links import dependencyEnvVarName,
   dependencyRootFromLinks
 from repro_core/relocation import recipeSourceName
 from repro_core/workspace_siblings import nearestWorkspaceSibling,
-  isAnotherCheckoutOf
+  isAnotherCheckoutOf, checkoutTopOf
 # The managed-file writer's sentinel format (`fs.managedBlock`'s sentinels are
 # rendered by the one implementation; Core-Invariants.md §"One Implementation
 # Per Concern").

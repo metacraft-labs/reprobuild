@@ -422,6 +422,36 @@ proc registerSolverDependency*(parentPackage, depPackage, rng: string;
   if entry notin pendingSolverPackages:
     pendingSolverPackages.add(entry)
 
+var usesResolvedWithoutSibling {.threadvar.}: seq[string]
+  ## The ``uses:`` (``nativeBuildDeps:``, ``runtimeDeps:``) selectors of the
+  ## recipe this process evaluates that the ``package`` macro resolved
+  ## WITHOUT the workspace sibling of that name, although discovery can reach
+  ## one with a recipe:
+  ##
+  ##   * a package the recipe's OWN project declares (a ``package <name>:``
+  ##     block in the recipe or in a module of its own that it imports);
+  ##   * a catalog interface, where the sibling is only a namesake (its
+  ##     recipe declares no package of that name).
+  ##
+  ## Registered by the ``package`` macro (``registerUseResolvedWithoutSibling``)
+  ## and written beside the solver inputs (``renderUsesResolvedWithoutSibling``),
+  ## so the engine's lock fold does not take the sibling either: one name
+  ## resolves to one thing for the macro expansion and the lock.
+
+proc registerUseResolvedWithoutSibling*(selector: string) =
+  ## Record that ``selector`` was resolved without its workspace sibling.
+  ## See ``usesResolvedWithoutSibling``.
+  if selector.len > 0 and selector notin usesResolvedWithoutSibling:
+    usesResolvedWithoutSibling.add(selector)
+
+proc renderUsesResolvedWithoutSibling*(): string =
+  ## One selector per line, sorted: the ``UsesResolvedWithoutSiblingSuffix``
+  ## sidecar.
+  var names = usesResolvedWithoutSibling
+  names.sort()
+  for name in names:
+    result.add(name & "\n")
+
 proc pendingSolverDependencies*(): seq[SolverPackageInput] =
   ## Test-facing accessor for the queued solver-package list. Returns a
   ## copy so callers cannot mutate the thread-local registry.
@@ -1212,6 +1242,11 @@ const SolverDeclarationSitesSuffix* = ".sites"
   ## ``repro_cli_support.SolverDeclarationSitesSuffix`` (the CLI does not
   ## import this module; see ``SolverInputsEmitEnvVar``).
 
+const UsesResolvedWithoutSiblingSuffix* = ".non-sibling-uses"
+  ## Appended to the ``REPRO_EMIT_SOLVER_INPUTS`` path to name the file
+  ## ``renderUsesResolvedWithoutSibling`` is written to. MUST match
+  ## ``repro_cli_support.UsesResolvedWithoutSiblingSuffix``.
+
 proc renderSolverDeclarationSites*(): string =
   ## One ``<parent package>\t<site>[\t<sibling recipe file>…]`` line per
   ## parent package in the pending
@@ -1274,6 +1309,14 @@ proc emitSolverInputsIfRequested(variants: openArray[VariantDecl];
   try:
     writeFile(emitPath & SolverDeclarationSitesSuffix,
       renderSolverDeclarationSites())
+  except CatchableError:
+    discard
+  # Also beside the fixture, and for the same reason: which selectors the
+  # macro resolved without their sibling is a resolution fact, not a solver
+  # input.
+  try:
+    writeFile(emitPath & UsesResolvedWithoutSiblingSuffix,
+      renderUsesResolvedWithoutSibling())
   except CatchableError:
     discard
 

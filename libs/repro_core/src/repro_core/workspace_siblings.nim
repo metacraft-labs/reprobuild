@@ -34,12 +34,28 @@
 ## needs a ``repro.nim`` there reports its absence rather than walking past
 ## it to a different checkout.
 ##
-## PURE: directory-existence checks and nothing else. No daemon, no lock, no
+## The walk never leaves the WORKSPACE. When an ancestor of the naming file
+## (the file's own directory included) is a workspace root -- it carries
+## ``repro-workspace.toml`` or ``.repro/workspace-state.toml``, or one of
+## their retired names (``workspace_root.nim``) -- the last probe is
+## ``<workspace root>/<name>``: a directory above the workspace root is
+## outside it, so a checkout kept there (``~/foo`` beside ``~/ws-x/``) is
+## never a sibling of a recipe inside ``~/ws-x``, however its name matches.
+## Without the bound a build's result depended on whatever happened to be
+## checked out in the home directory: an unrelated recipe found there was
+## folded into the solve and its version ranges conflicted with the
+## workspace's committed lock. A recipe with no workspace root above
+## it (a standalone clone kept beside its siblings) keeps the unbounded walk:
+## there is no workspace for a directory to be outside of.
+##
+## PURE: file- and directory-existence checks and nothing else. No daemon, no lock, no
 ## process. It runs inside the compiler's VM during a recipe's macro
 ## expansion as well as in the engine, so it must stay callable from both.
 
 import std/[os, strutils, tables]
 from ./paths import extendedPath
+from ./workspace_root import SettingsFileName, RetiredSettingsFileName,
+  StateFileName, RetiredStateFileName
 
 const MaxWorkspaceSiblingDepth* = 16
   ## How many ancestors the walk probes. Bounds the walk on a pathological
@@ -69,16 +85,69 @@ proc siblingDirExists(path: string): bool =
   else:
     dirExists(extendedPath(path))
 
+proc siblingMarkerExists(path: string): bool =
+  when nimvm:
+    fileExists(path)
+  else:
+    fileExists(extendedPath(path))
+
+const WorkspaceRootMarkerFiles = [
+  SettingsFileName, RetiredSettingsFileName,
+  ".repro" / StateFileName, ".repro" / RetiredStateFileName]
+  ## The files that make a directory a workspace root for the walk's bound:
+  ## the settings file and the state file, current and retired names, as
+  ## ``workspace_root.discoverWorkspaceRoot`` reads them (its manifest-checkout
+  ## and committed-lock tiers are not bounds here: a committed ``repro.lock``
+  ## marks every member repository, which would forbid the direct-sibling
+  ## convention altogether).
+
+proc siblingWalkBoundary*(anchorDir: string): string =
+  ## The directory the sibling walk from ``anchorDir`` may not probe above:
+  ## the workspace root that encloses it, or empty when none does: the
+  ## nearest of ``anchorDir`` and its ancestors carrying a marker file
+  ## (``WorkspaceRootMarkerFiles``). ``$REPRO_WORKSPACE_CONFIG`` is NOT
+  ## consulted, unlike ``discoverWorkspaceRoot``: this answer is computed
+  ## both by the engine and inside a recipe compile's VM, whose environments
+  ## differ, and the two must bound the walk identically. The boundary is a
+  ## directory on the walk's own ``parentDir`` chain, so the walk recognises
+  ## it by string equality whatever the spelling of ``anchorDir``. A marked directory inside another
+  ## directory's ``.repro/`` (a manifest-layer checkout) is that workspace's
+  ## state, never a root of its own, and the walk passes it.
+  if anchorDir.len == 0:
+    return ""
+  var dir = anchorDir
+  for _ in 0 ..< 64:
+    var marked = false
+    for marker in WorkspaceRootMarkerFiles:
+      if siblingMarkerExists(dir / marker):
+        marked = true
+        break
+    let insideState = (DirSep & ".repro" & DirSep) in (dir & $DirSep) or
+      "/.repro/" in (dir.replace('\\', '/') & "/")
+    if marked and not insideState:
+      return dir
+    let parent = dir.parentDir
+    if parent.len == 0 or parent == dir:
+      return ""
+    dir = parent
+  ""
+
 proc nearestWorkspaceSibling*(anchorDir, name: string): WorkspaceSibling =
   ## The sibling ``name`` of the project whose naming file sits in
   ## ``anchorDir``, by the rule in the module documentation. ``anchorDir`` is
   ## used as given (pass an absolute directory: a relative one is walked only
   ## as far as its own components reach). Empty when ``name`` is not a
-  ## sibling name or no ancestor holds a directory of that name.
+  ## sibling name or no ancestor holds a directory of that name, and when
+  ## the only one is above the enclosing workspace root.
   if anchorDir.len == 0 or not isWorkspaceSiblingName(name):
     return
+  # The last ancestor the walk may probe beside: the workspace root, when
+  # there is one. Empty means no bound.
+  let boundary = siblingWalkBoundary(anchorDir)
   var dir = anchorDir
   for _ in 0 ..< MaxWorkspaceSiblingDepth:
+    if boundary.len > 0 and dir == boundary:
+      return
     let parent = dir.parentDir
     if parent.len == 0 or parent == dir:
       return

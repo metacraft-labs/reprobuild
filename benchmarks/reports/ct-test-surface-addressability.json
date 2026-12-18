@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24601,
-      "suite": 5796
+      "case": 24603,
+      "suite": 5797
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29361,
+      "nim-unittest": 29364,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30397,
+    "itemsTotal": 30400,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24601,
-    "casesAddressableThroughTheSurface": 23271,
+    "caseItemsInCatalog": 24603,
+    "casesAddressableThroughTheSurface": 23273,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24565,
+    "distinctCaseIdentities": 24567,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3676,
-      "compared": 3686,
+      "agree": 3677,
+      "compared": 3687,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3686,
+    "sourcesAddressableThroughTheSurface": 3687,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3694,
-    "trackedStaticCaseCount": 23693
+    "trackedNimSuiteSources": 3695,
+    "trackedStaticCaseCount": 23695
   },
   "schemaVersion": 2,
   "surface": {
@@ -2784,6 +2784,7 @@
     "tests/integration/t_a_solve_runquota_could_not_serve_does_not_blame_the_recipe.nim",
     "tests/integration/t_a_test_that_reads_an_ignored_file_is_not_certified.nim",
     "tests/integration/t_a_tool_reached_through_run_is_an_input.nim",
+    "tests/integration/t_a_uses_name_resolves_to_the_declared_package_before_a_workspace_repo.nim",
     "tests/integration/t_a_worktree_sibling_is_not_invisible_to_the_refresh.nim",
     "tests/integration/t_action_cache_concurrent_same_edge_converges_atomically.nim",
     "tests/integration/t_action_cache_fingerprint_policies.nim",

@@ -49,7 +49,7 @@
 ## NO MOCKS: a real recipe file written to a real temp workspace, with real
 ## sibling directories created and omitted on disk.
 
-import std/[os, unittest, strutils]
+import std/[os, unittest, strutils, tempfiles]
 import repro_interface_artifacts
 import repro_core/workspace_siblings
 
@@ -321,4 +321,48 @@ package deep:
     check resolvePackageRoot(recipeDir, "SharedPkg") == nearer
     check declaredPackageRoots(recipe) == @[nearer]
     check declaredPackagePathDirs(recipe) == @[nearer]
+    removeDir(root)
+
+  test "the sibling walk stops at the workspace root":
+    ## A recipe's build must not depend on what is checked out outside its
+    ## workspace: a checkout beside the workspace root
+    ## (``~/tool`` beside ``~/ws``) is outside the workspace and never a
+    ## sibling of a recipe inside it, while a recipe with no workspace above
+    ## it keeps the unbounded walk.
+    let root = createTempDir("repro-sibling-walk-workspace-bound-", "")
+    # A $TMPDIR inside some workspace already bounds the walk above ``root``;
+    # the unbounded half below is then not this case's to check.
+    let enclosed = siblingWalkBoundary(root).len > 0
+    let ws = root / "ws"
+    let recipeDir = ws / "repo" / "tools"
+    createDir(recipeDir)
+    createDir(ws / "inside")
+    createDir(root / "outside")
+    # No workspace marker yet: the walk reaches both.
+    check os.normalizedPath(nearestWorkspaceSibling(recipeDir, "inside").dir) ==
+      os.normalizedPath(ws / "inside")
+    if not enclosed:
+      check siblingWalkBoundary(recipeDir) == ""
+      check os.normalizedPath(nearestWorkspaceSibling(recipeDir, "outside").dir) ==
+        os.normalizedPath(root / "outside")
+    for marker in ["repro-workspace.toml", ".repro" / "workspace-state.toml"]:
+      createDir((ws / marker).parentDir)
+      writeFile(ws / marker, "")
+      check siblingWalkBoundary(recipeDir) == ws
+      # Inside the workspace: still found.
+      check os.normalizedPath(nearestWorkspaceSibling(recipeDir, "inside").dir) ==
+        os.normalizedPath(ws / "inside")
+      # Above the workspace root: never.
+      check nearestWorkspaceSibling(recipeDir, "outside").dir == ""
+      # A recipe AT the workspace root has no ancestor inside the workspace
+      # to probe beside.
+      check nearestWorkspaceSibling(ws, "outside").dir == ""
+      removeFile(ws / marker)
+    # A marked directory inside a workspace's ``.repro/`` is that
+    # workspace's state, not a root of its own.
+    writeFile(ws / "repro-workspace.toml", "")
+    let layer = ws / ".repro" / "manifests" / "layer"
+    createDir(layer)
+    writeFile(layer / "repro-workspace.toml", "")
+    check siblingWalkBoundary(layer) == ws
     removeDir(root)

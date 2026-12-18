@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3694,
+    "nimTestBinaries": 3695,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 942,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3759
+    "testEntries": 3760
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2130,7 +2130,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2100,
+      "integration": 2101,
       "platform/destructive": 233,
       "pure unit": 942,
       "unclassified": 450
@@ -2365,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3694,
+    "nimTestBinaryCount": 3695,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3759
+    "testEntryCount": 3760
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -50591,6 +50591,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_uses_name_resolves_to_the_declared_package_before_a_workspace_repo",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_workspace_manifests"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_uses_name_resolves_to_the_declared_package_before_a_workspace_repo.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_worktree_sibling_is_not_invisible_to_the_refresh",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -73579,7 +73599,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_declared_package_deps_from_recipe.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -117,3 +117,38 @@ proc packageIdentifierKey*(name: string): string =
   ## map to ``foobar``. Such names cannot both be declared in one registry
   ## (Package-Model.md §"Package names").
   nimIdentifierEqualityKey(selectorModuleName(name))
+
+proc recipeSourceDeclaresPackage*(source, selector: string): bool =
+  ## Whether a recipe's source declares the package ``selector`` names: a
+  ## ``package <name>:`` head at the start of a line whose name is the same
+  ## Nim identifier as the selector (``packageIdentifierKey``: ``foo-bar``,
+  ## ``fooBar`` and ``foo_bar`` are one package). Read TEXTUALLY, without
+  ## importing the recipe: the macro expansion asks before deciding whether to
+  ## import a sibling's recipe at all, and the engine's lock fold asks the
+  ## same question of the same text, so the two cannot disagree. Pure string
+  ## work: it runs in the compiler's VM as well as in the engine.
+  ## A head inside a ``when`` arm (indented) counts; one produced by a
+  ## template or declared in a module the recipe imports does not, and such a
+  ## sibling reads as a namesake (it then yields only to a catalog interface
+  ## of that name, see ``findWorkspaceProducerLocation``).
+  let key = packageIdentifierKey(selector)
+  if key.len == 0:
+    return false
+  var at = source.find("package")
+  while at >= 0:
+    var lineStart = at
+    while lineStart > 0 and source[lineStart - 1] in {' ', '\t'}:
+      dec lineStart
+    let afterWord = at + "package".len
+    if (lineStart == 0 or source[lineStart - 1] == '\n') and
+        afterWord < source.len and source[afterWord] in {' ', '\t'}:
+      var lineEnd = source.find('\n', afterWord)
+      if lineEnd < 0: lineEnd = source.len
+      let rest = source[afterWord ..< lineEnd].strip()
+      let colon = rest.find(':')
+      if colon > 0:
+        let name = rest[0 ..< colon].strip().strip(chars = {'"', '`'})
+        if name.len > 0 and packageIdentifierKey(name) == key:
+          return true
+    at = source.find("package", afterWord)
+  false

@@ -3728,6 +3728,152 @@ proc rootRecipeOfThisCompile(): string {.compileTime.} =
   else:
     querySetting(projectFull)
 
+proc isBundledStdlibSelector*(selector: string): bool
+  ## Forward declaration; defined with ``BundledStdlibSelectors`` below.
+
+var packageDeclarationFiles {.compileTime.}: Table[string, seq[string]]
+  ## Every file a ``package`` block of this compile was declared in, by the
+  ## package's identifier key (``packageIdentifierKey``): ``foo-bar`` and
+  ## ``fooBar`` are one package to the compiler, so they are one key here.
+  ## Filled by ``recordPackageDeclarationFile`` as each ``package`` macro
+  ## expands; a module a recipe imports expands before the recipe's own
+  ## ``package`` block, so its declarations are here when that block's
+  ## ``uses:`` are resolved.
+
+proc isOwnProjectFile(file, consumerSourceFile: string): bool {.compileTime.}
+  ## Forward declaration; see the definition below.
+
+var siblingResolvedSelectors {.compileTime.}:
+    Table[string, seq[tuple[consumer, module: string]]]
+  ## Every selector this compile has already resolved to a workspace sibling,
+  ## by its identifier key: the consumer file that named it and the sibling
+  ## module taken. Read by ``recordPackageDeclarationFile``.
+
+proc recordPackageDeclarationFile(packageName, file: string) {.compileTime.} =
+  ## Note that ``packageName`` is declared in ``file`` (absolute, as
+  ## ``lineInfoObj`` reports it). See ``ownProjectDeclaresPackage``.
+  ##
+  ## A declaration that arrives AFTER this compile already resolved the same
+  ## name to a workspace sibling for a recipe of the same project is refused:
+  ## the earlier ``uses:`` took the sibling while the project declares the
+  ## package itself, so one name would mean two things in one compile (and
+  ## the lock fold, told the name is the project's own, would leave out the
+  ## sibling the earlier block imported). The declaration has to come first:
+  ## a module imported above the ``package`` block that names it.
+  if packageName.len == 0 or file.len == 0:
+    return
+  let key = packageIdentifierKey(packageName)
+  for (consumer, module) in siblingResolvedSelectors.getOrDefault(key):
+    if isOwnProjectFile(file, consumer):
+      error("package \"" & packageName & "\" is declared in " & file &
+        " after `uses: \"" & packageName & "\"` in " & consumer &
+        " was already resolved to the workspace sibling " & module &
+        ".nim; declare the package before the block that uses it (import " &
+        "its module above that `package` block)")
+  var files = packageDeclarationFiles.getOrDefault(key)
+  let normalized = normalizedPath(file)
+  if normalized notin files:
+    files.add(normalized)
+    packageDeclarationFiles[key] = files
+
+proc isOwnProjectFile(file, consumerSourceFile: string): bool {.compileTime.} =
+  ## Whether ``file`` belongs to the project whose recipe is
+  ## ``consumerSourceFile``: it IS that recipe, or it is a module of the same
+  ## git checkout that is not another project's recipe (``repro.nim`` /
+  ## ``reprobuild.nim`` elsewhere in the checkout is a project of its own,
+  ## such as a fixture or a packaging sub-project). Outside a git checkout,
+  ## the project is the recipe's directory and everything below it.
+  let fileAbs = normalizedPath(file)
+  let consumerAbs = normalizedPath(consumerSourceFile)
+  if cmpPaths(fileAbs, consumerAbs) == 0:
+    return true
+  if extractFilename(fileAbs) in ["repro.nim", "reprobuild.nim"]:
+    return false
+  let consumerDir = consumerAbs.parentDir
+  let consumerTop = checkoutTopOf(consumerDir)
+  if consumerTop.len > 0:
+    return cmpPaths(checkoutTopOf(fileAbs.parentDir), consumerTop) == 0
+  fileAbs.startsWith(consumerDir & "/") or
+    fileAbs.startsWith(consumerDir & "\\")
+
+proc ownProjectDeclaresPackage(selector,
+    consumerSourceFile: string): bool {.compileTime.} =
+  ## Whether the project of ``consumerSourceFile`` itself declares the package
+  ## a ``uses:`` selector names: a ``package <selector>:`` block in its own
+  ## recipe or in a module of its own that the recipe imports
+  ## (a ``foo_tools.nim`` beside the recipe declares ``package foo:`` for
+  ## the recipe's ``uses: "foo"``).
+  ##
+  ## Such a selector is resolved: the package is the one the consumer
+  ## declared, and its provisioning is already registered by the module that
+  ## declared it. It is never looked up again as a workspace sibling or in the
+  ## catalog, so a registered repository that happens to share the name (the
+  ## upstream source repository of the tool ``foo``, registered as
+  ## ``repos/foo.toml``) never
+  ## shadows it. Before this order, such a repository -- registered but not
+  ## checked out -- was taken for the package, and the lock writer refused
+  ## the consumer for a missing develop-set sibling it never depended on.
+  if selector.len == 0 or consumerSourceFile.len == 0:
+    return false
+  let key = packageIdentifierKey(selector)
+  if key.len == 0:
+    return false
+  for file in packageDeclarationFiles.getOrDefault(key):
+    if isOwnProjectFile(file, consumerSourceFile):
+      return true
+  false
+
+var currentPackageToolProvisioning {.compileTime.} = ""
+  ## The resolved ``defaultToolProvisioning`` of the ``package`` block being
+  ## expanded (``packageImpl`` sets it before any ``uses:`` entry is
+  ## resolved). It decides whether a namesake sibling can stand for a tool
+  ## (``findWorkspaceProducerLocation``), and it is part of the key every
+  ## resolution is kept under.
+
+proc refuseAmbiguousOwnDeclaration(selector,
+    consumerSourceFile: string) {.compileTime.} =
+  ## A package the consumer's own project declares, while the workspace
+  ## sibling of that name declares the same package in its recipe: two
+  ## declarations of one package and nothing that says which is meant. The
+  ## compile is refused naming both, never resolved in silence either way.
+  if isBundledStdlibSelector(selector) or
+      not ownProjectDeclaresPackage(selector, consumerSourceFile):
+    return
+  let namesake = nearestWorkspaceSibling(consumerSourceFile.parentDir,
+    selector)
+  if namesake.dir.len == 0:
+    return
+  for base in ["repro.nim", "reprobuild.nim"]:
+    let candidate = namesake.dir / base
+    if fileExists(candidate) and
+        recipeSourceDeclaresPackage(readFile(candidate), selector):
+      var own: seq[string] = @[]
+      for file in packageDeclarationFiles.getOrDefault(
+          packageIdentifierKey(selector)):
+        if isOwnProjectFile(file, consumerSourceFile):
+          own.add(file)
+      error("`uses: \"" & selector & "\"` in " & consumerSourceFile &
+        " is ambiguous: package \"" & selector & "\" is declared by " &
+        "this project (" & own.join(", ") & ") and by the workspace " &
+        "sibling " & candidate & ". Rename one of the two packages, or " &
+        "drop this project's declaration to use the sibling's")
+
+proc recipeSourceExportsSource(source: string): bool {.compileTime.} =
+  ## Whether a recipe's text declares something a consumer can only take from
+  ## its source tree: a ``library``, a resource (``resourceType`` /
+  ## ``resourceModule``), a ``service`` or an ``activity`` -- the surfaces the
+  ## engine counts for the same question (``SiblingSourceSurface``). Read
+  ## textually: a line whose first word is one of them. A doubtful reading
+  ## answers yes, which keeps the sibling.
+  for raw in source.splitLines():
+    let line = raw.strip(trailing = false)
+    for word in ["library", "resourceType", "resourceModule", "service",
+                 "activity"]:
+      if line.startsWith(word) and (line.len == word.len or
+          line[word.len] in {' ', '\t', '"', ':', '('}):
+        return true
+  false
+
 proc findWorkspaceProducerLocation(selector, consumerSourceFile,
     rootRecipe: string): tuple[workspaceRoot, modulePath: string] =
   ## Cross-Repo-Source-Consumption SC-9 — compile-time discovery of a
@@ -3766,6 +3912,16 @@ proc findWorkspaceProducerLocation(selector, consumerSourceFile,
   # it is not part of a bare workspace project name.
   if '.' in selector:
     return
+  # A package the consumer's own project declares is resolved before any
+  # workspace sibling is looked for (``ownProjectDeclaresPackage``): a
+  # directory of that name is a namesake, not its producer -- unless its
+  # recipe declares the same package, which is a true ambiguity: two
+  # declarations of one package, and nothing says which is meant. It is
+  # refused naming both, never resolved silently either way.
+  if not isBundledStdlibSelector(selector) and
+      ownProjectDeclaresPackage(selector, consumerSourceFile):
+    refuseAmbiguousOwnDeclaration(selector, consumerSourceFile)
+    return
   # The search is ``nearestWorkspaceSibling`` (``repro_core/
   # workspace_siblings``), the one rule a recipe's package declarations
   # (``uses: "<name>"``, whose root and ``src`` go on the compile path) and
@@ -3796,6 +3952,39 @@ proc findWorkspaceProducerLocation(selector, consumerSourceFile,
   for base in ["repro.nim", "reprobuild.nim"]:
     let candidate = sibling.dir / base
     if fileExists(candidate):
+      # A NAMESAKE yields to the catalog: a sibling whose recipe declares no
+      # package of the selector's name (``packages/source/libffi`` declares
+      # ``libffiSource``; a workspace-wide recipe checked out under a tool's
+      # name declares some other package) is not that package, so when the catalog
+      # defines it, the catalog's interface is the one taken. A sibling that
+      # does declare it is the develop checkout of the very package and stays
+      # ahead of the catalog.
+      # The catalog is asked first: it is a few file probes, while reading
+      # the sibling's recipe costs VM iterations in proportion to its size,
+      # and the expansion that asks runs under a fixed loop budget
+      # (``workspaceProducerLocation``). Only a name the catalog defines is
+      # ever scanned.
+      if reprobuildPackagesInterfaceModule(selector,
+            consumerSourceFile).len > 0 and
+          not recipeSourceDeclaresPackage(readFile(candidate), selector):
+        return
+      # A PATH-provisioned tool's namesake is not its producer either: a
+      # consumer that takes its tools from PATH names the tool, and a
+      # checkout merely called like it (some other project kept under the
+      # tool's name, declaring a package of its own) that
+      # declares no package of that name and exports nothing a consumer can
+      # only take from source supplies nothing to it. The engine's lock fold
+      # applies the same rule (``pathToolNamesake``); importing the recipe
+      # here put its own ranges into the consumer's solve all the same.
+      # Exactly "path", as the engine's fold compares it. The rule is per
+      # ``package`` block while the fold's record is per recipe: a recipe
+      # whose blocks differ in provisioning has the sibling left out for all
+      # of them once one block leaves it out.
+      if currentPackageToolProvisioning == "path":
+        let source = readFile(candidate)
+        if not recipeSourceDeclaresPackage(source, selector) and
+            not recipeSourceExportsSource(source):
+          return
       # Return the extension-stripped path so the emitted
       # ``import "<path>" as <alias>`` resolves the module by file path.
       result.modulePath =
@@ -3826,16 +4015,23 @@ proc workspaceProducerLocation(selector, consumerSourceFile: string):
   ## the directories and files of the workspace, which a compile does not
   ## change, so the first answer is kept.
   let rootRecipe = rootRecipeOfThisCompile()
-  let key = rootRecipe & "\0" & selector & "\0" & consumerSourceFile
+  let key = rootRecipe & "\0" & selector & "\0" & consumerSourceFile &
+    "\0" & currentPackageToolProvisioning
   if key in workspaceProducerLocations:
     return workspaceProducerLocations[key]
   result = findWorkspaceProducerLocation(selector, consumerSourceFile,
     rootRecipe)
   workspaceProducerLocations[key] = result
+  if result.modulePath.len > 0 and not isBundledStdlibSelector(selector):
+    let selectorKey = packageIdentifierKey(selector)
+    var resolved = siblingResolvedSelectors.getOrDefault(selectorKey)
+    resolved.add((consumerSourceFile, result.modulePath))
+    siblingResolvedSelectors[selectorKey] = resolved
 
 proc workspaceProducerModule(selector, consumerSourceFile: string): string =
   ## The producer module path alone. See `workspaceProducerLocation`.
   workspaceProducerLocation(selector, consumerSourceFile).modulePath
+
 
 # `reprobuildPackagesInterfaceModule` and the moved-package diagnostic live in
 # `repro_project_dsl/reprobuild_packages_catalog`, imported by
@@ -4650,6 +4846,29 @@ proc refuseProducerNewerThanThisDsl(selector, consumerSourceFile: string) =
   skew.workspaceRoot = location.workspaceRoot
   error(engineOlderThanSiblingRecipeMessage(skew))
 
+proc usesResolvedWithoutSibling(selector,
+    consumerSourceFile: string): bool {.compileTime.} =
+  ## Whether the expansion resolves ``selector`` to something other than the
+  ## workspace sibling discovery reaches for it, while that sibling HAS a
+  ## recipe the engine's lock fold would otherwise read: a package the
+  ## consumer's own project declares (``ownProjectDeclaresPackage``), or the
+  ## catalog ahead of a namesake (``findWorkspaceProducerLocation``). The
+  ## ``package`` macro hands these to the fold
+  ## (``variants.registerUseResolvedWithoutSibling``) so the two agree.
+  if isBundledStdlibSelector(selector) or '.' in selector:
+    return false
+  if ownProjectDeclaresPackage(selector, consumerSourceFile):
+    return true
+  if workspaceProducerModule(selector, consumerSourceFile).len > 0:
+    return false
+  let sibling = nearestWorkspaceSibling(consumerSourceFile.parentDir, selector)
+  if sibling.dir.len == 0:
+    return false
+  for base in ["repro.nim", "reprobuild.nim"]:
+    if fileExists(sibling.dir / base):
+      return true
+  false
+
 proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
   # `uses:` AND `nativeBuildDeps:` import a package's typed command surface;
   # `runtimeDeps:` imports its marker alone (Provisioning-Contributions.md
@@ -4775,6 +4994,12 @@ proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
     if isBundledStdlibSelector(selector) or
         (hasExplicitImports and selector notin siblingsBesidePath):
       continue
+    # A package the consumer's own project declares needs no import: the
+    # module that declares it is already imported by the recipe, and neither a
+    # workspace sibling nor the catalog may stand in for it.
+    if ownProjectDeclaresPackage(selector, consumerSourceFile):
+      refuseAmbiguousOwnDeclaration(selector, consumerSourceFile)
+      continue
     let producerModule = workspaceProducerModule(selector, consumerSourceFile)
     if producerModule.len == 0:
       # Not a workspace project: the package may be defined in the
@@ -4827,6 +5052,9 @@ proc usesImportCode(pkg: PackageDef; consumerSourceFile = ""): string =
     for useDef in pkg.nativeBuildDeps & pkg.runtimeDeps & gemBuildUses:
       let selector = useDef.packageSelector
       if isBundledStdlibSelector(selector):
+        continue
+      if ownProjectDeclaresPackage(selector, consumerSourceFile):
+        refuseAmbiguousOwnDeclaration(selector, consumerSourceFile)
         continue
       if workspaceProducerModule(selector, consumerSourceFile).len > 0:
         continue

@@ -1080,6 +1080,24 @@ proc emitVariantDeclarations(variants: seq[VariantDecl];
         ", gateValue = " & escForCode(useDef.gateValue) &
         ", depKind = " & escForCode(kind) &
         ", declarationSite = " & siteExpr & fileArg & ")\n"))
+  # The selectors this package names that the expansion resolved without the
+  # workspace sibling of that name (``usesResolvedWithoutSibling``), when the
+  # package belongs to the recipe this compile is for: the engine's lock fold
+  # reads them (``variants.UsesResolvedWithoutSiblingSuffix``) so that it, too,
+  # leaves the sibling out. A package of an imported sibling recipe registers
+  # none: its own resolutions are its provider's to report.
+  let rootRecipe = rootRecipeOfThisCompile()
+  if recipeFile.len > 0 and rootRecipe.len > 0 and
+      isOwnProjectFile(recipeFile, rootRecipe):
+    var ownSelectors: seq[string] = @[]
+    for uses in [pkg.toolUses, pkg.nativeBuildDeps, pkg.runtimeDeps]:
+      for useDef in uses:
+        let selector = useDef.packageSelector
+        if selector.len == 0 or selector in ownSelectors: continue
+        if usesResolvedWithoutSibling(selector, recipeFile):
+          ownSelectors.add(selector)
+          result.add(parseStmt("registerUseResolvedWithoutSibling(" &
+            escForCode(selector) & ")\n"))
   # ``finalizeVariantsAtModuleInit`` rather than ``finalizeVariants``: this
   # call sits at MODULE SCOPE, and the imports emitted above it mean one runs
   # per recipe in the transitive closure, over a registry that only grows. The
@@ -10517,6 +10535,10 @@ macro packageImpl*(name: untyped;
   let cliTypeChecks = takeCliModelTypeChecks()
   let packageName = pkg.packageName
   refusePackageIdentifierCollision(packageName, name)
+  recordPackageDeclarationFile(packageName, name.lineInfoObj().filename)
+  # Every ``uses:`` entry of this block is resolved under its own tool
+  # provisioning (a PATH-provisioned tool's namesake is not its producer).
+  currentPackageToolProvisioning = pkg.defaultToolProvisioning
   # ── M3 item 5: build references are restricted to `uses:` ────────
   # Authorize this body's `<project>.build.<binding>` chains for the
   # projects it declares, BEFORE the partition below and every other walker

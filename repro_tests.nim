@@ -26209,6 +26209,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_a_uses_name_resolves_to_the_declared_package_before_a_workspace_repo.nim",
+    binary: "build/test-bin/t_a_uses_name_resolves_to_the_declared_package_before_a_workspace_repo",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let reproBinary = getEnv(\"REPRO_TEST_REPRO_BINARY\", builtRep..."),
+  TestSpec(
     source: "tests/integration/t_a_worktree_sibling_is_not_invisible_to_the_refresh.nim",
     binary: "build/test-bin/t_a_worktree_sibling_is_not_invisible_to_the_refresh",
     defines: @[],
