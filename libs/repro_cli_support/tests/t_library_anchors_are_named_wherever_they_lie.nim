@@ -18,9 +18,10 @@
 ## MOCK POLICY: none. The roots are computed by the production procedure
 ## from paths that need not exist: it reads no directory for them.
 
-import std/unittest
+import std/[os, unittest]
 import repro_build_engine
 import repro_cli_support
+import repro_interface_artifacts
 import repro_local_store
 
 proc labelFor(config: BuildEngineConfig; dir: string): string =
@@ -54,3 +55,27 @@ suite "library anchors are named wherever they lie":
   test "negative control: an operating-system directory is not named":
     let atUsr = withRoots(["/usr/lib/nim/lib"])
     check labelFor(atUsr, "/usr/lib/nim/lib") == ""
+
+suite "library anchors are mapped out of the provider binary wherever they lie":
+  # The compile maps each anchor that is not an operating-system directory
+  # out of the C sources' `__FILE__` (`-ffile-prefix-map=<anchor>=.`), or the
+  # provider binary embeds the path and its record cannot cross hosts
+  # (Caching-Architecture D4). Anchors under `/opt` and `/var` were left
+  # unmapped with the operating system's own.
+  proc mapped(anchors: openArray[string]; anchor: string): bool =
+    "--passC:" & quoteShell("-ffile-prefix-map=" & anchor & "=.") in
+      recipeRelativeProviderDefines(anchors)
+
+  test "a library under /opt or /var is mapped":
+    let anchors = ["/opt/ws/reprobuild", "/var/lib/ws/io-mon/src", "/usr",
+      "/opt", "/usr/lib/nim/lib"]
+    check mapped(anchors, "/opt/ws/reprobuild")
+    check mapped(anchors, "/var/lib/ws/io-mon/src")
+
+  test "negative control: the operating system's directories are not mapped":
+    let anchors = ["/opt/ws/reprobuild", "/usr", "/opt", "/var",
+      "/usr/lib/nim/lib"]
+    check not mapped(anchors, "/usr")
+    check not mapped(anchors, "/opt")
+    check not mapped(anchors, "/var")
+    check not mapped(anchors, "/usr/lib/nim/lib")

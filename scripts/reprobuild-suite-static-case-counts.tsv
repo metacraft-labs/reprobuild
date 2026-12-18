@@ -432,7 +432,7 @@ libs/repro_cli_support/tests/t_l5_environment_is_in_the_graph_cache_key.nim	nim	
 libs/repro_cli_support/tests/t_l7_shared_instance_declaration_refuses_near_misses.nim	nim	19
 libs/repro_cli_support/tests/t_l8_minted_attribute_reaches_the_service_argv.nim	nim	11
 libs/repro_cli_support/tests/t_l9_a_typed_service_is_supervised_without_a_placeholder.nim	nim	17
-libs/repro_cli_support/tests/t_library_anchors_are_named_wherever_they_lie.nim	nim	3
+libs/repro_cli_support/tests/t_library_anchors_are_named_wherever_they_lie.nim	nim	5
 libs/repro_cli_support/tests/t_lock_binding_governs_per_name.nim	nim	6
 libs/repro_cli_support/tests/t_lock_list_without_a_build_block.nim	nim	5
 libs/repro_cli_support/tests/t_lock_publish_hook_refusal_classification.nim	nim	9

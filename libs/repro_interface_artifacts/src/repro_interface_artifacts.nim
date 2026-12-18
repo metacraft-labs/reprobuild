@@ -12816,14 +12816,20 @@ proc recipeRelativeProviderDefines*(anchors: openArray[string]):
   ## path into the binary through `__FILE__` in every `assert`, which D4
   ## reads as an embedded root. Caching-Architecture D4 names this flag as
   ## the route to a path-free C output. The system directories are left
-  ## alone: a store path there is bound by its NAR hash, not by D4.
+  ## alone: a store path there is bound by its NAR hash, not by D4. A
+  ## directory under `/opt` or `/var` is mapped like any other (only `/opt`
+  ## and `/var` themselves are left alone): those hold checkouts and
+  ## installed trees, an installed engine's workspace under `/opt/ws` say,
+  ## and left unmapped such a tree's path stayed in the binary, so its
+  ## record could never cross hosts (`withLibraryAnchorRoots` names those
+  ## directories for the same reason).
   result = @["--define:reproRecipeRelative",
     "--define:reproRecipeAnchors=" & anchors.join(":"),
     "--excessiveStackTrace:off"]
   const systemRoots = ["/nix", "/etc", "/usr", "/proc", "/sys", "/dev",
-    "/run", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]
+    "/run", "/bin", "/sbin", "/lib", "/lib32", "/lib64"]
   for anchor in anchors:
-    var system = false
+    var system = anchor in ["/opt", "/var"]
     for root in systemRoots:
       if anchor == root or anchor.startsWith(root & "/"):
         system = true
