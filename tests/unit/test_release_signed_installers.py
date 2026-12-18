@@ -683,8 +683,10 @@ class AppleToolLookupTests(Fixture):
         return self.log.read_text().splitlines()
 
     def test_cs_m8e_the_leg_runs_apple_tools_by_absolute_path_not_from_path(self):
+        # productsign by name: a test certificate defaults to rcodesign (the
+        # next test), and this case checks productsign's own machinery.
         out = self.work / "out"
-        r = self.driver("pkg", self.pkg(), out, **self.seam())
+        r = self.driver("pkg", self.pkg(), out, **self.seam(REPRO_PKG_SIGN_TOOL="productsign"))
         self.assertEqual(0, r.returncode, r.stderr)
         pkg = out / "reprobuild-9.8.7-darwin-aarch64.pkg"
         report = Path(str(pkg) + ".signing-report.txt").read_text()
@@ -707,13 +709,36 @@ class AppleToolLookupTests(Fixture):
                           Path(str(pkg) + ".stand-in-root.pem")])
         self.assertEqual(0, v.returncode, v.stderr)
 
+    def test_cs_m8e_a_test_certificate_signs_with_rcodesign_by_default(self):
+        """productsign signs only with a trusted identity, and a stand-in's
+        root is trusted by nothing, so a test certificate defaults to
+        rcodesign even where productsign exists. pkgutil and spctl still run,
+        by absolute path."""
+        out = self.work / "out"
+        r = self.driver("pkg", self.pkg(), out, **self.seam())
+        self.assertEqual(0, r.returncode, r.stderr)
+        pkg = out / "reprobuild-9.8.7-darwin-aarch64.pkg"
+        report = Path(str(pkg) + ".signing-report.txt").read_text()
+        self.assertIn("signing: class=test tool=rcodesign", report)
+        self.assertIn("gatekeeper: rejected, as a stand-in must be (spctl --assess --type install)", report)
+        calls = self.calls()
+        root = str(self.fake_root)
+        self.assertFalse([c for c in calls if c.startswith((f"{root}/usr/bin/productsign", f"{root}/usr/bin/security"))],
+                         calls)
+        for want in (f"{root}/usr/sbin/pkgutil --check-signature", f"{root}/usr/sbin/spctl --assess"):
+            self.assertTrue(any(c.startswith(want) for c in calls), (want, calls))
+        v = self.run_cmd([sys.executable, "-I", VERIFY_XAR, pkg, "--trust-root",
+                          Path(str(pkg) + ".stand-in-root.pem")])
+        self.assertEqual(0, v.returncode, v.stderr)
+
     def test_cs_m8e_a_missing_apple_tool_is_refused_naming_its_absolute_path(self):
         for rel in APPLE_STUBS:
             with self.subTest(tool=rel):
                 (self.fake_root / rel).unlink()
                 self.log.write_text("")
                 out = self.work / "out"
-                r = self.driver("pkg", self.pkg(), out, **self.seam())
+                # productsign by name, so that every stubbed tool is one the run needs.
+                r = self.driver("pkg", self.pkg(), out, **self.seam(REPRO_PKG_SIGN_TOOL="productsign"))
                 self.assertNotEqual(0, r.returncode)
                 name = rel.rsplit("/", 1)[1]
                 self.assertIn(f"{name} not found at {self.fake_root}/{rel} (macOS installs it there; "
@@ -762,9 +787,10 @@ APPLE_PATHS = {"pkgbuild": "/usr/bin/pkgbuild", "productsign": "/usr/bin/product
                      and all(os.access(p, os.X_OK) for p in APPLE_PATHS.values()),
                      "macOS only: " + ", ".join(APPLE_PATHS.values()))
 class MacosProductsignTests(Fixture):
-    """The leg's own path on macOS: pkgbuild, productsign with a keychain
-    created in the test's directory (never the login keychain, never added to
-    the search list), pkgutil, spctl. Run on a macOS host."""
+    """The leg's own path on macOS: pkgbuild, then a stand-in signed with
+    rcodesign (productsign is refused for one: it uses only a trusted
+    identity), pkgutil, spctl; no keychain search-list change. Run on a
+    macOS host."""
 
     def real_pkg(self):
         root = self.work / "root" / "usr" / "local" / "bin"
@@ -777,14 +803,26 @@ class MacosProductsignTests(Fixture):
         self.assertEqual(0, r.returncode, r.stderr)
         return pkg
 
-    def test_cs_m8e_productsign_signs_with_the_stand_in_and_gatekeeper_rejects_it(self):
-        keychains_before = self.run_cmd([APPLE_PATHS["security"], "list-keychains"]).stdout
+    def test_cs_m8e_productsign_is_refused_for_a_stand_in(self):
+        """productsign uses only an identity this system trusts; a stand-in
+        chains to a throwaway root nothing trusts, so naming productsign for
+        one is refused before anything is signed, naming the reason."""
         out = self.work / "out"
         r = self.driver("pkg", self.real_pkg(), out, REPRO_PKG_SIGN_TOOL="productsign")
+        self.assertNotEqual(0, r.returncode)
+        self.assertIn("productsign signs only with an identity whose chain this system trusts", r.stderr)
+        self.assertFalse((out / "reprobuild-9.8.7-darwin-aarch64.pkg").exists())
+
+    def test_cs_m8e_a_stand_in_signs_with_rcodesign_and_gatekeeper_rejects_it(self):
+        if not tools("rcodesign"):
+            self.skipTest("rcodesign not on PATH")
+        keychains_before = self.run_cmd([APPLE_PATHS["security"], "list-keychains"]).stdout
+        out = self.work / "out"
+        r = self.driver("pkg", self.real_pkg(), out)
         self.assertEqual(0, r.returncode, r.stderr)
         pkg = out / "reprobuild-9.8.7-darwin-aarch64.pkg"
         report = Path(str(pkg) + ".signing-report.txt").read_text()
-        self.assertIn("signing: class=test tool=productsign", report)
+        self.assertIn("signing: class=test tool=rcodesign", report)
         self.assertIn("gatekeeper: rejected, as a stand-in must be", report)
         chk = self.run_cmd([APPLE_PATHS["pkgutil"], "--check-signature", pkg])
         self.assertIn("Developer ID Installer: Reprobuild Stand-in (TESTTEAM01)", chk.stdout)
@@ -794,14 +832,6 @@ class MacosProductsignTests(Fixture):
         self.assertEqual(keychains_before, self.run_cmd([APPLE_PATHS["security"], "list-keychains"]).stdout,
                          "the keychain search list changed")
 
-    def test_cs_m8e_rcodesign_on_macos_matches(self):
-        if not tools("rcodesign"):
-            self.skipTest("rcodesign not on PATH")
-        out = self.work / "out"
-        r = self.driver("pkg", self.real_pkg(), out, REPRO_PKG_SIGN_TOOL="rcodesign")
-        self.assertEqual(0, r.returncode, r.stderr)
-        chk = self.run_cmd([APPLE_PATHS["pkgutil"], "--check-signature", out / "reprobuild-9.8.7-darwin-aarch64.pkg"])
-        self.assertIn("Developer ID Installer: Reprobuild Stand-in (TESTTEAM01)", chk.stdout)
 
 
 if __name__ == "__main__":

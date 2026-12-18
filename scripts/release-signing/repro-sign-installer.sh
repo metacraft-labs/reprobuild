@@ -33,15 +33,26 @@
 #
 # ## Signing tools
 #
-# .pkg  REPRO_PKG_SIGN_TOOL=productsign (the default on macOS, where it is
-#       /usr/bin/productsign) imports the identity into a keychain made for
-#       this run under --scratch -- never the login keychain, never added to
-#       the keychain search list -- signs with
+# .pkg  REPRO_PKG_SIGN_TOOL=productsign (the default on macOS for a platform
+#       certificate, where it is /usr/bin/productsign) imports the identity
+#       into a keychain made for this run under --scratch -- never the login
+#       keychain, never added to the keychain search list -- signs with
 #       `productsign --sign <SHA-1> --keychain <it>`, and deletes it.
-#       REPRO_PKG_SIGN_TOOL=rcodesign (the default elsewhere) signs with
-#       apple-codesign (https://gregoryszorc.com/docs/apple-codesign/main/),
-#       which writes the same XAR signatures on any OS; its PEM input (key,
-#       signer, chain) exists in --scratch only while it signs.
+#       REPRO_PKG_SIGN_TOOL=rcodesign (the default elsewhere, and for a TEST
+#       certificate everywhere) signs with apple-codesign
+#       (https://gregoryszorc.com/docs/apple-codesign/main/), which writes the
+#       same XAR signatures on any OS; its PEM input (key, signer, chain)
+#       exists in --scratch only while it signs.
+#       Why a test certificate does not use productsign: productsign signs
+#       only with a VALID identity, one whose chain this system trusts, and a
+#       stand-in chains to the run's throwaway root, which nothing trusts.
+#       `security find-identity` lists it as CSSMERR_TP_NOT_TRUSTED, and an
+#       unprivileged account cannot trust a root without user interaction
+#       (`security add-trusted-cert` answers "The authorization was denied
+#       since no user interaction was possible"; measured on macOS 26.5,
+#       2026-12-18). Trusting it system-wide needs root, on a host other
+#       accounts share. So on macOS an explicit productsign with a test
+#       certificate is refused before anything is signed.
 #       A platform certificate is signed with a secure timestamp (Apple's
 #       service, the tools' default; REPRO_PKG_TIMESTAMP_URL names another
 #       server for rcodesign, and `none` turns it off), a test certificate
@@ -204,10 +215,19 @@ if [ "$kind" = pkg ] && apple_tool pkgutil; then pkgutil="$APPLE_TOOL"; fi
 if [ "$kind" = pkg ]; then
   tool="${REPRO_PKG_SIGN_TOOL:-}"
   if [ -z "$tool" ]; then
-    if apple_tool productsign; then tool=productsign; else tool=rcodesign; fi
+    # A test certificate signs with rcodesign everywhere: productsign cannot
+    # use an untrusted identity (see "Signing tools" above).
+    if [ "$class" = test ]; then tool=rcodesign
+    elif apple_tool productsign; then tool=productsign; else tool=rcodesign; fi
   fi
   case "$tool" in
     productsign)
+      # Only on a real Mac: the test seam (REPRO_APPLE_TOOL_ROOT) stands in
+      # for productsign, and an untrusted identity is exactly what it signs
+      # with there.
+      if [ "$class" = test ] && [ -z "${REPRO_APPLE_TOOL_ROOT:-}" ] && [ "$(uname -s)" = Darwin ]; then
+        die 'productsign signs only with an identity whose chain this system trusts, and a test certificate chains to the run'"'"'s throwaway root, which nothing trusts (security find-identity lists it as CSSMERR_TP_NOT_TRUSTED); sign it with rcodesign, the default for a test certificate (unset REPRO_PKG_SIGN_TOOL)'
+      fi
       apple_tool productsign || die 'productsign not found (macOS)'
       productsign="$APPLE_TOOL"
       apple_tool security || die 'productsign needs the `security` tool (macOS)'

@@ -1271,7 +1271,11 @@ jobs:
           # pkgbuild, productsign, pkgutil, security, xcrun and spctl are the
           # system's, which the scripts run by absolute path (this PATH has no
           # /usr/sbin, where pkgutil and spctl live).
-          dev-exec nix shell nixpkgs#openssl nixpkgs#python3 -c sh scripts/release/build_signed_installer.sh \
+          # rcodesign signs a stand-in .pkg: productsign uses only an identity
+          # this system trusts, and the run's test root is trusted by nothing
+          # (scripts/release-signing/repro-sign-installer.sh, "Signing tools").
+          # A production identity still signs with /usr/bin/productsign.
+          dev-exec nix shell nixpkgs#openssl nixpkgs#python3 nixpkgs#rcodesign -c sh scripts/release/build_signed_installer.sh \
             --ecosystem pkg --version "${VERSION}" --archive "${ASSET_NAME}" --out installer-out \
             --platform "${{ matrix.platform }}" --asset-arch "${{ matrix.arch }}" < /dev/null
 
