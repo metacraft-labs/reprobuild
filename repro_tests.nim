@@ -29509,6 +29509,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "suite-scope statement runs at every start-up: var root, project, outDir, savedDir: string"),
   TestSpec(
+    source: "tests/integration/t_e2e_published_trace_substitutes_on_separately_rooted_consumer.nim",
+    binary: "build/test-bin/t_e2e_published_trace_substitutes_on_separately_rooted_consumer",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: const"),
+  TestSpec(
     source: "tests/integration/t_e2e_selectable_toolchain_fixture.nim",
     binary: "build/test-bin/t_e2e_selectable_toolchain_fixture",
     defines: @[],

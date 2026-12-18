@@ -61,6 +61,8 @@ const
   ConsumerHome* = "/home/consumer"
   GuestBinDir* = "/opt/reprobuild/bin"
   GuestWorkspaceDir* = "/opt/ws"
+  NixDaemonSocketDir = "/nix/var/nix/daemon-socket"
+    ## The host Nix daemon's socket directory (`startGate(nixDaemon = true)`).
     ## This workspace, read-only in the container: the sources the
     ## consumer's installed reprobuild compiles recipes against.
   WrapperVariables = ["BLAKE3_PREFIX", "NIMCRYPTO_SRC", "BEARSSL_SRC",
@@ -103,6 +105,14 @@ type
       ## (`evidence.declaredOutputs`): what an edge produces, and so what a
       ## substitution must reproduce. A compiler's depfile is not among
       ## them: it is a byproduct the engine reads only from an edge it ran.
+    providerCompile*: seq[EdgeOutcome]
+      ## The build's consultations of the provider-compile edge, from the
+      ## report's `providerCompileActions`, with that edge's trace events. A
+      ## build reaches the edge more than once (pool discovery, the snapshot
+      ## refresh, the build itself), so this is a list.
+    providerBinary*: string
+      ## The provider binary the build ran (`providerBinary`), absolute in
+      ## the container; "" when the report names none.
 
 proc skipGate*(name, reason: string) =
   echo "[skip] " & name & ": " & reason
@@ -150,6 +160,23 @@ proc guestEngineEnv(): seq[(string, string)] =
       let real = expandFilename(nim)
       if real.startsWith("/nix/store/"):
         result.add(("REPRO_NIM_COMPILER", real))
+proc guestNixQueryEnv*(): seq[(string, string)] =
+  ## What a container started with `startGate(nixDaemon = true)` needs to
+  ## ask the Nix store a store path's identity: this host's `nix`, by its
+  ## `/nix/store` path (`REPRO_FOREIGN_ENV_NIX`), talking to the host's
+  ## daemon through the mounted socket. The container has the host's store
+  ## mounted but no `nix` of its own, so without it every read under
+  ## `/nix/store` is unbindable there (`store-unqueryable`), which a
+  ## consumer that has a Nix store would not see.
+  let found = findExe("nix")
+  if found.len == 0:
+    raise newException(OSError, "no `nix` on PATH to lend the container")
+  let real = expandFilename(found)
+  if not real.startsWith("/nix/store/"):
+    raise newException(OSError, "`nix` resolves to " & real &
+      ", not under /nix/store, so the container cannot run it")
+  @[("REPRO_FOREIGN_ENV_NIX", real), ("NIX_REMOTE", "daemon")]
+
 proc serverBinary(): string =
   ReprobuildRoot / "build" / "test-bin" / addFileExt("repro_binary_cache",
     ExeExt)
@@ -312,7 +339,10 @@ proc sweepStaleContainers(incus: IncusBackend) =
     echo "[gate] deleted stale container ", name, " (its run, pid ", pid,
       ", is gone): exit ", r.exitCode
 
-proc startGate*(name: string): Gate =
+proc startGate*(name: string; nixDaemon = false): Gate =
+  ## `nixDaemon` also gives the container this host's Nix daemon socket
+  ## (`NixDaemonSocketDir`), so its engine can ask the store a store path's
+  ## identity, as a consumer with a Nix store can (`guestNixQueryEnv`).
   when not defined(linux):
     skipGate(name, "Linux host required")
   for exe in ["repro", "reprobuild", "reprobuild-helper"]:
@@ -377,7 +407,7 @@ proc startGate*(name: string): Gate =
     result.startPrivateDaemon()
     result.incus.sweepStaleContainers()
     result.container = GateContainerPrefix & $getCurrentProcessId()
-    let mounts = @[
+    var mounts = @[
       IncusDiskMount(hostPath: "/nix/store", guestPath: "/nix/store",
         readOnly: true),
       IncusDiskMount(hostPath: hostBinDir(), guestPath: GuestBinDir,
@@ -391,6 +421,12 @@ proc startGate*(name: string): Gate =
       # variables; `guestEngineEnv`): this workspace, read-only.
       IncusDiskMount(hostPath: hostWorkspaceRoot(),
         guestPath: GuestWorkspaceDir, readOnly: true)]
+    if nixDaemon:
+      # Writable only because a client connects to the socket in it; the
+      # container's root is an unprivileged host subuid, so it can create
+      # nothing in this root-owned directory.
+      mounts.add(IncusDiskMount(hostPath: NixDaemonSocketDir,
+        guestPath: NixDaemonSocketDir, readOnly: false))
     discard result.incus.provisionEphemeralClone(EphemeralIncusSpec(
       name: result.container, ephemeral: false,
       ownerToken: result.container, mounts: mounts, shareHostRunQuota: true))
@@ -507,16 +543,13 @@ proc guestToolPath(): string =
     result.add(":" & dir)
   result.add(":/usr/bin:/bin")
 
-proc guestBuild*(gate: var Gate; checkout, home: string;
-                 substitute: bool;
-                 extraEnv: openArray[(string, string)] = []): GuestRun =
-  ## A build in the container as the consumer, in `checkout`, with `home` as
-  ## its `HOME` and an action cache and store under it. `substitute` trusts
-  ## the producer's cache; without it the build is the oracle, with no
-  ## remote cache and every local cache disabled.
-  ## `extraEnv` is added last, so a case can set what its edges observe.
-  inc gate.reportCount
-  let report = home & "/report-" & $gate.reportCount & ".json"
+proc guestEnv(home: string; substitute: bool;
+              extraEnv: openArray[(string, string)]): seq[(string, string)] =
+  ## The environment of an engine run in the container as the consumer, with
+  ## `home` as its `HOME`: shared by its builds and its graph runs, so the
+  ## two see the same caches and the same provider. `substitute` trusts the
+  ## producer's cache; without it the run is the oracle's, with no remote
+  ## cache and every local cache disabled. `extraEnv` is added last.
   var env = @[("HOME", home), ("PATH", guestToolPath()),
     # One store root for every consumer-side build, the oracle's included.
     # The store holds provisioned tools, never action results, so sharing it
@@ -543,11 +576,45 @@ proc guestBuild*(gate: var Gate; checkout, home: string;
     env.add(("REPRO_CACHES_CONFIG", ConsumerHome & "/caches.conf"))
   else:
     env.add(("REPRO_CACHE_DISABLE", "1"))
+  # The build's flags as the environment as well, for the commands that do
+  # not take them (`repro graph`): one action-cache root, so a graph run finds
+  # the provider the build was served instead of compiling its own, one
+  # provisioning mode, so a provider compile it does run is keyed like the
+  # build's, and no daemon.
+  env.add(("REPROBUILD_ACTION_CACHE_ROOT", home & "/cache"))
+  env.add(("REPRO_TOOL_PROVISIONING", "tarball"))
+  env.add(("REPRO_DAEMON", "off"))
   env.add(extraEnv)
-  let r = gate.guestExec(@[GuestBinDir & "/repro", "build", "--daemon=off",
+  env
+
+proc overriding(env: seq[(string, string)];
+                 overrides: openArray[(string, string)]): seq[(string, string)] =
+  ## `env` with each variable `overrides` names set to its value there: an
+  ## existing entry replaced, a new one appended. One entry per name, so the
+  ## container never sees a variable twice.
+  result = env
+  for (name, value) in overrides:
+    var found = false
+    for entry in result.mitems:
+      if entry[0] == name:
+        entry[1] = value
+        found = true
+    if not found:
+      result.add((name, value))
+
+proc guestBuildAs(gate: var Gate; checkout, home: string; user: int;
+                  env: seq[(string, string)];
+                  extraArgs: openArray[string] = []): GuestRun =
+  ## `repro build` in the container as `user`, in `checkout`, with `env`,
+  ## its action cache under `home`, its report pulled back and parsed.
+  inc gate.reportCount
+  let report = home & "/report-" & $gate.reportCount & ".json"
+  var argv = @[GuestBinDir & "/repro", "build", "--daemon=off",
     "--tool-provisioning=tarball", "--action-cache-root=" & home & "/cache",
     "--measure=trace,cache-evidence", "--log=actions",
-    "--write-report=" & report], user = ConsumerUid, env = env, cwd = checkout)
+    "--write-report=" & report]
+  argv.add(extraArgs)
+  let r = gate.guestExec(argv, user = user, env = env, cwd = checkout)
   result.code = r.code
   result.output = r.output
   let local = gate.scratch / ("guest-report-" & $gate.reportCount & ".json")
@@ -562,11 +629,120 @@ proc guestBuild*(gate: var Gate; checkout, home: string;
       for output in action{"evidence"}{"declaredOutputs"}.getElems():
         if output.getStr() notin result.declaredOutputs:
           result.declaredOutputs.add(output.getStr())
+    result.providerBinary = parsed{"providerBinary"}.getStr()
+    for action in parsed{"providerCompileActions"}.getElems():
+      result.providerCompile.add(EdgeOutcome(id: action{"id"}.getStr(),
+        launched: action{"launched"}.getBool(),
+        cacheDecision: action{"cacheDecision"}.getStr(),
+        cacheMissReason: action{"cacheMissReason"}.getStr(),
+        cachePublishSkipReason: action{"cachePublishSkipReason"}.getStr()))
     for entry in parsed{"trace"}.getElems():
       let id = entry{"actionId"}.getStr()
+      let event = TraceEvent(event: entry{"event"}.getStr(),
+        detail: entry{"detail"}.getStr())
       if id in result.edges:
-        result.edges[id].trace.add(TraceEvent(event: entry{"event"}.getStr(),
-          detail: entry{"detail"}.getStr()))
+        result.edges[id].trace.add(event)
+      for item in result.providerCompile.mitems:
+        if item.id == id: item.trace.add(event)
+
+proc guestBuild*(gate: var Gate; checkout, home: string;
+                 substitute: bool;
+                 extraEnv: openArray[(string, string)] = [];
+                 user = ConsumerUid): GuestRun =
+  ## A build in the container as the consumer (`user`, root unless a gate
+  ## says otherwise), in `checkout`, with `home` as its `HOME` and an action
+  ## cache and store under it (see `guestEnv`). `extraEnv` is added last, so
+  ## a case can set what its edges observe.
+  gate.guestBuildAs(checkout, home, user,
+    guestEnv(home, substitute, extraEnv))
+
+const
+  GuestProducerUid* = 1500
+    ## The in-container producer's account (`prepareGuestProducer`).
+  GuestOrdinaryConsumerUid* = 1501
+    ## An ordinary consumer account (`prepareGuestAccount`), for a gate whose
+    ## consumer cannot be root (`guestNixQueryEnv`).
+
+proc chownGuest*(gate: Gate; uid: int; path: string) =
+  ## `path`, recursively, owned by `uid` in the container.
+  doAssert gate.guestExec(@["chown", "-R", $uid & ":" & $uid, path]).code == 0
+
+proc prepareGuestAccount*(gate: Gate; uid: int; name, home: string;
+                          signingKey: bool) =
+  ## An ordinary account in the container, `uid`, with `home` holding the
+  ## gate's caches configuration and, when `signingKey`, the producer's
+  ## signing key. Not root, so the host RunQuota rendezvous is out of its
+  ## reach: its builds run without RunQuota (`--no-runquota`, or
+  ## `REPROBUILD_NO_RUNQUOTA` where a command has no such flag), as the host
+  ## producer's do.
+  discard gate.guestExec(@["useradd", "-u", $uid, "-M", "-d", home, name])
+  doAssert gate.guestExec(@["mkdir", "-p", home]).code == 0
+  var files = @[(gate.scratch / "caches.conf", "caches.conf")]
+  if signingKey:
+    files.add((gate.producerKeyDir / "key.pem", "key.pem"))
+    files.add((gate.producerKeyDir / "cert.pem", "cert.pem"))
+  for (local, fileName) in files:
+    var argv = gate.incus.incusCmd[1 .. ^1]
+    argv.add(@["file", "push", local, gate.container & home & "/" & fileName])
+    let r = run(gate.incus.incusCmd[0], argv)
+    doAssert r.code == 0, "push " & fileName & ": " & r.output
+  gate.chownGuest(uid, home)
+
+proc prepareGuestProducer*(gate: Gate; home: string) =
+  ## The producer's account (`GuestProducerUid`): a producer that runs the
+  ## SAME installed engine as the consumer, for an edge whose identity
+  ## includes the engine's own installation and environment (the provider
+  ## compile).
+  gate.prepareGuestAccount(GuestProducerUid, "m17producer", home,
+    signingKey = true)
+
+proc guestProducerBuild*(gate: var Gate; checkout, home: string;
+                         extraEnv: openArray[(string, string)] = []):
+                         GuestRun =
+  ## The producer's build in the container (`prepareGuestProducer` first):
+  ## the consumer's installed engine and environment, with its own `HOME`,
+  ## store root and action cache, portable records on, published signed to
+  ## the gate's server with outputs (intermediate scope). `checkout` must be
+  ## owned by `GuestProducerUid`.
+  var env = guestEnv(home, substitute = true, [])
+  env = env.overriding([
+    ("REPRO_STORE_ROOT", home & "/store"),
+    ("REPRO_CACHES_CONFIG", home & "/caches.conf"),
+    ("REPRO_BINARY_CACHE_URL", gate.serverUrl),
+    ("REPRO_BINARY_CACHE_SCOPE", "intermediate"),
+    ("REPRO_BINARY_CACHE_KEY_PATH", home & "/key.pem"),
+    ("REPRO_BINARY_CACHE_CERT_PATH", home & "/cert.pem")])
+  env = env.overriding(extraEnv)
+  gate.guestBuildAs(checkout, home, GuestProducerUid, env,
+    extraArgs = ["--no-runquota"])
+
+proc guestGraph*(gate: var Gate; checkout, home: string; substitute: bool;
+                 extraEnv: openArray[(string, string)] = [];
+                 user = ConsumerUid):
+                 tuple[code: int, json: string, output: string] =
+  ## `repro graph --json` in the container as the consumer, in `checkout`,
+  ## with the same environment as `guestBuild` for that `home`: the build
+  ## graph the project's provider emits. The JSON goes to a file in the
+  ## container, pulled back whole, so the engine's diagnostics on stdout and
+  ## stderr cannot mix into it.
+  inc gate.reportCount
+  let graphFile = home & "/graph-" & $gate.reportCount & ".json"
+  let env = guestEnv(home, substitute, extraEnv)
+  # `repro graph` takes neither `--daemon` nor `--action-cache-root` nor
+  # `--tool-provisioning`; `guestEnv` sets all three as variables.
+  let r = gate.guestExec(@["sh", "-c", "exec " & quoteShell(GuestBinDir &
+    "/repro") & " graph --json > " & quoteShell(graphFile)],
+    user = user, env = env, cwd = checkout)
+  result.code = r.code
+  result.output = r.output
+  let local = gate.scratch / ("guest-graph-" & $gate.reportCount & ".json")
+  if gate.pullFile(graphFile, local):
+    result.json = readFile(local)
+
+proc guestFileDigest*(gate: Gate; guestPath: string): string =
+  ## SHA-256 of one file in the container, or "" when it cannot be read.
+  let r = gate.guestExec(@["sha256sum", guestPath])
+  if r.code == 0: r.output.strip().split(' ')[0] else: ""
 
 proc guestTreeDigests*(gate: Gate; checkout: string): OrderedTable[string, string] =
   ## Relative path -> SHA-256 of every regular file under `checkout` in the
