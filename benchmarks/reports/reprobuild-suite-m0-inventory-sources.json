@@ -11539,8 +11539,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_firewall_class.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 25,
+      "sourceSuiteCount": 6,
+      "staticCaseCount": 27,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

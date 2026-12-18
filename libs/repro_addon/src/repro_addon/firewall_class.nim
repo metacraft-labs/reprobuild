@@ -856,6 +856,27 @@ proc reloadFirewall*(manager: FirewallManager; run: FirewallRunner;
   of fmNone:
     (false, "")
 
+proc restoreThenReloadFirewall*(restore: proc() {.closure, gcsafe.};
+                                managers: openArray[FirewallManager];
+                                reload: proc(m: FirewallManager) {.closure,
+                                  gcsafe.}) =
+  ## Step 6's end (spec §7.2): put back what removed resources preserved,
+  ## then have each manager whose files changed load them. In that order:
+  ## a carrier the add-on reconciled, adopted or took over (ufw's
+  ## ``user.rules``, a firewalld zone the host had overridden, a pacman
+  ## ``nftables.conf``) keeps the add-on's block until its preserved bytes
+  ## are back, so a reload before the restore would load the add-on's
+  ## rules again and leave them live until the manager's next reload.
+  ## (A diverted dpkg conffile is put back by the infra destroy, earlier.)
+  when mutated("firewall-reloads-before-restore"):
+    # FALSIFYING MUTATION: the manager reloads first, over files that still
+    # carry the add-on's block, and the host's bytes come back after.
+    for m in managers: reload(m)
+    restore()
+  else:
+    restore()
+    for m in managers: reload(m)
+
 proc firewallCarriersOf*(entries: openArray[tuple[class, path,
                                                   resource: string]]):
     seq[SystemResource] =

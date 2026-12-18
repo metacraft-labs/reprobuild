@@ -2038,6 +2038,11 @@
 ## ``firewall-agent-admits``                  a deploy-agent apply carries
 ##                                            ``linux.firewallRule`` and the
 ##                                            class's files (§13 decision 6)
+## ``firewall-reloads-before-restore``        step 6 has the firewall
+##                                            manager reload before a removed
+##                                            carrier's preserved bytes are
+##                                            back, loading the add-on's
+##                                            rules again
 ## =========================================  ==============================
 
 # The deploy agent's own mutations (``repro_deploy_agent/agent_mutations``)
@@ -3487,7 +3492,11 @@ const
                           "firewall-own-table",
                           "firewall-skips-validation",
                           "firewall-guesses-manager",
-                          "firewall-agent-admits"]
+                          "firewall-agent-admits",
+                          # The firewall manager reloads before the removed
+                          # carriers' preserved bytes are back (A18 review;
+                          # t_addon_firewall_class).
+                          "firewall-reloads-before-restore"]
 
 when AddonMutation.len > 0 and AddonMutation notin KnownAddonMutations and
     AddonMutation notin KnownAgentMutations:

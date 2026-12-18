@@ -33,7 +33,9 @@
 ## distribution's ``flush ruleset``; ``firewall-skips-validation``: the
 ## parser's negative control goes red; ``firewall-guesses-manager``: the
 ## ambiguous host is no longer refused; ``firewall-agent-admits``: the agent
-## refusal goes red.
+## refusal goes red; ``firewall-reloads-before-restore``: the step-6 order
+## case goes red, the manager reloading over files that still carry the
+## add-on's block.
 ##
 ## The VM gate ``e2e_addon_firewall_class`` runs the class on Debian 12, 13
 ## and Ubuntu 24.04 with real packets, through ``nftables.service`` reloads
@@ -54,6 +56,7 @@ import repro_addon/agent_checks
 import repro_addon/collision
 import repro_addon/firewall_class
 import repro_addon/fingerprint
+import repro_addon/ledger
 
 const
   DebianStockConf = "#!/usr/sbin/nft -f\n\nflush ruleset\n\n" &
@@ -472,3 +475,57 @@ suite "operator applies admit the class; agent applies refuse it":
     check not agentRefusalApplies(AddonApplyOptions(), "apply", false)
     check not agentRefusalApplies(AddonApplyOptions(agentSequence: 7,
       operatorPlan: "p", planId: "i"), "apply", false)
+
+suite "step 6 reloads the manager only after the host's bytes are back":
+  # A removed carrier whose bytes the ledger preserved (a reconciled ufw
+  # user.rules, a firewalld zone the host had overridden) still holds the
+  # add-on's block until restorePreserved puts the host's bytes back. The
+  # manager must reload after that, or it loads the add-on's rules again
+  # and they stay live until its next reload. (A pacman takeOver carrier is
+  # put back by the same restore step, through takeover.nim; it needs a
+  # pacman database and is not exercised here.)
+  proc carrier(root, path, base, rendered: string): LedgerEntry =
+    let p = root & path
+    put(root, path, base)
+    let preserved = root / "preserved" / extractFilename(path)
+    createDir(parentDir(preserved))
+    writeFile(preserved, base)
+    result = LedgerEntry(class: lcEtcFile, path: p,
+      replaced: etcEntryValue(p), preserved: preserved,
+      collision: "reconcile", resource: "firewall:" & path)
+    writeFile(p, rendered)          # what the add-on's generation wrote
+
+  const ufwBase = "*filter\n### RULES ###\n### END RULES ###\nCOMMIT\n"
+  const zoneBase = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<zone>\n" &
+    "  <service name=\"ssh\"/>\n</zone>\n"
+
+  test "the reload sees the host's ufw and firewalld bytes, not the add-on's block":
+    let rs = specs([rule("deny-9002", "9002", "drop")])
+    let root = createTempDir("fw-order-", "")
+    defer: removeDir(root)
+    let entries = @[
+      carrier(root, UfwUserRules, ufwBase, renderUfwRules(ufwBase, rs, false)),
+      carrier(root, FirewalldEtcZones & "public.xml", zoneBase,
+              renderZone(zoneBase, rs))]
+    var seen: seq[string]
+    let restore = proc() {.closure, gcsafe.} =
+      for e in entries: doAssert restorePreserved(e)
+    let reload = proc(m: FirewallManager) {.closure, gcsafe.} =
+      for e in entries: seen.add($m & " " & readFile(e.path))
+    restoreThenReloadFirewall(restore, [fmUfw, fmFirewalld], reload)
+    check seen.len == 4
+    for x in seen:
+      check "repro-fw-deny-9002" notin x
+      check "BEGIN repro add-on firewall class" notin x
+    check readFile(entries[0].path) == ufwBase
+    check readFile(entries[1].path) == zoneBase
+
+  test "negative control: before the restore, the carrier holds the add-on's block":
+    let rs = specs([rule("deny-9002", "9002", "drop")])
+    let root = createTempDir("fw-order-", "")
+    defer: removeDir(root)
+    let e = carrier(root, UfwUserRules, ufwBase,
+                    renderUfwRules(ufwBase, rs, false))
+    check "repro-fw-deny-9002" in readFile(e.path)
+    check restorePreserved(e)
+    check readFile(e.path) == ufwBase

@@ -9558,14 +9558,6 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
         applySysctlFragments(changedSysctl)
         for k in sysctlKeys:
           hookSysctl.add((key: k, value: observeSysctlInHostNamespaces(k)))
-        # The firewall class's files are loaded by the host's own manager
-        # (spec §7.2 step 6): it checks them again and reloads, so its
-        # ruleset, the host's tables and the add-on's rules load together.
-        if not opts.recordOnly:
-          for m in firewallReloads:
-            let (loaded, note) = reloadFirewall(m, hostRunner(), unitIsActive)
-            firewallStepNotes.add("firewall: step 6: " &
-              (if loaded: $m & " loaded the generation's ruleset" else: note))
       except CatchableError as ex:
         problems.add("step 6 (fragment tools): " & ex.msg)
       # --- Step 6, secrets (milestone A7; ``addon_secrets``): the
@@ -9673,8 +9665,25 @@ proc applyGenerationUnrecorded(opts: AddonApplyOptions): AddonApplyResult =
             problems.add(ex.msg)
         # Directories the removed resources had created.
         removeEmptyDirs(removedEntries)
-      when not mutated("restore-after-start"):
-        restorePreservedObjects()
+      # The firewall class's files are loaded by the host's own manager
+      # (spec §7.2 step 6) once every preserved object is back: it checks
+      # them again and reloads, so its ruleset, the host's tables and the
+      # generation's rules (or none, after the class's removal) load
+      # together (``restoreThenReloadFirewall``).
+      let restoreStep = proc() {.closure, gcsafe.} =
+        when not mutated("restore-after-start"):
+          restorePreservedObjects()
+        else:
+          discard
+      let reloadStep = proc(m: FirewallManager) {.closure, gcsafe.} =
+        if opts.recordOnly: return
+        try:
+          let (loaded, note) = reloadFirewall(m, hostRunner(), unitIsActive)
+          firewallStepNotes.add("firewall: step 6: " &
+            (if loaded: $m & " loaded the generation's ruleset" else: note))
+        except CatchableError as ex:
+          problems.add("step 6 (firewall): " & ex.msg)
+      restoreThenReloadFirewall(restoreStep, firewallReloads, reloadStep)
       seamPause(stateDir, seamPrefix & "step-6-restore")
       if opts.recordOnly:
         # Only the record of what the failed switch wrote is wanted: no
