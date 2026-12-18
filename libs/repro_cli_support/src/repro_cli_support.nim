@@ -14110,6 +14110,19 @@ proc wireProviderCompilePortableRoots(config: var BuildEngineConfig) =
     config.portableRoots.add(LogicalRoot(label: "reprobuild-src",
       path: reprobuildSource, kind: lrkTracked))
 
+proc libraryAnchorLabel(dir: string): string =
+  ## The host-independent name of a library directory the recipe-relative
+  ## provider compile builds against: `lib-` and its last two path
+  ## components, each character outside `[A-Za-z0-9._]` replaced by `_`
+  ## (`lib-nim-cli-spec-src`). The same library has the same name on every
+  ## host, wherever its tree is checked out.
+  result = "lib"
+  for part in [dir.parentDir.extractFilename, dir.extractFilename]:
+    result.add('-')
+    for ch in part:
+      result.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '_'}: ch
+                 else: '_')
+
 proc withLibraryAnchorRoots(config: BuildEngineConfig;
                             anchors: openArray[string]): BuildEngineConfig =
   ## `config` with a named root for each library directory the
@@ -14150,14 +14163,8 @@ proc withLibraryAnchorRoots(config: BuildEngineConfig;
         dir.startsWith("/run/") or dir.startsWith("/opt/") or
         dir.startsWith("/var/"):
       continue
-    var label = "lib"
-    for part in [dir.parentDir.extractFilename, dir.extractFilename]:
-      label.add('-')
-      for ch in part:
-        label.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '_'}: ch
-                  else: '_')
-    result.portableRoots.add(LogicalRoot(label: label, path: dir,
-      kind: lrkTracked))
+    result.portableRoots.add(LogicalRoot(label: libraryAnchorLabel(dir),
+      path: dir, kind: lrkTracked))
 
 proc recipeCompileStagingDir(identityDir: string): string =
   ## Where an executing recipe-compile edge writes: every declared output and
@@ -14189,9 +14196,9 @@ proc recipeCompileOutputDirOf(run: BuildRunResult; actionId,
       return item.computationOutputDir
   stagingDir
 
-proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
-                                    compileCommand: openArray[string] = [];
-                                    operatorHomeAnchors = true):
+proc recipeCompileRelocationAnchors*(workDir, helperCliPath, modulePath: string;
+                                     compileCommand: openArray[string] = [];
+                                     operatorHomeAnchors = true):
     seq[string] =
   ## The roots a recipe compile reaches by ABSOLUTE path from wherever the
   ## recipe lies (`repro_core/relocation`): host system directories, the Nix
@@ -14199,30 +14206,39 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
   ## store, the catalog checkouts found beside reprobuild or named by
   ## `REPROBUILD_PACKAGES_ROOT`, and (`operatorHomeAnchors`) per-user tool
   ## configuration. Inputs and source locations under them stay absolute;
-  ## everything else is named relative to the recipe. Sorted, so the list is
-  ## a stable part of the edge's argv, by the host-independent spelling of
-  ## each anchor (`recipeCompileKeyName`): sorted by physical path, the
-  ## action-cache root and the store root swapped places between two hosts
-  ## whose paths compare the other way, and the edge's portable key and its
-  ## identity directory differed for that alone (Edge-Derived-Identities.md
-  ## §7.2 step 2). Relocation matches an anchor in any order
-  ## (`relocatableName`), so the order is only the key's.
-  var roots = @["/nix", "/etc", "/usr", "/proc", "/sys", "/dev", "/run",
-    "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]
+  ## everything else is named relative to the recipe.
+  ##
+  ## Sorted, so the list is a stable part of the edge's argv, and sorted by
+  ## each anchor's ROLE, a host-independent name given where the anchor is
+  ## added (a system root by its path, `<work>`, `<helper>`, `<action-cache>`,
+  ## `<store>`, a library directory by `libraryAnchorLabel`, ...), ties by
+  ## path. Sorted by physical path, two hosts whose anchors compare the other
+  ## way (an action-cache root and a store root; a reprobuild checkout under
+  ## `/home` and one under `/srv`, whose libraries sort before `/lib` on one
+  ## and after `/sys` on the other) listed them in a different order, and the
+  ## edge's portable key and its identity directory differed for that alone
+  ## (Edge-Derived-Identities.md §7.2 step 2). Relocation matches an anchor
+  ## in any order (`relocatableName`), so the order is only the key's.
+  var roots: seq[tuple[role, path: string]] = @[]
+  for system in ["/nix", "/etc", "/usr", "/proc", "/sys", "/dev", "/run",
+                 "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/opt", "/var"]:
+    roots.add((system, system))
   if workDir.len > 0:
-    roots.add(absolutePath(workDir))
-    roots.add(parentDir(absolutePath(workDir)) / "reprobuild-packages")
+    roots.add(("<work>", absolutePath(workDir)))
+    roots.add(("<work>/../reprobuild-packages",
+      parentDir(absolutePath(workDir)) / "reprobuild-packages"))
   if helperCliPath.len > 0:
-    roots.add(parentDir(absolutePath(helperCliPath)))
+    roots.add(("<helper>", parentDir(absolutePath(helperCliPath))))
   let catalog = getEnv("REPROBUILD_PACKAGES_ROOT")
   if catalog.len > 0:
-    roots.add(absolutePath(catalog))
+    roots.add(("<catalog>", absolutePath(catalog)))
   # The action-cache root holds the edge's own outputs and scratch
   # (`recipeCompileOutputDir`).
-  roots.add(absolutePath(currentActionCacheRoot()))
+  roots.add(("<" & ActionCacheRootLabel & ">",
+    absolutePath(currentActionCacheRoot())))
   let store = resolveStoreRoot()
   if store.len > 0:
-    roots.add(absolutePath(store))
+    roots.add(("<store>", absolutePath(store)))
   # The operator's per-user tool directories, for the interface extraction,
   # whose nimcache is under the user cache directory. NOT for the provider
   # compile (`operatorHomeAnchors = false`): that edge runs with a home of
@@ -14236,7 +14252,7 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
     let home = getHomeDir()
     if home.len > 0:
       for dir in [".config", ".cache", ".nix-profile", ".local", ".nimble"]:
-        roots.add(os.normalizedPath(home / dir))
+        roots.add(("<home>/" & dir, os.normalizedPath(home / dir)))
   # Every library directory the compile is TOLD about by absolute path —
   # the reprobuild package path set includes sibling checkouts (io-mon,
   # runquota, ...) — is reached there from every location. Except the
@@ -14251,16 +14267,25 @@ proc recipeCompileRelocationAnchors(workDir, helperCliPath, modulePath: string;
     if arg.startsWith(NimPathOption) and arg.len > NimPathOption.len:
       let dir = arg[NimPathOption.len .. ^1]
       if dir.isAbsolute and dir notin declaredDirs:
-        roots.add(dir)
-  for root in roots:
+        roots.add((libraryAnchorLabel(os.normalizedPath(dir)), dir))
+  # One entry per directory: the first role that names it, in the fixed
+  # order above, so the same directory has the same role on every host.
+  var ordered: seq[tuple[role, path: string]] = @[]
+  for (role, root) in roots:
     let normalized = os.normalizedPath(root)
-    if normalized notin result:
-      result.add(normalized)
-  let spelled = recipeCompileKeyName()
-  result.sort(proc (a, b: string): int =
-    result = cmp(spelled(a), spelled(b))
+    var seen = false
+    for entry in ordered:
+      if entry.path == normalized:
+        seen = true
+        break
+    if not seen:
+      ordered.add((role, normalized))
+  ordered.sort(proc (a, b: tuple[role, path: string]): int =
+    result = cmp(a.role, b.role)
     if result == 0:
-      result = cmp(a, b))
+      result = cmp(a.path, b.path))
+  for entry in ordered:
+    result.add(entry.path)
 
 proc publishIfChanged(path, content: string) =
   ## Write `content` to `path` unless it already holds exactly that, so a

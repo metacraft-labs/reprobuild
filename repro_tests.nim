@@ -5425,6 +5425,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_recipe_compile_anchors_sort_by_role.nim",
+    binary: "build/test-bin/t_recipe_compile_anchors_sort_by_role",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_cli_support_tests_g02",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_refresh_flake_lock_text_writes_the_fields_nix_reports.nim",
     binary: "build/test-bin/t_refresh_flake_lock_text_writes_the_fields_nix_reports",
     defines: @[],

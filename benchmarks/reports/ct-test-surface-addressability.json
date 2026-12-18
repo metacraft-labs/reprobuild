@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24614,
-      "suite": 5799
+      "case": 24616,
+      "suite": 5800
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29377,
+      "nim-unittest": 29380,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30413,
+    "itemsTotal": 30416,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24614,
-    "casesAddressableThroughTheSurface": 23284,
+    "caseItemsInCatalog": 24616,
+    "casesAddressableThroughTheSurface": 23286,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24578,
+    "distinctCaseIdentities": 24580,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3679,
-      "compared": 3689,
+      "agree": 3680,
+      "compared": 3690,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3689,
+    "sourcesAddressableThroughTheSurface": 3690,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3697,
-    "trackedStaticCaseCount": 23706
+    "trackedNimSuiteSources": 3698,
+    "trackedStaticCaseCount": 23708
   },
   "schemaVersion": 2,
   "surface": {
@@ -1052,6 +1052,7 @@
     "libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim",
     "libs/repro_cli_support/tests/t_provisioning_lock_reselect_and_diff.nim",
     "libs/repro_cli_support/tests/t_publish_refuses_a_dirty_prefix.nim",
+    "libs/repro_cli_support/tests/t_recipe_compile_anchors_sort_by_role.nim",
     "libs/repro_cli_support/tests/t_refresh_flake_lock_text_writes_the_fields_nix_reports.nim",
     "libs/repro_cli_support/tests/t_repro_test_reads_a_project_path_as_its_test_collection.nim",
     "libs/repro_cli_support/tests/t_reused_result_refused_when_key_does_not_cover_reads.nim",
