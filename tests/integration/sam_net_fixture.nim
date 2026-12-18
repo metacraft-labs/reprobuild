@@ -87,6 +87,19 @@ proc staleSelfUnixAttempt(path: string): int =
   discard posix.close(l)
   result = unixAttempt(path)
 
+proc dnsAttempt(name: string): int =
+  ## Resolve `name` with getaddrinfo: 0 when it resolved, else the
+  ## getaddrinfo error (never 0). On macOS name resolution goes through
+  ## mDNSResponder, which a Seatbelt-confined action cannot reach.
+  var hints: AddrInfo
+  hints.ai_family = AF_UNSPEC
+  hints.ai_socktype = SOCK_STREAM
+  var res: ptr AddrInfo = nil
+  let rc = getaddrinfo(name.cstring, "80", addr hints, res)
+  if res != nil:
+    freeaddrinfo(res)
+  int(rc)
+
 const NetProbeVerb* = "fixture-net-probe"
   ## `<this test> fixture-net-probe <out> <op>...`: the probe every case
   ## runs as its action.
@@ -95,8 +108,9 @@ proc netProbeMain*(args: seq[string]) =
   ## The probe. `args` are the words after the verb: the output file, then
   ## any of `tcp=<a.b.c.d:port>`, `unix=<path>`, `touch=<path>`,
   ## `wait=<path>` (block until it exists, at most 30 s), `selftcp`,
-  ## `selfunix=<path>`, `staleunix=<path>`, `unixrepeat=<n>:<path>`. Each
-  ## attempt writes `<what>=<errno>` (0: connected).
+  ## `selfunix=<path>`, `staleunix=<path>`, `unixrepeat=<n>:<path>`,
+  ## `dns=<name>`. Each attempt writes `<what>=<errno>` (0: connected; for
+  ## `dns`, 0: resolved, else getaddrinfo's error).
   var lines: seq[string] = @[]
   for arg in args[1 .. ^1]:
     if arg.startsWith("tcp="): lines.add("tcp=" & $tcpAttempt(arg[4 .. ^1]))
@@ -111,6 +125,7 @@ proc netProbeMain*(args: seq[string]) =
         if unixAttempt(spec[colon + 1 .. ^1]) != int(ECONNREFUSED): inc odd
       lines.add("unixrepeat=" & $odd)
     elif arg == "selftcp": lines.add("selftcp=" & $selfTcpAttempt())
+    elif arg.startsWith("dns="): lines.add("dns=" & $dnsAttempt(arg[4 .. ^1]))
     elif arg.startsWith("selfunix="):
       lines.add("selfunix=" & $selfUnixAttempt(arg[9 .. ^1]))
     elif arg.startsWith("staleunix="):

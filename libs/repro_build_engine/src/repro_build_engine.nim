@@ -5308,10 +5308,12 @@ proc hasNetworkEscapeHatch*(action: BuildAction): bool =
 proc netDeniedEnforced*(action: BuildAction): bool =
   ## Whether the engine enforces ``netDenied`` on this action at run time
   ## (Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
-  ## Linux (SRE-M1)"): on Linux, a process action, or a built-in edge that
-  ## runs one process, that is ``netDenied`` and declares no escape hatch.
-  ## A built-in that runs in the engine's own process runs no recipe code.
-  when defined(linux):
+  ## Linux (SRE-M1)", and "Run-time `netDenied` on macOS and Windows
+  ## (SRE-M3)", position M3-a): on Linux and macOS, a process action, or a
+  ## built-in edge that runs one process, that is ``netDenied`` and declares
+  ## no escape hatch. A built-in that runs in the engine's own process runs
+  ## no recipe code. Windows is observed (M3-w1): not enforced.
+  when defined(linux) or defined(macosx):
     action.networkMode == netDenied and not action.hasNetworkEscapeHatch and
       (action.kind == bakProcess or
         (action.kind == bakForeignProvision and action.provisionArgv.len > 0))
@@ -17453,7 +17455,7 @@ proc networkReachedDiagnostic*(reached: openArray[string];
 proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
     tuple[failure, unenforced: string, refuseCache: bool,
           reached: seq[string], reachedSuppressed: int,
-          violationEvent: string] =
+          violationEvent: string, lossy: bool] =
   ## What run-time ``netDenied`` enforcement says of a finished action
   ## (Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
   ## Linux (SRE-M1)", "Consequences"): ``failure`` names the refused
@@ -17516,7 +17518,15 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
     if url notin result.reached:
       result.reached.add(url)
   result.reachedSuppressed = report.reachedSuppressed
-  if report.kind != ndrEnforced:
+  if report.kind == ndrEnforcedLossy:
+    # macOS (SRE-M3, M3-a): the profile denied for the whole run, but a
+    # denial's report can have been lost. Not unenforced. Until the
+    # enforcement level's cache rules land (SRE-M3 position M3-b: the local
+    # and trusted caches, never the hardened profile or publication), its
+    # result is kept out of the cache, which no rule forbids.
+    result.lossy = true
+    result.refuseCache = true
+  elif report.kind != ndrEnforced:
     result.unenforced = report.cause
     result.refuseCache = true
 
@@ -27770,6 +27780,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # Actions that ran unenforced although `netDeniedEnforced` (their cache
   # publication is refused, `settleNetDenied`).
   var netUnenforcedIds = initHashSet[string]()
+  var netLossyIds = initHashSet[string]()
   # SRE-M2: what each confined `netFetch` action's egress proxy granted,
   # recorded in its evidence (`networkReachedDiagnostic`).
   var netReachedById = initTable[string, (seq[string], int)]()
@@ -29560,6 +29571,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       if builtinNetCheck.refuseCache:
         netUnenforcedIds.incl(id)
       runResult.trace(id, "network-unenforced", builtinNetCheck.unenforced)
+    if builtinNetCheck.lossy:
+      netLossyIds.incl(id)
+      runResult.trace(id, "network-enforced-lossy",
+        "netDenied enforced by the Seatbelt profile; denial reports can be lost")
     if builtinNetCheck.reached.len > 0:
       netReachedById[id] = (builtinNetCheck.reached,
         builtinNetCheck.reachedSuppressed)
@@ -29602,6 +29617,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       finishStat("repro evidence collect", evidenceStart)
       if id in netUnenforcedIds:
         evidence.refuseCachePublication(cirNetworkUnenforced)
+      if id in netLossyIds:
+        evidence.refuseCachePublication(cirNetworkEnforcedLossy)
       if id in netReachedById:
         evidence.evidence.diagnostics.add(
           networkReachedDiagnostic(netReachedById[id][0],
@@ -31750,6 +31767,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         if netCheck.refuseCache:
           netUnenforcedIds.incl(finished.id)
         runResult.trace(finished.id, "network-unenforced", netCheck.unenforced)
+      if netCheck.lossy:
+        netLossyIds.incl(finished.id)
+        runResult.trace(finished.id, "network-enforced-lossy",
+          "netDenied enforced by the Seatbelt profile; denial reports can be lost")
       if netCheck.reached.len > 0:
         netReachedById[finished.id] = (netCheck.reached,
           netCheck.reachedSuppressed)
@@ -31840,6 +31861,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             "the next build re-executes: " & monitorFlushFailures[finished.id])
         if finished.id in netUnenforcedIds:
           evidence.refuseCachePublication(cirNetworkUnenforced)
+        if finished.id in netLossyIds:
+          evidence.refuseCachePublication(cirNetworkEnforcedLossy)
         if finished.id in netReachedById:
           evidence.evidence.diagnostics.add(
             networkReachedDiagnostic(netReachedById[finished.id][0],

@@ -89,7 +89,12 @@ suite "Seatbelt network rules":
       check p.indexOfLine("(deny mach-lookup (global-name " & sbplQuote(svc) &
         ") " & Tag & ")") >= 0
 
-  test "the default Mach deny list names mDNSResponder":
+  test "the default Mach deny list names mDNSResponder and LaunchServices' database":
     # Name resolution goes through mDNSResponder, so a profile that leaves
     # it open lets DNS out (threat model G8).
     check "com.apple.dnssd.service" in NetDeniedMachServices
+    # Measured on macOS 26.5.1: `open -a` launches an application outside
+    # the sandbox unless `com.apple.lsd.mapdb` is denied; denying
+    # `launchservicesd`, `lsd.open`, `lsd.openurl` or `lsd.xpc` does not
+    # stop it. A launched application reaches the network for the action.
+    check "com.apple.lsd.mapdb" in NetDeniedMachServices

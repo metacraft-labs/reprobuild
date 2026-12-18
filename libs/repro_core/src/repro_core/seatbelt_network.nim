@@ -38,13 +38,19 @@ const NetDeniedMachServices* = [
   "com.apple.coreservices.appleevents",
     # AppleEvents: `osascript` drives another application outside the
     # sandbox.
+  "com.apple.lsd.mapdb",
+    # LaunchServices' database. Measured on macOS 26.5.1 (m3, 2026-12-18):
+    # `open -a` launches an application outside the sandbox unless this is
+    # denied; denying `launchservicesd`, `lsd.open`, `lsd.openurl` or
+    # `lsd.xpc` does not stop it. With it denied, 13 of 13 toolchain checks
+    # (xcrun, clang, cc, ld, swiftc, nim, git, make, xcodebuild) pass.
 ]
-  ## The Mach services a `netDenied` profile denies by default. Provisional:
-  ## SRE-M3's implementation measures which services compilers, linkers and
-  ## `xcrun` look up, so that this list breaks no toolchain, and records the
-  ## result in Sandbox-And-Monitoring. `launchctl submit` reaches launchd
-  ## through the bootstrap port, which no `mach-lookup` rule names; it is
-  ## measured there too.
+  ## The Mach services a `netDenied` profile denies by default, measured
+  ## against the toolchains on macOS 26.5.1 (Sandbox-And-Monitoring, SRE-M3
+  ## position M3-a). `launchctl submit` is refused under the profile without
+  ## a rule of its own. Whether the AppleEvents deny refuses `osascript` is
+  ## not settled: on the measuring host it waited on the system's
+  ## automation-consent prompt.
 
 proc sbplQuote*(s: string): string =
   ## `s` as an SBPL string literal: in double quotes, with every double

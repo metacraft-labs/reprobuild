@@ -169,6 +169,30 @@ proc netDeniedExemptSockets(env: openArray[(string, string)]): seq[string] =
     except CatchableError:
       discard
 
+proc netDeniedOwnDirs(env: openArray[(string, string)]): seq[string] =
+  ## The action's own writable directories, where a unix socket is the
+  ## action's own (macOS, Sandbox-And-Monitoring.md SRE-M3 position M3-a):
+  ## its ``TMPDIR`` (the payload's, else this process's) and its working
+  ## directory, resolved, since Seatbelt matches resolved paths. Linux does
+  ## not use them: the action's mount namespace scopes its view.
+  var candidates: seq[string] = @[]
+  let tmp = envValueOf(env, "TMPDIR")
+  candidates.add(if tmp.len > 0: tmp else: getEnv("TMPDIR"))
+  try:
+    candidates.add(getCurrentDir())
+  except CatchableError:
+    discard
+  for c in candidates:
+    if c.len == 0:
+      continue
+    var resolved = c
+    try: resolved = expandFilename(c)
+    except CatchableError: discard
+    while resolved.len > 1 and resolved.endsWith('/'):
+      resolved.setLen(resolved.len - 1)
+    if resolved notin result:
+      result.add(resolved)
+
 proc execConfinedUnmonitored(programName: string; rest: seq[string]): int =
   ## Replace this (confined) process with the command after ``--``.
   let sep = rest.find("--")
@@ -210,7 +234,8 @@ proc runInternalIoMonitorCli(programName: string; argv: seq[string];
     # available here (the report then says why, and the engine keeps the
     # result out of the cache). The supervisor never returns.
     let entered = enterNetDeniedConfinement(taken.netDeniedReport,
-      netDeniedExemptSockets(taken.env), taken.netFetchDestinations)
+      netDeniedExemptSockets(taken.env), taken.netFetchDestinations,
+      netDeniedOwnDirs(taken.env))
     if entered.entry == nceNoReport:
       stderr.writeLine(programName & ": " & entered.note)
   # The source roots the engine withheld from the action

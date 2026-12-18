@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3687,
+    "nimTestBinaries": 3689,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 940,
+    "pureUnitTests": 941,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3752
+    "testEntries": 3754
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -143,7 +143,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 6,
+      "count": 7,
       "defines": [],
       "dependencyShape": [
         "repro_build_engine"
@@ -153,6 +153,7 @@
         "libs/repro_build_engine/tests/t_cache_refusal_always_names_its_reason.nim",
         "libs/repro_build_engine/tests/t_daemon_check_platform_refusal.nim",
         "libs/repro_build_engine/tests/t_monitor_scratch_is_not_a_cache_input.nim",
+        "libs/repro_build_engine/tests/t_net_confine_lossy_report.nim",
         "libs/repro_build_engine/tests/t_self_written_set_is_derived.nim",
         "libs/repro_build_engine/tests/test_m9r72_monitor_loss_classifier.nim",
         "libs/repro_build_engine/tests/test_m9r75_source_write_reject.nim"
@@ -2130,8 +2131,8 @@
     "classificationCounts": {
       "graph-fixture": 34,
       "integration": 2096,
-      "platform/destructive": 232,
-      "pure unit": 940,
+      "platform/destructive": 233,
+      "pure unit": 941,
       "unclassified": 450
     },
     "graphOwnedTestArtifacts": [
@@ -2364,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3687,
+    "nimTestBinaryCount": 3689,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3752
+    "testEntryCount": 3754
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15024,6 +15025,23 @@
       "source": "libs/repro_build_engine/tests/t_named_pipe_evidence.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_net_confine_lossy_report",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": false,
+      "source": "libs/repro_build_engine/tests/t_net_confine_lossy_report.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -72433,6 +72451,25 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_macos_netdenied_seatbelt_refuses_ip_unix_and_dns",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_macos_netdenied_seatbelt_refuses_ip_unix_and_dns.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
