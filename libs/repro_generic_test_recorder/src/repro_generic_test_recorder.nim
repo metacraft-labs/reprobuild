@@ -41,7 +41,7 @@
 ## socket returns a "no capture" answer; none of them raises, and a
 ## missing daemon is never reported as an error.
 
-import std/[locks, strutils]
+import std/locks
 
 import repro_test_adapters
 
@@ -50,34 +50,15 @@ import runquota_codec
 import runquota_client
 import runquota_protocol
 
-const MaxStatsKeyBytes = 64
-  ## The protocol's own bound on ``command_stats_id``. The encoder
-  ## TRUNCATES silently past it, which would collapse two long test names
-  ## onto one statistics key.
+import repro_core/command_stats_key
 
 proc statsKeyForGenericTest*(testId: string): string =
-  ## The ``command_stats_id`` for a test.
-  ##
-  ## A SECOND IMPLEMENTATION OF THE SAME RULE ``ct_test_history`` applies,
-  ## and — unlike the extension triple — that is acceptable here, for a
-  ## reason worth stating rather than assuming. The triple must be shared
-  ## because a drift in it LOSES ROWS SILENTLY (a second table nothing
-  ## queries, an owner nothing re-validates). This is a bound of the RQSP
-  ## ENCODER, not of the extension: two runners that derive keys
-  ## differently produce differently-named admission keys, which is
-  ## visible in every ``stats`` surface and costs no row. The generic
-  ## queries in ``repro_test_stats`` group by the ``test_id`` COLUMN and
-  ## never by this key, so nothing OS-8 is about depends on it.
-  if testId.len <= MaxStatsKeyBytes:
-    return testId
-  # FNV-1a over the WHOLE name, so the discriminator depends on the part
-  # that was cut rather than on the part that was kept.
-  var h = 0xcbf29ce484222325'u64
-  for ch in testId:
-    h = h xor uint64(ord(ch))
-    h = h * 0x100000001b3'u64
-  let digest = toHex(h, 16).toLowerAscii()
-  testId[0 ..< (MaxStatsKeyBytes - 1 - digest.len)] & "~" & digest
+  ## The ``command_stats_id`` for a test. The encoder TRUNCATES silently
+  ## past RunQuota's 64-byte bound, which would collapse two long test names
+  ## onto one statistics key, so the id goes through
+  ## ``boundedCommandStatsKey`` (``repro_core/command_stats_key``), the rule
+  ## ``ct_test_history`` and every other reprobuild key builder share.
+  boundedCommandStatsKey(testId)
 
 type
   GenericTestLease* = object

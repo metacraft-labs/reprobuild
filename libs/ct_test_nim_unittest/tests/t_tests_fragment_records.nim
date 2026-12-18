@@ -22,6 +22,8 @@ import std/[json, os, strutils, tempfiles, unittest]
 
 from exec_protocols/ids import testProtocol
 
+import runquota_protocol
+import repro_core/command_stats_key
 import ct_test_nim_unittest/tests_fragment
 
 const Runner = "/tools/repro-tests-fragment"
@@ -262,6 +264,89 @@ suite "a binary whose note lists no test protocol":
     check rec["cacheable"].getBool()
     check rec["commandStatsId"].getStr() == "build/test-bin/suite"
     check depLines(text) == @["dep\tpkg.tests\tpkg.tests.whole-binary"]
+
+proc keyRunQuotaRecords(key: string): string =
+  ## The stats key RunQuota records for a lease requested under ``key``:
+  ## the key sent through the protocol's own lease-request encoder and
+  ## decoder, which is where a key past ``MaxCommandStatsIdBytes`` is cut.
+  var decoded: LeaseRequestMessage
+  doAssert decodeLeaseRequest(
+    encodeLeaseRequest(LeaseRequestMessage(commandStatsId: key)), decoded)
+  decoded.commandStatsId
+
+proc recordedKeys(text: string): seq[string] =
+  ## Every record's ``commandStatsId`` as RunQuota records it.
+  for rec in records(text):
+    result.add(keyRunQuotaRecords(rec["commandStatsId"].getStr()))
+
+const SharedStart =
+  "the scheduler grants a lease once enough memory is free and then "
+
+proc longTests(): seq[ListedTest] =
+  ## Two ``unittest`` tests named as sentences whose
+  ## ``<stats name>::<qualified name>`` keys share far more than the 64
+  ## bytes RunQuota keeps.
+  @[listed(SharedStart & "runs the test",
+      "sched::lease::" & SharedStart & "runs the test", "#1"),
+    listed(SharedStart & "reports the denial",
+      "sched::lease::" & SharedStart & "reports the denial", "#2")]
+
+suite "every created action has its own RunQuota stats key":
+  # The defect these cases guard: the keys were built by concatenation, and
+  # a key past RunQuota's 64-byte limit was cut by the protocol, so two
+  # tests of one binary whose keys share their first 64 bytes pooled one
+  # history, and so could a test's run and its ``::compile``.
+
+  test "two tests whose keys share their first 64 bytes stay apart":
+    let keys = recordedKeys(perTestFragmentText(request(), longTests()))
+    checkpoint($keys)
+    check keys.len == 2
+    check keys[0] != keys[1]
+    for key in keys:
+      check key.len <= MaxCommandStatsIdBytes
+      # Still readable: the key starts with the binary and the test.
+      check key.startsWith("build/test-bin/suite::sched::lease::the sch")
+
+  test "a test's run and its compile stay apart":
+    var req = request()
+    req.compile = compileTemplate()
+    let keys = recordedKeys(perTestFragmentText(req, longTests()))
+    checkpoint($keys)
+    check keys.len == 4
+    for i in 0 ..< keys.len:
+      check keys[i].len <= MaxCommandStatsIdBytes
+      for j in 0 ..< i:
+        check keys[i] != keys[j]
+
+  test "a key that fits is kept verbatim":
+    # The bound reprobuild applies is RunQuota's own.
+    check MaxCommandStatsKeyBytes == MaxCommandStatsIdBytes
+    let room = MaxCommandStatsIdBytes - "build/test-bin/suite::".len
+    let fits = repeat('f', room)
+    var req = request()
+    req.compile = compileTemplate()
+    let recs = records(perTestFragmentText(req, [listed("f", fits, "#1")]))
+    check recs.len == 2
+    check recs[1]["commandStatsId"].getStr() ==
+      "build/test-bin/suite::" & fits
+    check recs[1]["commandStatsId"].getStr().len == MaxCommandStatsIdBytes
+    # Its compile's key is one that does not fit: it is shortened, and
+    # differs from the run's.
+    let compileKey = recs[0]["commandStatsId"].getStr()
+    check compileKey.len == MaxCommandStatsIdBytes
+    check compileKey != recs[1]["commandStatsId"].getStr()
+    check compileKey[^17] == '~'
+
+  test "a whole binary with a long stats name is bounded too":
+    var a = request()
+    var b = request()
+    a.statsName = "build/test-bin/" & repeat('s', 60) & "/first-suite"
+    b.statsName = "build/test-bin/" & repeat('s', 60) & "/second-suite"
+    let keyA = recordedKeys(wholeBinaryFragmentText(a))
+    let keyB = recordedKeys(wholeBinaryFragmentText(b))
+    check keyA.len == 1 and keyB.len == 1
+    check keyA[0].len <= MaxCommandStatsIdBytes
+    check keyA[0] != keyB[0]
 
 suite "one binary per test":
 

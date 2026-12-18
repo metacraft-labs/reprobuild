@@ -50,7 +50,8 @@
 ## * ``dependencyPolicy``: the automatic monitor;
 ## * ``cacheable``: true;
 ## * ``commandStatsId``: ``<stats name>::<qualified name>``, so RunQuota
-##   keeps a duration per test.
+##   keeps a duration per test, bounded by ``boundedCommandStatsKey``
+##   (``repro_core/command_stats_key``; see "THE STATS KEYS" below).
 ##
 ## and a ``dep`` record makes the collector wait for it. So a created run is
 ## keyed as a declared execute edge is: on its argv (which names the test),
@@ -146,6 +147,18 @@
 ## repository pins lists ``test/2``, so the binaries its own packages build
 ## are not affected.
 ##
+## THE STATS KEYS. A test's run is keyed ``<stats name>::<qualified name>``,
+## its per-test compile ``<stats name>::<qualified name>::compile`` and a
+## whole binary's run ``<stats name>``, where the stats name is the binary as
+## the recipe declared it. RunQuota's protocol carries at most 64 bytes of a
+## key and cuts a longer one without an error, so two tests whose keys share
+## their first 64 bytes, or a test's run and its compile, would pool one
+## history and one learned lease size. Every key therefore goes through
+## ``boundedCommandStatsKey``: one that fits is used verbatim, and a longer
+## one keeps a prefix, then ``~`` and a hash of the whole key
+## (``perTestRunStatsKey``, ``perTestCompileStatsKey``,
+## ``wholeBinaryStatsKey``).
+##
 ## WHAT IS REFUSED, AND WHY. The listing is the only thing that says what
 ## the binary's tests are, so a listing this module cannot turn into one
 ## exact run per test fails the listing edge instead of producing a graph
@@ -164,6 +177,7 @@ import std/[json, os, osproc, sets, strutils, tables, tempfiles]
 import exec_protocols/[ids, reader]
 
 import repro_core/ambient_execution
+import repro_core/command_stats_key
 
 when defined(posix):
   import std/posix
@@ -580,6 +594,23 @@ proc runnerArgv*(runner, binary, answer, selector: string): seq[string] =
   ## the answer file (see "THE RUN MODE" in the module header).
   @[runner, RunTestFlag & selector, BinaryFlag & binary, AnswerFlag & answer]
 
+proc perTestRunStatsKey*(statsName, qualified: string): string =
+  ## The RunQuota stats key of the run of the test listed with the
+  ## qualified name ``qualified``: ``<stats name>::<qualified name>``,
+  ## bounded (see "THE STATS KEYS").
+  boundedCommandStatsKey(statsName & "::" & qualified)
+
+proc perTestCompileStatsKey*(statsName, qualified: string): string =
+  ## The RunQuota stats key of the per-test compile of ``qualified``:
+  ## ``<stats name>::<qualified name>::compile``, bounded (see "THE STATS
+  ## KEYS"). The whole key is hashed, so it never equals its run's key.
+  boundedCommandStatsKey(statsName & "::" & qualified & "::compile")
+
+proc wholeBinaryStatsKey*(statsName: string): string =
+  ## The RunQuota stats key of one run of a whole binary: ``<stats name>``,
+  ## bounded (see "THE STATS KEYS").
+  boundedCommandStatsKey(statsName)
+
 proc perTestFragmentText*(request: PerTestRequest;
                           tests: openArray[ListedTest]): string =
   ## The ``repro-dynamic-graph-v1`` fragment for ``tests``: one
@@ -621,8 +652,8 @@ proc perTestFragmentText*(request: PerTestRequest;
         "outputs": [compiled.output],
         "dependencyPolicy": {"kind": CreatedRunPolicyKind},
         "cacheable": not request.compile.uncacheable,
-        "commandStatsId": request.statsName & "::" & test.qualified &
-          "::compile"
+        "commandStatsId": perTestCompileStatsKey(request.statsName,
+          test.qualified)
       }
       if request.compile.actionCachePolicy.len > 0:
         compileRecord["actionCachePolicy"] =
@@ -639,7 +670,7 @@ proc perTestFragmentText*(request: PerTestRequest;
       "scratchDirs": [scratch],
       "dependencyPolicy": {"kind": CreatedRunPolicyKind},
       "cacheable": true,
-      "commandStatsId": request.statsName & "::" & test.qualified
+      "commandStatsId": perTestRunStatsKey(request.statsName, test.qualified)
     }
     if perTestBinaries:
       record["deps"] = %deps
@@ -666,7 +697,7 @@ proc wholeBinaryFragmentText*(request: PerTestRequest): string =
     "inputs": [request.binary],
     "dependencyPolicy": {"kind": CreatedRunPolicyKind},
     "cacheable": true,
-    "commandStatsId": request.statsName
+    "commandStatsId": wholeBinaryStatsKey(request.statsName)
   }
   DynamicGraphHeader & "\n" & "create-action\t" & $record & "\n" &
     "dep\t" & request.collectorId & "\t" & id & "\n"
