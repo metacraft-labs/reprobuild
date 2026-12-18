@@ -52,6 +52,7 @@ import repro_test_support/reasoned_skip
 from repro_core/process_streams import drainStream
 import std/[os, osproc, streams, strtabs, strutils, unittest]
 import repro_core/process_env
+import repro_interface_artifacts
 
 const RecipeSource = """
 import repro_project_dsl
@@ -150,6 +151,24 @@ suite "the provider compile's portable key names no per-user path":
         # sources' `__FILE__` held it until the compile mapped it away
         # (`-ffile-prefix-map`).
         check (repoRoot & "/") notin binaryBytes
+        # The edge's artifact, beside the binary's directory, is shared with
+        # it, so it names no path of this host either: the binary relative
+        # to the edge's directory, and no compiler command, sources or
+        # console output (each named the recipe, the action cache and the
+        # library checkouts).
+        let artifactPath = producerBinary.parentDir.parentDir /
+          "provider-compile.rbsz"
+        checkpoint("producer artifact: " & artifactPath)
+        require fileExists(artifactPath)
+        let artifact = readProviderCompileArtifact(artifactPath)
+        check not artifact.outputBinaryPath.isAbsolute
+        check artifact.inputSources.len == 0
+        check artifact.compilerCommand.len == 0
+        check artifact.executionResult.output.len == 0
+        let artifactBytes = readFile(artifactPath)
+        for hostPath in [tempRoot / "a" / "proj", tempRoot / "ac-a",
+                         repoRoot & "/"]:
+          check hostPath notin artifactBytes
 
         let consumer = buildAs(reproBin,
           project(tempRoot / "b" / "deeper" / "still" / "proj", RecipeSource),

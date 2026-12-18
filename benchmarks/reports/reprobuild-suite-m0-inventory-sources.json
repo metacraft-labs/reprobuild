@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3699,
+    "nimTestBinaries": 3700,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 944,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3764
+    "testEntries": 3765
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2131,7 +2131,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2103,
+      "integration": 2104,
       "platform/destructive": 233,
       "pure unit": 944,
       "unclassified": 450
@@ -2366,9 +2366,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3699,
+    "nimTestBinaryCount": 3700,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3764
+    "testEntryCount": 3765
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15299,6 +15299,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_per_computation_outputs_are_shared",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_per_computation_outputs_are_shared.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_portable_fingerprint_engine",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -26270,7 +26290,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_recipe_compile_openssl_path_follows_the_installed_package.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -63772,6 +63792,7 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
+        "repro_interface_artifacts",
         "repro_project_dsl",
         "repro_test_support"
       ],

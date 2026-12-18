@@ -9493,6 +9493,51 @@ proc applyRecipeConfigurationSearchPaths*(command: var seq[string];
   protectSdkCompilePaths(command, workDir, moduleArg, packagePaths.flags,
     configurationRoots, recipeRoot)
 
+const OpensslLibraryNames = ["libssl.dylib", "libssl.3.dylib", "libssl.so",
+  "libssl.so.3"]
+
+proc resolveOpensslLibDir*(builtDir: string;
+                           storeScan: proc (): string {.closure.}): string =
+  ## The OpenSSL library directory a recipe compile links against, first
+  ## found of: the caller's `OPENSSL_LIBDIR` / `OPENSSL_PREFIX`; the link
+  ## inputs of `NIX_LDFLAGS`; an installed package's
+  ## `REPROBUILD_RUNTIME_LIBRARY_PATH`; `builtDir`, the OpenSSL of the shell
+  ## that built this `repro` (`builtLibraryPrefix("OPENSSL_LIBDIR")`); the
+  ## Homebrew prefixes; and last `storeScan`, the first OpenSSL of the Nix
+  ## store.
+  ##
+  ## `builtDir` comes before the store scan because the provider compile's
+  ## allowlisted environment carries none of the caller's OpenSSL variables,
+  ## so a checkout-built engine otherwise reached the scan inside the edge:
+  ## its answer depends on what the host's store holds, and its listing of
+  ## `/nix/store` is an observation of every entry there, so the edge's
+  ## record was bound to that host and could never be shared
+  ## (Edge-Derived-Identities.md §7.2 step 2). `builtDir` is checked for
+  ## existence only, so a relocated binary whose baked path is absent falls
+  ## through. Both are parameters so a test can give the scan an answer the
+  ## host's store does not decide.
+  var dir = firstExistingLibDir(
+    [getEnv("OPENSSL_LIBDIR"), getEnv("OPENSSL_PREFIX")], OpensslLibraryNames)
+  if dir.len == 0:
+    dir = nixLdflagsLibDir(OpensslLibraryNames)
+  if dir.len == 0:
+    for runtimeDir in getEnv("REPROBUILD_RUNTIME_LIBRARY_PATH").split(PathSep):
+      if runtimeDir.len > 0:
+        dir = firstExistingLibDir([runtimeDir], OpensslLibraryNames,
+          hostArchOnly = true)
+        if dir.len > 0:
+          break
+  if dir.len == 0 and builtDir.len > 0:
+    dir = firstExistingLibDir([builtDir], OpensslLibraryNames)
+  if dir.len == 0:
+    dir = firstExistingLibDir(
+      ["/opt/homebrew/opt/openssl@3", "/opt/homebrew/opt/openssl",
+       "/usr/local/opt/openssl@3", "/usr/local/opt/openssl"],
+      OpensslLibraryNames, hostArchOnly = true)
+  if dir.len == 0:
+    dir = storeScan()
+  dir
+
 proc externalHashFlags(workDir = ""): seq[string] =
   # Generated helpers live outside config.nims. Replay its default portable
   # hash policy on every host: a release carries these sources, whereas its
@@ -9602,34 +9647,8 @@ proc externalHashFlags(workDir = ""): seq[string] =
   # provider compile's allowlisted environment carries no OpenSSL variable,
   # so a checkout-built engine otherwise reached the store scan inside the
   # edge, whose listing of `/nix/store` bound the edge's record to the host.
-  let opensslNames =["libssl.dylib", "libssl.3.dylib", "libssl.so", "libssl.so.3"]
-  let opensslLibDir = block:
-    var dir = firstExistingLibDir(
-      [getEnv("OPENSSL_LIBDIR"), getEnv("OPENSSL_PREFIX")], opensslNames)
-    if dir.len == 0:
-      dir = nixLdflagsLibDir(opensslNames)
-    if dir.len == 0:
-      for runtimeDir in getEnv("REPROBUILD_RUNTIME_LIBRARY_PATH").split(PathSep):
-        if runtimeDir.len > 0:
-          dir = firstExistingLibDir([runtimeDir], opensslNames,
-            hostArchOnly = true)
-          if dir.len > 0:
-            break
-    if dir.len == 0:
-      # The OpenSSL of the shell that built this `repro` (`BuiltLibraryPrefixes`),
-      # after the installed package's own directory and before the Homebrew
-      # prefixes and the store scan. Checked for existence only, so a relocated
-      # binary whose baked store path is absent falls through.
-      dir = firstExistingLibDir([builtLibraryPrefix("OPENSSL_LIBDIR")],
-        opensslNames)
-    if dir.len == 0:
-      dir = firstExistingLibDir(
-        ["/opt/homebrew/opt/openssl@3", "/opt/homebrew/opt/openssl",
-         "/usr/local/opt/openssl@3", "/usr/local/opt/openssl"],
-        opensslNames, hostArchOnly = true)
-    if dir.len == 0:
-      dir = nixLibDir("*-openssl-*", opensslNames)
-    dir
+  let opensslLibDir = resolveOpensslLibDir(builtLibraryPrefix("OPENSSL_LIBDIR"),
+    proc (): string = nixLibDir("*-openssl-*", OpensslLibraryNames))
   # A host distribution directory is not written into RPATH, for the reason
   # given at the SQLite block below: the host loader already searches it, and
   # an RPATH entry for it would let a Nix-linked helper load the host's libc.

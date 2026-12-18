@@ -142,3 +142,54 @@ suite "recipe compile OpenSSL path follows the installed package":
         let named = sslRpathDirs(consumerCompilePathFlags())
         checkpoint("named: " & $named & "; built with: " & builtOpenssl)
         check named == @[builtOpenssl]
+
+  # The two cases below call the resolution with the store scan as a
+  # parameter, so the scan's answer is a decoy the host's store does not
+  # decide. The case above turns red without the baked step only when the
+  # host's store happens to sort another OpenSSL first; these turn red on
+  # every host.
+  const DecoyStoreOpenssl = "/nonexistent/decoy-openssl/lib"
+
+  proc withoutOpensslVariables(body: proc ()) =
+    ## Run `body` with no variable that selects an OpenSSL set.
+    let saved = @[("OPENSSL_LIBDIR", getEnv("OPENSSL_LIBDIR")),
+      ("OPENSSL_PREFIX", getEnv("OPENSSL_PREFIX")),
+      ("NIX_LDFLAGS", getEnv("NIX_LDFLAGS")),
+      ("REPROBUILD_RUNTIME_LIBRARY_PATH",
+        getEnv("REPROBUILD_RUNTIME_LIBRARY_PATH"))]
+    defer:
+      for (k, v) in saved:
+        if v.len > 0: putEnv(k, v) else: delEnv(k)
+    for (k, _) in saved:
+      delEnv(k)
+    body()
+
+  test "the shell's OpenSSL comes before the store scan, whatever it finds":
+    ## Falsifying mutation: dropping the baked step returns the decoy.
+    when defined(windows):
+      skip("the OpenSSL RPATH block is POSIX-only")
+    else:
+      const builtOpenssl = static(getEnv("OPENSSL_LIBDIR"))
+      if builtOpenssl.len == 0 or not fileExists(builtOpenssl / sslName):
+        skip("this test was not compiled in a shell that exports " &
+          "OPENSSL_LIBDIR; compile it in the flake dev shell")
+      else:
+        withoutOpensslVariables(proc () =
+          let dir = resolveOpensslLibDir(builtOpenssl,
+            proc (): string = DecoyStoreOpenssl)
+          checkpoint("resolved: " & dir)
+          check dir == builtOpenssl)
+
+  test "with no OpenSSL baked in, the store scan decides":
+    ## The fallback the baked step now shadows on a dev-shell build: a
+    ## relocated binary whose baked path is absent still finds an OpenSSL.
+    when defined(windows):
+      skip("the OpenSSL RPATH block is POSIX-only")
+    elif defined(macosx):
+      skip("the Homebrew prefixes come before the store scan on macOS")
+    else:
+      withoutOpensslVariables(proc () =
+        let dir = resolveOpensslLibDir("/nonexistent/baked-openssl",
+          proc (): string = DecoyStoreOpenssl)
+        checkpoint("resolved: " & dir)
+        check dir == DecoyStoreOpenssl)
