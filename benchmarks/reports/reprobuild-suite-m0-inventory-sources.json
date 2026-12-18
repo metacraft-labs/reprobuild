@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3686,
+    "nimTestBinaries": 3687,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 939,
+    "pureUnitTests": 940,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3751
+    "testEntries": 3752
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -303,7 +303,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 9,
+      "count": 10,
       "defines": [],
       "dependencyShape": [
         "repro_core"
@@ -316,6 +316,7 @@
         "libs/repro_core/tests/t_normalized_path_folds_absolute_dotdot.nim",
         "libs/repro_core/tests/t_recipe_compiler_requirement.nim",
         "libs/repro_core/tests/t_recipe_source_names_cost_once_per_compile.nim",
+        "libs/repro_core/tests/t_seatbelt_network.nim",
         "libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim",
         "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
         "libs/repro_core/tests/t_target_object_check.nim"
@@ -2130,7 +2131,7 @@
       "graph-fixture": 34,
       "integration": 2096,
       "platform/destructive": 232,
-      "pure unit": 939,
+      "pure unit": 940,
       "unclassified": 450
     },
     "graphOwnedTestArtifacts": [
@@ -2363,9 +2364,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3686,
+    "nimTestBinaryCount": 3687,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3751
+    "testEntryCount": 3752
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20642,6 +20643,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_seatbelt_network",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_seatbelt_network.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_show_conventions_cli",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -21650,7 +21668,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_distributed_worker/tests/t_reach_goal_derivation_and_lease_plumbing.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 12,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

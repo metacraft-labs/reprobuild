@@ -112,6 +112,7 @@ when defined(posix):
 
 import repro_core/ambient_execution
 import repro_core/host_nix_calls
+import repro_core/seatbelt_network
 when defined(posix):
   import repro_core/descriptor_inheritance
 
@@ -616,11 +617,9 @@ when defined(linux):
 # ---------------------------------------------------------------------------
 
 proc sbplString(s: string): string =
-  result = "\""
-  for ch in s:
-    if ch == '"' or ch == '\\': result.add('\\')
-    result.add(ch)
-  result.add('"')
+  ## An SBPL string literal (`repro_core/seatbelt_network`, shared with the
+  ## engine's macOS `netDenied` profile).
+  sbplQuote(s)
 
 proc realOrSelf(p: string): string =
   ## Seatbelt matches resolved paths (`/tmp` is `/private/tmp` on macOS).
@@ -726,14 +725,15 @@ proc seatbeltProfile*(spec: LeaseSpec; forwarderPorts: seq[int]): string =
           sbplString(realOrSelf(d)) & ") " & tag & ")\n")
   if llFloor in spec.layers:
     p.add("; floor: no unix-socket peers (the daemon), no reach into other processes\n")
-    p.add("(deny network-outbound (remote unix-socket) " & tag & ")\n")
+    p.add(seatbeltUnixSocketDeny(tag))
     p.add("(deny signal (target others) " & tag & ")\n")
     p.add("(deny process-info* (target others))\n")
     p.add("(allow process-info* (target self))\n")
   p.add("; egress: deny by default; only the supervisor's forwarders\n")
-  p.add("(deny network-outbound (remote ip) " & tag & ")\n")
-  for port in forwarderPorts:
-    p.add("(allow network-outbound (remote ip \"localhost:" & $port & "\"))\n")
+  # The network rules are the shared builder's, so the lease's and the
+  # engine's macOS `netDenied` profile cannot drift (Sandbox-And-Monitoring,
+  # SRE-M3 position M3-a); the forwarders are the lease's own re-allows.
+  p.add(seatbeltIpEgressDeny(tag, forwarderPorts))
   p
 
 when defined(posix):

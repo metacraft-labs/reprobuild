@@ -578,6 +578,61 @@ suite "repro_distributed_worker: requests, derivation, lease plumbing":
       noNs.layers = {llLandlock, llFloor}
       check "file-read-metadata" notin seatbeltProfile(noNs, @[])
 
+  test "the Seatbelt profile is unchanged by the shared network-rule builder":
+    # The floor's and the egress layer's network rules now come from
+    # `repro_core/seatbelt_network`, which the engine's macOS `netDenied`
+    # profile shares (Sandbox-And-Monitoring, SRE-M3 position M3-a). Moving
+    # them must not change the lease's profile: these are the profiles the
+    # lease emitted before the move (reprobuild agents 6b6cb91572), for all
+    # layers with two forwarders, no layer, and the floor alone. The paths
+    # do not exist, so `realOrSelf` keeps them as written on every host.
+    when defined(posix):
+      proc mk(layers: set[LeaseLayer]): LeaseSpec =
+        LeaseSpec(leaseId: "g1", leaseRoot: "/lr", leaseDir: "/lr/l1",
+          metaDir: "/st/meta/l1", cwd: "/lr/l1/wt", argv: @["/bin/sh"],
+          hidePaths: @["/st"], layers: layers, readRoots: @["/rr"],
+          closureRoots: @["/nix/store"], outputDirs: @["/lr/l1/out"])
+      check seatbeltProfile(mk({llNamespace, llLandlock, llFloor}), @[5000, 5001]) == """(version 1)
+(allow default)
+; landlock layer: writes only to the lease; exec only from the closure
+(deny file-write* (with message "repro-lease-g1"))
+(allow file-write* (subpath "/lr/l1") (literal "/st/meta/l1/stdout") (literal "/st/meta/l1/stderr") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty"))
+(deny file-read-data (with message "repro-lease-g1"))
+(allow file-read-data (subpath "/lr") (subpath "/lr/l1") (literal "/st/meta/l1/stdout") (literal "/st/meta/l1/stderr") (subpath "/dev") (literal "/") (subpath "/rr") (subpath "/nix/store") (subpath "/lr/l1/out"))
+(deny process-exec* (with message "repro-lease-g1"))
+(allow process-exec* (subpath "/nix/store") (subpath "/lr/l1/out"))
+; namespace layer: no other lease and no daemon state is visible
+(deny file-read* file-read-data file-write* (subpath "/lr") (with message "repro-lease-g1"))
+(deny file-read* file-read-data file-write* (subpath "/st") (with message "repro-lease-g1"))
+(allow file-read* file-read-data file-write* (subpath "/lr/l1") (literal "/st/meta/l1/stdout") (literal "/st/meta/l1/stderr"))
+(allow file-read-metadata (literal "/") (literal "/lr"))
+; floor: no unix-socket peers (the daemon), no reach into other processes
+(deny network-outbound (remote unix-socket) (with message "repro-lease-g1"))
+(deny signal (target others) (with message "repro-lease-g1"))
+(deny process-info* (target others))
+(allow process-info* (target self))
+; egress: deny by default; only the supervisor's forwarders
+(deny network-outbound (remote ip) (with message "repro-lease-g1"))
+(allow network-outbound (remote ip "localhost:5000"))
+(allow network-outbound (remote ip "localhost:5001"))
+"""
+      check seatbeltProfile(mk({}), @[]) == """(version 1)
+(allow default)
+; egress: deny by default; only the supervisor's forwarders
+(deny network-outbound (remote ip) (with message "repro-lease-g1"))
+"""
+      check seatbeltProfile(mk({llFloor}), @[7000]) == """(version 1)
+(allow default)
+; floor: no unix-socket peers (the daemon), no reach into other processes
+(deny network-outbound (remote unix-socket) (with message "repro-lease-g1"))
+(deny signal (target others) (with message "repro-lease-g1"))
+(deny process-info* (target others))
+(allow process-info* (target self))
+; egress: deny by default; only the supervisor's forwarders
+(deny network-outbound (remote ip) (with message "repro-lease-g1"))
+(allow network-outbound (remote ip "localhost:7000"))
+"""
+
   test "EVID-6 (trusted local stores): a local log is allow-listed, owner-only, rotated and deleted":
     check evid6LocalLog()
 
