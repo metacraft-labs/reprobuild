@@ -14123,8 +14123,8 @@ proc libraryAnchorLabel(dir: string): string =
       result.add(if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '_'}: ch
                  else: '_')
 
-proc withLibraryAnchorRoots(config: BuildEngineConfig;
-                            anchors: openArray[string]): BuildEngineConfig =
+proc withLibraryAnchorRoots*(config: BuildEngineConfig;
+                             anchors: openArray[string]): BuildEngineConfig =
   ## `config` with a named root for each library directory the
   ## recipe-relative provider compile builds against: the absolute
   ## `--path:` directories among its anchors (`recipeCompileRelocationAnchors`
@@ -14137,9 +14137,18 @@ proc withLibraryAnchorRoots(config: BuildEngineConfig;
   ## Named by the directory's last two components (`lib-nim-cli-spec-src`):
   ## the same name on every host for the same library. Two directories that
   ## share a name and a relative path are identified by content, so the name
-  ## can never make two different files one input. Skipped: system and
-  ## store anchors (bound by NAR hash or untracked), a directory under a
-  ## root already declared, and one equal to it.
+  ## can never make two different files one input. Skipped: the store
+  ## (bound by NAR hash), the operating system's own directories (`/etc`,
+  ## `/usr`, `/run`), a top-level directory, a directory under a root
+  ## already declared, and one equal to it.
+  ##
+  ## A library under `/opt` or `/var` is named like any other: those hold
+  ## checkouts and installed trees, not the operating system (an installed
+  ## engine's workspace under `/opt/ws`, say), and skipped, such a library
+  ## entered the compile's key by its physical path, so a host whose
+  ## libraries lay there could never share the compile with one whose
+  ## libraries lay elsewhere. Naming a directory only ever identifies its
+  ## files by content, which never makes two different files one input.
   result = config
   if result.portableRoots.len == 0:
     return
@@ -14160,8 +14169,7 @@ proc withLibraryAnchorRoots(config: BuildEngineConfig;
         break
     if covered or dir.splitPath.head in ["", "/"] or
         dir.startsWith("/etc/") or dir.startsWith("/usr/") or
-        dir.startsWith("/run/") or dir.startsWith("/opt/") or
-        dir.startsWith("/var/"):
+        dir.startsWith("/run/"):
       continue
     result.portableRoots.add(LogicalRoot(label: libraryAnchorLabel(dir),
       path: dir, kind: lrkTracked))

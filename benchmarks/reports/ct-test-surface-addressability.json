@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24616,
-      "suite": 5800
+      "case": 24619,
+      "suite": 5801
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29380,
+      "nim-unittest": 29384,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30416,
+    "itemsTotal": 30420,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24616,
-    "casesAddressableThroughTheSurface": 23286,
+    "caseItemsInCatalog": 24619,
+    "casesAddressableThroughTheSurface": 23289,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24580,
+    "distinctCaseIdentities": 24583,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3680,
-      "compared": 3690,
+      "agree": 3681,
+      "compared": 3691,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3690,
+    "sourcesAddressableThroughTheSurface": 3691,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3698,
-    "trackedStaticCaseCount": 23708
+    "trackedNimSuiteSources": 3699,
+    "trackedStaticCaseCount": 23711
   },
   "schemaVersion": 2,
   "surface": {
@@ -1024,6 +1024,7 @@
     "libs/repro_cli_support/tests/t_l7_shared_instance_declaration_refuses_near_misses.nim",
     "libs/repro_cli_support/tests/t_l8_minted_attribute_reaches_the_service_argv.nim",
     "libs/repro_cli_support/tests/t_l9_a_typed_service_is_supervised_without_a_placeholder.nim",
+    "libs/repro_cli_support/tests/t_library_anchors_are_named_wherever_they_lie.nim",
     "libs/repro_cli_support/tests/t_lock_binding_governs_per_name.nim",
     "libs/repro_cli_support/tests/t_lock_list_without_a_build_block.nim",
     "libs/repro_cli_support/tests/t_lock_publish_hook_refusal_classification.nim",

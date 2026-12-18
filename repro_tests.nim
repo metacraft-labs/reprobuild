@@ -5089,6 +5089,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_library_anchors_are_named_wherever_they_lie.nim",
+    binary: "build/test-bin/t_library_anchors_are_named_wherever_they_lie",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_cli_support_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_lock_binding_governs_per_name.nim",
     binary: "build/test-bin/t_lock_binding_governs_per_name",
     defines: @[],
