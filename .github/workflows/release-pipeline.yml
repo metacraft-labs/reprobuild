@@ -476,6 +476,43 @@ jobs:
             chmod -R u+w "$GITHUB_WORKSPACE" 2>/dev/null || true
           fi
 
+      # ── Persistent macOS runners: keep the user caches in this account's ──
+      #    own trust domain
+      #
+      # repro keeps code it compiles and then runs (the interface
+      # extraction's nimcache pool) in the user cache directory. Whoever can
+      # replace that directory can make this account's build compile and
+      # run their code, so repro admits it only when every directory above
+      # it belongs to this user or to root, and refuses it otherwise
+      # (`requireInterfaceNimcacheRootParent` in
+      # libs/repro_interface_artifacts). On these runners the account's HOME
+      # is /private/var/lib/github-runners/<runner>, and that shared parent
+      # belongs to a different runner account, which could rename this
+      # runner's home and replace the pool. The refusal is correct: proving
+      # run 50332781452 died in "Build (POSIX)" with "refusing the
+      # interface-extraction nimcache directory
+      # .../github-runners/mcl-003/Library/Caches/repro-nimcache-interface:
+      # /private/var/lib/github-runners above it belongs to another account".
+      #
+      # So point XDG_CACHE_HOME, which repro and Nix read before the
+      # platform default, into this runner's own work directory (the
+      # parent of RUNNER_TEMP), which belongs to this account below
+      # root-owned directories. Not RUNNER_TEMP itself: the caches survive
+      # the job, and the next release starts warm. It is set before any step
+      # that runs repro or Nix, so the whole job uses one cache home. If a
+      # directory above it were not this account's or root's, repro's
+      # refusal would name it.
+      - name: Keep the user caches in this account's trust domain (persistent macOS runners)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_home="$(dirname "$RUNNER_TEMP")/.cache"
+          mkdir -p "$cache_home"
+          chmod 0700 "$cache_home"
+          echo "XDG_CACHE_HOME=${cache_home}" >> "$GITHUB_ENV"
+          echo "XDG_CACHE_HOME=${cache_home}"
+
       - uses: actions/checkout@v4
 
       # ── Windows: fail fast, and legibly, if the image has no Git ───────────
