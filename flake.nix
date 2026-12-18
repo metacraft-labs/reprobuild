@@ -2424,6 +2424,10 @@
                   pkgs.cargo
                   # The test runner the sized-nextest case drives.
                   pkgs.cargo-nextest
+                  # The test runner the sized-Playwright case drives
+                  # (`playwright test`; browserless specs, no browser is
+                  # launched).
+                  pkgs.playwright-test
                   pkgs.gfortran
                   pkgs.fpc
                   pkgs.ldc

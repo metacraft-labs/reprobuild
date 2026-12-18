@@ -26,6 +26,7 @@ import repro_dsl_stdlib/packages/ninja as ninja_module
 import repro_dsl_stdlib/packages/cmake as cmake_module
 import repro_dsl_stdlib/packages/meson as meson_module
 import repro_dsl_stdlib/packages/cargo_nextest as nextest_module
+import repro_dsl_stdlib/packages/playwright as playwright_module
 
 proc only(): BuildActionDef =
   let recorded = registeredBuildActions()
@@ -127,6 +128,26 @@ suite "parallel tools are sized":
     let action = only()
     check action.widthFlag == ""
     checkUnsized(action)
+
+  test "playwright test takes --workers":
+    resetBuildActionRegistry()
+    discard playwright.test(testPaths = @["tests"], actionId = "pw")
+    let action = only()
+    check action.widthFlag == "--workers"
+    checkSized(action, "--workers")
+    # The integration case t_rqe_m15_playwright_workers_follow_grant runs
+    # the call.
+    check action.call.subcommand == "test"
+
+  test "a recipe's own Playwright worker count is a supplied argument":
+    resetBuildActionRegistry()
+    discard playwright.test(workers = 2, actionId = "pw2")
+    let action = only()
+    check action.widthFlag == "--workers"
+    var named = false
+    for arg in action.call.arguments:
+      if arg.name == "workers": named = true
+    check named
 
   test "calls that start one process stay the one-slot default":
     resetBuildActionRegistry()

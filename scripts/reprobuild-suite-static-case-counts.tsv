@@ -723,7 +723,7 @@ libs/repro_dsl_stdlib/tests/t_sevenzip_bootstrap_matches_stdlib_catalog.nim	nim	
 libs/repro_dsl_stdlib/tests/t_shared_library_is_written_under_its_soname.nim	nim	21
 libs/repro_dsl_stdlib/tests/t_shell_entropy_is_not_blessed.nim	nim	5
 libs/repro_dsl_stdlib/tests/t_shell_extra_env.nim	nim	4
-libs/repro_dsl_stdlib/tests/t_sized_typed_tools.nim	nim	12
+libs/repro_dsl_stdlib/tests/t_sized_typed_tools.nim	nim	14
 libs/repro_dsl_stdlib/tests/t_smoke_expand_archive.nim	nim	39
 libs/repro_dsl_stdlib/tests/t_smoke_generated_config.nim	nim	16
 libs/repro_dsl_stdlib/tests/t_smoke_phase_e_requires_elevation.nim	nim	7
@@ -3069,6 +3069,7 @@ tests/integration/t_rqe_cg5_registry_lift_graph_production.nim	nim	7
 tests/integration/t_rqe_cg5_registry_lift_is_gated.nim	nim	1
 tests/integration/t_rqe_m15_action_exports_its_lease.nim	nim	1
 tests/integration/t_rqe_m15_nim_edge_bounded.nim	nim	1
+tests/integration/t_rqe_m15_playwright_workers_follow_grant.nim	nim	1
 tests/integration/t_rqe_m15_recorder_cargo_edge_bounded.nim	nim	1
 tests/integration/t_rqe_m9_dsl_width_reaches_grant.nim	nim	1
 tests/integration/t_rqm_reprobuild_memory_cap.nim	nim	9

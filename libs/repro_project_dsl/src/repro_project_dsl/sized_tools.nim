@@ -19,7 +19,8 @@
 ## compile hand their children a jobserver sized by the flag, so a build
 ## script's ``make`` or ``cc`` stays inside the width too) or has none to
 ## follow (a Nim compile takes ``--parallelBuild:N``, a test binary
-## ``--test-threads N``, and so does cargo nextest). Given the width as a flag,
+## ``--test-threads N``, and so does cargo nextest; ``playwright test`` takes
+## ``--workers N``). Given the width as a flag,
 ## none of them needs the
 ## engine to serve tokens as well, and a launched tool that cannot be
 ## reconfigured is not an action of this table. RunQuota's own jobserver
@@ -149,6 +150,12 @@ func sizedWidthFor*(packageName, executableName, subcommand: string;
   of "meson":
     if executableName == "mesonBin" and subcommand == "compile":
       return sized("-j")
+  of "playwright":
+    # `playwright test` starts `--workers` worker processes, each running one
+    # test file's tests at a time; its default is half the logical CPUs. The
+    # grant bounds the workers, not the browsers a test launches in one.
+    if executableName == "playwright" and subcommand == "test":
+      return sized("--workers")
   else:
     discard
 

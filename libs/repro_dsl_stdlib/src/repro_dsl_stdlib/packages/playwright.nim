@@ -170,3 +170,49 @@ package playwright:
       os = "windows",
       lockIdentity = "tarball:playwright-core@" & PlaywrightCoreVersion &
         ":windows-aarch64:sha256:" & PlaywrightCoreSha256
+
+  # -------------------------------------------------------------------
+  # Typed CLI surface: ``playwright.test(...)`` records ``playwright test
+  # ...``, the test runner of ``@playwright/test``, which the nixpkgs arm's
+  # ``bin/playwright`` is (Linux and macOS). The Windows arms realize
+  # ``playwright-core``, whose CLI has no ``test`` subcommand, so this call is
+  # not for Windows recipes.
+  #
+  # THE WIDTH. The runner starts ``--workers`` worker processes, each running
+  # one test file's tests at a time; its default is half the logical CPUs.
+  # That is the tool's parallelism, so the edge is SIZED (``sized_tools``):
+  # it asks RunQuota for a width range and the engine writes the granted width
+  # after ``--workers``, which makes the worker count follow the grant. A
+  # recipe's own ``workers`` is kept when it is within the grant. The grant
+  # bounds the workers, not the browsers a test starts inside one.
+  #
+  # The flags are the runner's own (``playwright test --help``, 1.54.1).
+  # ``--workers`` also accepts a percentage of the CPUs; a recipe that wrote
+  # one gets the grant instead, as for any width value that is not a whole
+  # number (``repro_runquota.widthPlaceholderArgv``).
+  # -------------------------------------------------------------------
+  executable playwrightCli:
+    name: "playwright"
+    cli:
+      dependencyPolicy automaticMonitor
+
+      subcmd "test":
+        flag config is string,
+          alias = "--config",
+          format = separate,
+          role = input
+        flag project is string, alias = "--project", format = separate
+        flag grep is string, alias = "--grep", format = separate
+        flag reporter is string, alias = "--reporter", format = separate
+        flag retries is int, alias = "--retries", format = separate
+        flag shard is string, alias = "--shard", format = separate
+        flag outputDir is string,
+          alias = "--output",
+          format = separate,
+          role = output
+        flag workers is int, alias = "--workers", format = separate
+        boolFlag forbidOnly is bool, alias = "--forbid-only"
+        boolFlag passWithNoTests is bool, alias = "--pass-with-no-tests"
+        pos testPaths is seq[string],
+          position = 0,
+          required = false

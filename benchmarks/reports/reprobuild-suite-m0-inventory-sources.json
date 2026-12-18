@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3691,
+    "nimTestBinaries": 3692,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 942,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3756
+    "testEntries": 3757
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2130,7 +2130,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2097,
+      "integration": 2098,
       "platform/destructive": 233,
       "pure unit": 942,
       "unclassified": 450
@@ -2365,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3691,
+    "nimTestBinaryCount": 3692,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3756
+    "testEntryCount": 3757
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -23636,7 +23636,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_sized_typed_tools.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 12,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -66547,6 +66547,24 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_rqe_m15_nim_edge_bounded.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_rqe_m15_playwright_workers_follow_grant",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_rqe_m15_playwright_workers_follow_grant.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
