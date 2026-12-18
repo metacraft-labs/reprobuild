@@ -8193,6 +8193,9 @@ proc actionResultJson(item: ActionResult): JsonNode =
     # which is the only field that distinguishes a first build from an edge
     # that can never hit. See `ActionResult.cachePublishSkipReason`.
     "cachePublishSkipReason": item.cachePublishSkipReason,
+    # SRE-M3: the `netDenied` enforcement level of this run, "" when the
+    # rule does not cover the action.
+    "networkLevel": item.networkLevel,
     "reason": item.reason,
     "dependencyPolicyKind": $item.dependencyPolicyKind,
     "runQuotaBackend": item.runQuotaBackend,
@@ -8566,6 +8569,9 @@ proc interfaceExtractActionJson(item: ActionResult): JsonNode =
     "cacheDecision": $item.cacheDecision,
     "cacheMissReason": item.cacheMissReason,
     "cachePublishSkipReason": item.cachePublishSkipReason,
+    # SRE-M3: the `netDenied` enforcement level of this run, "" when the
+    # rule does not cover the action.
+    "networkLevel": item.networkLevel,
     "reason": item.reason
   }
 

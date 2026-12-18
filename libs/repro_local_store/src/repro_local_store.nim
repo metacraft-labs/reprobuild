@@ -299,6 +299,29 @@ type
       ## Identifies the `repro build` invocation that wrote the entry, for
       ## §2.2's `this-build` clause. Empty when undeclared.
 
+  NetworkEnforcementLevel* = enum
+    ## How run-time ``netDenied`` enforcement confined the execution behind a
+    ## record (Sandbox-And-Monitoring.md, "Run-time `netDenied` on macOS and
+    ## Windows (SRE-M3)", "Where M3-b and M3-w1 apply"). Stored as its
+    ## ordinal byte in the input-access sidecar (v5): append new members at
+    ## the end only.
+    nelUnstated = "unstated"
+      ## A sidecar written before the field (versions 1 to 4), or a level
+      ## the engine did not determine.
+    nelNotApplicable = "not-applicable"
+      ## Not a ``netDenied`` process action (a ``netFetch`` edge, a built-in
+      ## that runs in the engine): the rule does not cover it.
+    nelEnforced = "enforced"
+      ## Every route closed and every refused attempt reported (Linux).
+    nelEnforcedLossy = "enforced-lossy"
+      ## Every route closed, but a refusal's report can be lost (macOS).
+    nelObserved = "observed"
+      ## Nothing refused; only what the monitor sees (Windows).
+    nelHatched = "hatched"
+      ## The action declares the network escape hatch.
+    nelUnenforced = "unenforced"
+      ## Enforcement was expected and could not be applied.
+
   InputAccesses* = object
     ## HOW the execution that produced a record accessed what it observed:
     ## the paths it read, the ones it only probed for presence, and the
@@ -352,6 +375,13 @@ type
       ## "it did not". The build engine keeps such a record on this host:
       ## no portable record is derived from it and no publisher is offered
       ## it. Not stored; derived from the version when decoded.
+    networkLevel*: NetworkEnforcementLevel
+      ## The ``netDenied`` enforcement level of the execution (v5). Stored
+      ## for the same reason as the evidence level: a later local hit is
+      ## served without it, and its publishers must refuse an
+      ## ``enforced-lossy`` or ``observed`` result (SRE-M3, M3-b and M3-w1).
+      ## ``nelUnstated`` for a sidecar written before the field (versions 1
+      ## to 4).
 
   ActionResultRecord* = object
     weakFingerprint*: ContentDigest
@@ -3351,10 +3381,11 @@ proc observedExecutionNames(raw: openArray[byte];
 
 const
   InputAccessMagic = "RBIA"
-  InputAccessVersion = 4'u16
+  InputAccessVersion = 5'u16
     ## v2 (campaign M17 chunk 1) appends the evidence level; v3 (chunk 2) the
-    ## evidence source after it; v4 the host-bound reason after that.
-    ## Versions 1 to 3 still decode, with what they lack unstated.
+    ## evidence source after it; v4 the host-bound reason after that; v5
+    ## (SRE-M3) the network enforcement level, one byte, after that.
+    ## Versions 1 to 4 still decode, with what they lack unstated.
     ## v2 (campaign M17) appends the execution's evidence level. A v1
     ## sidecar still decodes, with `elUnstated`.
   InputAccessFileExt* = ".acc"
@@ -3424,6 +3455,7 @@ proc encodeInputAccesses*(strongHex: string;
   result.add(evidenceLevelByte(accesses.evidenceLevel))
   result.writeString($accesses.evidenceSource)
   result.writeString(accesses.hostBoundReason)
+  result.add(byte(ord(accesses.networkLevel)))
 
 proc decodeInputAccesses*(raw: openArray[byte]; strongHex: string):
     Option[InputAccesses] =
@@ -3438,7 +3470,7 @@ proc decodeInputAccesses*(raw: openArray[byte]; strongHex: string):
   try:
     var pos = 4
     let version = readU16Le(raw, pos)
-    if version notin [1'u16, 2'u16, 3'u16, InputAccessVersion]:
+    if version notin [1'u16, 2'u16, 3'u16, 4'u16, InputAccessVersion]:
       return none(InputAccesses)
     if readString(raw, pos) != strongHex:
       return none(InputAccesses)
@@ -3459,6 +3491,12 @@ proc decodeInputAccesses*(raw: openArray[byte]; strongHex: string):
       accesses.hostBoundReason = readString(raw, pos)
     else:
       accesses.hostBoundUnknown = true
+    if version >= 5'u16:
+      if pos >= raw.len or
+          int(raw[pos]) > ord(high(NetworkEnforcementLevel)):
+        return none(InputAccesses)
+      accesses.networkLevel = NetworkEnforcementLevel(raw[pos])
+      inc pos
     if pos != raw.len:
       return none(InputAccesses)
     some(accesses)

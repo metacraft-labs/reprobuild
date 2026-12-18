@@ -74,10 +74,11 @@ suite "input-access sidecar":
     require decoded.isSome
     check decoded.get().hostBoundReason == "/run/nscd/socket"
     check decoded.get() == accesses
-    # A version 3 sidecar is the version 4 one without the trailing string
-    # (a u32 length and its bytes): its producer never recorded the field.
+    # A version 3 sidecar is the current one without the trailing network
+    # level byte (v5) and the host-bound string before it (a u32 length and
+    # its bytes): its producer never recorded either.
     var v3 = encodeInputAccesses("ab12", sample())
-    v3.setLen(v3.len - 4)
+    v3.setLen(v3.len - 5)
     # version-literal-ok: frozen historical sidecar version 3, the last one written before the host-bound reason; must not move with the current version
     v3[4] = 3'u8
     # version-literal-ok: high byte of the same frozen little-endian version 3
@@ -91,6 +92,36 @@ suite "input-access sidecar":
     # engine keeps such a record on this host (`hostBoundUnknown`).
     check older.get().hostBoundUnknown
     check not decoded.get().hostBoundUnknown
+
+  test "the network level round-trips, and a version 4 sidecar decodes as unstated":
+    # Sandbox-And-Monitoring.md, SRE-M3, "Where M3-b and M3-w1 apply": the
+    # `netDenied` level of the execution behind the record, which a later
+    # local hit's publishers read (binary-cache publish refuses
+    # enforced-lossy and observed).
+    for level in NetworkEnforcementLevel:
+      var accesses = sample()
+      accesses.networkLevel = level
+      let decoded = decodeInputAccesses(encodeInputAccesses("ab12", accesses),
+        "ab12")
+      checkpoint $level
+      require decoded.isSome
+      check decoded.get().networkLevel == level
+      check decoded.get() == accesses
+    # A version 4 sidecar is the current one without the trailing level byte.
+    var v4 = encodeInputAccesses("ab12", sample())
+    v4.setLen(v4.len - 1)
+    # version-literal-ok: frozen historical sidecar version 4, the last one written before the network level; must not move with the current version
+    v4[4] = 4'u8
+    # version-literal-ok: high byte of the same frozen little-endian version 4
+    v4[5] = 0'u8
+    let older = decodeInputAccesses(v4, "ab12")
+    require older.isSome
+    check older.get().networkLevel == nelUnstated
+    check older.get().reads == sample().reads
+    # A level byte this build does not know is a newer writer's: refused.
+    var unknownLevel = encodeInputAccesses("ab12", sample())
+    unknownLevel[^1] = 0xff'u8
+    check decodeInputAccesses(unknownLevel, "ab12").isNone
 
   test "a sidecar for another record, version or shape is refused":
     let raw = encodeInputAccesses("ab12", sample())

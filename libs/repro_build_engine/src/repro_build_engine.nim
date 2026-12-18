@@ -2376,6 +2376,11 @@ type
       ## named proxies takes them (`gradedNamedProxies`). Empty for every
       ## other action.
     cachePublishSkipReason*: string
+    networkLevel*: string
+      ## The ``netDenied`` enforcement level of this run
+      ## (``NetworkEnforcementLevel``: enforced, enforced-lossy, observed,
+      ## hatched, unenforced), or "" for an action the rule does not cover
+      ## (Sandbox-And-Monitoring.md, SRE-M3, "Where M3-b and M3-w1 apply").
       ## WHY THIS ACTION PUBLISHED NO CACHE RECORD, although it is
       ## `cacheable`, ran and exited 0. Empty on every action that either
       ## published or was never asked to.
@@ -5319,6 +5324,34 @@ proc netDeniedEnforced*(action: BuildAction): bool =
         (action.kind == bakForeignProvision and action.provisionArgv.len > 0))
   else:
     false
+
+proc networkLevelBase*(action: BuildAction): NetworkEnforcementLevel =
+  ## The action's ``netDenied`` enforcement level as far as the action alone
+  ## decides it (Sandbox-And-Monitoring.md, SRE-M3, "Where M3-b and M3-w1
+  ## apply"): ``nelNotApplicable`` for anything but a ``netDenied`` process
+  ## action, ``nelHatched`` for one that declares the escape hatch,
+  ## ``nelObserved`` where the platform does not enforce (Windows), and
+  ## ``nelUnstated`` for an enforced action, whose level its run's report
+  ## decides (``networkLevelOfReport``).
+  let isProcess = action.kind == bakProcess or
+    (action.kind == bakForeignProvision and action.provisionArgv.len > 0)
+  if action.networkMode != netDenied or not isProcess:
+    nelNotApplicable
+  elif action.hasNetworkEscapeHatch:
+    nelHatched
+  elif not action.netDeniedEnforced:
+    nelObserved
+  else:
+    nelUnstated
+
+proc networkLevelOfReport*(kind: NetDeniedReportKind): NetworkEnforcementLevel =
+  ## An enforced action's level from its supervisor's report: ``enforced``
+  ## (Linux), ``enforced-lossy`` (macOS), or ``unenforced`` for a report
+  ## that is missing, incomplete or says the mechanism could not be applied.
+  case kind
+  of ndrEnforced: nelEnforced
+  of ndrEnforcedLossy: nelEnforcedLossy
+  of ndrMissing, ndrUnenforced, ndrIncomplete: nelUnenforced
 
 proc networkDestinations*(action: BuildAction): seq[string] =
   ## The action's tracked destinations that are NETWORK destinations
@@ -17455,7 +17488,8 @@ proc networkReachedDiagnostic*(reached: openArray[string];
 proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
     tuple[failure, unenforced: string, refuseCache: bool,
           reached: seq[string], reachedSuppressed: int,
-          violationEvent: string, lossy: bool] =
+          violationEvent: string, lossy: bool,
+          level: NetworkEnforcementLevel] =
   ## What run-time ``netDenied`` enforcement says of a finished action
   ## (Sandbox-And-Monitoring.md, "Run-time enforcement of `netDenied` on
   ## Linux (SRE-M1)", "Consequences"): ``failure`` names the refused
@@ -17478,6 +17512,9 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
   result.violationEvent =
     if action.networkMode == netFetch: "network-fetch-violation"
     else: "network-violation"
+  # Recorded on the result and its sidecar (SRE-M3, "Where M3-b and M3-w1
+  # apply"); an enforced action's level is refined from its report below.
+  result.level = networkLevelBase(action)
   when not defined(linux):
     # Mechanism 3: no confinement for a process `netFetch` off Linux until
     # SRE-M3. It runs, reported unenforced, and its result is not cached.
@@ -17489,6 +17526,8 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
   if not action.netConfined:
     return
   if action.netDeniedReport.len == 0:
+    if result.level == nelUnstated:
+      result.level = nelUnenforced
     if hosted:
       result.unenforced =
         "hosted in the engine's process, which cannot enter namespaces"
@@ -17503,6 +17542,8 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
       result.unenforced = "no monitor driver is configured to confine it"
     return
   let report = readNetDeniedReport(action.netDeniedReport)
+  if result.level == nelUnstated:
+    result.level = networkLevelOfReport(report.kind)
   try:
     removeFile(extendedPath(action.netDeniedReport))
   except CatchableError:
@@ -26062,6 +26103,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       false
 
   var declaredActions = initTable[string, BuildAction]()
+  var netLevelById = initTable[string, NetworkEnforcementLevel]()
+    # Each settled action's `netDenied` level (SRE-M3), for its result and
+    # the input-access sidecar beside its record.
     ## The graph's actions before any launch rewrites them; filled just
     ## before scheduling. Dynamically created actions are absent and fall
     ## back to what the recorder is handed.
@@ -26566,6 +26610,11 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## just computed for `record`'s own input set.
     var accesses = portableAccessesOf(action, evidence, keyed)
     accesses.evidenceLevel = evidenceLevel
+    # SRE-M3: the run's `netDenied` level, which a later local hit's
+    # publishers read; where no settle ran (an elevated launch), the level
+    # the action alone decides.
+    accesses.networkLevel = netLevelById.getOrDefault(action.id,
+      networkLevelBase(action))
     let evidenceSource = evidenceSourceOf(
       declaredActions.getOrDefault(action.id, action))
     accesses.evidenceSource = evidenceSource
@@ -29557,6 +29606,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     statuses[id] = finished.status
     let builtinNetCheck = settleNetDenied(plan.action, false,
       config.monitorCliPath.len > 0)
+    netLevelById[id] = builtinNetCheck.level
+    if builtinNetCheck.level != nelNotApplicable:
+      runResult.results[idx].networkLevel = $builtinNetCheck.level
     var builtinNetRefused = false
     if builtinNetCheck.failure.len > 0:
       builtinNetRefused = true
@@ -31753,6 +31805,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       let netCheck = settleNetDenied(runningItem.action,
         runningItem.processKind == rpkMonitorHost,
         config.monitorCliPath.len > 0)
+      netLevelById[finished.id] = netCheck.level
+      if netCheck.level != nelNotApplicable:
+        runResult.results[idx].networkLevel = $netCheck.level
       var netRefused = false
       if netCheck.failure.len > 0:
         netRefused = true
