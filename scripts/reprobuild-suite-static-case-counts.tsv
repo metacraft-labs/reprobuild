@@ -3158,6 +3158,7 @@ tests/integration/t_status_and_health_surface_a_checkout_without_managed_hooks.n
 tests/integration/t_status_health_add_remove_use_unified_resolver.nim	nim	1
 tests/integration/t_stdlib_catalog_tarball_arms_realize.nim	nim	1
 tests/integration/t_stdlib_nix_flakes_evaluate_pure.nim	nim	11
+tests/integration/t_stdlib_nix_library_packages_supply_headers.nim	nim	6
 tests/integration/t_stdlib_python_tarball_arms_realize.nim	nim	1
 tests/integration/t_store_and_registry_deps_carry_coordinates_and_integrity.nim	nim	1
 tests/integration/t_store_bundle_cli.nim	nim	1

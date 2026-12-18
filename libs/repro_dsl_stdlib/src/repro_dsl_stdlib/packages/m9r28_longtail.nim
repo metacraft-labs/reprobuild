@@ -16,9 +16,37 @@
 import repro_project_dsl
 import repro_dsl_stdlib/nixpkgs_pin
 
+# ``ncurses``, ``readline`` and ``zlib`` are LIBRARIES a recipe compiles
+# against (CPython's ``_curses``, ``readline`` and ``zlib`` modules, among
+# others), and nixpkgs splits each of them: the shared libraries are in
+# ``out``, the headers and ``.pc`` files in ``dev``. These arms used to name
+# the default output with a library as the identifying path, so a consumer
+# under ``--tool-provisioning=nix`` got ``libncurses.so`` but no
+# ``ncurses.h``, and an autotools configure skipped the feature SILENTLY: the
+# build succeeded without the module.
+#
+# Each arm now names EVERY output (``^*``) and declares a HEADER as its
+# ``executablePath`` -- the mechanism ``zstd_dev.nim`` and ``zlib_dev.nim``
+# document:
+#
+#   * ``resolveNixTool`` threads every realized output's ``include/`` onto
+#     CPATH, its ``lib/`` onto LIBRARY_PATH and its ``lib/pkgconfig`` onto
+#     PKG_CONFIG_PATH, so ``<dev>/include``, ``<out>/lib`` and
+#     ``<dev>/lib/pkgconfig`` all reach the consuming action;
+#   * the resolver searches every realized output for the declared path and
+#     refuses a realization that lacks it, by name, at resolution time
+#     ("nix package realized outputs without include/ncurses.h") instead of
+#     handing the configure an empty include channel.
+#
+# ``zlib``'s arm is now the same realization as ``zlib-dev``'s. The nixpkgs
+# versions at the canonical pin (ncurses 6.5, readline 8.3p1, zlib 1.3.1)
+# are not older than the catalog's source recipes of the same libraries.
+# ``tests/integration/t_stdlib_nix_library_packages_supply_headers.nim``
+# compiles, links and runs a configure-style probe against each.
+
 package `ncurses`:
   provisioning:
-    nixPackage "nixpkgs#ncurses", executablePath = "lib/libncurses.so",
+    nixPackage "nixpkgs#ncurses^*", executablePath = "include/ncurses.h",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
 
@@ -30,13 +58,14 @@ package `popt`:
 
 package `readline`:
   provisioning:
-    nixPackage "nixpkgs#readline", executablePath = "lib/libreadline.so",
+    nixPackage "nixpkgs#readline^*",
+      executablePath = "include/readline/readline.h",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
 
 package `zlib`:
   provisioning:
-    nixPackage "nixpkgs#zlib", executablePath = "lib/libz.so",
+    nixPackage "nixpkgs#zlib^*", executablePath = "include/zlib.h",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
 

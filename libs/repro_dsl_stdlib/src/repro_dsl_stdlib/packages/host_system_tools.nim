@@ -41,9 +41,24 @@ export gzip
 # and each binary embeds that version beside its `GNU coreutils` /
 # `GNU diffutils` package string.
 
+# `xz` is both a CLI (many recipes run `xz` to unpack or compress) and the
+# liblzma library a recipe compiles against (CPython's `_lzma`). nixpkgs
+# splits it into `bin` (`bin/xz`), `out` (`liblzma.so`) and `dev` (`lzma.h`,
+# `liblzma.pc`), and the arm used to realize the default outputs only, so a
+# consumer under `--tool-provisioning=nix` got no `lzma.h` and an autotools
+# configure dropped `_lzma` silently.
+#
+# `^*` realizes every output, and `resolveNixTool` threads each one's
+# `include/`, `lib/` and `lib/pkgconfig` onto CPATH, LIBRARY_PATH and
+# PKG_CONFIG_PATH. The identifying path stays `bin/xz`, unlike the header
+# the library-only packages declare (`zlib_dev.nim`, `zstd_dev.nim`): the
+# output carrying the declared path is the one whose `bin/` goes on the
+# consumer's PATH, so a header there would take `xz` off PATH for every CLI
+# consumer. The header is still checked, by
+# `tests/integration/t_stdlib_nix_library_packages_supply_headers.nim`.
 package xz:
   provisioning:
-    nixPackage "nixpkgs#xz", executablePath = "bin/xz",
+    nixPackage "nixpkgs#xz^*", executablePath = "bin/xz",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
 

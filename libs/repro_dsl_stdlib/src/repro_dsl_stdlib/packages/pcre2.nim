@@ -18,11 +18,17 @@ import repro_dsl_stdlib/nixpkgs_pin
 
 package `pcre2`:
   provisioning:
-    # M9.R.14f.3 — pcre2 in nixpkgs declares outputs `bin, dev, out,
-    # doc, man, devdoc` with `outputsToInstall = [bin, man]`. The
-    # default `nixpkgs#pcre2` selector therefore only realizes `bin +
-    # man` — neither contains `lib/libpcre2-8.so`. Pin the selector to
-    # the `.out` output so the resolver finds the library.
-    nixPackage "nixpkgs#pcre2.out", executablePath = "lib/libpcre2-8.so",
+    # pcre2 in nixpkgs declares outputs `bin, dev, out, doc, man, devdoc`
+    # with `outputsToInstall = [bin, man]`, so the default `nixpkgs#pcre2`
+    # selector realizes neither `lib/libpcre2-8.so` (in `out`) nor
+    # `pcre2.h` and `libpcre2-8.pc` (in `dev`). M9.R.14f.3 pinned the
+    # selector to `.out`, which found the library but left a consumer
+    # compiling against pcre2 under `--tool-provisioning=nix` with no
+    # header and no `.pc` file. `^*` realizes every output, and
+    # `resolveNixTool` threads each one's `include/`, `lib/` and `lib/pkgconfig` onto CPATH,
+    # LIBRARY_PATH and PKG_CONFIG_PATH. The HEADER is the declared path, so
+    # a realization without it is refused by name at resolution time (the
+    # mechanism `zstd_dev.nim` documents).
+    nixPackage "nixpkgs#pcre2^*", executablePath = "include/pcre2.h",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash

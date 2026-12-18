@@ -11547,7 +11547,8 @@ proc fromSourceRecipeRoot*(workspaceRoot = ""): string =
   # A from-source sub-build runs inside one catalog recipe
   # (`.../packages/source/<pkg>`). Its siblings are that catalog; without
   # this, the recipe's own library dependencies were not found and fell
-  # through to stdlib provisioning (a header-less `nixpkgs#zlib` for zstd).
+  # through to stdlib provisioning (for zstd, the stdlib `zlib`, whose nix
+  # arm then realized only the header-less `nixpkgs#zlib` output).
   var dir = root
   for _ in 0 .. 3:
     let parent = parentDir(dir)
