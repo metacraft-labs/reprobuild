@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3683,
+    "nimTestBinaries": 3685,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 938,
+    "pureUnitTests": 939,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3748
+    "testEntries": 3750
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -1750,7 +1750,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 6,
+      "count": 7,
       "defines": [],
       "dependencyShape": [
         "repro_project_dsl"
@@ -1758,6 +1758,7 @@
       "owner": "tests/unit",
       "sources": [
         "tests/unit/t_cs_m1_external_tool_argv_unchanged.nim",
+        "tests/unit/t_dsl_declared_width.nim",
         "tests/unit/t_install_mirror_shell_tools.nim",
         "tests/unit/t_m9r15p_0_qt6_transitive_auto_inject.nim",
         "tests/unit/t_m9r15q_2_from_source_custom_registry_population.nim",
@@ -2127,9 +2128,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2094,
+      "integration": 2095,
       "platform/destructive": 232,
-      "pure unit": 938,
+      "pure unit": 939,
       "unclassified": 450
     },
     "graphOwnedTestArtifacts": [
@@ -2362,9 +2363,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3683,
+    "nimTestBinaryCount": 3685,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3748
+    "testEntryCount": 3750
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -66514,6 +66515,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_rqe_m9_dsl_width_reaches_grant",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_rqe_m9_dsl_width_reaches_grant.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_rqm_reprobuild_memory_cap",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -73584,6 +73602,23 @@
       "source": "tests/unit/t_dev_session_ready_file_is_never_seen_partial.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_dsl_declared_width",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_dsl_declared_width.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

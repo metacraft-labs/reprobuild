@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24554,
-      "suite": 5783
+      "case": 24559,
+      "suite": 5785
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29301,
+      "nim-unittest": 29308,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30337,
+    "itemsTotal": 30344,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24554,
-    "casesAddressableThroughTheSurface": 23224,
+    "caseItemsInCatalog": 24559,
+    "casesAddressableThroughTheSurface": 23229,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24518,
+    "distinctCaseIdentities": 24523,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3665,
-      "compared": 3675,
+      "agree": 3667,
+      "compared": 3677,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3675,
+    "sourcesAddressableThroughTheSurface": 3677,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3683,
-    "trackedStaticCaseCount": 23646
+    "trackedNimSuiteSources": 3685,
+    "trackedStaticCaseCount": 23651
   },
   "schemaVersion": 2,
   "surface": {
@@ -3660,6 +3660,7 @@
     "tests/integration/t_rqe_m15_action_exports_its_lease.nim",
     "tests/integration/t_rqe_m15_nim_edge_bounded.nim",
     "tests/integration/t_rqe_m15_recorder_cargo_edge_bounded.nim",
+    "tests/integration/t_rqe_m9_dsl_width_reaches_grant.nim",
     "tests/integration/t_rqm_reprobuild_memory_cap.nim",
     "tests/integration/t_run_consumes_opaque_out_of_tree.nim",
     "tests/integration/t_run_consumes_session_store_out_of_tree.nim",
@@ -4046,6 +4047,7 @@
     "tests/unit/t_dev_env_prompt_watch_key.nim",
     "tests/unit/t_dev_session_control_api_writes_every_byte_once.nim",
     "tests/unit/t_dev_session_ready_file_is_never_seen_partial.nim",
+    "tests/unit/t_dsl_declared_width.nim",
     "tests/unit/t_electron_builder_binaries.nim",
     "tests/unit/t_engine_built_actions_key_their_argv.nim",
     "tests/unit/t_env_tables_keep_one_path_on_windows.nim",

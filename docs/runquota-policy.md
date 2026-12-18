@@ -321,6 +321,30 @@ withStateDependentPeak(action)   # any action already recorded, e.g. a typed cal
 
 A RunQuota daemon too old to read the mark caps the action as before.
 
+**Actions that run a parallel tool** ask RunQuota for a width range, not
+one slot, and receive the slots granted through the tool's own width flag:
+the engine writes the grant after the flag when the lease is granted. The
+standard library's typed calls for cargo, nextest, Playwright, `nim c`,
+make, ninja, `cmake --build` and `meson compile` do this themselves, asking
+for 1 to 64 slots. A recipe does it for a command that is not a typed call
+by naming the flag, and chooses the range in whole slots:
+
+```nim
+buildAction(id, call, ..., sizedBy = "-j")                  # 1..64 slots
+buildAction(id, call, ..., sizedBy = "-j", width = 2 .. 8)  # 2 to 8
+buildAction(id, call, ..., sizedBy = "-j", width = 4 .. 4)  # exactly 4
+buildAction(id, makeCall, ..., width = 1 .. 4)              # a typed call: its own `-j`
+```
+
+The flag must set only how many workers the command runs at once: the
+grant is not part of the action's cache key. `buildAction` refuses a
+`width` on an action with no width flag, and a range that is not
+`1 <= min <= preferred <= 4096`. RunQuota grants the widest width that is
+free within the range. It denies a lease whose minimum is above the host's
+CPU budget, so the action fails with `lease request exceeds shared CPU
+budget` rather than wait. A daemon too old to read ranges is sent the
+preferred width, capped to its budget, so `n .. n` can run narrower there.
+
 * **Resolved once per build**, from the environment of the process running
   the build (for a build handed to the Reprobuild daemon, the caller's
   environment, which the daemon installs for the request), never from an

@@ -2412,6 +2412,7 @@ proc buildAction*(id: string; call: PublicCliCall;
                   removeBeforeRun: openArray[string] = [];
                   optionalOutputs: openArray[string] = [];
                   sizedBy = "";
+                  width: Slice[int] = 0 .. 0;
                   contentKeyedToolCaches: openArray[string] = [];
                   canonicalWorkKey = "";
                   relocatable = false;
@@ -2438,6 +2439,13 @@ proc buildAction*(id: string; call: PublicCliCall;
   ## asks for the same width range a typed call gets, and the engine writes the
   ## granted width after that flag. A typed call that is sized already keeps
   ## its own.
+  ##
+  ## ``width``: the edge's width range in whole slots, ``min..preferred``
+  ## (``sized_tools.declaredWidth``). It replaces the default range of
+  ## ``sizedBy`` and of a typed sized call, and keeps their flag; ``n..n``
+  ## asks for exactly ``n``. The default ``0..0`` keeps the default range.
+  ## Refused, naming the action, on an edge with no width flag and outside
+  ## ``1 <= min <= preferred <= MaxDeclaredSlots``.
   ##
   ## ``outputTag`` (Recipe-Val M8): which package-output this edge
   ## contributes to. Defaults to the empty string which the closure
@@ -2533,10 +2541,11 @@ proc buildAction*(id: string; call: PublicCliCall;
   for arg in call.arguments:
     if arg.encodedValue.len > 0:
       suppliedArguments.add(arg.name)
-  var width = sizedWidthFor(call.packageName, call.executableName,
+  var sized = sizedWidthFor(call.packageName, call.executableName,
     call.subcommand, suppliedArguments)
-  if width.flag.len == 0 and sizedBy.len > 0:
-    width = sizedWidthByFlag(sizedBy)
+  if sized.flag.len == 0 and sizedBy.len > 0:
+    sized = sizedWidthByFlag(sizedBy)
+  sized = declaredWidth(sized, id, width)
   let markedStateDependent = stateDependentPeak or stateDependentPeakFor(
     call.packageName, call.executableName, call.subcommand, suppliedArguments)
   result = BuildActionDef(
@@ -2548,9 +2557,9 @@ proc buildAction*(id: string; call: PublicCliCall;
     optionalOutputs: @optionalOutputs,
     pool: pool,
     poolUnits: poolUnits,
-    cpuMinMilli: width.minMilli,
-    cpuPreferredMilli: width.preferredMilli,
-    widthFlag: width.flag,
+    cpuMinMilli: sized.minMilli,
+    cpuPreferredMilli: sized.preferredMilli,
+    widthFlag: sized.flag,
     stateDependentPeak: markedStateDependent,
     networkEscapeHatch: networkEscapeHatch,
     depfile: depfile,

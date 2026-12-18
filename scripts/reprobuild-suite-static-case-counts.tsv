@@ -3067,6 +3067,7 @@ tests/integration/t_rqe_cg5_registry_lift_is_gated.nim	nim	1
 tests/integration/t_rqe_m15_action_exports_its_lease.nim	nim	1
 tests/integration/t_rqe_m15_nim_edge_bounded.nim	nim	1
 tests/integration/t_rqe_m15_recorder_cargo_edge_bounded.nim	nim	1
+tests/integration/t_rqe_m9_dsl_width_reaches_grant.nim	nim	1
 tests/integration/t_rqm_reprobuild_memory_cap.nim	nim	9
 tests/integration/t_run_consumes_opaque_out_of_tree.nim	nim	1
 tests/integration/t_run_consumes_session_store_out_of_tree.nim	nim	1
@@ -3456,6 +3457,7 @@ tests/unit/t_dev_env_prompt_watch_entries.nim	nim	3
 tests/unit/t_dev_env_prompt_watch_key.nim	nim	14
 tests/unit/t_dev_session_control_api_writes_every_byte_once.nim	nim	5
 tests/unit/t_dev_session_ready_file_is_never_seen_partial.nim	nim	3
+tests/unit/t_dsl_declared_width.nim	nim	4
 tests/unit/t_electron_builder_binaries.nim	nim	5
 tests/unit/t_engine_built_actions_key_their_argv.nim	nim	10
 tests/unit/t_env_tables_keep_one_path_on_windows.nim	nim	13

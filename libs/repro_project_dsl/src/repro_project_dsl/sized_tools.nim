@@ -51,6 +51,11 @@ const
 
   SizedPreferredMilli* = SizedPreferredSlots * 1000'u32
 
+  MaxDeclaredSlots* = 4096
+    ## The widest preferred width a recipe may declare (``declaredWidth``).
+    ## RunQuota grants at most what is free, so a wider preferred width
+    ## asks for nothing more; a larger number is a typo, not a request.
+
 type
   SizedWidth* = object
     ## ``flag`` is empty for an unsized call.
@@ -68,6 +73,32 @@ func sizedWidthByFlag*(flag: string): SizedWidth =
   ## delegation passes `-j` to its helper, which hands it to cargo). The same
   ## range as a typed call gets; an empty `flag` is the unsized value.
   if flag.len == 0: SizedWidth() else: sized(flag)
+
+func declaredWidth*(base: SizedWidth; actionId: string;
+                    slots: Slice[int]): SizedWidth =
+  ## ``base`` with the width range a recipe declared (``buildAction``'s
+  ## ``width = min..preferred``, in whole slots), or ``base`` unchanged for
+  ## the default ``0..0``. Build-Engine-And-Scheduler.md, "Negotiated
+  ## widths", "A recipe declares an edge's width".
+  ##
+  ## Raises ``ValueError`` naming ``actionId`` for a range on an edge with no
+  ## width flag (the grant reaches a command only through its flag, so the
+  ## range would ask RunQuota for slots no process is told to use), and for
+  ## a range that is not ``1 <= min <= preferred <= MaxDeclaredSlots``.
+  if slots.a == 0 and slots.b == 0:
+    return base
+  if base.flag.len == 0:
+    raise newException(ValueError, "action " & actionId & " declares " &
+      "width = " & $slots.a & ".." & $slots.b & " but no width flag: " &
+      "name the flag that takes the grant with `sizedBy`, or call the " &
+      "typed tool")
+  if slots.a < 1 or slots.a > slots.b or slots.b > MaxDeclaredSlots:
+    raise newException(ValueError, "action " & actionId & " declares " &
+      "width = " & $slots.a & ".." & $slots.b & ": the range must be " &
+      "min..preferred whole slots with 1 <= min <= preferred <= " &
+      $MaxDeclaredSlots)
+  SizedWidth(minMilli: uint32(slots.a) * 1000'u32,
+    preferredMilli: uint32(slots.b) * 1000'u32, flag: base.flag)
 
 func sizedWidthFor*(packageName, executableName, subcommand: string;
                     argumentNames: openArray[string]): SizedWidth =
