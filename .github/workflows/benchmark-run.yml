@@ -3,9 +3,17 @@ name: Benchmark run
 # The benchmark job itself, called by benchmark.yml. It has no trigger of its
 # own and declares no permissions: it runs with exactly those of the calling
 # job, so whether it can mint an OIDC token is the caller's decision, made per
-# event there.
+# event there. It receives only the secrets declared below, which the caller
+# passes by name; GITHUB_TOKEN is the run's own.
 on:
   workflow_call:
+    secrets:
+      CI_TOKEN_PROVIDER_APP_ID:
+        required: false
+      CI_TOKEN_PROVIDER_PRIVATE_KEY:
+        required: false
+      ATTIC_TOKEN:
+        required: false
 
 jobs:
   benchmark:

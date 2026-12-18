@@ -517,6 +517,51 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
                 used.group(1),
             )
 
+    def test_benchmark_workflow_passes_named_secrets_only(self):
+        # The called workflow receives exactly the secrets its steps use,
+        # passed by name from each caller. `secrets: inherit` would hand it
+        # every secret of the repository, a pull request's run included.
+        workflows = ROOT / ".github" / "workflows"
+        caller = (workflows / "benchmark.yml").read_text()
+        called = (workflows / "benchmark-run.yml").read_text()
+        named = {
+            "CI_TOKEN_PROVIDER_APP_ID",
+            "CI_TOKEN_PROVIDER_PRIVATE_KEY",
+            "ATTIC_TOKEN",
+        }
+        for text in (caller, called):
+            self.assertNotRegex(text, r"(?m)^\s*secrets:\s*inherit\b")
+        # Declared by the called workflow, and nothing else.
+        declared = re.search(
+            r"(?m)^  workflow_call:\n    secrets:\n((?:      .*\n)*)", called
+        )
+        self.assertIsNotNone(declared)
+        self.assertEqual(
+            set(re.findall(r"(?m)^      ([A-Z0-9_]+):$", declared.group(1))),
+            named,
+        )
+        # The only secrets the called workflow reads: those, and the run's
+        # own GITHUB_TOKEN.
+        self.assertEqual(
+            set(re.findall(r"secrets\.([A-Z0-9_]+)", called)) - {"GITHUB_TOKEN"},
+            named,
+        )
+        # Each calling job passes exactly those, each under its own name.
+        calls = re.findall(
+            r"(?m)^    uses: \./\.github/workflows/benchmark-run\.yml\n"
+            r"    secrets:\n((?:      .*\n)*)",
+            caller,
+        )
+        self.assertEqual(len(calls), 2)
+        for passed in calls:
+            pairs = re.findall(
+                r"(?m)^      ([A-Z0-9_]+): \$\{\{ secrets\.([A-Z0-9_]+) \}\}$",
+                passed,
+            )
+            self.assertEqual({name for name, _ in pairs}, named)
+            self.assertTrue(all(name == source for name, source in pairs))
+            self.assertEqual(len(pairs), len(passed.strip().splitlines()))
+
     def test_agents_lists_available_benchmark_targets(self):
         agents = (ROOT / "AGENTS.md").read_text()
 

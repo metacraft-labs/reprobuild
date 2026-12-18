@@ -20,6 +20,10 @@ on:
 # inherit it. A pull request runs the pull request's code and workflow_dispatch
 # runs any branch: neither may hold it. Their results are recorded
 # unattested, and the store never makes them a baseline.
+#
+# Each job passes the called workflow the three secrets it uses, by name,
+# never `secrets: inherit`, which would hand it every secret of the
+# repository.
 permissions:
   contents: read
 
@@ -34,7 +38,10 @@ jobs:
       contents: read
       pull-requests: write   # post the comparison comment
     uses: ./.github/workflows/benchmark-run.yml
-    secrets: inherit
+    secrets:
+      CI_TOKEN_PROVIDER_APP_ID: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+      CI_TOKEN_PROVIDER_PRIVATE_KEY: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+      ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}
 
   attested:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
@@ -42,4 +49,7 @@ jobs:
       contents: read
       id-token: write        # the OIDC token that attests a mainline run
     uses: ./.github/workflows/benchmark-run.yml
-    secrets: inherit
+    secrets:
+      CI_TOKEN_PROVIDER_APP_ID: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+      CI_TOKEN_PROVIDER_PRIVATE_KEY: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+      ATTIC_TOKEN: ${{ secrets.ATTIC_TOKEN }}

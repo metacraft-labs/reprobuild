@@ -300,6 +300,11 @@ for workflow in .github/workflows/benchmark.yml .github/workflows/benchmark-run.
   if grep -q "contents: write" "$workflow"; then
     fail "$workflow must not grant contents: write (no job writes a baseline)"
   fi
+  # Named secrets only (tests/unit/test_continuous_benchmarking_policy.py
+  # checks which): inherit would hand the called job every secret.
+  if grep -qE "^[[:space:]]*secrets:[[:space:]]*inherit" "$workflow"; then
+    fail "$workflow must pass named secrets, not secrets: inherit"
+  fi
 done
 require_contains scripts/collect-benchmark-metrics.sh "REPROBUILD_BENCH_SUITES"
 require_contains scripts/collect-benchmark-metrics.sh "run-m23-benchmark.sh"
