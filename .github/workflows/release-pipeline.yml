@@ -946,7 +946,13 @@ jobs:
           & $bootstrapCc --version | Select-Object -First 1
           $env:REPRO_BOOTSTRAP_CC = $bootstrapCc
           try {
-            & ".\$orchestrator" build --tool-provisioning=path --daemon=off --no-runquota .#release
+            # zig: the recipe declares it for cross builds of reprobuild, and
+            # since every shell action of the recipe realizes every tool the
+            # recipe declares, path mode must find it here too. The
+            # windows-diy environment carries zig 0.13 for the convention
+            # fixtures, outside the recipe's `zig >=0.14 <0.15`, so zig alone
+            # comes from its package's pinned, sha256-checked archive.
+            & ".\$orchestrator" build --tool-provisioning=path --tool-provisioning-for=zig=tarball --daemon=off --no-runquota .#release
             if ($LASTEXITCODE -ne 0) {
               throw "repro .#release build failed (exit code $LASTEXITCODE)"
             }
