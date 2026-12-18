@@ -5353,6 +5353,34 @@ proc networkLevelOfReport*(kind: NetDeniedReportKind): NetworkEnforcementLevel =
   of ndrEnforcedLossy: nelEnforcedLossy
   of ndrMissing, ndrUnenforced, ndrIncomplete: nelUnenforced
 
+proc networkPublicationRefusal*(action: BuildAction;
+                                level: NetworkEnforcementLevel): string =
+  ## Why a result must not be PUBLISHED because of how its network was
+  ## confined, or "" (Sandbox-And-Monitoring.md, SRE-M3, "Where M3-b and
+  ## M3-w1 apply"). Publication is binary-cache publish, the release paths
+  ## and the remote portable memo; the local cache and the trusted shared
+  ## plane take these results.
+  ##
+  ## * ``enforced-lossy`` and ``observed`` are refused (M3-b, M3-w1), and so
+  ##   is ``unenforced`` (a denial that was not enforced is a correctness
+  ##   failure for publication, §"The Network Dimension").
+  ## * ``unstated`` fails closed for an action the rule covers (one whose
+  ##   own level would be enforced or observed): its record predates the
+  ##   level, or came from a peer, and the action rebuilds once.
+  ## * ``hatched``, ``enforced`` and ``not-applicable`` publish.
+  case level
+  of nelEnforcedLossy, nelObserved, nelUnenforced:
+    "the step's network confinement was " & $level &
+      "; publication refuses it (Sandbox-And-Monitoring SRE-M3)"
+  of nelUnstated:
+    if networkLevelBase(action) in {nelUnstated, nelObserved}:
+      "the step's record states no network confinement level; " &
+        "publication refuses it until it is rebuilt (Sandbox-And-Monitoring SRE-M3)"
+    else:
+      ""
+  of nelEnforced, nelHatched, nelNotApplicable:
+    ""
+
 proc networkDestinations*(action: BuildAction): seq[string] =
   ## The action's tracked destinations that are NETWORK destinations
   ## (``ndkNetwork``): what its egress proxy may grant.
@@ -26229,7 +26257,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                             evidenceSource: EvidenceSource;
                             hostBoundInput = "";
                             changesKnown = false;
-                            changed: seq[string] = @[]) =
+                            changed: seq[string] = @[];
+                            networkLevel = nelUnstated) =
     ## The shared tail of both portable recorders: fingerprint, outputs,
     ## local memo record, and (once per record) publication.
     ##
@@ -26490,8 +26519,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         if refusal.len > 0 and config.portableMemoPublisher != nil and
             substitutable:
           runResult.trace(action.id, "portable-memo-publish-refused", refusal)
+        # SRE-M3 (M3-b, M3-w1; reading (a)): the remote memo travels over
+        # the signed binary-cache transport, so it is publication and
+        # refuses a lossily enforced or observed result. The local memo
+        # above is the trusted plane's and keeps it.
+        let netRefusal = networkPublicationRefusal(action, networkLevel)
+        if netRefusal.len > 0 and refusal.len == 0 and
+            config.portableMemoPublisher != nil and substitutable:
+          runResult.trace(action.id, "portable-memo-publish-refused",
+            netRefusal)
         if config.portableMemoPublisher != nil and substitutable and
-            refusal.len == 0 and
+            refusal.len == 0 and netRefusal.len == 0 and
             not memoPublished(memoRoot, memo, withOutputs):
           let failure =
             try: config.portableMemoPublisher(config.portableRoots, memo,
@@ -26634,7 +26672,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       evidenceLevel, evidenceSource, accesses.hostBoundReason,
       changesKnown = true,
       changed = toSeq(evidence.monitorWrites.items) &
-        toSeq(evidence.monitorRemovals.items) & evidence.renamedAway)
+        toSeq(evidence.monitorRemovals.items) & evidence.renamedAway,
+      networkLevel = accesses.networkLevel)
 
   proc recordFixedOutputPortable(idx: int; action: BuildAction;
                                  evidenceLevel: EvidenceLevel) =
@@ -26657,7 +26696,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         reads.add(input)
     finishPortableRecord(idx, action, reads, @[], @[], @[],
       action.actionCachePolicy, @[], evidenceLevel,
-      evidenceSourceOf(declaredActions.getOrDefault(action.id, action)))
+      evidenceSourceOf(declaredActions.getOrDefault(action.id, action)),
+      networkLevel = netLevelById.getOrDefault(action.id,
+        networkLevelBase(action)))
 
   proc recordPortableFromLocalHit(idx: int; action: BuildAction;
                                   record: ActionResultRecord) =
@@ -26730,7 +26771,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # for a sidecar written before the field, which keeps the record local).
     finishPortableRecord(idx, action, derived.reads, derived.probes,
       derived.enumerations, observed, record.policy, record.inputs,
-      derived.evidenceLevel, derived.evidenceSource, derived.hostBoundReason)
+      derived.evidenceLevel, derived.evidenceSource, derived.hostBoundReason,
+      networkLevel = derived.networkLevel)
 
   proc localHitHostBoundRefusal(record: ActionResultRecord): string =
     ## Why a record served by a local hit must not leave this host, or "".
@@ -26754,11 +26796,22 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       return PreRunVerdictSidecarRefusal
     hostBoundRefusal(accesses.get().hostBoundReason)
 
+  proc localHitNetworkLevel(record: ActionResultRecord):
+      NetworkEnforcementLevel =
+    ## The ``netDenied`` level the run that produced ``record`` stored beside
+    ## it (the input-access sidecar, v5), or ``nelUnstated`` when there is no
+    ## sidecar or it predates the level.
+    let accesses = cache.inputAccessesFor(record.weakFingerprint,
+      record.strongFingerprint)
+    if accesses.isNone: nelUnstated
+    else: accesses.get().networkLevel
+
   proc publishBinaryCacheBundle(action: BuildAction;
                                 record: ActionResultRecord;
                                 allowMaterializedOutputs = false;
                                 hostBoundInput = "";
-                                fromLocalHit = false) =
+                                fromLocalHit = false;
+                                networkLevel = nelUnstated) =
     ## M9.L.4-refactor Step A binary-cache publisher hook. Soft-fail
     ## like ``publishPeerCacheBundle``: a failed publish is logged
     ## into stats but does NOT abort the build.
@@ -26836,6 +26889,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       else: hostBoundRefusal(hostBoundInput)
     if hostBound.len > 0:
       runResult.trace(action.id, "binary-cache-publish-refused", hostBound)
+      return
+    # SRE-M3 (M3-b, M3-w1): publication refuses a result whose network was
+    # only lossily enforced or observed. A fresh execution passes its level;
+    # a local hit is judged by the level its producing run stored.
+    let netRefusal = networkPublicationRefusal(action,
+      if fromLocalHit: localHitNetworkLevel(record) else: networkLevel)
+    if netRefusal.len > 0:
+      runResult.trace(action.id, "binary-cache-publish-refused", netRefusal)
       return
     # Edge-Derived-Identities.md §10 decision 13 C6, as for the peer cache:
     # a key binding a `/nix/store` root by its path alone stays on this host.
@@ -29768,7 +29829,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             evidenceLevelOf(evidence.monitorStatus), plan.action,
             evidence.evidence.hostBoundInput)
           publishBinaryCacheBundle(plan.action, record,
-            hostBoundInput = evidence.evidence.hostBoundInput)
+            hostBoundInput = evidence.evidence.hostBoundInput,
+            networkLevel = netLevelById.getOrDefault(plan.action.id,
+              networkLevelBase(plan.action)))
         except UnreadableInputError as err:
           runResult.traceUnreadableInput(finished.id, idToIndex.resultIndex(finished.id), err.msg)
       elif plan.action.cacheable and evidence.disableCacheHits:
@@ -30891,7 +30954,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                   evidenceLevelOf(evidence.monitorStatus), action,
                   evidence.evidence.hostBoundInput)
                 publishBinaryCacheBundle(action, record,
-                  hostBoundInput = evidence.evidence.hostBoundInput)
+                  hostBoundInput = evidence.evidence.hostBoundInput,
+                  networkLevel = netLevelById.getOrDefault(action.id,
+                    networkLevelBase(action)))
               except UnreadableInputError as err:
                 runResult.traceUnreadableInput(id, idToIndex.resultIndex(id), err.msg)
             elif action.cacheable and evidence.disableCacheHits:
@@ -31978,7 +32043,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               evidenceLevelOf(evidence.monitorStatus), action,
               evidence.evidence.hostBoundInput)
             publishBinaryCacheBundle(action, record,
-              hostBoundInput = evidence.evidence.hostBoundInput)
+              hostBoundInput = evidence.evidence.hostBoundInput,
+              networkLevel = netLevelById.getOrDefault(action.id,
+                networkLevelBase(action)))
           except UnreadableInputError as err:
             runResult.traceUnreadableInput(finished.id, idx, err.msg)
         elif action.cacheable and evidence.disableCacheHits:

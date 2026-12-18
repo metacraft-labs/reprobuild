@@ -13,7 +13,7 @@
 ##
 ## NO MOCKS: pure functions over real `BuildAction` values.
 
-import std/unittest
+import std/[strutils, unittest]
 
 import repro_build_engine
 import repro_local_store
@@ -56,3 +56,36 @@ suite "the netDenied enforcement level":
     check $nelEnforcedLossy == "enforced-lossy"
     check $nelObserved == "observed"
     check $nelHatched == "hatched"
+
+suite "publication by network level (SRE-M3 step 5b)":
+  # Sandbox-And-Monitoring.md, "Where M3-b and M3-w1 apply": binary-cache
+  # publish, the release paths and the remote portable memo refuse a result
+  # whose network was only lossily enforced or observed, and fail closed on
+  # a covered action's record that states no level.
+  #
+  # Falsifying mutations: refusing nothing for `nelObserved` (the observed
+  # case fails); not failing closed on `nelUnstated` (the unstated case
+  # fails); refusing `nelHatched` (the hatched case fails).
+  test "enforced-lossy, observed and unenforced are refused":
+    let a = processAction(netDenied)
+    for level in [nelEnforcedLossy, nelObserved, nelUnenforced]:
+      checkpoint $level
+      let refusal = networkPublicationRefusal(a, level)
+      check refusal.len > 0
+      check $level in refusal
+
+  test "enforced, hatched and not-applicable publish":
+    let a = processAction(netDenied)
+    for level in [nelEnforced, nelHatched, nelNotApplicable]:
+      checkpoint $level
+      check networkPublicationRefusal(a, level) == ""
+
+  test "an unstated level fails closed for an action the rule covers":
+    check networkPublicationRefusal(processAction(netDenied),
+      nelUnstated).len > 0
+
+  test "an unstated level publishes for an action the rule does not cover":
+    check networkPublicationRefusal(processAction(netFetch), nelUnstated) == ""
+    check networkPublicationRefusal(processAction(netDenied,
+      hatch = "the test's fixture server is the edge's subject"),
+      nelUnstated) == ""

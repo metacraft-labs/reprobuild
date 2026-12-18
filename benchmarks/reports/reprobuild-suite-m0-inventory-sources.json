@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3690,
+    "nimTestBinaries": 3691,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 942,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3755
+    "testEntries": 3756
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2130,7 +2130,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2096,
+      "integration": 2097,
       "platform/destructive": 233,
       "pure unit": 942,
       "unclassified": 450
@@ -2365,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3690,
+    "nimTestBinaryCount": 3691,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3755
+    "testEntryCount": 3756
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15059,8 +15059,8 @@
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": false,
       "source": "libs/repro_build_engine/tests/t_network_enforcement_level.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -72608,6 +72608,27 @@
       "source": "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_publication_refuses_by_network_level",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_cli_support",
+        "repro_core",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_publication_refuses_by_network_level.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

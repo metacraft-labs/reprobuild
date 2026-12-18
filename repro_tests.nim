@@ -40705,6 +40705,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker isMainModule"),
   TestSpec(
+    source: "tests/integration/test_sam_publication_refuses_by_network_level.nim",
+    binary: "build/test-bin/test_sam_publication_refuses_by_network_level",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g20",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
     binary: "build/test-bin/test_unittest_binaries_answer_test_protocol",
     defines: @[],

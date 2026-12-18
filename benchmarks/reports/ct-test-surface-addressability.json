@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24591,
-      "suite": 5791
+      "case": 24596,
+      "suite": 5793
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29346,
+      "nim-unittest": 29353,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30382,
+    "itemsTotal": 30389,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24591,
-    "casesAddressableThroughTheSurface": 23261,
+    "caseItemsInCatalog": 24596,
+    "casesAddressableThroughTheSurface": 23266,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24555,
+    "distinctCaseIdentities": 24560,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3672,
-      "compared": 3682,
+      "agree": 3673,
+      "compared": 3683,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3682,
+    "sourcesAddressableThroughTheSurface": 3683,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3690,
-    "trackedStaticCaseCount": 23683
+    "trackedNimSuiteSources": 3691,
+    "trackedStaticCaseCount": 23688
   },
   "schemaVersion": 2,
   "surface": {
@@ -3992,6 +3992,7 @@
     "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
     "tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim",
     "tests/integration/test_sam_network_escape_hatch_is_declared_visible_isolated_and_reported.nim",
+    "tests/integration/test_sam_publication_refuses_by_network_level.nim",
     "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
     "tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim",
     "tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim",
