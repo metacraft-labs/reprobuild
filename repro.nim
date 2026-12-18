@@ -96,7 +96,14 @@ package reprobuild:
     # they're sufficient for the path-mode tool resolver to succeed
     # under ``nix develop``.
     "nim >=2.2 <3.0"
-    "gcc >=12"
+    # Not on Darwin, where the C compiler is clang (below). Every shell
+    # action of this recipe runs the tools declared here, so each one must
+    # resolve on the build host; under ``--tool-provisioning=path`` a
+    # ``gcc >=12`` the host has no reason to carry stopped the macOS release
+    # build in tool resolution ("gcc requested by uses "gcc >=12" was not
+    # found in PATH"). runquota's recipe declares its compiler the same way.
+    when not defined(macosx):
+      "gcc >=12"
     # Darwin's C compiler is clang, not gcc: Nim emits ``clang`` (not
     # ``gcc``) for the ``nim.c`` compile/link edges on macOS. Under
     # ``--tool-provisioning=path`` each edge's PATH is composed from ONLY
@@ -1509,7 +1516,7 @@ package reprobuild:
       # declared ``gcc``. Declaring it per edge is what makes the edge's
       # ``PATH`` a function of the edge rather than of what else the
       # invocation happened to select.
-      appendRegisteredActionToolIdentityRefs(edge.action.id, ["gcc"])
+      appendRegisteredActionToolIdentityRefs(edge.action.id, [(when hostIsMacos: "clang" else: "gcc")])
       # B3: emit the EXECUTE edge.
       #
       # ``requiredBinaries`` is the typed input slot the
@@ -1859,7 +1866,7 @@ package reprobuild:
         extraPassL = groupPassL & testRuntimePassL,
         extraEnv = testCompileEnv,
         after = [moduleEdge])
-      appendRegisteredActionToolIdentityRefs(groupEdge.action.id, ["gcc"])
+      appendRegisteredActionToolIdentityRefs(groupEdge.action.id, [(when hostIsMacos: "clang" else: "gcc")])
       reprobuildTestBuildActions.add(moduleEdge)
       reprobuildTestBuildActions.add(groupEdge.action)
       let groupExecute = groupEdge.testBinary.run(
