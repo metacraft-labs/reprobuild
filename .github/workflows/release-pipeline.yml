@@ -946,7 +946,21 @@ jobs:
           & $bootstrapCc --version | Select-Object -First 1
           $env:REPRO_BOOTSTRAP_CC = $bootstrapCc
           try {
-            & ".\$orchestrator" build --tool-provisioning=path --daemon=off --no-runquota .#release
+            # Every shell action of the recipe realizes every tool the recipe
+            # declares, so path mode must find each one here. Three are not
+            # on this leg's PATH, and each comes from the archive its package
+            # pins for windows-x86_64 (sha256-checked) instead; every other
+            # tool still comes from PATH:
+            # - zig: the windows-diy environment carries zig 0.13 for the
+            #   convention fixtures, outside the recipe's `zig >=0.14 <0.15`;
+            # - actionlint: Linux and macOS get it from the flake shell, and
+            #   the catalog's archive arm exists for Windows, which has none;
+            # - python3: env.ps1 does not provision it by default.
+            & ".\$orchestrator" build --tool-provisioning=path `
+              --tool-provisioning-for=zig=tarball `
+              --tool-provisioning-for=actionlint=tarball `
+              --tool-provisioning-for=python3=tarball `
+              --daemon=off --no-runquota .#release
             if ($LASTEXITCODE -ne 0) {
               throw "repro .#release build failed (exit code $LASTEXITCODE)"
             }
