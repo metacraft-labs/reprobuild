@@ -607,7 +607,7 @@
       # default, so a ``describeProgram`` binary built with no define has the
       # four self-description entries; a ``-d:entrypoint`` list is obeyed
       # exactly (``-d:entrypoint=main`` builds ``main`` alone).
-      url = "github:metacraft-labs/nim-entrypoints/7faba39727e5b7c8aa8f05fa36877e6b9aa52ef7";
+      url = "github:metacraft-labs/nim-entrypoints/b84c27235a679bd3b4d1174c8c5d5a34b9753764";
       flake = false;
     };
     nim-exec-protocols-src = {
