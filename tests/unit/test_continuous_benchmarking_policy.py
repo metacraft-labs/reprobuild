@@ -395,7 +395,12 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
             assert_observed_rp3_launch_derivation(self, hardcoded_output)
 
     def test_benchmark_workflow_follows_metacraft_policy(self):
-        workflow = (ROOT / ".github" / "workflows" / "benchmark.yml").read_text()
+        # benchmark.yml holds the triggers and the permissions; the job's
+        # steps are in benchmark-run.yml, which it calls. Read as one.
+        workflows = ROOT / ".github" / "workflows"
+        workflow = (workflows / "benchmark.yml").read_text() + "\n" + (
+            workflows / "benchmark-run.yml"
+        ).read_text()
 
         # The branches named here must be branches this repository actually
         # has, or the workflow silently never triggers on push. `main` does
@@ -452,6 +457,65 @@ class ContinuousBenchmarkingPolicyTests(unittest.TestCase):
         self.assertNotIn("contents: write", workflow)
         self.assertNotIn("github-action-benchmark", workflow)
         self.assertNotIn("gh-pages", workflow)
+
+    def test_benchmark_id_token_reaches_only_pushes_to_dev(self):
+        # An OIDC token with `id-token: write` lets the job prove to the
+        # fleet store that its results came from this repository's mainline.
+        # A job reachable from a pull request (its code is the PR's) or from
+        # workflow_dispatch (any branch) must therefore never hold it: the
+        # permission is granted on one job only, whose condition admits a
+        # push to `dev` and nothing else, and never at workflow level, where
+        # every job would inherit it.
+        workflows = ROOT / ".github" / "workflows"
+        caller = (workflows / "benchmark.yml").read_text()
+
+        def top_level_block(text, key):
+            found = re.search(
+                rf"^{key}:[^\n]*\n((?:[ #].*\n|\n)*)", text, re.M
+            )
+            return found.group(1) if found else ""
+
+        # Never at workflow level, in the caller or in what it calls.
+        self.assertNotIn("id-token", top_level_block(caller, "permissions"))
+        jobs = dict(
+            re.findall(
+                r"^  ([A-Za-z0-9_-]+):\n((?:    .*\n|\n)*)",
+                top_level_block(caller, "jobs"),
+                re.M,
+            )
+        )
+        self.assertGreaterEqual(len(jobs), 2)
+        attesting = [
+            name for name, body in jobs.items() if "id-token" in body
+        ]
+        self.assertEqual(len(attesting), 1, attesting)
+        body = jobs[attesting[0]]
+        self.assertRegex(body, r"(?m)^      id-token: write(?: *#.*)?$")
+        condition = re.search(r"(?m)^    if: (.+)$", body)
+        self.assertIsNotNone(condition)
+        self.assertEqual(
+            condition.group(1).strip(),
+            "github.event_name == 'push' && github.ref == 'refs/heads/dev'",
+        )
+        # The other jobs: no id-token, and between them every other run.
+        for name, job in jobs.items():
+            if name != attesting[0]:
+                self.assertNotIn("id-token", job)
+        # A called workflow inherits the caller job's permissions: it must
+        # neither grant id-token itself nor be reachable from anything but
+        # a call.
+        for name, job in jobs.items():
+            used = re.search(r"(?m)^    uses: \./(\S+)$", job)
+            if used is None:
+                continue
+            called = (ROOT / used.group(1)).read_text()
+            self.assertNotIn("id-token", called, used.group(1))
+            on_block = top_level_block(called, "on")
+            self.assertEqual(
+                re.findall(r"(?m)^  ([a-z_]+):", on_block),
+                ["workflow_call"],
+                used.group(1),
+            )
 
     def test_agents_lists_available_benchmark_targets(self):
         agents = (ROOT / "AGENTS.md").read_text()

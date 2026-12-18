@@ -267,28 +267,40 @@ require_contains .github/workflows/ci.yml "dev-exec nix flake metadata --no-upda
 require_contains .github/workflows/ci.yml "run: bash scripts/ci_nix_builder_logs.sh run test-logs nix-build -- dev-exec nix build --no-update-lock-file --log-lines 200 .#default"
 require_contains .github/workflows/ci.yml "if: always()"
 require_contains .github/workflows/ci.yml "actions/upload-artifact@v4"
-require_contains .github/workflows/benchmark.yml 'runner: '\''["linux", "x64", "benchmark"]'\'''
+# The benchmark job's steps are in benchmark-run.yml, which benchmark.yml
+# calls from two jobs that differ only in their permissions.
+require_file .github/workflows/benchmark-run.yml
+require_contains .github/workflows/benchmark-run.yml 'runner: '\''["linux", "x64", "benchmark"]'\'''
 # Both measurement legs require dedicated benchmark runners.
-require_contains .github/workflows/benchmark.yml 'runner: '\''["self-hosted", "macOS", "ARM64", "benchmark"]'\'''
-require_contains .github/workflows/benchmark.yml "metacraft-labs/runquota"
-require_contains .github/workflows/benchmark.yml "metacraft-labs/reprobuild-cmake"
-require_contains .github/workflows/benchmark.yml "ref: 5ac5a800ca0b284e76670759a23f5beb72e0fbe6"
-require_contains .github/workflows/benchmark.yml "cmake --build build --target cmake"
-require_contains .github/workflows/benchmark.yml "run: nix develop --command just bench --quick"
-require_contains .github/workflows/benchmark.yml "actions/upload-artifact@v4"
-require_contains .github/workflows/benchmark.yml "max-parallel: 1"
+require_contains .github/workflows/benchmark-run.yml 'runner: '\''["self-hosted", "macOS", "ARM64", "benchmark"]'\'''
+require_contains .github/workflows/benchmark-run.yml "metacraft-labs/runquota"
+require_contains .github/workflows/benchmark-run.yml "metacraft-labs/reprobuild-cmake"
+require_contains .github/workflows/benchmark-run.yml "ref: 5ac5a800ca0b284e76670759a23f5beb72e0fbe6"
+require_contains .github/workflows/benchmark-run.yml "cmake --build build --target cmake"
+require_contains .github/workflows/benchmark-run.yml "run: nix develop --command just bench --quick"
+require_contains .github/workflows/benchmark-run.yml "actions/upload-artifact@v4"
+require_contains .github/workflows/benchmark-run.yml "max-parallel: 1"
 # Results are recorded in, and compared with, the RunQuota fleet store
 # (continuous-benchmarking policy § 4): the job's OIDC token proves the
 # run's provenance, and no job may write a baseline itself.
-require_contains .github/workflows/benchmark.yml "runquota bench record --suite reprobuild-quick"
-require_contains .github/workflows/benchmark.yml "runquota bench compare --suite reprobuild-quick --threshold 120%"
-require_contains .github/workflows/benchmark.yml "<!-- runquota-bench:reprobuild-quick:"
+require_contains .github/workflows/benchmark-run.yml "runquota bench record --suite reprobuild-quick"
+require_contains .github/workflows/benchmark-run.yml "runquota bench compare --suite reprobuild-quick --threshold 120%"
+require_contains .github/workflows/benchmark-run.yml "<!-- runquota-bench:reprobuild-quick:"
+# The OIDC token is granted by one job of benchmark.yml, on a push to `dev`
+# only (tests/unit/test_continuous_benchmarking_policy.py checks where);
+# the called workflow never grants a permission itself.
 require_contains .github/workflows/benchmark.yml "id-token: write"
+require_contains .github/workflows/benchmark.yml "if: github.event_name == 'push' && github.ref == 'refs/heads/dev'"
 require_contains .github/workflows/benchmark.yml "pull-requests: write"
 require_contains .github/workflows/benchmark.yml "contents: read"
-if grep -q "contents: write" .github/workflows/benchmark.yml; then
-  fail ".github/workflows/benchmark.yml must not grant contents: write (no job writes a baseline)"
+if grep -q "id-token" .github/workflows/benchmark-run.yml; then
+  fail ".github/workflows/benchmark-run.yml must not grant id-token (its callers decide)"
 fi
+for workflow in .github/workflows/benchmark.yml .github/workflows/benchmark-run.yml; do
+  if grep -q "contents: write" "$workflow"; then
+    fail "$workflow must not grant contents: write (no job writes a baseline)"
+  fi
+done
 require_contains scripts/collect-benchmark-metrics.sh "REPROBUILD_BENCH_SUITES"
 require_contains scripts/collect-benchmark-metrics.sh "run-m23-benchmark.sh"
 require_contains scripts/collect-benchmark-metrics.sh "run-cmake-generator-competitiveness-benchmark.sh"
