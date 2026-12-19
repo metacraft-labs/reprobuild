@@ -92,6 +92,9 @@ type
       ## Hex id of the most recently captured intent.
     plannedSinceIntent*: bool
       ## Whether a plan was submitted after `lastIntent` was captured.
+    items: Table[string, string]
+      ## The captured `context.file` items, by grant: grant text to hex
+      ## item id. At most one per grant, fixed once captured.
 
   EvidenceRecord* = object
     ## One executed operation's result, as the consent surface shows it.
@@ -127,6 +130,9 @@ type
       ## restart voids every approval (§"Crash recovery").
     sessions: Table[string, Session]
     intentsById: Table[string, Intent]
+    contextItems: Table[string, ContextItem]
+      ## Captured items by hex id. Their bytes are stored beside the state
+      ## (`contextDir`), never in it and never in the audit log.
     plans: Table[string, PendingPlan]
     approvals: Table[string, ApprovalRecord]
     workspaces*: Table[string, Workspace]
@@ -254,13 +260,16 @@ proc encodeState(h: Host): seq[byte] =
   ## The persisted host state, deterministic CBOR.
   var sessions, workspaces, intents, admitted: seq[CborItem]
   for id, s in h.sessions:
-    var grants, ints: seq[CborItem]
+    var grants, ints, items: seq[CborItem]
     for g in s.grants: grants.add cText($g)
+    for g, item in s.items:
+      items.add cMap([tp("grant", cText(g)), tp("item", cText(item))])
     for i in s.intents: ints.add cText(i)
     sessions.add cMap([tp("id", cText(s.id)), tp("provider", cText(s.provider)),
       tp("secret", cDigest(s.secretDigest)), tp("state", cText($s.state)),
       tp("grants", cArray(grants)), tp("epoch", cUInt(s.epoch)),
       tp("intents", cArray(ints)),
+      tp("items", cArray(items)),
       tp("expires", cUInt(uint64(max(s.expiresAt, 0))))])
   for id, w in h.workspaces:
     workspaces.add cMap([tp("id", cText(w.id)), tp("session", cText(w.sessionId)),
@@ -272,6 +281,21 @@ proc encodeState(h: Host): seq[byte] =
   encodeDeterministic(cMap([tp("sessions", cArray(sessions)),
     tp("workspaces", cArray(workspaces)), tp("intents", cArray(intents)),
     tp("admitted", cArray(admitted)), tp("counter", cUInt(uint64(h.counter)))]))
+
+proc contextDir(h: Host): string =
+  ## Where captured items' bytes are stored, one file per item named by
+  ## its id; "" for an in-memory host.
+  if h.statePath.len == 0: "" else: h.statePath & ".context"
+
+proc storeContextItem(h: Host; hex: string; item: ContextItem) =
+  ## Written (and renamed into place) before the capture is acknowledged.
+  let dir = h.contextDir
+  if dir.len == 0:
+    return
+  createDir(dir)
+  let tmp = dir / (hex & ".tmp")
+  writeFile(tmp, encodeContextItem(item).toStr)
+  moveFile(tmp, dir / hex)
 
 proc persist(h: Host) =
   ## Write the state atomically (write, flush, rename) before the change it
@@ -306,6 +330,21 @@ proc loadState(h: Host) =
       s.grants.add parseGrant(asText(g, "grant"))
     for i in asArray(e.field("intents"), "intents", 1 shl 16):
       s.intents.incl asText(i, "intent")
+    let items = e.field("items")
+    if not items.isNil:
+      for it in asArray(items, "items", MaxGrantsPerSession):
+        let hex = asText(it.field("item"), "item")
+        # An item whose stored bytes are gone or do not match is not
+        # restored: delivering it refuses, and the host does not re-read
+        # the path to make up for it.
+        try:
+          let item = decodeContextItem(
+            readFile(h.contextDir / hex).toBytes)
+          if contextItemId(item).hex == hex and item.sessionId == s.id:
+            s.items[asText(it.field("grant"), "grant")] = hex
+            h.contextItems[hex] = item
+        except AgentRefusal, IOError, OSError:
+          discard
     h.sessions[s.id] = s
   for e in asArray(v.field("workspaces"), "workspaces", 1 shl 16):
     let w = Workspace(id: asText(e.field("id"), "id"),
@@ -410,12 +449,29 @@ proc requireChannel(conn: Connection; ch: AgentChannel; what: string) =
     refuse(arWrongChannel, what & " is only accepted on the " & $ch &
       " channel")
 
+proc dropContextItems(h: Host; s: Session; only = "") =
+  ## Forget a session's captured items (all, or the one of grant `only`)
+  ## once nothing may receive them: the session ended or the grant was
+  ## revoked. Best effort on disk, like every withdrawal.
+  var gone: seq[string]
+  for g, hex in s.items:
+    if only.len == 0 or g == only:
+      gone.add g
+  for g in gone:
+    let hex = s.items[g]
+    s.items.del g
+    h.contextItems.del hex
+    if h.contextDir.len > 0:
+      try: removeFile(h.contextDir / hex)
+      except OSError: discard
+
 proc expireIfDue(h: Host; s: Session) =
   ## At its expiry a session closes from any non-terminal state.
   if s.state in {ssActive, ssSuspended} and h.clock() >= s.expiresAt:
     s.state = ssClosed
     inc s.epoch
     s.attachment = nil
+    h.dropContextItems(s)
 
 proc requireLive(h: Host; sid: string): Session =
   if not h.sessions.hasKey(sid):
@@ -531,6 +587,9 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
       validateGrant(g)
       if not s.holds(g):
         refuse(arCapabilityNotHeld, "context item " & $g)
+      if g.kind == ckContextFile and not s.items.hasKey($g):
+        refuse(arUnknownTarget, "the file of " & $g &
+          " was not captured when the user selected it")
     let intent = Intent(sessionId: sessionId, text: text,
                         contextItems: sortedUnique(contextItems),
                         capturedAt: h.clock())
@@ -542,6 +601,80 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
     discard h.record(conn, "intent", "capture", "allowed", intent = iid)
     h.persist()
     intent
+
+proc canonicalContextPath(path: string): string =
+  ## The path with every symlink resolved; refuses when it names nothing.
+  if not path.isAbsolute:
+    refuse(arBadScope, "a context file is named by an absolute path")
+  try:
+    expandFilename(path)
+  except OSError:
+    refuse(arUnknownTarget, "no file at " & path)
+
+proc captureContextFile*(h: Host; conn: Connection; sessionId, path: string;
+                         bytes: openArray[byte]): ContextItem =
+  ## The user selected the file at `path` and the consent surface read
+  ## `bytes` from it (§"Path safety"). The host canonicalises the path and
+  ## compares it with the session's `context.file` grants, each likewise
+  ## canonicalised, exactly and never by prefix. The bytes become the
+  ## grant's one immutable item; a second capture under the same grant
+  ## refuses, so nothing can make the host take the path's later contents.
+  h.audited(conn, "context", "capture"):
+    conn.requireChannel(chConsent, "context capture")
+    let s = h.requireLive(sessionId)
+    if bytes.len > MaxContextItemBytes:
+      refuse(arBoundsExceeded, "a context file of " & $bytes.len & " bytes")
+    let canon = canonicalContextPath(path)
+    var grant: Grant
+    var found = false
+    for g in s.grants:
+      if g.kind != ckContextFile: continue
+      let gc =
+        try: expandFilename(g.scope)
+        except OSError: g.scope
+      if gc == canon or g.scope == canon:
+        grant = g
+        found = true
+        break
+    if not found:
+      refuse(arCapabilityNotHeld, "no context.file grant for " & canon)
+    if s.items.hasKey($grant):
+      refuse(arImmutableTarget, "the file of " & $grant &
+        " was already captured")
+    let item = ContextItem(sessionId: sessionId, grant: grant,
+                           digest: id(ContextBytesContext, bytes),
+                           capturedAt: h.clock(), bytes: @bytes)
+    let hex = contextItemId(item).hex
+    discard h.record(conn, "context", "capture", "allowed", grant = $grant,
+                     resultDigest = item.digest.hex)
+    h.storeContextItem(hex, item)
+    s.items[$grant] = hex
+    h.contextItems[hex] = item
+    h.persist()
+    item
+
+proc contextItemOf*(h: Host; sessionId: string; grant: Grant): string =
+  ## The hex id of the item captured under `grant`, "" when none was.
+  if h.sessions.hasKey(sessionId):
+    result = h.sessions[sessionId].items.getOrDefault($grant)
+
+proc deliverContextItem*(h: Host; conn: Connection;
+                         itemIdHex: string): ContextItem =
+  ## Hand the attached provider one captured item, by id. Every delivery
+  ## is audited; a resumed session receives the same item again. An item
+  ## of another session is unknown to this one, and one whose grant was
+  ## revoked is no longer held.
+  h.audited(conn, "context", "deliver"):
+    let s = h.attachedSession(conn)
+    if not h.contextItems.hasKey(itemIdHex) or
+        h.contextItems[itemIdHex].sessionId != s.id:
+      refuse(arUnknownTarget, "no context item " & itemIdHex)
+    let item = h.contextItems[itemIdHex]
+    if not s.holds(item.grant):
+      refuse(arCapabilityNotHeld, "context item " & $item.grant)
+    discard h.record(conn, "context", "deliver", "allowed",
+                     grant = $item.grant, resultDigest = item.digest.hex)
+    item
 
 proc showEvidence*(h: Host; conn: Connection; sessionId,
                    resultIdHex: string): EvidenceRecord =
@@ -600,6 +733,7 @@ proc revokeGrant*(h: Host; conn: Connection; sessionId: string; g: Grant) =
     let i = s.grants.find(g)
     if i >= 0:
       s.grants.delete(i)
+    h.dropContextItems(s, only = $g)
     h.bumpEpoch(s)
     h.cancelRunning(conn, sessionId, "revocation of " & $g, g,
                     onlyIfUses = true)
@@ -614,6 +748,7 @@ proc revokeSession*(h: Host; conn: Connection; sessionId: string) =
     h.recordWithdrawal(conn, "session", "revoke", "revoke")
     if s.state != ssClosed:
       s.state = ssRevoked
+    h.dropContextItems(s)
     h.bumpEpoch(s)
     h.cancelRunning(conn, sessionId, "revocation of the session")
     h.persistBestEffort()

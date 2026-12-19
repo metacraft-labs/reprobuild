@@ -589,6 +589,99 @@ suite "M0 — privilege escalation":
                                   @[g("context.selection")])
     check ok.contextItems == @[g("context.selection")]
 
+  test "a context file is captured once, at selection, and delivered by id":
+    let f = newFixture("context-file")
+    let dir = scratch / "context-file" / "home"
+    createDir(dir)
+    # `getTempDir` may itself pass through a symlink (macOS: /var ->
+    # /private/var); the grant names the path as the user saw it and the
+    # host compares both after canonicalising them.
+    let notes = dir / "notes.txt"
+    writeFile(notes, "secret-free notes, first version")
+    writeFile(dir / "other.txt", "not granted")
+    let fileGrant = g("context.file:" & notes)
+    let (sid, secret, conn) = f.session(@["context.file:" & notes])
+    # An intent cannot cite the file before the user selected it.
+    refuses(arUnknownTarget): discard f.host.captureIntent(f.consent, sid,
+      "summarise", @[fileGrant])
+    # Only the consent surface captures, and only a granted path, exactly.
+    refuses(arWrongChannel): discard f.host.captureContextFile(conn, sid,
+      notes, "x".toBytes)
+    refuses(arCapabilityNotHeld): discard f.host.captureContextFile(
+      f.consent, sid, dir / "other.txt", "not granted".toBytes)
+    refuses(arCapabilityNotHeld): discard f.host.captureContextFile(
+      f.consent, sid, dir, "".toBytes)
+    refuses(arBoundsExceeded): discard f.host.captureContextFile(
+      f.consent, sid, notes, newSeq[byte](MaxContextItemBytes + 1))
+    let item = f.host.captureContextFile(f.consent, sid, notes,
+                                         readFile(notes).toBytes)
+    let itemId = contextItemId(item).hex
+    check item.grant == fileGrant
+    check item.digest == id(ContextBytesContext, item.bytes)
+    check f.host.contextItemOf(sid, fileGrant) == itemId
+    # The item is immutable: a second capture refuses.
+    refuses(arImmutableTarget): discard f.host.captureContextFile(
+      f.consent, sid, notes, "replaced".toBytes)
+    let intent = f.host.captureIntent(f.consent, sid, "summarise",
+                                      @[fileGrant])
+    check intent.contextItems == @[fileGrant]
+    # The file changes after selection; the provider still receives what
+    # the user selected, and every delivery is recorded.
+    writeFile(notes, "second version, written later")
+    check f.host.deliverContextItem(conn, itemId).bytes.toStr ==
+      "secret-free notes, first version"
+    refuses(arWrongChannel): discard f.host.deliverContextItem(f.consent,
+                                                               itemId)
+    refuses(arUnknownTarget): discard f.host.deliverContextItem(conn,
+      "00".repeat(32))
+    # Another session cannot receive it, even by its id.
+    let (_, _, otherConn) = f.session(@["context.selection"])
+    refuses(arUnknownTarget): discard f.host.deliverContextItem(otherConn,
+                                                                itemId)
+    # A provider that resumes after a disconnection receives the same item.
+    f.host.disconnect(conn)
+    let back = newConnection(chProvider)
+    discard f.host.hello(back, ProtocolVersion, AllFamilies)
+    f.host.attach(back, sid, secret)
+    check f.host.deliverContextItem(back, itemId).digest == item.digest
+    let deliveries = f.host.audit.records.filterIt(
+      it.family == "context" and it.kind == "deliver")
+    check deliveries.countIt(it.decision == "allowed") == 2
+    check deliveries.allIt(it.resultDigest.len == 0 or
+                           it.resultDigest == item.digest.hex)
+    # The audit log names the grant and the digest, never the contents.
+    check "secret-free notes" notin readFile(scratch / "context-file" /
+                                             "audit.log")
+    # Revoking the grant withdraws the item.
+    f.host.revokeGrant(f.consent, sid, fileGrant)
+    refuses(arUnknownTarget): discard f.host.deliverContextItem(back, itemId)
+    check f.host.contextItemOf(sid, fileGrant) == ""
+
+  test "a captured context file survives a host restart, and only it":
+    let dir = scratch / "context-restart"
+    let backend = FixtureBackend(active: "gen-1")
+    let notes = dir / "notes.txt"
+    createDir(dir)
+    writeFile(notes, "as selected")
+    var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                    clock = testClock, statePath = dir / "state.cbor")
+    let consent = newConnection(chConsent).tap(h)
+    let (sid, secret) = h.createSession(consent, "agent-harbor",
+                                        @[g("context.file:" & notes)])
+    let item = h.captureContextFile(consent, sid, notes,
+                                    readFile(notes).toBytes)
+    let itemId = contextItemId(item).hex
+    check "as selected" notin readFile(dir / "state.cbor")
+    writeFile(notes, "changed while the host was down")
+    h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                clock = testClock, statePath = dir / "state.cbor")
+    let conn = newConnection(chProvider).tap(h)
+    h.attach(conn, sid, secret)
+    check h.deliverContextItem(conn, itemId).bytes.toStr == "as selected"
+    # Revoking the session drops the stored bytes too.
+    h.revokeSession(consent.tap(h), sid)
+    check toSeq(walkDir(dir / "state.cbor.context")).len == 0
+
   test "unknown protocol versions, families and request kinds refuse":
     let f = newFixture("versions")
     let c = newConnection(chProvider)

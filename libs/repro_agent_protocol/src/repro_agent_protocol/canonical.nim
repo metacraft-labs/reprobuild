@@ -21,6 +21,8 @@ const
   ApprovalContext* = "reproos.agent.approval.v1"
   AuditContext* = "reproos.agent.audit.v1"
   ResultContext* = "reproos.agent.result.v1"
+  ContextItemContext* = "reproos.agent.context-item.v1"
+  ContextBytesContext* = "reproos.agent.context-bytes.v1"
 
 proc id*(context: string; bytes: openArray[byte]): Digest32 =
   ## `id(context, bytes) = BLAKE3-256(u32le(len(context)) ‖ context ‖
@@ -190,6 +192,40 @@ proc decodeIntent*(bytes: openArray[byte]): Intent =
   result.contextItems = decodeGrants(v.need("context"), "context",
                                      MaxGrantsPerSession)
   result.capturedAt = int64(asUInt(v.need("capturedAt"), "capturedAt"))
+
+proc encodeContextItemHead(i: ContextItem): seq[byte] =
+  ## The item without its bytes, which its digest stands for.
+  encodeDeterministic(cMap([
+    tp("session", cText(i.sessionId)),
+    tp("grant", encodeGrant(i.grant)),
+    tp("digest", cDigest(i.digest)),
+    tp("capturedAt", cUInt(uint64(max(i.capturedAt, 0))))]))
+
+proc contextItemId*(i: ContextItem): Digest32 =
+  id(ContextItemContext, encodeContextItemHead(i))
+
+proc encodeContextItem*(i: ContextItem): seq[byte] =
+  ## The stored form: the head's fields and the bytes.
+  encodeDeterministic(cMap([
+    tp("session", cText(i.sessionId)),
+    tp("grant", encodeGrant(i.grant)),
+    tp("digest", cDigest(i.digest)),
+    tp("capturedAt", cUInt(uint64(max(i.capturedAt, 0)))),
+    tp("bytes", cBytes(i.bytes))]))
+
+proc decodeContextItem*(bytes: openArray[byte]): ContextItem =
+  ## Refuses `malformed` when the bytes do not match the digest.
+  let v = decodeRecord(bytes)
+  v.requireOnlyKeys(["session", "grant", "digest", "capturedAt", "bytes"])
+  result.sessionId = asText(v.need("session"), "item session")
+  result.grant = decodeGrant(v.need("grant"))
+  result.digest = asDigest(v.need("digest"), "item digest")
+  result.capturedAt = int64(asUInt(v.need("capturedAt"), "capturedAt"))
+  result.bytes = asBytes(v.need("bytes"), "item bytes").toBytes
+  if result.grant.kind != ckContextFile:
+    refuse(arMalformed, "a context item is captured under context.file")
+  if id(ContextBytesContext, result.bytes) != result.digest:
+    refuse(arMalformed, "context item bytes do not match their digest")
 
 proc encodePlanItem*(p: Plan): CborItem =
   var ops: seq[CborItem]

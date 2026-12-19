@@ -26,6 +26,10 @@ const
   MaxIntentTextBytes* = 16 * 1024
   MaxScopeBytes* = 4096
   MaxFrameBytes* = 16 shl 20
+  MaxContextItemBytes* = 8 shl 20
+    ## The largest file a `context.file` item captures; half a frame, so an
+    ## item and its envelope always fit one. Provisional: the spec names no
+    ## bound for an item.
   DefaultApprovalLifetimeSeconds* = 600'i64
   DefaultProvider* = "agent-harbor"
     ## The provider ReproOS curator policy selects by default (M7).
@@ -165,6 +169,20 @@ type
     text*: string
     contextItems*: seq[Grant]
     capturedAt*: int64
+
+  ContextItem* = object
+    ## §"Path safety": a `context.file` item. The consent surface reads the
+    ## file once, when the user selects it; its bytes and their digest
+    ## become this immutable item, which the provider receives by id. The
+    ## host never opens the path again.
+    sessionId*: string
+    grant*: Grant
+      ## The `context.file` grant it was captured under; the scope is the
+      ## path as the host canonicalised it.
+    digest*: Digest32
+      ## `id(ContextBytesContext, bytes)`.
+    capturedAt*: int64
+    bytes*: seq[byte]
 
   Plan* = object
     ## §"Plan". `PlanId` is the identity of its canonical bytes.
