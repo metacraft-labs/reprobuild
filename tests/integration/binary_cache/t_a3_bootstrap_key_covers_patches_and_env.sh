@@ -9,13 +9,18 @@
 #
 #   * the provider revision covers the build script AND every recipe file it
 #     consumes: the patches it applies and the vendored archives it unpacks;
-#   * every environment value that reaches the build enters the identity by
-#     value;
+#   * the environment variables cache-helper.sh names, and those the phase
+#     names itself with --env, enter the identity by value: a variable list,
+#     the exported variables of a few families (autoconf cache values, the
+#     *_FOR_BUILD and *_FOR_TARGET tool selections, a Nix cc wrapper's
+#     settings), and nothing else;
 #   * a phase that builds on an earlier phase takes that phase's key, and a
 #     missing key file for it is an error, not an omitted dependency.
 #
 # The subject is the binutils phase (build-binutils-tcc.sh): it unpacks a
 # vendored archive, applies two patches and builds on the tinycc-musl phase.
+# The variables a phase names itself are checked on the phases that name
+# some: the kernel (build-linux-kernel.sh) and the two musl builds.
 # The test runs a scratch copy of the script ITSELF, so every key below comes
 # from the script's own identity block and cache-helper.sh, through the CLI's
 # `derive-key`. The build never starts: the stand-in tinycc-musl output holds
@@ -117,11 +122,12 @@ flip_one_byte() {
 is_key() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
 
 failures=()
+# expect_differs <what> <key> [<base>]: <key> is a key, and not <base> (K0).
 expect_differs() {
-  local what="$1" key="$2"
+  local what="$1" key="$2" base="${3:-$K0}"
   if ! is_key "$key"; then
     failures+=("$what: the identity block derived no key (see the log below)")
-  elif [[ "$key" == "$K0" ]]; then
+  elif [[ "$key" == "$base" ]]; then
     failures+=("$what left the key unchanged: $key")
   else
     echo "ok: $what changes the key ($key)"
@@ -206,14 +212,145 @@ K_V="$(derive "$TREE_V")"
 expect_differs "a one-byte edit of binutils-2.46.0.tar.xz" "$K_V"
 LOG_V="$TREE_V/derive.log"
 
-# Environment values that reach the build: a CFLAGS the caller sets, and a
-# SOURCE_DATE_EPOCH, which the script only defaults and which is printed into
-# the SHA256SUMS file the phase publishes.
-K_CFLAGS="$(derive "$TREE_A" CFLAGS=-O1)"
-expect_differs "CFLAGS=-O1 in the environment" "$K_CFLAGS"
-LOG_CFLAGS="$(cat "$TREE_A/derive.log")"
+# Environment values that reach the build: a CPPFLAGS the caller sets (the
+# script sets CFLAGS itself, but not CPPFLAGS), and a SOURCE_DATE_EPOCH,
+# which the script only defaults and which is printed into the SHA256SUMS
+# file the phase publishes. A CPPFLAGS set to the empty string is not an
+# unset one: configure fills in defaults only for an unset variable.
+LOG_ENV="(every environment case derived a key of its own)"
+K_CPPFLAGS="$(derive "$TREE_A" CPPFLAGS=-DNDEBUG)"
+expect_differs "CPPFLAGS=-DNDEBUG in the environment" "$K_CPPFLAGS"
+if ! is_key "$K_CPPFLAGS" || [[ "$K_CPPFLAGS" == "$K0" ]]; then
+  LOG_ENV="$(cat "$TREE_A/derive.log")"
+fi
+K_EMPTY="$(derive "$TREE_A" CPPFLAGS=)"
+expect_differs "an empty CPPFLAGS in the environment" "$K_EMPTY"
+if [[ "$K_EMPTY" == "$K_CPPFLAGS" ]]; then
+  failures+=("an empty CPPFLAGS and CPPFLAGS=-DNDEBUG derived one key: $K_EMPTY")
+fi
 K_SDE="$(derive "$TREE_A" SOURCE_DATE_EPOCH=1)"
 expect_differs "SOURCE_DATE_EPOCH=1 in the environment" "$K_SDE"
+
+# The other variables that reach a build through its environment: the tool
+# selections autoconf honours, an install moved by DESTDIR, an unpack
+# filtered by TAR_OPTIONS, a run path recorded from LD_RUN_PATH, and the
+# members of the families cache-helper.sh matches by name: autoconf cache
+# values, the build- and target-tool selections, and a Nix cc or bintools
+# wrapper's settings, with and without their role suffix.
+for assignment in \
+    'TAR_OPTIONS=--exclude=*.c' DESTDIR=/tmp/staging LD_RUN_PATH=/opt/lib \
+    BUILD_CC=cc AWK=mawk SED=/bin/sed GREP=/bin/grep M4=/usr/bin/m4 \
+    BISON=bison YACC=byacc LEX=flex MAKEINFO=true PERL=/usr/bin/perl \
+    PYTHON=python3 INSTALL=/usr/bin/install MKDIR_P='mkdir -p' \
+    POSIXLY_CORRECT=1 \
+    ac_cv_func_mmap_fixed_mapped=no gl_cv_func_getcwd_null=no \
+    lt_cv_deplibs_check_method=pass_all \
+    CC_FOR_TARGET=cc AR_FOR_TARGET=ar GETTEXTDATADIRS_FOR_BUILD=/usr/share \
+    NIX_CFLAGS_COMPILE=-O0 NIX_LDFLAGS=-lm NIX_HARDENING_ENABLE=pic \
+    NIX_CFLAGS_COMPILE_FOR_BUILD=-O0 \
+    NIX_LDFLAGS_x86_64_unknown_linux_gnu=-lm \
+    NIX_CC_WRAPPER_TARGET_HOST_x86_64_unknown_linux_gnu=1; do
+  K_ENV="$(derive "$TREE_A" "$assignment")"
+  expect_differs "$assignment in the environment" "$K_ENV"
+  if ! is_key "$K_ENV" || [[ "$K_ENV" == "$K0" ]]; then
+    LOG_ENV="$(cat "$TREE_A/derive.log")"
+  fi
+done
+
+# And what does not change what a build produces stays out of the key: a
+# Nix shell's scratch directory (another in every shell), its core count,
+# its store, a temporary directory, and names that only look like the
+# families above.
+for assignment in \
+    NIX_BUILD_TOP=/tmp/nix-shell.Xa1b2 NIX_BUILD_CORES=7 NIX_STORE=/nix/store \
+    TMPDIR=/tmp/elsewhere ac_cv=1 FOR_TARGET=1 BUILD_CC_FLAVOUR=x; do
+  K_SAME="$(derive "$TREE_A" "$assignment")"
+  if [[ "$K_SAME" != "$K0" ]]; then
+    failures+=("$assignment, which no build reads, changed the key: ${K_SAME:-none derived}")
+  else
+    echo "ok: $assignment leaves the key unchanged"
+  fi
+done
+
+# The variables a phase names itself (--env): kbuild's, for the kernel, and
+# CROSS_COMPILE and LIBCC, which musl's configure reads, for the two musl
+# builds. Each run stops before its build: the kernel's at its unpack of a
+# stand-in archive, the musl builds' at their check for the compiler, which
+# the stand-in earlier phases do not hold.
+TREE_K="$SCRATCH/kernel-musl"
+make_tree "$TREE_K"
+K_VENDOR="$TREE_K/$CHAIN_REL/vendor"
+printf 'linux-6.6.142 stand-in archive bytes\n' > "$K_VENDOR/linux-6.6.142.tar.xz"
+printf 'musl-1.2.6 stand-in archive bytes\n' > "$K_VENDOR/musl-1.2.6.tar.gz"
+printf 'musl-sigsetjmp stand-in patch bytes\n' > "$K_VENDOR/musl-sigsetjmp.patch"
+printf 'CONFIG_STAND_IN=y\n' > "$TREE_K/kernel.config"
+for d in tcc-shim gcc46 binutils tinycc-musl; do
+  mkdir -p "$TREE_K/$d"
+  printf '%s\n' "$TINYCC_KEY_A" > "$TREE_K/$d/.cache-key.hex"
+done
+# The kernel build unpacks in a fixed directory under /tmp, and empties it
+# first: the copy here uses one in the scratch tree instead, so the run
+# never touches a real build's.
+KERNEL_SCRIPT="$TREE_K/$CHAIN_REL/scripts/build-linux-kernel.sh"
+sed -i "s|^WORK=\"/tmp/reproos-r8-linux-build\"\$|WORK=\"$TREE_K/kernel-work\"|" \
+  "$KERNEL_SCRIPT"
+if ! grep -q "^WORK=\"$TREE_K/kernel-work\"\$" "$KERNEL_SCRIPT" \
+    || grep -v '^[[:space:]]*#' "$KERNEL_SCRIPT" \
+         | grep -q '/tmp/reproos-r8-linux-build'; then
+  a2_fail "setup: build-linux-kernel.sh no longer sets WORK=\"/tmp/reproos-r8-linux-build\"; update this test's copy of it"
+fi
+
+# phase_key <pkg> <script> <arg>... -- [NAME=value ...]: run the scratch
+# tree's <script> with <arg>... under the same environment as run_binutils
+# plus the assignments; prints the key its identity block derived for <pkg>.
+phase_key() {
+  local pkg="$1" script="$2"; shift 2
+  local args=()
+  while (( $# > 0 )) && [[ "$1" != "--" ]]; do
+    args+=( "$1" ); shift
+  done
+  if (( $# > 0 )); then shift; fi
+  env -i PATH="$PATH" HOME="${HOME:-/tmp}" REPRO_CACHE_DISABLE=1 "$@" \
+    bash "$TREE_K/$CHAIN_REL/scripts/$script" "${args[@]}" \
+    > "$TREE_K/derive-$pkg.log" 2>&1 || true
+  sed -n "s/^\[cache\] $pkg cache-entry-key=\([0-9a-f]\{64\}\)\$/\1/p" \
+    "$TREE_K/derive-$pkg.log" | tail -n 1
+}
+kernel_key() {
+  phase_key linux-kernel build-linux-kernel.sh \
+    "$K_VENDOR" "$TREE_K/kernel.config" "$TREE_K/out-kernel" -- "$@"
+}
+musl_tcc_key() {
+  phase_key musl build-musl-tcc.sh \
+    "$K_VENDOR" "$TREE_K/tcc-shim" "$TREE_K/out-musl-tcc" -- "$@"
+}
+musl_gcc_key() {
+  phase_key musl-gcc build-musl-gcc.sh "$K_VENDOR" "$TREE_K/gcc46" \
+    "$TREE_K/binutils" "$TREE_K/tinycc-musl" "$TREE_K/out-musl-gcc" -- "$@"
+}
+
+for phase in kernel musl_tcc musl_gcc; do
+  base="$("${phase}_key")"
+  if ! is_key "$base"; then
+    cat "$TREE_K"/derive-*.log >&2
+    a2_fail "setup: the $phase identity block derived no key"
+  fi
+  case "$phase" in
+    kernel)
+      assignments=(LLVM=1 LLVM_IAS=0 CROSS_COMPILE=x86_64-linux-gnu-
+                   KCONFIG_CONFIG=other.config KBUILD_KCONFIG=Kconfig.other
+                   KBUILD_ABS_SRCTREE=1 HOSTCFLAGS=-O0 HOSTLDFLAGS=-s
+                   USERCFLAGS=-O0 KCFLAGS=-O1 KBUILD_BUILD_USER=someone)
+      ;;
+    *)
+      assignments=(CROSS_COMPILE=x86_64-linux-musl- LIBCC=-lcompiler_rt)
+      ;;
+  esac
+  for assignment in "${assignments[@]}"; do
+    expect_differs "$phase: $assignment in the environment" \
+      "$("${phase}_key" "$assignment")" "$base"
+  done
+done
 
 # The earlier phase's key file is missing: key derivation must fail, not
 # derive a key without the dependency.
@@ -257,12 +394,12 @@ if (( ${#failures[@]} > 0 )); then
   cat "$LOG_P" >&2
   echo "--- derive log, one-byte archive edit:" >&2
   cat "$LOG_V" >&2
-  echo "--- derive log, CFLAGS=-O1:" >&2
-  printf '%s\n' "$LOG_CFLAGS" >&2
+  echo "--- derive log, the last environment case that failed:" >&2
+  printf '%s\n' "$LOG_ENV" >&2
   for f in "${failures[@]}"; do
     echo "FAIL: $f" >&2
   done
   exit 1
 fi
 
-a2_ok "t_a3_bootstrap_key_covers_patches_and_env — the binutils phase key covers its patches, its archive, its environment and its earlier phase"
+a2_ok "t_a3_bootstrap_key_covers_patches_and_env — the binutils phase key covers its patches, its archive, its environment and its earlier phase; the kernel and musl keys cover the variables they name"

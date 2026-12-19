@@ -55,6 +55,8 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     --toolchain-name=gcc \
     --toolchain-version=4.6.4 \
     --input="${VENDOR_ABS}/musl-1.2.6.tar.gz" \
+    --env=CROSS_COMPILE \
+    --env=LIBCC \
     --dep-key-file="${GCC46_ABS}/.cache-key.hex" \
     --dep-key-file="${BINUTILS_ABS}/.cache-key.hex" \
     --dep-key-file="${TINYCC_MUSL_ABS}/.cache-key.hex" \

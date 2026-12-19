@@ -33,6 +33,12 @@
 #                                    publishes are no-ops. Any other value,
 #                                    including "0", leaves both on. Useful
 #                                    for smoke-testing the build path.
+#
+# Environment values in the key: cache_phase_prepare enters into the cache
+# key the value of each variable that cache_build_env_flags names: the
+# variables in CACHE_BUILD_ENV_VARS, the exported variables that
+# CACHE_BUILD_ENV_PATTERNS matches and each --env=<NAME> the phase passes.
+# No other variable is in the key, even one the build reads.
 
 # Resolve the repo root from the sourcing script's $BASH_SOURCE.
 _cache_helper_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -223,45 +229,103 @@ cache_default_host_identity_flags() {
 }
 
 # The environment variables whose values can reach an R4-R9 build through
-# the environment its script inherits: the compiler, linker and archiver
-# selections and flags that autoconf, make, gcc and binutils read, the
-# reproducibility pins every script defaults (SOURCE_DATE_EPOCH, LC_ALL, TZ)
-# and make's own flags. `cache_build_env_flags` enters each one that is SET
-# by value. A phase names any further variable its build reads with
-# `--env=<NAME>` (the kernel's KBUILD_BUILD_*, for one).
+# the environment its script inherits: the compiler, linker, archiver and
+# other tool selections and the flags that autoconf, make, gcc and binutils
+# read, the reproducibility pins every script defaults (SOURCE_DATE_EPOCH,
+# LC_ALL, TZ), make's own flags, and the variables that move an install
+# (DESTDIR), filter an unpack (TAR_OPTIONS) or set the run path a link
+# records (LD_RUN_PATH). `cache_build_env_flags` enters each one that is
+# SET by value, and with them each EXPORTED variable whose name one of
+# CACHE_BUILD_ENV_PATTERNS matches. A phase names any further variable its
+# build reads with `--env=<NAME>` (the kernel's KBUILD_BUILD_* and LLVM,
+# for two). A variable that none of these names reaches the build without
+# entering its key (recipes/cache/CACHE-KEY-SCHEMA.md, "Known gaps").
 #
-# Deliberately absent: PATH, LD_LIBRARY_PATH, LD_PRELOAD, HOME and the like
-# locate the host's tools rather than configure the build, differ between
-# hosts and checkouts, and the host toolchain is identified by
-# --toolchain-host-ldso and host_gcc instead; LANG and the other LC_*
-# never reach a build, because every script sets LC_ALL before building;
-# KEEP_WORK only keeps a scratch directory; the REPRO_* variables steer
-# lookup and publish, not the build.
+# Deliberately absent: PATH, LD_LIBRARY_PATH, LD_PRELOAD, HOME, PERL5LIB,
+# PYTHONPATH and the like locate the host's tools rather than configure the
+# build, differ between hosts and checkouts, and the host toolchain is
+# identified by --toolchain-host-ldso and host_gcc instead; LANG and the
+# other LC_* never reach a build, because every script sets LC_ALL before
+# building; KEEP_WORK only keeps a scratch directory; the REPRO_* variables
+# steer lookup and publish, not the build.
 CACHE_BUILD_ENV_VARS=(
   AR AS CC CPP CXX CXXCPP LD NM OBJCOPY OBJDUMP RANLIB READELF STRIP
   ARFLAGS ASFLAGS CFLAGS CPPFLAGS CXXFLAGS LDFLAGS LIBS
   CC_FOR_BUILD CFLAGS_FOR_BUILD CPPFLAGS_FOR_BUILD CXXFLAGS_FOR_BUILD
   LDFLAGS_FOR_BUILD CFLAGS_FOR_TARGET CXXFLAGS_FOR_TARGET LDFLAGS_FOR_TARGET
+  BUILD_CC
   CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH LIBRARY_PATH GCC_EXEC_PREFIX
-  COMPILER_PATH
+  COMPILER_PATH LD_RUN_PATH
   PKG_CONFIG PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR
   CONFIG_SITE CONFIG_SHELL
+  AWK SED GREP EGREP FGREP M4 BISON YACC YFLAGS LEX MAKEINFO PERL PYTHON
+  INSTALL MKDIR_P
   MAKE MAKEFLAGS MFLAGS GNUMAKEFLAGS
+  DESTDIR TAR_OPTIONS POSIXLY_CORRECT
   SOURCE_DATE_EPOCH LC_ALL TZ
 )
+
+# The families of variables that no list can name one by one, as extended
+# regular expressions matched against the name of each EXPORTED variable:
+# the autoconf cache values (ac_cv_*, gl_cv_*, lt_cv_*, libc_cv_* and the
+# like), which configure takes for its answer instead of probing; the
+# build- and target-tool selections and flags (AR_FOR_TARGET,
+# CC_FOR_TARGET and the like); and the settings a Nix cc or bintools
+# wrapper on PATH applies to every compile and link (NIX_CFLAGS_COMPILE,
+# NIX_LDFLAGS, NIX_HARDENING_ENABLE and their role-suffixed forms). The
+# rest of NIX_* (NIX_BUILD_TOP, NIX_BUILD_CORES, NIX_STORE, ...) does not
+# change what a build produces, and NIX_BUILD_TOP differs in every shell.
+CACHE_BUILD_ENV_PATTERNS=(
+  '^[A-Za-z0-9_]*_cv_[A-Za-z0-9_]+$'
+  '^[A-Za-z0-9_]+_FOR_(BUILD|TARGET)$'
+  '^NIX_(CFLAGS|CXXSTDLIB|LDFLAGS|HARDENING_ENABLE|ENFORCE_NO_NATIVE|ENFORCE_PURITY|DONT_SET_RPATH|NO_SELF_RPATH|DYNAMIC_LINKER|SET_BUILD_ID|IGNORE_LD_THROUGH_GCC|CC_WRAPPER_TARGET|BINTOOLS_WRAPPER_TARGET)'
+)
+
+# cache_build_env_pattern_names
+#
+# Prints the name of each exported variable that one of
+# CACHE_BUILD_ENV_PATTERNS matches, one per line. The names come from
+# `env -0`, the environment the build's own processes inherit, and not
+# from `compgen -e`: a bash built without readline, like a Nix stdenv's,
+# has no compgen.
+cache_build_env_pattern_names() {
+  local entry name pattern
+  if ! env -0 >/dev/null; then
+    printf 'cache-helper.sh: env -0 cannot list the environment\n' >&2
+    return 1
+  fi
+  while IFS= read -r -d '' entry; do
+    name="${entry%%=*}"
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    for pattern in "${CACHE_BUILD_ENV_PATTERNS[@]}"; do
+      if [[ "$name" =~ $pattern ]]; then
+        printf '%s\n' "$name"
+        break
+      fi
+    done
+  done < <(env -0)
+}
 
 # cache_build_env_flags [<NAME>...]
 #
 # Populates `CACHE_BUILD_ENV_FLAGS` with one `--option=env.<NAME>=<value>`
-# per variable of CACHE_BUILD_ENV_VARS and of the given names that is set:
-# the value enters the key, not only the name. An unset variable adds
-# nothing; one set to the empty string adds an empty value, because unset
-# and empty do not build alike (autoconf defaults an unset CFLAGS to
-# `-g -O2`, and an empty one to nothing).
+# per variable that is set among CACHE_BUILD_ENV_VARS, the exported
+# variables CACHE_BUILD_ENV_PATTERNS matches and the given names: the value
+# enters the key, not only the name. An unset variable adds nothing; one
+# set to the empty string adds an empty value, because unset and empty do
+# not build alike (autoconf defaults an unset CFLAGS to `-g -O2`, and an
+# empty one to nothing).
 cache_build_env_flags() {
-  local name seen=" "
+  local name matched seen=" "
+  local names=( "${CACHE_BUILD_ENV_VARS[@]}" )
+  matched="$(cache_build_env_pattern_names)" || return 1
+  while IFS= read -r name; do
+    if [[ -n "$name" ]]; then
+      names+=( "$name" )
+    fi
+  done <<< "$matched"
   CACHE_BUILD_ENV_FLAGS=()
-  for name in "${CACHE_BUILD_ENV_VARS[@]}" ${@+"$@"}; do
+  for name in "${names[@]}" ${@+"$@"}; do
     if [[ ! "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
       printf 'cache-helper.sh: --env=%s is not an environment variable name\n' \
         "$name" >&2
@@ -351,8 +415,9 @@ cache_default_platform_flags() {
 #                              helper script it runs. Its content enters the
 #                              provider revision (cache_provider_revision).
 #       --env=<NAME>           an environment variable this phase's build
-#                              reads beyond CACHE_BUILD_ENV_VARS; its value
-#                              enters the key (cache_build_env_flags).
+#                              reads beyond CACHE_BUILD_ENV_VARS and
+#                              CACHE_BUILD_ENV_PATTERNS; its value enters
+#                              the key (cache_build_env_flags).
 #       --dep-key-file=<file>  the .cache-key.hex of an earlier phase the
 #                              build uses; the key it holds becomes --dep.
 #                              A missing or malformed file is an error

@@ -30,9 +30,10 @@ Inputs:
   preview without writing, --only to restrict to named scripts.
 
 Per-script knobs are embedded in this file (see PHASE_TABLE). Each
-script's prelude is its cache identity block, so each entry names
-everything that reaches the build (recipes/cache/CACHE-KEY-SCHEMA.md,
-"Determination rules per R4-R9 phase"):
+script's prelude is its cache identity block, so each entry names what
+reaches the build beyond what cache-helper.sh keys for every phase
+(recipes/cache/CACHE-KEY-SCHEMA.md, "Determination rules per R4-R9
+phase"):
   - the package-name + version and the toolchain-name + version;
   - ``inputs``: every recipe file the build consumes -- the vendored
     archives it unpacks, the patches it applies, the helper scripts it
@@ -42,7 +43,9 @@ everything that reaches the build (recipes/cache/CACHE-KEY-SCHEMA.md,
     the build uses, as shell expressions in the script's own variables.
     A missing key file stops the build; it is never dropped;
   - ``env``: environment variables the build reads beyond the ones
-    cache-helper.sh always covers (CACHE_BUILD_ENV_VARS);
+    cache-helper.sh keys for every phase (CACHE_BUILD_ENV_VARS and the
+    exported variables CACHE_BUILD_ENV_PATTERNS matches). A variable
+    that neither names reaches the build without entering its key;
   - whether the script writes a single output file (like build-hex0.sh)
     or a directory (everything else).
 """
@@ -104,9 +107,24 @@ FIXED_OUTPUT_PRODUCERS = {
 }
 
 
+# The variables kbuild takes from the environment that change what it
+# builds: the build stamps and version suffix, the extra compiler,
+# assembler, host-tool and userprog flags, the toolchain choice (LLVM,
+# LLVM_IAS, CROSS_COMPILE), the configuration it reads (KCONFIG_CONFIG,
+# KBUILD_KCONFIG) and whether it records absolute source paths. ARCH is not
+# among them: the script passes it on make's command line, which overrides
+# the environment.
 KERNEL_ENV = ("KBUILD_BUILD_TIMESTAMP", "KBUILD_BUILD_USER",
               "KBUILD_BUILD_HOST", "KBUILD_BUILD_VERSION", "KCFLAGS",
-              "KCPPFLAGS", "KAFLAGS", "LOCALVERSION")
+              "KCPPFLAGS", "KAFLAGS", "KRUSTFLAGS", "LOCALVERSION",
+              "HOSTCFLAGS", "HOSTCXXFLAGS", "HOSTLDFLAGS", "HOSTLDLIBS",
+              "HOSTRUSTFLAGS", "USERCFLAGS", "USERLDFLAGS", "LLVM",
+              "LLVM_IAS", "CROSS_COMPILE", "KCONFIG_CONFIG",
+              "KBUILD_KCONFIG", "KBUILD_ABS_SRCTREE")
+
+# musl's configure reads these two from the environment as well: the
+# prefix of the tools it builds with, and the compiler runtime it links.
+MUSL_ENV = ("CROSS_COMPILE", "LIBCC")
 
 PHASE_TABLE = {
     # R4 scripts — manually wired (their own prelude markers, so --refresh
@@ -174,12 +192,12 @@ PHASE_TABLE = {
     "build-musl-tcc.sh": phase(
         "musl", "1.2.5", "tinycc-musl", "0.9.27",
         inputs=[vendor("musl-1.2.6.tar.gz"), vendor("musl-sigsetjmp.patch")],
-        deps=[key_of("SHIM_ABS")]),
+        deps=[key_of("SHIM_ABS")], env=MUSL_ENV),
     "build-musl-gcc.sh": phase(
         "musl-gcc", "1.2.5", "gcc", "4.6.4",
         inputs=[vendor("musl-1.2.6.tar.gz")],
         deps=[key_of("GCC46_ABS"), key_of("BINUTILS_ABS"),
-              key_of("TINYCC_MUSL_ABS")]),
+              key_of("TINYCC_MUSL_ABS")], env=MUSL_ENV),
     "build-gcc-10.4.sh": phase(
         "gcc", "10.4.0", "gcc-4.6-cxx", "4.6.4",
         inputs=[vendor("gcc-10.4.0.tar.xz"), vendor("gmp-6.2.1.tar.xz"),

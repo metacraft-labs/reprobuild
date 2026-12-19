@@ -26,7 +26,8 @@ type CacheEntryIdentity = object
                                # name / version / hostLdSoAbi /
                                # extraFingerprint
   depClosure*: seq[string]     # sorted-or-unsorted dep entry-key hex
-  providerRevision*: string    # sha256 of the recipe / provider script
+  providerRevision*: string    # sha256 over the build script and the
+                               # recipe files it consumes
 ```
 
 ## Canonical encoding rules
@@ -106,17 +107,26 @@ that every R4-R9 phase shares:
   by an ``--input``. A change to any of them (env flags, source
   pinning, build flow, a patch) flips the key. A missing input is an
   error, and callers cannot pass ``--provider-revision`` themselves.
-- every environment value that reaches the build (``CFLAGS``,
-  ``LDFLAGS`` and the like) enters the identity by value, not by name,
-  as ``--option=env.<NAME>=<value>``: the variables in
-  ``CACHE_BUILD_ENV_VARS`` (``cache-helper.sh``) plus each ``--env``
-  the phase names. An unset variable and an empty one differ.
+- the environment variables ``cache-helper.sh`` names enter the
+  identity by value, not by name, as ``--option=env.<NAME>=<value>``:
+  each variable in ``CACHE_BUILD_ENV_VARS`` (the tool selections and
+  flags that autoconf, make, gcc and binutils read, such as ``CC``,
+  ``CFLAGS`` and ``LDFLAGS``, the reproducibility pins, ``DESTDIR`` and
+  ``TAR_OPTIONS``), each exported variable whose name one of
+  ``CACHE_BUILD_ENV_PATTERNS`` matches (autoconf's ``*_cv_*`` cache
+  values, the ``*_FOR_BUILD`` and ``*_FOR_TARGET`` tool selections and
+  the settings a Nix cc wrapper applies, such as ``NIX_CFLAGS_COMPILE``),
+  and each ``--env`` the phase names, such as the kernel's ``LLVM`` and
+  ``CROSS_COMPILE``. An unset variable and an empty one differ. A
+  variable none of these names is not in the key, even when the build
+  reads it (see "Known gaps").
 
 A phase that builds on an earlier phase passes that phase's key file
 as ``--dep-key-file``; the helper reads the key and passes it as
 ``--dep``. A missing, empty or malformed key file for a declared
-earlier phase is an error, not an omitted dependency, and so is the
-phase's own key file. ``wire-cache-into-build-scripts.py --check``
+earlier phase is an error, not an omitted dependency. So is a
+``--dep-key-file`` that names the phase's own key file, which is never
+an earlier phase's. ``wire-cache-into-build-scripts.py --check``
 compares the generated identity blocks with its phase table.
 
 A phase's key file, ``<out>/.cache-key.hex``, names the finished
@@ -148,6 +158,17 @@ What reaches a build but is not in its key:
   ``/tmp/r7-build/ncurses``, which is built by hand: no wired script
   writes its key file, so util-linux's key does not cover it until a
   wired ``build-ncurses.sh`` exists.
+- An environment variable that neither ``cache-helper.sh`` nor the
+  phase's ``--env`` list names reaches the build without entering its
+  key. A phase whose build reads one names it with ``--env``.
+- The variables that locate the host's tools rather than configure the
+  build are not keyed: ``PATH``, ``LD_LIBRARY_PATH``, ``LD_PRELOAD``,
+  ``PERL5LIB``, ``PYTHONPATH`` and the like. The host toolchain enters
+  the key only as ``--toolchain-host-ldso`` and ``host_gcc``.
+- A variable that names a file or a directory, such as ``CONFIG_SITE``,
+  ``PKG_CONFIG_PATH`` or the kernel's ``KCONFIG_CONFIG``, is keyed by
+  its value, the path: a change to what the path holds leaves the key
+  unchanged.
 
 ## Hard invariants
 

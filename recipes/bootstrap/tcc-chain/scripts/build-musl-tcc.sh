@@ -53,6 +53,8 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     --toolchain-version=0.9.27 \
     --input="${VENDOR_ABS}/musl-1.2.6.tar.gz" \
     --input="${VENDOR_ABS}/musl-sigsetjmp.patch" \
+    --env=CROSS_COMPILE \
+    --env=LIBCC \
     --dep-key-file="${SHIM_ABS}/.cache-key.hex" \
     || exit $?
   echo "[cache] musl cache-entry-key=${CACHE_KEY_HEX}"

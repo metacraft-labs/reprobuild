@@ -78,9 +78,11 @@ type
       ## ``deriveCacheEntryKey`` sorts lexicographically before
       ## BLAKE3-folding into ``depClosureDigest``.
     providerRevision*: string
-      ## sha256 (or any opaque hex) of the recipe / provider script
-      ## bytes. The build-script prelude computes this via
-      ## ``sha256sum build-X.sh | awk '{print $1}'``.
+      ## sha256 (or any opaque hex) of the recipe / provider. The R4-R9
+      ## build scripts' identity blocks compute it with
+      ## ``cache_provider_revision`` (recipes/cache/scripts/cache-helper.sh):
+      ## the sha256 of a manifest naming the build script's sha256 and
+      ## that of each recipe file the build consumes.
 
   CacheKeyError* = object of CatchableError
 

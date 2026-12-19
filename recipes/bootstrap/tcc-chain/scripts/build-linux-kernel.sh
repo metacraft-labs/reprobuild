@@ -87,7 +87,21 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     --env=KCFLAGS \
     --env=KCPPFLAGS \
     --env=KAFLAGS \
+    --env=KRUSTFLAGS \
     --env=LOCALVERSION \
+    --env=HOSTCFLAGS \
+    --env=HOSTCXXFLAGS \
+    --env=HOSTLDFLAGS \
+    --env=HOSTLDLIBS \
+    --env=HOSTRUSTFLAGS \
+    --env=USERCFLAGS \
+    --env=USERLDFLAGS \
+    --env=LLVM \
+    --env=LLVM_IAS \
+    --env=CROSS_COMPILE \
+    --env=KCONFIG_CONFIG \
+    --env=KBUILD_KCONFIG \
+    --env=KBUILD_ABS_SRCTREE \
     || exit $?
   echo "[cache] linux-kernel cache-entry-key=${CACHE_KEY_HEX}"
   if [[ "${CACHE_HIT}" == "1" ]]; then
