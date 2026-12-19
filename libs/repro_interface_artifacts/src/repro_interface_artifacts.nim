@@ -925,6 +925,13 @@ type
       ## codec AFTER ``provisioningContributions``; v<38 readers' artifacts
       ## decode it empty. In the fingerprint only when non-empty, so no
       ## interface that declares none changes its fingerprint.
+    vcsHookAdmissions*: seq[VcsHookAdmissionDef]
+      ## The recipe's ``vcsHookAdmission`` clauses: VCS hook
+      ## stages whose chained hook ``repro hooks ensure`` runs under a
+      ## RunQuota lease. Encoded in the v40 codec AFTER ``pinnedSiblings``;
+      ## v<40 artifacts decode it empty. NEVER in the fingerprint: how a
+      ## repository's hooks are admitted changes nothing the package builds
+      ## or exports, so editing the figures must not re-key anything.
     publicSignatureDependencies*: seq[string]
     location*: SourceLocation
     standardBuildEligible*: bool
@@ -1345,8 +1352,16 @@ proc `==`*(a, b: InterfaceToolUse): bool {.noSideEffect.} =
 
 const
   EnvelopeMagic = [byte(ord('R')), byte(ord('B')), byte(ord('S')), byte(ord('Z'))]
-  EnvelopeVersion = 39'u16
-    ## v39 (current): ``InterfaceLibrary`` retains ``sourceGitlinks``
+  EnvelopeVersion = 40'u16
+    ## v40 (current): ``ProjectInterface`` retains ``vcsHookAdmissions``
+    ##                (the figures ``repro hooks ensure`` bakes into a
+    ##                heavy hook stage's dispatcher): a ``u32`` count
+    ##                and, per clause, the stage, ``u32`` min and preferred
+    ##                slots, ``u32`` expected MiB and the lane, after
+    ##                ``pinnedSiblings``. v39 and older payloads decode it
+    ##                empty. It is never part of the fingerprint, so no
+    ##                fingerprint or key moves.
+    ## v39: ``InterfaceLibrary`` retains ``sourceGitlinks``
     ##                (Cross-Repo-Source-Consumption §4.2a.2a), a ``u32``
     ##                count plus one string per required gitlink path,
     ##                appended after the row's ``location``. v38 and older
@@ -2970,6 +2985,16 @@ proc encodeInterfacePayload*(value: ProjectInterface;
         result.writeStringSeq(sorted)
     else:
       result.writeStringSeq(value.pinnedSiblings)
+  if version >= 40'u16 and not forFingerprint:
+    # The hook admission clauses. Wire form only: it is not part of what the
+    # package builds or exports, so the fingerprint never sees it.
+    result.writeU32Le(uint32(value.vcsHookAdmissions.len))
+    for admission in value.vcsHookAdmissions:
+      result.writeString(admission.stage)
+      result.writeU32Le(uint32(admission.minSlots))
+      result.writeU32Le(uint32(admission.preferredSlots))
+      result.writeU32Le(uint32(admission.expectMemMiB))
+      result.writeString(admission.lane)
 
 proc importedProvisioningMetadataDigest*(value: ProjectInterface): string =
   ## The realization metadata of the IMPORTED contribution records that
@@ -3135,6 +3160,16 @@ proc decodeInterfacePayload*(bytes: openArray[byte];
   # such block, which is a recipe that pins nothing.
   if version >= 38'u16:
     result.pinnedSiblings = readStringSeq(bytes, pos)
+  # v40 added the hook admission clauses after the pins.
+  if version >= 40'u16:
+    let admissionCount = readElementCount(bytes, pos, 4)
+    result.vcsHookAdmissions = newSeq[VcsHookAdmissionDef](admissionCount)
+    for i in 0 ..< admissionCount:
+      result.vcsHookAdmissions[i].stage = readString(bytes, pos)
+      result.vcsHookAdmissions[i].minSlots = int(readU32Le(bytes, pos))
+      result.vcsHookAdmissions[i].preferredSlots = int(readU32Le(bytes, pos))
+      result.vcsHookAdmissions[i].expectMemMiB = int(readU32Le(bytes, pos))
+      result.vcsHookAdmissions[i].lane = readString(bytes, pos)
   if pos != bytes.len:
     raiseEnvelopeError(eeMalformed, "trailing interface payload bytes")
 
@@ -3747,6 +3782,7 @@ proc toProjectInterface*(pkg: PackageDef;
   result.defaultToolProvisioning = pkg.defaultToolProvisioning
   result.publicSignatureDependencies = pkg.publicSignatureDependencies
   result.pinnedSiblings = pkg.pinnedSiblings
+  result.vcsHookAdmissions = pkg.vcsHookAdmissions
   result.location = SourceLocation(file: pkg.sourceFile, line: pkg.sourceLine)
   # NLF-M8 — `PackageDef.toolUses` is no longer the concatenation of the
   # three dependency lists (`allToolUses` is), so the union is taken HERE.
@@ -4241,6 +4277,16 @@ proc mergeProjectInterfaces(matches: openArray[PackageDef];
     for sibling in projection.pinnedSiblings:
       if sibling notin result.pinnedSiblings:
         result.pinnedSiblings.add(sibling)
+    # Hook admission: one admission per stage for the repository. The DSL refuses
+    # a stage declared twice in one package; across packages of one recipe
+    # the first declaration of a stage wins, in package order.
+    for admission in projection.vcsHookAdmissions:
+      var seen = false
+      for existing in result.vcsHookAdmissions:
+        if existing.stage == admission.stage:
+          seen = true
+      if not seen:
+        result.vcsHookAdmissions.add(admission)
     # ``defaultToolProvisioning`` resolution: the first non-empty wins.
     # An explicit value on a later package overrides a default-empty
     # earlier one, matching the "first explicit declaration in source

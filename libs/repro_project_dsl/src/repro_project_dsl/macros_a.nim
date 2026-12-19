@@ -2317,6 +2317,85 @@ proc lintArmsAgainstDeclaredPlatforms(body: NimNode; pkg: PackageDef) =
       else:
         discard
 
+proc parseMiBLiteral(text: string; node: NimNode): int =
+  ## ``"<N>MiB"`` or ``"<N>GiB"`` (whole numbers only) as MiB. The unit is
+  ## spelled out because a hook's peak is stated by a person and read by one:
+  ## ``"8GiB"`` cannot be mistaken for bytes.
+  var digits = ""
+  var unit = ""
+  for ch in text:
+    if ch in {'0'..'9'} and unit.len == 0: digits.add(ch)
+    else: unit.add(ch)
+  if digits.len == 0 or digits.len > 7 or unit notin ["MiB", "GiB"]:
+    error("vcsHookAdmission: expectMem must be a string like \"512MiB\" " &
+      "or \"8GiB\" (a whole number and MiB or GiB); got \"" & text & "\"",
+      node)
+  result = parseInt(digits)
+  if unit == "GiB": result = result * 1024
+  if result <= 0:
+    error("vcsHookAdmission: expectMem must be more than zero", node)
+
+proc parseVcsHookAdmission(stmt: NimNode; packageName: string;
+                           earlier: seq[VcsHookAdmissionDef]):
+    VcsHookAdmissionDef =
+  ## One ``vcsHookAdmission`` clause (see ``VcsHookAdmissionDef``). Every
+  ## argument is a literal: ``repro hooks ensure`` needs the values without
+  ## evaluating the recipe.
+  if stmt.len < 2 or not stmt[1].isStrLit:
+    error("vcsHookAdmission expects a stage first, as a string literal: " &
+      "\"pre-commit\" or \"pre-push\"", stmt)
+  result.stage = stmt[1].strVal
+  if result.stage notin ["pre-commit", "pre-push"]:
+    error("vcsHookAdmission: the stage must be \"pre-commit\" or " &
+      "\"pre-push\" (the stages whose chained hook the dispatcher runs " &
+      "before the commit or push); got \"" & result.stage & "\"", stmt[1])
+  for previous in earlier:
+    if previous.stage == result.stage:
+      error("vcsHookAdmission: stage \"" & result.stage & "\" is declared " &
+        "twice in package '" & packageName & "'", stmt[1])
+  var sawWidth = false
+  var sawMem = false
+  for i in 2 ..< stmt.len:
+    let arg = stmt[i]
+    if arg.kind != nnkExprEqExpr or arg[0].kind notin {nnkIdent, nnkSym}:
+      error("vcsHookAdmission: after the stage, give named arguments: " &
+        "width = MIN..PREF, expectMem = \"8GiB\", and optionally " &
+        "lane = \"name\"", arg)
+    case arg[0].strVal.normalize
+    of "width":
+      let r = arg[1]
+      if r.kind != nnkInfix or r[0].strVal != ".." or
+          r[1].kind != nnkIntLit or r[2].kind != nnkIntLit:
+        error("vcsHookAdmission: width must be a literal range MIN..PREF " &
+          "of whole slots, for example 1..4", r)
+      result.minSlots = int(r[1].intVal)
+      result.preferredSlots = int(r[2].intVal)
+      if result.minSlots < 1 or result.preferredSlots < result.minSlots:
+        error("vcsHookAdmission: width needs 1 <= MIN <= PREF", r)
+      sawWidth = true
+    of "expectmem":
+      if not arg[1].isStrLit:
+        error("vcsHookAdmission: expectMem must be a string literal such " &
+          "as \"8GiB\"", arg[1])
+      result.expectMemMiB = parseMiBLiteral(arg[1].strVal, arg[1])
+      sawMem = true
+    of "lane":
+      if not arg[1].isStrLit or arg[1].strVal.len == 0:
+        error("vcsHookAdmission: lane must be a non-empty string literal",
+          arg[1])
+      for ch in arg[1].strVal:
+        if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.'}:
+          error("vcsHookAdmission: lane may hold letters, digits, '-', " &
+            "'_' and '.' only", arg[1])
+      result.lane = arg[1].strVal
+    else:
+      error("vcsHookAdmission: unknown argument '" & arg[0].strVal &
+        "'; expected width, expectMem or lane", arg)
+  if not sawWidth or not sawMem:
+    error("vcsHookAdmission: width and expectMem are both required (the " &
+      "figures admission needs before the daemon has learned the stage)",
+      stmt)
+
 proc parsePackageDef(name: NimNode; body: NimNode;
                      resolvedPlatforms: seq[PlatformConstraintDef] = @[];
                      resolvedToolProvisioning: string = "";
@@ -2375,6 +2454,15 @@ proc parsePackageDef(name: NimNode; body: NimNode;
           "scoop, fromSource; got \"" & resolvedToolProvisioning & "\"",
           stmt[1])
       result.defaultToolProvisioning = resolvedToolProvisioning
+    elif calleeName(stmt).normalize == "vcshookadmission":
+      # ``vcsHookAdmission "pre-commit", width = 1..4,
+      # expectMem = "8GiB"[, lane = "name"]``. Read here, at compile time,
+      # because ``repro hooks ensure`` takes the figures from the interface
+      # artifact and bakes them into the stage's dispatcher, which then runs
+      # the stage's chained hook under one RunQuota lease.
+      result.vcsHookAdmissions.add(
+        parseVcsHookAdmission(stmt, result.packageName,
+          result.vcsHookAdmissions))
     elif calleeName(stmt).normalize == "lockfile":
       # §4.3's package-level rung: "A **package-level** `lockFile` remains
       # available as a default that artifacts inherit and may override."
@@ -2970,7 +3058,16 @@ proc packageLiteral(pkg: PackageDef): string =
     if pinnedIndex > 0:
       result.add(", ")
     result.add(escForCode(sibling))
-  result.add("], publicSignatureDependencies: @[], sourceFile: " & escForCode(
+  result.add("], publicSignatureDependencies: @[], vcsHookAdmissions: @[")
+  for admissionIndex, admission in pkg.vcsHookAdmissions:
+    if admissionIndex > 0:
+      result.add(", ")
+    result.add("VcsHookAdmissionDef(stage: " & escForCode(admission.stage) &
+      ", minSlots: " & $admission.minSlots &
+      ", preferredSlots: " & $admission.preferredSlots &
+      ", expectMemMiB: " & $admission.expectMemMiB &
+      ", lane: " & escForCode(admission.lane) & ")")
+  result.add("], sourceFile: " & escForCode(
       pkg.sourceFile) &
     ", sourceLine: " & $pkg.sourceLine &
     ", hasDevEnv: " & $pkg.hasDevEnv &

@@ -1453,6 +1453,25 @@ type
     cpu*: string
     os*: string
 
+  VcsHookAdmissionDef* = object
+    ## A ``vcsHookAdmission`` clause: one VCS hook stage of this package's
+    ## repository whose chained hook (``<stage>.repro-local``, the
+    ## repository's own pre-commit or prek hooks) is heavy, with the figures
+    ## RunQuota admission needs for it. ``repro hooks ensure`` bakes them
+    ## into the stage's dispatcher, which then runs the chained hook under
+    ## one ``runquota run`` lease whose nested clients take sub-leases of it
+    ## (the hook dispatcher's admission of a declared-heavy chained hook).
+    stage*: string
+      ## ``pre-commit`` or ``pre-push``.
+    minSlots*: int
+    preferredSlots*: int
+      ## The width range, in whole slots (``width = MIN..PREF``).
+    expectMemMiB*: int
+      ## The expected peak in MiB: the floor admission uses until the
+      ## daemon has learned the stage's peak (``expectMem = "8GiB"``).
+    lane*: string
+      ## The session group the step runs in, or "" for the commit's own.
+
   PackageDef* = object
     packageName*: string
     lockFile*: string
@@ -1548,6 +1567,8 @@ type
       ## the sibling's recipe and lock generation never folds it
       ## (Unified-Locking-And-Hooks.md §14.2 item 4).
     publicSignatureDependencies*: seq[string]
+    vcsHookAdmissions*: seq[VcsHookAdmissionDef]
+      ## The ``vcsHookAdmission`` clauses (see ``VcsHookAdmissionDef``).
     hasDevEnv*: bool
     devEnvBodyHash*: string
     sourceFile*: string

@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24603,
-      "suite": 5797
+      "case": 24612,
+      "suite": 5799
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29364,
+      "nim-unittest": 29375,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30400,
+    "itemsTotal": 30411,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24603,
-    "casesAddressableThroughTheSurface": 23273,
+    "caseItemsInCatalog": 24612,
+    "casesAddressableThroughTheSurface": 23282,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24567,
+    "distinctCaseIdentities": 24576,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3677,
-      "compared": 3687,
+      "agree": 3679,
+      "compared": 3689,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3687,
+    "sourcesAddressableThroughTheSurface": 3689,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3695,
-    "trackedStaticCaseCount": 23695
+    "trackedNimSuiteSources": 3697,
+    "trackedStaticCaseCount": 23704
   },
   "schemaVersion": 2,
   "surface": {
@@ -1473,6 +1473,7 @@
     "libs/repro_interface_artifacts/tests/t_sibling_observation_names_an_unfetched_pin.nim",
     "libs/repro_interface_artifacts/tests/t_sqlite_lib_dir_prefers_the_toolchain_sqlite.nim",
     "libs/repro_interface_artifacts/tests/t_staged_copy_compiles_recipes_against_its_declared_checkout.nim",
+    "libs/repro_interface_artifacts/tests/t_vcs_hook_admission_codec.nim",
     "libs/repro_interface_artifacts/tests/t_windows_dynlib_staging.nim",
     "libs/repro_interface_artifacts/tests/t_windows_long_command_script.nim",
     "libs/repro_interface_artifacts/tests/test_catalog_composition_is_order_independent.nim",
@@ -3667,6 +3668,7 @@
     "tests/integration/t_rqe_m15_nim_edge_bounded.nim",
     "tests/integration/t_rqe_m15_playwright_workers_follow_grant.nim",
     "tests/integration/t_rqe_m15_recorder_cargo_edge_bounded.nim",
+    "tests/integration/t_rqe_m29_hook_admission.nim",
     "tests/integration/t_rqe_m9_dsl_width_reaches_grant.nim",
     "tests/integration/t_rqm_reprobuild_memory_cap.nim",
     "tests/integration/t_run_consumes_opaque_out_of_tree.nim",

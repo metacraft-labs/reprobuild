@@ -26235,7 +26235,103 @@ protect_finish() {
   ## snapshot that cannot be taken is announced and the commit proceeds
   ## exactly as before: protection must not become a new way to block one.
 
-proc vcsDispatcherContent(hookName: string; certificatePhase = false): string =
+type
+  HookAdmission* = object
+    ## The figures ``repro hooks ensure`` bakes into a stage's dispatcher so
+    ## it runs the chained hook (``<stage>.repro-local``) under one RunQuota
+    ## lease, so a heavy hook step is admitted like a build. ``declared`` false is the
+    ## dispatcher as it was before: byte for byte the same text.
+    declared*: bool
+    minSlots*: int
+    preferredSlots*: int
+    expectMemMiB*: int
+    lane*: string
+    statsKey*: string
+
+const HookAdmissionMarker* = "# reprobuild hook admission: "
+  ## The one line that carries a dispatcher's baked figures, so a later
+  ## ``ensure`` that finds no fresh projection keeps them instead of
+  ## compiling the recipe to re-read them.
+
+proc hookAdmissionLine(admission: HookAdmission): string =
+  HookAdmissionMarker & "width=" & $admission.minSlots & ":" &
+    $admission.preferredSlots & " expect-mem=" & $admission.expectMemMiB &
+    "MiB stats-key=" & admission.statsKey & " lane=" & admission.lane
+
+proc parseHookAdmissionLine*(dispatcherText: string): HookAdmission =
+  ## The figures a dispatcher already carries, or an undeclared value. A
+  ## line it cannot read in full is treated as no declaration: the hook then
+  ## runs as it did before, which is never less safe than a guess.
+  for line in dispatcherText.splitLines():
+    if not line.startsWith(HookAdmissionMarker):
+      continue
+    var parsed = HookAdmission(declared: true)
+    var fields = 0
+    for word in line[HookAdmissionMarker.len .. ^1].splitWhitespace():
+      let eq = word.find('=')
+      if eq <= 0: return HookAdmission()
+      let key = word[0 ..< eq]
+      let value = word[eq + 1 .. ^1]
+      try:
+        case key
+        of "width":
+          let parts = value.split(':')
+          if parts.len != 2: return HookAdmission()
+          parsed.minSlots = parseInt(parts[0])
+          parsed.preferredSlots = parseInt(parts[1])
+          inc fields
+        of "expect-mem":
+          if not value.endsWith("MiB"): return HookAdmission()
+          parsed.expectMemMiB = parseInt(value[0 ..< value.len - 3])
+          inc fields
+        of "stats-key":
+          parsed.statsKey = value
+          inc fields
+        of "lane":
+          parsed.lane = value
+        else:
+          return HookAdmission()
+      except ValueError:
+        return HookAdmission()
+    if fields == 3 and parsed.minSlots >= 1 and
+        parsed.preferredSlots >= parsed.minSlots and
+        parsed.expectMemMiB > 0 and parsed.statsKey.len > 0:
+      return parsed
+    return HookAdmission()
+  HookAdmission()
+
+proc hookAdmissionFromProjection*(repoRoot, hookName: string):
+    tuple[known: bool; admission: HookAdmission] =
+  ## The stage's admission as the repository's recipe declares it, read from
+  ## the interface projection a build or dev-env preparation wrote
+  ## (``.repro/build/repro/project-interface.rbsz``), never by compiling.
+  ## ``known`` is false when there is no projection, or its provenance stamp
+  ## does not match the ``repro.nim`` checked out now (Shared-Development-
+  ## Services §4.3: a stale lift is never used): the caller then keeps what
+  ## the dispatcher already carries.
+  let projection = repoRoot / ".repro" / "build" / "repro" /
+    "project-interface.rbsz"
+  if not fileExists(projection) or not fileExists(repoRoot / "repro.nim"):
+    return (false, HookAdmission())
+  try:
+    let generation = ownerArtifactGeneration(projection,
+      readInterfaceArtifactProvenance(projection), repoRoot, "", "")
+    if generation.generation != sagFresh:
+      return (false, HookAdmission())
+    let artifact = readInterfaceArtifact(projection)
+    for declared in artifact.projectInterface.vcsHookAdmissions:
+      if declared.stage == hookName:
+        return (true, HookAdmission(declared: true,
+          minSlots: declared.minSlots,
+          preferredSlots: declared.preferredSlots,
+          expectMemMiB: declared.expectMemMiB, lane: declared.lane,
+          statsKey: "hook/" & lastPathPart(repoRoot) & "/" & hookName))
+    (true, HookAdmission())
+  except CatchableError:
+    (false, HookAdmission())
+
+proc vcsDispatcherContent(hookName: string; certificatePhase = false;
+                          admission = HookAdmission()): string =
   ## RA-4: the dispatcher coexists with the pre-commit framework's
   ## ``hook-impl`` shim. Two safeguards:
   ##
@@ -26315,6 +26411,12 @@ proc vcsDispatcherContent(hookName: string; certificatePhase = false): string =
   result.add("HOOK_DIR=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n")
   result.add("LOCAL_HOOK=\"$HOOK_DIR/" & hookName & ".repro-local\"\n")
   result.add("MANAGED_HOOK=\"$HOOK_DIR/" & hookName & ".repro-managed\"\n\n")
+  if admission.declared:
+    # Hook admission: the figures `ensure` baked from the recipe's
+    # `vcsHookAdmission` clause, and the `runquota` that will lease the
+    # chained hook. Absent for an undeclared stage, so its text is unchanged.
+    result.add(hookAdmissionLine(admission) & "\n")
+    result.add("REPRO_HOOK_RQ=$(command -v runquota 2>/dev/null || true)\n\n")
   result.add("REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)\n")
   result.add("if [ -n \"${REPROBUILD_REPRO:-}\" ] && [ -x \"$REPROBUILD_REPRO\" ]; then\n")
   result.add("  REPRO_REMEDY_CMD=$REPROBUILD_REPRO\n")
@@ -26410,10 +26512,34 @@ proc vcsDispatcherContent(hookName: string; certificatePhase = false): string =
   result.add("    return 0\n")
   result.add("  fi\n")
   result.add("  LOCAL_HOOK_RC=0\n")
-  result.add("  (unset PRE_COMMIT_RUNNING_LEGACY PREK_RUNNING_LEGACY; " &
+  let localHookEnv = "unset PRE_COMMIT_RUNNING_LEGACY PREK_RUNNING_LEGACY; " &
     "REPRO_HOOK_DISPATCHING=\"${REPRO_HOOK_DISPATCHING:+$REPRO_HOOK_DISPATCHING|}" &
-    "$REPRO_DISPATCH_KEY\"; export REPRO_HOOK_DISPATCHING; " &
-    "exec \"$LOCAL_HOOK\" \"$@\") || LOCAL_HOOK_RC=$?\n")
+    "$REPRO_DISPATCH_KEY\"; export REPRO_HOOK_DISPATCHING; "
+  if admission.declared:
+    # Hook admission: one lease for the chained hook. `runquota run` exports
+    # RUNQUOTA_PARENT_LEASE to it, so every RunQuota client the hook starts
+    # takes a sub-lease of this lease, never a host lease. Its own rules
+    # apply unchanged: no daemon, the step runs unbounded; an unusable one,
+    # a warning; RUNQUOTA_STRICT, the step is not started (exit 1).
+    var runquotaArgs = " run --width " & $admission.minSlots & ":" &
+      $admission.preferredSlots & " --expect-mem " &
+      $admission.expectMemMiB & "MiB --stats-key " &
+      quoteShellPosix(admission.statsKey)
+    if admission.lane.len > 0:
+      runquotaArgs.add(" --lane " & quoteShellPosix(admission.lane))
+    result.add("  if [ -n \"$REPRO_HOOK_RQ\" ]; then\n")
+    result.add("    (" & localHookEnv & "exec \"$REPRO_HOOK_RQ\"" &
+      runquotaArgs & " -- \"$LOCAL_HOOK\" \"$@\") || LOCAL_HOOK_RC=$?\n")
+    result.add("  else\n")
+    result.add("    printf '%s\\n' \"repro hooks: " & hookName & ": the " &
+      "declared admission (" & admission.statsKey & ") was not applied: no " &
+      "runquota on PATH; running the chained hook without a lease\" >&2\n")
+    result.add("    (" & localHookEnv & "exec \"$LOCAL_HOOK\" \"$@\") || " &
+      "LOCAL_HOOK_RC=$?\n")
+    result.add("  fi\n")
+  else:
+    result.add("  (" & localHookEnv & "exec \"$LOCAL_HOOK\" \"$@\") || " &
+      "LOCAL_HOOK_RC=$?\n")
   result.add("  case \"$LOCAL_HOOK_RC\" in\n")
   result.add("    126|127) LOCAL_HOOK_MISSING=$(local_hook_missing_program) ;;\n")
   result.add("    *) LOCAL_HOOK_MISSING= ;;\n")
@@ -28982,7 +29108,24 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
     let plan = certificateGatePlan(
       if repoRoot.len > 0: repoRoot else: parentDir(parentDir(hooksDir)))
     certificatePhase = plan.wanted
-  let canonicalDispatcher = vcsDispatcherContent(hookName, certificatePhase)
+  # Hook admission: a stage the recipe declares heavy (`vcsHookAdmission`) gets the
+  # admission figures baked into its dispatcher. They come from the
+  # interface projection only when it is fresh; otherwise the figures the
+  # dispatcher already carries are kept, and nothing is ever compiled here
+  # (read at install, never at fire time: reading the recipe means compiling
+  # its interface, which is itself a heavy step).
+  var admission = HookAdmission()
+  if hookName in ["pre-commit", "pre-push"]:
+    let admissionRoot =
+      if repoRoot.len > 0: repoRoot else: parentDir(parentDir(hooksDir))
+    let fromProjection = hookAdmissionFromProjection(admissionRoot, hookName)
+    if fromProjection.known:
+      admission = fromProjection.admission
+    elif fileExists(extendedPath(standard)) and
+        isReprobuildVcsHook(standard, hookName):
+      admission = parseHookAdmissionLine(readFile(extendedPath(standard)))
+  let canonicalDispatcher =
+    vcsDispatcherContent(hookName, certificatePhase, admission)
   if fileExists(extendedPath(standard)) and
       isReprobuildVcsHook(standard, hookName) and
       readFile(extendedPath(standard)) != canonicalDispatcher:
@@ -64695,7 +64838,10 @@ proc effectivePrePushHook(identity: GitToolIdentity; repoRoot: string):
   # Comments/markers are discovery hints only. Authorization and orchestration
   # require the complete canonical dispatcher/body pair and executable files;
   # a marker-only or partially refreshed bundle is incompatible, never v2.
-  if dispatcher == vcsDispatcherContent("pre-push", false) and
+  # A dispatcher may carry baked hook admission figures; it is canonical
+  # when it is exactly the text those figures render to.
+  if dispatcher == vcsDispatcherContent("pre-push", false,
+        parseHookAdmissionLine(dispatcher)) and
       managedHookBodyIsCurrent("pre-push", managedContent) and
       executableFile(path) and executableFile(managed):
     return (ephReproV2, path, "")

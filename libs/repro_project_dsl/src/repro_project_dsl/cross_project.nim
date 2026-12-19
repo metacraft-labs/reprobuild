@@ -537,6 +537,8 @@ proc isKnownPackageSection(stmt: NimNode): bool =
                  # Unlisted, the partition would emit it at module top level
                  # as a call to nothing.
                  "pinned",
+                 # A declared-heavy VCS hook stage (``vcsHookAdmission``).
+                 "vcshookadmission",
                  "toolprovisioning", "provisioning", "versions", "config",
                  "depends_on", "dependson",
                  # Recipe-Val M8: the ``outputs:`` block declaring
