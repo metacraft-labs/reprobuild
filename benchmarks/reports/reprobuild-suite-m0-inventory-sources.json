@@ -5,7 +5,7 @@
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 944,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3766
+    "testEntries": 3767
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2131,7 +2131,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2105,
+      "integration": 2106,
       "platform/destructive": 233,
       "pure unit": 944,
       "unclassified": 450
@@ -2367,8 +2367,8 @@
       }
     ],
     "nimTestBinaryCount": 3701,
-    "pythonTestFileCount": 65,
-    "testEntryCount": 3766
+    "pythonTestFileCount": 66,
+    "testEntryCount": 3767
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -72361,6 +72361,21 @@
       "source": "tests/integration/t_wrapped_monitor_leaves_the_action_environment_alone.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "python",
+      "localDependencyShape": [],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/test_bootstrap_cache_key_gates.py",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -18,7 +18,6 @@ tests/e2e/test_hx_d2_a_shipped_macos_binary_function_is_replaced_in_a_live_proce
 tests/fixtures/t_auto_config_minimal_validation.sh
 tests/integration-real/t_windows_client_substitute_smoke.sh
 tests/integration/binary_cache/perf/t_a2_5_single_pass_hash.sh
-tests/integration/binary_cache/t_a3_bootstrap_key_covers_patches_and_env.sh
 tests/integration/binary_cache/t_a3_compat_isolation.sh
 tests/integration/binary_cache/t_a3_p8_transcode_chain_amd64.sh
 tests/integration/binary_cache/t_a3_r5_r9_static_smoke.sh

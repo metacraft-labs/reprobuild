@@ -1024,6 +1024,13 @@ lint:
     # health check added to the engine without a row in the generator's table
     # landed on `agents` and broke the next docs build. Python only, seconds.
     python3 ./scripts/render_user_docs_generated.py --check 2>&1 | tee -a test-logs/lint.log
+    # The bootstrap build scripts' cache identity blocks are generated from
+    # the wiring tool's PHASE_TABLE, and the cache key is only as complete as
+    # the block a script carries: an edit to the table or to a script that the
+    # other does not follow leaves a phase keyed on less than its build reads.
+    # `--check` re-renders every auto-wired block and refuses one that
+    # differs. Python only, under a second.
+    python3 ./recipes/cache/scripts/wire-cache-into-build-scripts.py --repo-root . --check 2>&1 | tee -a test-logs/lint.log
     # The private-reference ratchet, beside the pointer gate above because it
     # guards the same thing one level out: a comment that sends a public reader
     # somewhere they cannot go. This repository is public and its

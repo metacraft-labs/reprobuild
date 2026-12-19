@@ -44519,6 +44519,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
 ## test execute edges, so the ``test`` collection covers
 ## both languages in one engine pass.
 const pythonTestPaths*: seq[string] = @[
+  "tests/integration/test_bootstrap_cache_key_gates.py",
   "tests/integration/test_dev_env_local_flake_root.py",
   "tests/integration/test_nix_daemon_cache.py",
   "tests/test_dev_env_m9_policy.py",
