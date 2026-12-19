@@ -605,6 +605,17 @@ package reprobuild:
   # ``import repro_cli_support``, ...).
   library reprobuild
 
+  # This repository's pre-commit hook runs the whole lint (`just lint`, about
+  # 25-55 minutes of multi-GB Nim and C compiles), so the managed dispatcher
+  # runs it under one RunQuota lease instead of unseen by admission. The lint's
+  # own per-check `runquota acquire` leases become sub-leases of it, so no outer
+  # wrapper is needed and none can wait behind it. 8 GiB holds about three
+  # 2.5 GiB checks (REPRO_LINT_CHECK_MEM) side by side, or the largest unleased
+  # compile (~5 GB) beside one; the lease grows to four slots when they are
+  # free. `repro hooks ensure --vcs` bakes these figures into the dispatcher
+  # from a fresh interface projection; editing them re-keys nothing.
+  vcsHookAdmission "pre-commit", width = 1..4, expectMem = "8GiB"
+
   # Shipping executables, one entry per non-comment line in
   # apps/entrypoints.txt. Nim identifiers are camelCase; the hyphenated
   # on-disk binary name is restored via ``name: "<bin>"``. The order
