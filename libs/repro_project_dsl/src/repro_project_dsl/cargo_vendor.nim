@@ -108,6 +108,35 @@ proc readVendorManifest*(projectRoot: string): seq[VendorEntry] =
         "from-source-cargo: cannot read " & path & ": " & err.msg)
   parseVendorManifest(text)
 
+const CargoPruneCheck* = """set -eu; repro_root=$1; shift; for repro_p do repro_d=${repro_p%/*}; repro_c=$(cd -P -- "$repro_d" && pwd -P && printf x) || { echo "repro: refused: cannot resolve $repro_d" >&2; exit 1; }; repro_c=${repro_c%?x}; case "$repro_c" in "$repro_root"/*) ;; *) echo "repro: refused: $repro_d is not strictly below the crate's vendor directory" >&2; exit 1;; esac; done"""
+  ## The inner script of SEC-975's first pass: every candidate's directory,
+  ## taken from the argument itself (never from command output, so a name's
+  ## trailing newline stays), canonicalised and required to lie strictly
+  ## below the crate's canonical vendor directory.
+
+const CargoPruneRemove* = """set -eu; repro_root=$1; shift; for repro_p do repro_d=${repro_p%/*}; [ -d "$repro_d" ] || [ -L "$repro_d" ] || continue; repro_c=$(cd -P -- "$repro_d" && pwd -P && printf x) || { echo "repro: refused: cannot resolve $repro_d" >&2; exit 1; }; repro_c=${repro_c%?x}; case "$repro_c" in "$repro_root"/*) rm -rf -- "$repro_c";; *) echo "repro: refused: $repro_d is not strictly below the crate's vendor directory" >&2; exit 1;; esac; done"""
+  ## The second pass: the same check again, then the removal of the
+  ## canonical path. A candidate whose directory is already gone was inside
+  ## one this pass removed (the first pass checked it), so it is skipped.
+
+proc cargoNestedPruneScript*(crateDirWord: string): string =
+  ## Removes a vendored git crate's nested sub-projects (SEC-975).
+  ## `crateDirWord` is the crate's vendor directory as one shell word. Each
+  ## path reaches the check as one argument (`find -exec ... {} +`), never
+  ## as a line. A link anywhere in the crate, or a candidate that does not
+  ## resolve strictly below the crate's directory, fails the edge in the
+  ## first pass, before anything is removed.
+  result = "repro_vd=" & crateDirWord & "; "
+  result.add("if [ -n \"$(find \"$repro_vd\" -type l -print -quit)\" ]; then " &
+    "echo \"repro: refused: a symbolic link in the vendored crate $repro_vd\" >&2; " &
+    "exit 1; fi; ")
+  result.add("repro_vdc=$(cd -P -- \"$repro_vd\" && pwd -P && printf x); " &
+    "repro_vdc=${repro_vdc%?x}; ")
+  result.add("find \"$repro_vd\" -mindepth 2 -depth -name Cargo.toml -exec sh -c " &
+    shellQuote(CargoPruneCheck) & " sh \"$repro_vdc\" {} +; ")
+  result.add("find \"$repro_vd\" -mindepth 2 -depth -name Cargo.toml -exec sh -c " &
+    shellQuote(CargoPruneRemove) & " sh \"$repro_vdc\" {} +; ")
+
 proc emitCargoVendorAction*(projectRoot, packageName: string;
                             plan: openArray[VendorEntry];
                             fetchActionId, fetchStamp: string):
@@ -239,9 +268,7 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   # deepest paths first so a nested sub-project inside a sub-project also
   # goes. (A crates.io `.crate` is already packaged, so this is the git
   # path only.)
-  script.add("find " & shellQuotePath(vendorDir) & "\"/$repro_d\" -mindepth 2 " &
-    "-name Cargo.toml 2>/dev/null | while IFS= read -r repro_sub; do " &
-    "rm -rf \"$(dirname \"$repro_sub\")\"; done; ")
+  script.add(cargoNestedPruneScript(shellQuotePath(vendorDir) & "\"/$repro_d\""))
   # A committed de-inherited manifest, if this git crate is a workspace
   # member. Its `workspace = true` fields cannot resolve once the crate is
   # vendored standalone — the workspace root is gone — so the generator

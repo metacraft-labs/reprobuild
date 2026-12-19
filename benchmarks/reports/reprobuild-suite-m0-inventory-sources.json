@@ -2126,10 +2126,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2094,
+      "integration": 2095,
       "platform/destructive": 229,
       "pure unit": 937,
-      "unclassified": 446
+      "unclassified": 445
     },
     "graphOwnedTestArtifacts": [
       {
@@ -72841,8 +72841,8 @@
     },
     {
       "binary": "build/test-bin/t_cargo_vendor_action",
-      "class": "unclassified",
-      "classificationReason": "mutates the process environment",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -72852,8 +72852,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_cargo_vendor_action.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 12,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

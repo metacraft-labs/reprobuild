@@ -16,7 +16,7 @@
 ## * a missing manifest is refused at emission time, naming the file,
 ##   instead of producing an action that fails later inside cargo.
 
-import std/[os, strutils, tempfiles, unittest]
+import std/[os, osproc, strutils, tempfiles, unittest]
 
 import repro_core/cargo_lock
 import repro_project_dsl
@@ -242,3 +242,100 @@ suite "cargo vendor action":
     check script.contains(
       "[source.\"git+https://github.com/dylanhart/ulid-rs?tag=v1.1.3\"]")
     check script.contains("tag = \"v1.1.3\"")
+
+suite "a vendored git crate's nested sub-projects are pruned safely (SEC-975)":
+  proc prune(crate: string): tuple[output: string, code: int] =
+    let (o, c) = execCmdEx(quoteShellCommand(["sh", "-c",
+      "set -e; " & cargoNestedPruneScript(shellQuotePath(crate))]))
+    (o, c)
+
+  proc newCrate(base: string): string =
+    result = base / "vendor" / "crate-1.0.0"
+    createDir(result / "src")
+    writeFile(result / "Cargo.toml", "[package]\n")
+    writeFile(result / "src" / "lib.rs", "")
+
+  test "a name holding a newline and an absolute path is one name":
+    # A directory named `a` + newline, holding a copy of the sentinel's
+    # absolute path, prints as two lines; the second names the sentinel.
+    # Read as lines, that removed the sentinel's directory. Passed as one
+    # argument, only the crate's own sub-project goes.
+    let base = createTempDir("sec975-newline-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    let sentinel = base / "sentinel"
+    createDir(sentinel)
+    writeFile(sentinel / "keep", "k")
+    writeFile(sentinel / "Cargo.toml", "")
+    let trap = crate / "a\n" & sentinel
+    createDir(trap)
+    writeFile(trap / "Cargo.toml", "")
+    let r = prune(crate)
+    checkpoint r.output
+    check r.code == 0
+    check fileExists(sentinel / "keep")
+    check fileExists(sentinel / "Cargo.toml")
+    check fileExists(crate / "Cargo.toml")
+    check fileExists(crate / "src" / "lib.rs")
+    check not dirExists(trap)
+
+  test "a crate's own nested sub-projects go, its root stays":
+    let base = createTempDir("sec975-nested-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    createDir(crate / "examples" / "ex1" / "inner")
+    writeFile(crate / "examples" / "ex1" / "Cargo.toml", "")
+    writeFile(crate / "examples" / "ex1" / "inner" / "Cargo.toml", "")
+    # A name that starts with '-' is a path, never an option.
+    createDir(crate / "-rf")
+    writeFile(crate / "-rf" / "Cargo.toml", "")
+    let r = prune(crate)
+    checkpoint r.output
+    check r.code == 0
+    check not dirExists(crate / "examples" / "ex1")
+    check dirExists(crate / "examples")
+    check not dirExists(crate / "-rf")
+    check fileExists(crate / "Cargo.toml")
+    check fileExists(crate / "src" / "lib.rs")
+
+  test "a candidate inside one already removed is skipped, not refused":
+    # Whether `find` lists an outer sub-project before an inner one depends
+    # on the directory's entry order, so the removal pass is driven here
+    # with the outer one first: the inner one's directory is then gone, and
+    # must be skipped (the first pass checked it), not fail the edge.
+    let base = createTempDir("sec975-order-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    let outer = crate / "examples" / "ex1"
+    createDir(outer / "inner")
+    writeFile(outer / "Cargo.toml", "")
+    writeFile(outer / "inner" / "Cargo.toml", "")
+    let canonical = expandFilename(crate)
+    let (o, c) = execCmdEx(quoteShellCommand(["sh", "-c", CargoPruneRemove, "sh",
+      canonical, outer / "Cargo.toml", outer / "inner" / "Cargo.toml"]))
+    checkpoint o
+    check c == 0
+    check not dirExists(outer)
+    check fileExists(crate / "src" / "lib.rs")
+
+  test "a linked directory in the crate fails the edge before anything goes":
+    # The link points outside, at a directory holding its own Cargo.toml.
+    # The edge refuses, removes none of the crate's own sub-projects (the
+    # check runs before the first removal), and the target is untouched.
+    let base = createTempDir("sec975-link-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    createDir(crate / "examples" / "ex1")
+    writeFile(crate / "examples" / "ex1" / "Cargo.toml", "")
+    let outside = base / "outside"
+    createDir(outside / "proj")
+    writeFile(outside / "proj" / "Cargo.toml", "")
+    writeFile(outside / "keep", "k")
+    createSymlink(outside, crate / "linked")
+    let r = prune(crate)
+    checkpoint r.output
+    check r.code != 0
+    check "symbolic link" in r.output
+    check fileExists(crate / "examples" / "ex1" / "Cargo.toml")
+    check fileExists(outside / "keep")
+    check fileExists(outside / "proj" / "Cargo.toml")
