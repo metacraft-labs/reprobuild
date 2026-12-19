@@ -16,6 +16,9 @@
 
 import std/[algorithm, os, sequtils, strutils, tables, unittest]
 
+when defined(posix):
+  import std/posix
+
 import cbor
 import repro_agent_protocol
 
@@ -473,6 +476,61 @@ suite "M0 — path escape":
     let r = f.host.submitPlan(conn, f.planFor(sid, intent,
       @[op(okSourceRead, ws, {"path": "src/alias"})], @["source.read:hello"]))
     check f.host.execute(conn, r.planId.hex).results[0].output.startsWith("int")
+
+  test "a write follows no symlink, even one inside the workspace":
+    # Spec §"Path safety": writes resolve with no symlinks and land only
+    # in a regular file.
+    let f = newFixture("nosymlink-writes")
+    let (sid, _, conn) = f.session(EditGrants)
+    let intent = f.host.captureIntent(f.consent, sid, "x")
+    let ws = f.checkout(sid, conn, intent)
+    let root = f.host.workspaces[ws].root
+    let original = readFile(root / "src" / "main.c")
+    createSymlink("src", root / "srcdir")      # a directory symlink, inside
+    createDir(root / "adir")
+    proc write(path: string): OpResult =
+      let r = f.host.submitPlan(conn, f.planFor(sid, intent,
+        @[op(okSourceWrite, ws, {"path": path, "content": "overwritten"})],
+        @["source.write:hello"]))
+      f.host.execute(conn, r.planId.hex).results[0]
+    let through = write("srcdir/main.c")
+    check through.status == osFailed
+    check through.detail.startsWith("path-escape")
+    check readFile(root / "src" / "main.c") == original
+    let dir = write("adir")
+    check dir.status == osFailed
+    check dirExists(root / "adir")
+    when defined(posix):
+      discard mkfifo((root / "pipe").cstring, 0o600)
+      let fifo = write("pipe")
+      check fifo.status == osFailed
+      check fifo.detail.startsWith("operation-failed")
+    # Control: the same write through the real directory succeeds.
+    check write("src/main.c").status == osCompleted
+    check readFile(root / "src" / "main.c") == "overwritten"
+
+  test "Windows component names a Windows host refuses":
+    for bad in ["notes:private", "NUL", "nul.txt", "Com1", "lpt9.c",
+                "aux.tar.gz", "trailing.", "trailing "]:
+      checkpoint bad
+      check windowsNameProblem(bad).len > 0
+    for good in ["notes", "nullable.c", "COM10", "LPT0", "console.c",
+                 "con-figure", ".hidden"]:
+      checkpoint good
+      check windowsNameProblem(good) == ""
+    when defined(windows):
+      let f = newFixture("windows-names")
+      let (sid, _, conn) = f.session(EditGrants)
+      let intent = f.host.captureIntent(f.consent, sid, "x")
+      let ws = f.checkout(sid, conn, intent)
+      for bad in ["notes:private", "NUL", "src/aux.c"]:
+        checkpoint "write " & bad
+        let r = f.host.submitPlan(conn, f.planFor(sid, intent,
+          @[op(okSourceWrite, ws, {"path": bad, "content": "x"})],
+          @["source.write:hello"]))
+        let res = f.host.execute(conn, r.planId.hex).results[0]
+        check res.status == osFailed
+        check res.detail.startsWith("path-escape")
 
 suite "M0 — privilege escalation":
   test "operations need grants that are held, declared and approved":

@@ -1,0 +1,67 @@
+## ReproOS-Agent-Harbor-Integration M0: a cancelled operation leaves no
+## process of its tree running (spec §"Revocation", leased resources).
+##
+## Real processes: a shell that starts one grandchild in its process group
+## and another that leaves it (`setsid`, or `setpgrp` where there is no
+## `setsid` binary), which a `killpg` would not reach. `killProcessTree` must
+## end all of them. Nothing is mocked.
+
+import std/[os, osproc, posix, strutils, unittest]
+
+import repro_core/ambient_execution
+import repro_agent_backend/process_tree
+
+proc alive(pid: int): bool =
+  ## Running, not merely a zombie its parent has not reaped yet.
+  if pid <= 0 or posix.kill(Pid(pid), 0) != 0:
+    return false
+  let (state, code) = uncontrolledExecCmdEx("/bin/ps -o stat= -p " & $pid)
+  code == 0 and not state.strip.startsWith("Z")
+
+suite "M0 — a cancelled operation's process tree is stopped":
+  test "descendants that left the process group are stopped too":
+    let dir = getTempDir() / "t_ptree_" & $getCurrentProcessId()
+    removeDir(dir)
+    createDir(dir)
+    # The child writes the pids of its descendants, then waits.
+    let script = dir / "tree.sh"
+    writeFile(script, """
+sleep 300 &
+echo $! > "$1/grandchild.tmp" && mv "$1/grandchild.tmp" "$1/grandchild"
+if command -v setsid >/dev/null 2>&1; then
+  setsid sleep 300 &
+else
+  perl -e 'setpgrp(0, 0); exec @ARGV' sleep 300 &
+fi
+echo $! > "$1/detached.tmp" && mv "$1/detached.tmp" "$1/detached"
+wait
+""")
+    let p = uncontrolledStartProcess("/bin/sh", args = [script, dir],
+                                     options = {})
+    defer: p.close()
+    var waited = 0
+    while not (fileExists(dir / "grandchild") and
+               fileExists(dir / "detached")) and waited < 5000:
+      sleep(20)
+      waited += 20
+    let grandchild = parseInt(readFile(dir / "grandchild").strip)
+    let detached = parseInt(readFile(dir / "detached").strip)
+    # The detached one really left the child's process group.
+    for _ in 0 ..< 100:
+      if getpgid(Pid(detached)) != getpgid(Pid(p.processID)): break
+      sleep(20)
+    check getpgid(Pid(detached)) != getpgid(Pid(p.processID))
+    check alive(p.processID)
+    check alive(grandchild)
+    check alive(detached)
+    check grandchild in descendantsOf(p.processID)
+    check detached in descendantsOf(p.processID)
+    killProcessTree(p.processID)
+    discard p.waitForExit()
+    # The orphans are reaped by init; give it a moment.
+    for _ in 0 ..< 100:
+      if not alive(grandchild) and not alive(detached): break
+      sleep(20)
+    check not alive(grandchild)
+    check not alive(detached)
+    removeDir(dir)

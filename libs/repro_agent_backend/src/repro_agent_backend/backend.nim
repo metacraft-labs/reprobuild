@@ -24,7 +24,7 @@ import repro_project_dsl/install_mirror_resolver
 import repro_remix
 import repro_peer_cache/auth as peerAuth
 
-import ./[ownership, checkout, preview_strategy, stage]
+import ./[ownership, checkout, preview_strategy, process_tree, stage]
 
 type
   ReprobuildBackend* = ref object of Backend
@@ -82,9 +82,9 @@ proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
   ## `select` on the pipe, and `posix.read` returns what is there), so a
   ## chatty child cannot fill the pipe and a silent one cannot outlive its
   ## deadline. It waits at the host's cancellation checkpoint, so a
-  ## cancelled operation's child is terminated (then killed, after a grace
-  ## period) and `OperationCancelled` raised; what it printed is
-  ## discarded with it. Ambient by necessity for now (see `checkout.git`):
+  ## cancelled operation's whole process tree is stopped (`process_tree`)
+  ## and `OperationCancelled` raised; what it printed is discarded with
+  ## it. A timeout stops the tree the same way. Ambient by necessity for now (see `checkout.git`):
   ## the executables are the active generation's.
   let p = uncontrolledStartProcess(exe, workingDir = cwd, args = args,
                                    env = env, options = {poStdErrToStdOut})
@@ -94,12 +94,7 @@ proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
   let fd = cint(p.outputHandle)
   let deadline = epochTime() + float(b.timeoutSeconds)
   template stopCancelled() =
-    p.terminate()
-    let grace = epochTime() + 5
-    while p.running and epochTime() < grace:
-      sleep(10)
-    if p.running:
-      p.kill()
+    killProcessTree(p.processID)
     discard p.waitForExit()
     b.raiseCancelled()
   while true:
@@ -120,7 +115,7 @@ proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
         output.add buf.toOpenArray(0, n - 1).join("")
       break
     if epochTime() > deadline:
-      p.kill()
+      killProcessTree(p.processID)
       discard p.waitForExit()
       return (124, output & "\n[killed after " & $b.timeoutSeconds & "s]\n")
     if b.checkpoint():

@@ -283,6 +283,15 @@ proc persist(h: Host) =
   writeFile(tmp, bytes.toStr)
   moveFile(tmp, h.statePath)
 
+proc persistBestEffort(h: Host) =
+  ## Persist for an action that only takes authority away: the action has
+  ## taken effect in memory and stands even when the state cannot be
+  ## written now (a full disk); the next successful `persist` writes it.
+  try:
+    h.persist()
+  except IOError, OSError:
+    discard
+
 proc loadState(h: Host) =
   let v = decodeRecord(readFile(h.statePath).toBytes)
   for e in asArray(v.field("sessions"), "sessions", MaxSessionsPerUser * 64):
@@ -334,10 +343,11 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
       if s.state == ssActive:
         s.state = ssSuspended
         inc s.epoch
-        discard result.audit.append(AuditRecord(time: clock(), sessionId: id,
-          provider: s.provider, family: "session", kind: "restart",
-          decision: "recover"))
-    result.persist()
+        # Crash recovery's records may use the audit reserve.
+        discard result.audit.appendWithdrawal(AuditRecord(time: clock(),
+          sessionId: id, provider: s.provider, family: "session",
+          kind: "restart", decision: "recover"))
+    result.persistBestEffort()
 
 proc newConnection*(channel: AgentChannel): Connection =
   Connection(channel: channel)
@@ -366,14 +376,33 @@ proc record(h: Host; conn: Connection; family, kind, decision: string;
     reason: reason, planId: plan, intentId: intent, approvalId: approval,
     grant: grant, resultDigest: resultDigest))
 
+proc recordWithdrawal(h: Host; conn: Connection; family, kind,
+                      decision: string; reason = ""; plan = "";
+                      grant = "") =
+  ## Record an action that only takes authority away (§"Audit"): it is
+  ## written when it can be, owed when it cannot, and never holds the
+  ## action back.
+  let sid = if conn.isNil: "" else: conn.sessionId
+  let provider =
+    if sid.len > 0 and h.sessions.hasKey(sid): h.sessions[sid].provider
+    else: ""
+  discard h.audit.appendWithdrawal(AuditRecord(time: h.clock(),
+    sessionId: sid, provider: provider, family: family, kind: kind,
+    decision: decision, reason: reason, planId: plan, grant: grant))
+
 template audited(h: Host; conn: Connection; family, kind: string;
                  body: untyped): untyped =
   ## Run `body`; a refusal it raises is recorded before it propagates, so
-  ## every refused request is in the audit log (I-AGT-6).
+  ## every refused request is in the audit log (I-AGT-6). A refusal the log
+  ## cannot take (it is down to its reserve, or owes a withdrawal) is still
+  ## answered.
   try:
     body
   except AgentRefusal as e:
-    discard h.record(conn, family, kind, "refused", reason = $e.reason)
+    try:
+      discard h.record(conn, family, kind, "refused", reason = $e.reason)
+    except AgentRefusal, IOError, OSError:
+      discard
     raise
 
 proc requireChannel(conn: Connection; ch: AgentChannel; what: string) =
@@ -424,7 +453,10 @@ proc hello*(h: Host; conn: Connection; protocol: uint64;
       refuse(arUnsupportedProtocol, "protocol " & $protocol)
     conn.families = families
     conn.helloDone = true
-    discard h.record(conn, "hello", "hello", "allowed")
+    try:
+      discard h.record(conn, "hello", "hello", "allowed")
+    except AgentRefusal, IOError, OSError:
+      discard # negotiation has no effect, so the log does not gate it
     families
 
 # ---------------------------------------------------------------------
@@ -552,8 +584,8 @@ proc cancelRunning(h: Host; conn: Connection; sessionId, why: string;
     return
   let saved = conn.sessionId
   conn.sessionId = sessionId
-  discard h.record(conn, "plan", "cancel", "cancel", reason = why,
-                   plan = e.planIdHex)
+  h.recordWithdrawal(conn, "plan", "cancel", "cancel", reason = why,
+                     plan = e.planIdHex)
   conn.sessionId = saved
   e.cancelledBy = why
 
@@ -563,14 +595,15 @@ proc revokeGrant*(h: Host; conn: Connection; sessionId: string; g: Grant) =
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
+    h.recordWithdrawal(conn, "session", "revoke-grant", "revoke",
+                       grant = $g)
     let i = s.grants.find(g)
     if i >= 0:
       s.grants.delete(i)
     h.bumpEpoch(s)
-    discard h.record(conn, "session", "revoke-grant", "revoke", grant = $g)
-    h.persist()
     h.cancelRunning(conn, sessionId, "revocation of " & $g, g,
                     onlyIfUses = true)
+    h.persistBestEffort()
 
 proc revokeSession*(h: Host; conn: Connection; sessionId: string) =
   h.audited(conn, "session", "revoke"):
@@ -578,12 +611,12 @@ proc revokeSession*(h: Host; conn: Connection; sessionId: string) =
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
+    h.recordWithdrawal(conn, "session", "revoke", "revoke")
     if s.state != ssClosed:
       s.state = ssRevoked
     h.bumpEpoch(s)
-    discard h.record(conn, "session", "revoke", "revoke")
-    h.persist()
     h.cancelRunning(conn, sessionId, "revocation of the session")
+    h.persistBestEffort()
 
 # ---------------------------------------------------------------------
 # Plan checking.
@@ -683,8 +716,8 @@ proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
       # effect, it voids the session's approvals and cancels its running
       # operation exactly as the loss of the connection would.
       conn.sessionId = sessionId
-      discard h.record(conn, "session", "attach", "replace",
-                       reason = "attachment " & $s.attachGen)
+      h.recordWithdrawal(conn, "session", "attach", "replace",
+                         reason = "attachment " & $s.attachGen)
       s.state = ssSuspended
       h.bumpEpoch(s)
       h.cancelRunning(conn, s.id, "the replacement of the provider's connection")
@@ -778,7 +811,7 @@ proc rejectPlan*(h: Host; conn: Connection; planIdHex: string) =
     h.plans.del(planIdHex)
     let saved = conn.sessionId
     conn.sessionId = sid
-    discard h.record(conn, "approval", "reject", "reject", plan = planIdHex)
+    h.recordWithdrawal(conn, "approval", "reject", "reject", plan = planIdHex)
     conn.sessionId = saved
 
 proc checkApproval(h: Host; s: Session; p: PendingPlan;
@@ -898,8 +931,15 @@ proc execute*(h: Host; conn: Connection; planIdHex: string;
       if failed or ex.cancelledBy.len > 0 or s.state != ssActive:
         result.results.add OpResult(status: osNotRun)
         continue
-      discard h.record(conn, $familyOf(op.kind), $op.kind, "allowed",
-                       plan = planIdHex, approval = consumed)
+      try:
+        discard h.record(conn, $familyOf(op.kind), $op.kind, "allowed",
+                         plan = planIdHex, approval = consumed)
+      except AgentRefusal:
+        # The log cannot take the decision (it owes a withdrawal, or is
+        # down to its reserve), so the operation does not start.
+        failed = true
+        result.results.add OpResult(status: osNotRun)
+        continue
       var r: OpResult
       s.running = $op.kind
       ex.op = op
@@ -919,13 +959,17 @@ proc execute*(h: Host; conn: Connection; planIdHex: string;
       s.evidence[r.resultId.hex] = EvidenceRecord(planId: p.id, index: i,
         kind: op.kind, status: r.status, detail: r.detail, output: r.output)
       s.lastResults.add s.evidence[r.resultId.hex]
-      discard h.record(conn, $familyOf(op.kind), $op.kind, "result",
-                       reason = $r.status, plan = planIdHex,
-                       resultDigest = r.resultId.hex)
+      # What an operation did has happened: its record, like a
+      # withdrawal's, is owed when the log cannot take it, never lost and
+      # never a reason to drop the report.
+      discard h.audit.appendWithdrawal(AuditRecord(time: h.clock(),
+        sessionId: s.id, provider: s.provider, family: $familyOf(op.kind),
+        kind: $op.kind, decision: "result", reason: $r.status,
+        planId: planIdHex, resultDigest: r.resultId.hex))
       if r.status != osCompleted:
         failed = true
       result.results.add r
-    h.persist() # workspaces the plan created
+    h.persistBestEffort() # workspaces the plan created
 
 proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
   ## §"Cancellation": a provider cancels a plan of its own session, the
@@ -955,8 +999,8 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
         "roll back instead")
     let saved = conn.sessionId
     conn.sessionId = sid
-    discard h.record(conn, "plan", "cancel", "cancel", reason = by,
-                     plan = planIdHex)
+    h.recordWithdrawal(conn, "plan", "cancel", "cancel", reason = by,
+                       plan = planIdHex)
     conn.sessionId = saved
     if running:
       e.cancelledBy = by
@@ -992,12 +1036,16 @@ proc disconnect*(h: Host; conn: Connection) =
     if s.attachment == conn:
       s.attachment = nil
     if s.state == ssActive:
+      h.recordWithdrawal(conn, "session", "disconnect", "suspend")
       s.state = ssSuspended
       h.bumpEpoch(s)
-      discard h.record(conn, "session", "disconnect", "suspend")
-      h.persist()
       h.cancelRunning(conn, s.id, "the provider's disconnection")
+      h.persistBestEffort()
   conn.sessionId = ""
+
+proc owesAudit*(h: Host): bool = h.audit.owes
+  ## Whether a withdrawal took effect that the audit log does not hold yet;
+  ## while it does, the host serves no request that has an effect.
 
 proc session*(h: Host; sessionId: string): Session =
   ## Read access for the consent surface's view (`surface`).

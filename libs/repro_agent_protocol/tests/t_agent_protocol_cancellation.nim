@@ -94,11 +94,15 @@ type Fixture = object
   intent: Intent
   ws: string
 
-proc newFixture(name: string): Fixture =
-  let root = getTempDir() / "t_cancel_" & name & "_" & $getCurrentProcessId()
+proc fixtureRoot(name: string): string =
+  getTempDir() / "t_cancel_" & name & "_" & $getCurrentProcessId()
+
+proc newFixture(name: string; auditOnDisk = false): Fixture =
+  let root = fixtureRoot(name)
   removeDir(root)
   result.b = SlowBackend(active: "gen-1")
-  result.h = newHost(result.b, root / "ws")
+  result.h = newHost(result.b, root / "ws",
+                     auditPath = if auditOnDisk: root / "audit.log" else: "")
   result.consent = newConnection(chConsent)
   discard result.h.hello(result.consent, ProtocolVersion,
                          {low(Family) .. high(Family)})
@@ -135,6 +139,17 @@ proc onceRunning(f: Fixture; action: proc ()) =
         done = true
         action()
       sleep(waitMs)
+
+template expectRefusal(body: untyped): AgentRefusalReason =
+  var reason = arMalformed
+  var refused = false
+  try:
+    body
+  except AgentRefusal as e:
+    refused = true
+    reason = e.reason
+  check refused
+  reason
 
 proc auditKinds(f: Fixture): seq[string] =
   f.h.audit.records.filterIt(it.sessionId == f.sid).
@@ -296,6 +311,64 @@ suite "M0 — cancellation of running operations":
     let rep = f.h.execute(f.agent, f.buildThenTest())
     check rep.results[0].detail == "cancelled: by revocation of the session"
     check not processExists(f.b.childPid)
+
+  test "a revocation is not held back by a full audit volume":
+    # Spec §"Audit", I-AGT-6: an action that only takes authority away
+    # takes effect even when its record cannot be written; the host then
+    # serves nothing with an effect until the record is written.
+    let f = newFixture("audit-full", auditOnDisk = true)
+    var free = high(int64)
+    f.h.audit.freeSpace = proc (dir: string): int64 {.gcsafe.} =
+      {.cast(gcsafe).}: free
+    let logged = f.h.audit.records.len
+    f.onceRunning(proc () =
+      free = 0 # the volume fills while the build runs
+      f.h.revokeGrant(f.consent, f.sid, g("build.run:hello")))
+    let rep = f.h.execute(f.agent, f.buildThenTest())
+    # The revocation took effect: the build was cancelled, its process is
+    # gone, the grant is no longer held.
+    check rep.results[0].detail == "cancelled: by revocation of build.run:hello"
+    check rep.results[1].status == osNotRun
+    check not processExists(f.b.childPid)
+    check g("build.run:hello") notin f.h.sessionGrants(f.sid)
+    check f.h.owesAudit()
+    # Nothing with an effect is served while its record is owed.
+    let intentRefused = expectRefusal:
+      discard f.h.captureIntent(f.consent, f.sid, "go on")
+    check intentRefused == arBoundsExceeded
+    let planRefused = expectRefusal:
+      discard f.h.submitPlan(f.agent, Plan(sessionId: f.sid,
+        intentId: intentId(f.intent), baseGeneration: "gen-1",
+        operations: @[op(okTestRun, f.ws)],
+        declaredCapabilities: @[g("test.run:hello")]))
+    check planRefused == arBoundsExceeded
+    # Taking authority away is still served.
+    f.h.revokeGrant(f.consent, f.sid, g("test.run:hello"))
+    check g("test.run:hello") notin f.h.sessionGrants(f.sid)
+    # Once the volume has room, the owed records are written first, in
+    # order, and the host serves again.
+    free = high(int64)
+    discard f.h.captureIntent(f.consent, f.sid, "go on")
+    check not f.h.owesAudit()
+    let log = newAuditLog(fixtureRoot("audit-full") / "audit.log")
+    check log.verify()
+    let kinds = log.records[logged .. ^1].mapIt(it.kind & "/" & it.decision)
+    let revoke = kinds.find("revoke-grant/revoke")
+    check revoke >= 0
+    check kinds.find("cancel/cancel") > revoke
+    check kinds.find("capture/allowed") > kinds.find("cancel/cancel")
+
+  test "ordinary requests may not use the audit reserve; withdrawals may":
+    let f = newFixture("audit-reserve", auditOnDisk = true)
+    let reserve = f.h.audit.reserveBytes
+    f.h.audit.freeSpace = proc (dir: string): int64 {.gcsafe.} =
+      reserve + 100
+    let refused = expectRefusal:
+      discard f.h.captureIntent(f.consent, f.sid, "more")
+    check refused == arBoundsExceeded
+    f.h.revokeGrant(f.consent, f.sid, g("test.run:hello"))
+    check not f.h.owesAudit() # written, into the reserve
+    check f.h.audit.records[^1].kind == "revoke-grant"
 
   proc stagedActivation(f: Fixture): string =
     let hex = f.submit(@[op(okGenerationActivate, "gen-2")],
