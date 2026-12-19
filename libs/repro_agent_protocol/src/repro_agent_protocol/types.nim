@@ -215,6 +215,16 @@ type
     resultId*: Digest32
       ## Set by the host: the identity of this result, which a later plan
       ## cites as evidence (§"Evidence").
+    workspace*: string
+      ## What the operation made, each under its own key on the wire
+      ## (§"Messages"), so a provider never parses `detail`: the workspace
+      ## of `checkout.create`, `checkout.reapply` and `remix.compose` (set
+      ## by the host), the release of `generation.stage`, and the
+      ## generation and the one it replaced of `generation.activate` and
+      ## `generation.rollback` (set by the backend). "" when not made.
+    release*: string
+    generation*: string
+    previous*: string
 
 proc refuse*(reason: AgentRefusalReason; detail: string) {.noreturn.} =
   ## Raise the refusal for `reason`. Every refusal goes through here so a

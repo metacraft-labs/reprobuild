@@ -84,7 +84,8 @@ method generation(b: ConformanceBackend; ws: Workspace; op: Operation): OpResult
   case op.kind
   of okGenerationStage:
     b.calls.add "generation.stage " & ws.package
-    OpResult(status: osCompleted, detail: "release=" & FixtureRelease)
+    OpResult(status: osCompleted, detail: "release=" & FixtureRelease,
+             release: FixtureRelease)
   of okGenerationActivate:
     b.calls.add "generation.activate " & op.target
     if op.target != FixtureRelease:
@@ -92,11 +93,14 @@ method generation(b: ConformanceBackend; ws: Workspace; op: Operation): OpResult
     let previous = b.active
     b.active = FixtureActivated
     OpResult(status: osCompleted,
-             detail: "generation=" & b.active & " previous=" & previous)
+             detail: "generation=" & b.active & " previous=" & previous,
+             generation: b.active, previous: previous)
   else:
     b.calls.add "generation.rollback " & op.target
+    let previous = b.active
     b.active = op.target
-    OpResult(status: osCompleted, detail: "generation=" & b.active)
+    OpResult(status: osCompleted, detail: "generation=" & b.active,
+             generation: b.active, previous: previous)
 
 method remix(b: ConformanceBackend; ws: Workspace; op: Operation): OpResult =
   b.calls.add $op.kind & " " & ws.package & " " & op.arg("release")

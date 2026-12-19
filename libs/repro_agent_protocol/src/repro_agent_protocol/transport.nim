@@ -43,7 +43,7 @@ else:
 
 import repro_core/file_lock
 
-import ./[types, host, wire, desktop]
+import ./[types, canonical, host, wire, desktop]
 
 type
   PeerCred* = object
@@ -231,6 +231,10 @@ proc serve(s: HostServer; sock: Stream; channel: AgentChannel;
                      queue: initDeque[seq[byte]]())
   if channel == chConsent:
     st.conn.desktop = desktopOfPid(peerPid)
+  else:
+    st.conn.onEvent = proc (e: HostEvent) {.gcsafe.} =
+      # In order with the responses: sends are chained.
+      {.cast(gcsafe).}: st.send(encodeEvent(e))
   st.conn.closer = proc () {.gcsafe.} =
     # Another connection replaced this one as its session's attachment.
     # Queued requests are dropped; shutting the socket down ends the read
@@ -425,6 +429,11 @@ proc stop*(s: HostServer) =
 
 type HostClient* = ref object
   sock: Stream
+  events: Deque[seq[byte]]
+    ## Events read while waiting for a response (§"Messages": an event
+    ## carries no `outcome`), kept for `receiveEvent`.
+  responses: Deque[seq[byte]]
+    ## Responses read while waiting for an event, kept for `receive`.
 
 when defined(windows):
   proc connectHost*(path: string;
@@ -432,26 +441,63 @@ when defined(windows):
     ## Connect to a host channel. `level` is the impersonation level the
     ## client grants; the protocol's is `ciIdentification`, and a host
     ## refuses a client it cannot identify.
-    return HostClient(sock: await openPipe(path, level))
+    return HostClient(sock: await openPipe(path, level),
+                      events: initDeque[seq[byte]](),
+                      responses: initDeque[seq[byte]]())
 
   proc newHostClient*(pipe: PipeStream): HostClient =
     ## A client over a pipe the caller opened itself (`openPipeNow`), for
     ## a caller that must open it under another token.
-    HostClient(sock: pipe)
+    HostClient(sock: pipe, events: initDeque[seq[byte]](),
+               responses: initDeque[seq[byte]]())
 else:
   proc connectHost*(path: string): Future[HostClient] {.async.} =
     let sock = newAsyncSocket(Domain.AF_UNIX, SockType.SOCK_STREAM,
                               Protocol.IPPROTO_IP)
     await sock.connectUnix(path)
-    return HostClient(sock: sock)
+    return HostClient(sock: sock, events: initDeque[seq[byte]](),
+                      responses: initDeque[seq[byte]]())
 
 proc send*(c: HostClient; payload: seq[byte]) {.async.} =
   ## Send one request frame without waiting for its response.
   await c.sock.sendBytes(toWire(payload))
 
-proc receive*(c: HostClient): Future[seq[byte]] =
-  ## The next response frame; empty when the host closed the connection.
-  readFrame(c.sock)
+proc isEventFrame*(payload: openArray[byte]): bool =
+  ## Whether a frame from the host is an event: a record with `kind` and
+  ## no `outcome`.
+  try:
+    let v = decodeRecord(payload)
+    v.field("outcome").isNil and not v.field("kind").isNil
+  except AgentRefusal, CatchableError:
+    false
+
+proc receive*(c: HostClient): Future[seq[byte]] {.async.} =
+  ## The next response frame, keeping any event that arrives first for
+  ## `receiveEvent`; empty when the host closed the connection.
+  if c.responses.len > 0:
+    return c.responses.popFirst()
+  while true:
+    let f = await readFrame(c.sock)
+    if f.len > 0 and isEventFrame(f):
+      c.events.addLast f
+      continue
+    return f
+
+proc receiveEvent*(c: HostClient): Future[seq[byte]] {.async.} =
+  ## The next event frame, keeping any response that arrives first for
+  ## `receive`; empty when the host closed the connection.
+  if c.events.len > 0:
+    return c.events.popFirst()
+  while true:
+    let f = await readFrame(c.sock)
+    if f.len > 0 and not isEventFrame(f):
+      c.responses.addLast f
+      continue
+    return f
+
+proc pendingEvents*(c: HostClient): int =
+  ## Events already read and not yet taken by `receiveEvent`.
+  c.events.len
 
 proc request*(c: HostClient; payload: seq[byte]): Future[seq[byte]] {.async.} =
   ## Send one request frame and wait for its response frame; empty when

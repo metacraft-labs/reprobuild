@@ -165,11 +165,31 @@ type
       ## Installed by the transport: closes this connection. The host
       ## calls it when another connection replaces this one as its
       ## session's attachment.
+    onEvent*: proc (e: HostEvent) {.gcsafe.}
+      ## Installed by the transport on a provider connection: sends one
+      ## event. nil for a connection that cannot receive events.
     desktop*: string
       ## The desktop session of a consent peer (`desktop.desktopOfPid`),
       ## set by the transport at accept; "" when unknown. A session records
       ## the desktop of the surface that created it, and a surface reaches
       ## only its own desktop's sessions (§"Parties").
+
+  HostEventKind* = enum
+    hePlanDecided = "plan.decided"
+    heIntentCaptured = "intent.captured"
+
+  HostEvent* = object
+    ## A message the host sends a provider on its own initiative
+    ## (§"Messages", events): only to the session's current attachment,
+    ## never queued.
+    case kind*: HostEventKind
+    of hePlanDecided:
+      plan*: Digest32
+      approved*: bool
+      approval*: string ## the approval id when approved
+    of heIntentCaptured:
+      intent*: Digest32
+      text*: string
 
   PlanReceipt* = object
     planId*: Digest32
@@ -517,6 +537,19 @@ proc requireOwnDesktopPlan(h: Host; conn: Connection; planIdHex, sid: string) =
   ## Refuse, as an unknown plan, a plan of another desktop's session.
   if h.sessions.hasKey(sid) and conn.ofOtherDesktop(h.sessions[sid]):
     refuse(arPlanUnknown, planIdHex)
+
+proc emit(h: Host; sessionId: string; e: HostEvent) =
+  ## Send `e` to the session's current attachment, if any. Events are not
+  ## queued: a session that resumes submits its plans again.
+  if not h.sessions.hasKey(sessionId):
+    return
+  let a = h.sessions[sessionId].attachment
+  if a.isNil or a.onEvent.isNil:
+    return
+  try:
+    a.onEvent(e)
+  except CatchableError:
+    discard # a broken attachment is the transport's to notice
 
 proc bumpEpoch(h: Host; s: Session) =
   ## Any change to a session's authority voids its outstanding approvals
@@ -1033,6 +1066,7 @@ proc runOne(h: Host; s: Session; op: Operation): OpResult =
       h.workspaces[wid] = Workspace(id: wid, sessionId: s.id,
                                     package: op.target, root: root)
       result.detail = wid
+      result.workspace = wid
     else:
       removeDir(root)
   of okSourceRead:

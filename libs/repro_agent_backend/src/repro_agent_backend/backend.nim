@@ -364,7 +364,7 @@ proc stageChange(b: ReprobuildBackend; ws: Workspace; op: Operation): OpResult =
     healthChecks: m.healthChecks)
   b.staged[toHex(rid)] = change
   OpResult(status: osCompleted, detail: "release=" & toHex(rid) &
-    " prefix=" & rel, output: patch)
+    " prefix=" & rel, output: patch, release: toHex(rid))
 
 proc activate(b: ReprobuildBackend; op: Operation): OpResult =
   if not b.staged.hasKey(op.target):
@@ -382,7 +382,7 @@ proc activate(b: ReprobuildBackend; op: Operation): OpResult =
       return failed("health check failed (" & why & "); rolled back to " &
         "generation " & previous)
   OpResult(status: osCompleted, detail: "generation=" & next &
-    " previous=" & previous)
+    " previous=" & previous, generation: next, previous: previous)
 
 method generation*(b: ReprobuildBackend; ws: Workspace;
                    op: Operation): OpResult =
@@ -393,8 +393,11 @@ method generation*(b: ReprobuildBackend; ws: Workspace;
     of okGenerationStage: b.stageChange(ws, op)
     of okGenerationActivate: b.activate(op)
     of okGenerationRollback:
+      let previous = b.driver.current()
       b.driver.rollbackTo(op.target)
-      OpResult(status: osCompleted, detail: "generation=" & b.driver.current())
+      let now = b.driver.current()
+      OpResult(status: osCompleted, detail: "generation=" & now,
+               generation: now, previous: previous)
     else: failed("not a generation operation")
   except StageError, CheckoutError, RemixError, KeyError, OSError:
     failed(getCurrentExceptionMsg())

@@ -81,3 +81,19 @@ when defined(posix):
     discard posix.kill(Pid(root), SIGKILL)
     for d in victims:
       discard posix.kill(Pid(d), SIGKILL)
+
+elif defined(windows):
+  import std/osproc
+
+  import repro_core/ambient_execution
+
+  proc killProcessTree*(root: int) =
+    ## Terminate `root` and every descendant: `taskkill /T` walks the
+    ## parent links the same way. A job object, which would also hold a
+    ## process that outlived its parent, is the containment to come.
+    try:
+      discard uncontrolledExecCmdEx("taskkill /PID " & $root & " /T /F",
+                                    options = {poUsePath})
+    except OSError:
+      discard
+
