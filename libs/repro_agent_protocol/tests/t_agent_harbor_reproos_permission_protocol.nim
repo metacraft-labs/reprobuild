@@ -254,6 +254,69 @@ suite "M0 — confused deputy":
     f.host.attach(rightful, sb, secretB)
     check f.backend.calls.countIt(it.startsWith("generation")) == 0
 
+  test "a surface sees and cancels only its own desktop's sessions":
+    # One host per user; two desktop sessions of that user each run a
+    # consent surface. The transport tags each surface's connection with
+    # its peer's desktop (`desktopOfPid`); here they are set directly.
+    let f = newFixture("desktops")
+    let left = newConnection(chConsent)
+    left.desktop = "3"
+    let right = newConnection(chConsent)
+    right.desktop = "7"
+    for c in [left, right]:
+      discard f.host.hello(c, ProtocolVersion, AllFamilies)
+    let (ls, lsecret) = f.host.createSession(left, "agent-harbor",
+                                             EditGrants.map(g))
+    let (rs, _) = f.host.createSession(right, "agent-harbor",
+                                       EditGrants.map(g))
+    check f.host.session(ls).desktop == "3"
+    check f.host.sessionsOf(left) == @[ls]
+    check f.host.sessionsOf(right) == @[rs]
+    refuses(arWrongChannel): discard f.host.sessionsOf(newConnection(chProvider))
+    # The left session has a plan waiting.
+    let conn = newConnection(chProvider)
+    discard f.host.hello(conn, ProtocolVersion, AllFamilies)
+    f.host.attach(conn, ls, lsecret)
+    let intent = f.host.captureIntent(left, ls, "check it out")
+    let p = f.host.submitPlan(conn, f.planFor(ls, intent,
+      @[op(okCheckoutCreate, "hello")], @["workspace.create:hello"]))
+    # The right surface cannot reach any of it, and nothing changes.
+    let before = f.host.audit.records.len
+    refuses(arPlanUnknown): discard f.host.cancel(right, p.planId.hex)
+    refuses(arPlanUnknown): discard f.host.showPlan(right, p.planId.hex)
+    refuses(arPlanUnknown): f.host.rejectPlan(right, p.planId.hex)
+    refuses(arPlanUnknown): discard f.host.approvePlan(right, p.planId.hex)
+    refuses(arSessionUnknown): f.host.revokeSession(right, ls)
+    refuses(arSessionUnknown): f.host.revokeGrant(right, ls,
+                                                  g("build.run:hello"))
+    refuses(arSessionUnknown): discard f.host.captureIntent(right, ls, "x")
+    check f.host.sessionState(ls) == ssActive
+    check f.host.sessionGrants(ls) == sortedUnique(EditGrants.map(g))
+    check f.host.showPlan(left, p.planId.hex).sessionId == ls
+    # Each refusal is audited and nothing else was recorded.
+    check f.host.audit.records[before .. ^1].allIt(it.decision == "refused")
+    # Control: the left surface cancels its own plan, and the provider's
+    # own cancellation is not a surface's and is unaffected.
+    check f.host.cancel(left, p.planId.hex) == "withdrawn"
+    let p2 = f.host.submitPlan(conn, f.planFor(ls, intent,
+      @[op(okCheckoutCreate, "hello")], @["workspace.create:hello"]))
+    check f.host.cancel(conn, p2.planId.hex) == "withdrawn"
+
+  test "the desktop of a peer is its logind session":
+    check desktopOfCgroup("0::/user.slice/user-1000.slice/session-3.scope\n") == "3"
+    check desktopOfCgroup(
+      "12:pids:/user.slice/user-1000.slice/session-c2.scope\n" &
+      "0::/user.slice/user-1000.slice/session-c2.scope\n") == "c2"
+    # A user service is in no desktop session.
+    check desktopOfCgroup("0::/user.slice/user-1000.slice/user@1000.service/" &
+                          "app.slice/agent.service\n") == ""
+    check desktopOfCgroup("") == ""
+    check desktopOfPid(-1) == ""
+    when defined(linux):
+      # This test's own process, read the way the transport reads a peer.
+      check desktopOfPid(getCurrentProcessId()) ==
+        desktopOfCgroup(readFile("/proc/self/cgroup"))
+
 suite "M0 — stale approvals":
   proc staged(name: string): tuple[f: Fixture; sid, secret: string;
                                    conn: Connection; intent: Intent;

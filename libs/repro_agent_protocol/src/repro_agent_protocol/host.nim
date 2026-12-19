@@ -13,7 +13,7 @@
 ## connection is attached to, not a session id in the request, decides
 ## whose authority is used.
 
-import std/[os, sets, strutils, tables, times]
+import std/[algorithm, os, sets, strutils, tables, times]
 
 import cbor
 
@@ -92,6 +92,8 @@ type
       ## Hex id of the most recently captured intent.
     plannedSinceIntent*: bool
       ## Whether a plan was submitted after `lastIntent` was captured.
+    desktop*: string
+      ## The desktop the session was created from (§"Parties").
     items: Table[string, string]
       ## The captured `context.file` items, by grant: grant text to hex
       ## item id. At most one per grant, fixed once captured.
@@ -163,6 +165,11 @@ type
       ## Installed by the transport: closes this connection. The host
       ## calls it when another connection replaces this one as its
       ## session's attachment.
+    desktop*: string
+      ## The desktop session of a consent peer (`desktop.desktopOfPid`),
+      ## set by the transport at accept; "" when unknown. A session records
+      ## the desktop of the surface that created it, and a surface reaches
+      ## only its own desktop's sessions (§"Parties").
 
   PlanReceipt* = object
     planId*: Digest32
@@ -270,6 +277,7 @@ proc encodeState(h: Host): seq[byte] =
       tp("grants", cArray(grants)), tp("epoch", cUInt(s.epoch)),
       tp("intents", cArray(ints)),
       tp("items", cArray(items)),
+      tp("desktop", cText(s.desktop)),
       tp("expires", cUInt(uint64(max(s.expiresAt, 0))))])
   for id, w in h.workspaces:
     workspaces.add cMap([tp("id", cText(w.id)), tp("session", cText(w.sessionId)),
@@ -330,6 +338,9 @@ proc loadState(h: Host) =
       s.grants.add parseGrant(asText(g, "grant"))
     for i in asArray(e.field("intents"), "intents", 1 shl 16):
       s.intents.incl asText(i, "intent")
+    let desktop = e.field("desktop")
+    if not desktop.isNil:
+      s.desktop = asText(desktop, "desktop")
     let items = e.field("items")
     if not items.isNil:
       for it in asArray(items, "items", MaxGrantsPerSession):
@@ -492,6 +503,21 @@ proc attachedSession(h: Host; conn: Connection): Session =
 
 proc holds(s: Session; g: Grant): bool = g in s.grants
 
+proc ofOtherDesktop(conn: Connection; s: Session): bool =
+  ## Whether a consent connection names a session another desktop created:
+  ## to that surface such a session does not exist (§"Parties").
+  conn.channel == chConsent and s.desktop != conn.desktop
+
+proc requireOwnDesktop(h: Host; conn: Connection; sid: string) =
+  ## Refuse, as an unknown session, one of another desktop.
+  if h.sessions.hasKey(sid) and conn.ofOtherDesktop(h.sessions[sid]):
+    refuse(arSessionUnknown, "no session " & sid)
+
+proc requireOwnDesktopPlan(h: Host; conn: Connection; planIdHex, sid: string) =
+  ## Refuse, as an unknown plan, a plan of another desktop's session.
+  if h.sessions.hasKey(sid) and conn.ofOtherDesktop(h.sessions[sid]):
+    refuse(arPlanUnknown, planIdHex)
+
 proc bumpEpoch(h: Host; s: Session) =
   ## Any change to a session's authority voids its outstanding approvals
   ## (§"Revocation").
@@ -564,7 +590,8 @@ proc createSession*(h: Host; conn: Connection; provider: string;
     let secret = randomHex(32)
     h.sessions[sid] = Session(id: sid, provider: provider,
       secretDigest: secretDigestOf(secret), state: ssActive,
-      grants: sortedUnique(grants), expiresAt: h.clock() + lifetimeSeconds)
+      grants: sortedUnique(grants), expiresAt: h.clock() + lifetimeSeconds,
+      desktop: conn.desktop)
     let saved = conn.sessionId
     conn.sessionId = sid
     for g in sortedUnique(grants):
@@ -580,6 +607,7 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
   ## be grants the session holds: an intent cannot smuggle context.
   h.audited(conn, "intent", "capture"):
     conn.requireChannel(chConsent, "intent capture")
+    h.requireOwnDesktop(conn, sessionId)
     if text.len > MaxIntentTextBytes:
       refuse(arBoundsExceeded, "intent text")
     let s = h.requireLive(sessionId)
@@ -621,6 +649,7 @@ proc captureContextFile*(h: Host; conn: Connection; sessionId, path: string;
   ## refuses, so nothing can make the host take the path's later contents.
   h.audited(conn, "context", "capture"):
     conn.requireChannel(chConsent, "context capture")
+    h.requireOwnDesktop(conn, sessionId)
     let s = h.requireLive(sessionId)
     if bytes.len > MaxContextItemBytes:
       refuse(arBoundsExceeded, "a context file of " & $bytes.len & " bytes")
@@ -682,6 +711,7 @@ proc showEvidence*(h: Host; conn: Connection; sessionId,
   ## the before/after preview, a test run, a diff, an ownership record.
   h.audited(conn, "evidence", "show"):
     conn.requireChannel(chConsent, "evidence display")
+    h.requireOwnDesktop(conn, sessionId)
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
@@ -725,6 +755,7 @@ proc cancelRunning(h: Host; conn: Connection; sessionId, why: string;
 proc revokeGrant*(h: Host; conn: Connection; sessionId: string; g: Grant) =
   h.audited(conn, "session", "revoke-grant"):
     conn.requireChannel(chConsent, "revocation")
+    h.requireOwnDesktop(conn, sessionId)
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
@@ -742,6 +773,7 @@ proc revokeGrant*(h: Host; conn: Connection; sessionId: string; g: Grant) =
 proc revokeSession*(h: Host; conn: Connection; sessionId: string) =
   h.audited(conn, "session", "revoke"):
     conn.requireChannel(chConsent, "revocation")
+    h.requireOwnDesktop(conn, sessionId)
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
@@ -893,6 +925,7 @@ proc showPlan*(h: Host; conn: Connection; planIdHex: string): Plan =
     conn.requireChannel(chConsent, "plan display")
     if not h.plans.hasKey(planIdHex):
       refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     h.plans[planIdHex].plan
 
 iterator pendingPlansNeedingApproval*(h: Host; sessionId: string):
@@ -920,6 +953,7 @@ proc approvePlan*(h: Host; conn: Connection; planIdHex: string;
     conn.requireChannel(chConsent, "approval")
     if not h.plans.hasKey(planIdHex):
       refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     let p = h.plans[planIdHex]
     let s = h.requireLive(p.plan.sessionId)
     let now = h.clock()
@@ -942,6 +976,7 @@ proc rejectPlan*(h: Host; conn: Connection; planIdHex: string) =
     conn.requireChannel(chConsent, "rejection")
     if not h.plans.hasKey(planIdHex):
       refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     let sid = h.plans[planIdHex].plan.sessionId
     h.plans.del(planIdHex)
     let saved = conn.sessionId
@@ -1121,6 +1156,7 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
       if running: e.sessionId
       elif h.plans.hasKey(planIdHex): h.plans[planIdHex].plan.sessionId
       else: refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, sid)
     let by =
       if conn.channel == chConsent: "the user"
       else:
@@ -1147,6 +1183,15 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
 proc executingPlan*(h: Host): string =
   ## The hex id of the plan executing now, "" when none is.
   if h.executing.isNil: "" else: h.executing.planIdHex
+
+proc sessionsOf*(h: Host; conn: Connection): seq[string] =
+  ## The sessions a consent surface shows: those created from its own
+  ## desktop, sorted by id.
+  conn.requireChannel(chConsent, "the session list")
+  for id, s in h.sessions:
+    if not conn.ofOtherDesktop(s):
+      result.add id
+  result.sort()
 
 proc cancellable*(h: Host; sessionId: string): bool =
   ## Whether `sessionId` has a running operation a cancellation can still

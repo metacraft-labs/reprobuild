@@ -43,7 +43,7 @@ else:
 
 import repro_core/file_lock
 
-import ./[types, host, wire]
+import ./[types, host, wire, desktop]
 
 type
   PeerCred* = object
@@ -222,11 +222,15 @@ proc enqueue(st: ConnState; req: seq[byte]) =
         {.cast(gcsafe).}: st.drain())
 
 proc serve(s: HostServer; sock: Stream; channel: AgentChannel;
-           first: seq[byte]) {.async.} =
+           first: seq[byte]; peerPid: int) {.async.} =
   ## Serve an admitted peer. `first`, when not empty, is a request already
-  ## read (on Windows, the frame whose header was read to identify it).
+  ## read (on Windows, the frame whose header was read to identify it). A
+  ## consent peer's connection carries the desktop of its pid, so the
+  ## sessions it creates record that desktop (§"Parties").
   let st = ConnState(server: s, sock: sock, conn: newConnection(channel),
                      queue: initDeque[seq[byte]]())
+  if channel == chConsent:
+    st.conn.desktop = desktopOfPid(peerPid)
   st.conn.closer = proc () {.gcsafe.} =
     # Another connection replaced this one as its session's attachment.
     # Queued requests are dropped; shutting the socket down ends the read
@@ -270,12 +274,14 @@ when defined(windows):
     ## response: it is not a protocol participant.
     var admitted = false
     var first: seq[byte]
+    var pid = -1
     try:
       let n = await readHeader(pipe)
       if n >= 0:
         let cred =
           try: peerCred(pipe)
           except OSError: PeerCred(uid: -1, pid: -1, sid: "")
+        pid = cred.pid
         if cred.sid.len > 0 and cred.sid == s.ownSid and
             s.admitConsentPid(channel, cred.pid):
           first = await readBody(pipe, n)
@@ -287,17 +293,19 @@ when defined(windows):
     if not admitted:
       pipe.close()
       return
-    await s.serve(pipe, channel, first)
+    await s.serve(pipe, channel, first, pid)
 else:
-  proc admit(s: HostServer; client: AsyncSocket; channel: AgentChannel): bool =
-    ## The peer-credential checks. A refused peer is closed without a
+  proc admit(s: HostServer; client: AsyncSocket;
+             channel: AgentChannel): tuple[ok: bool; pid: int] =
+    ## The peer-credential checks, and the peer's pid (-1 when the
+    ## platform does not report it). A refused peer is closed without a
     ## response: it is not a protocol participant.
     let cred =
       try: peerCred(client.getFd)
-      except OSError: return false
+      except OSError: return (false, -1)
     if cred.uid != int(getuid()):
-      return false
-    s.admitConsentPid(channel, cred.pid)
+      return (false, cred.pid)
+    (s.admitConsentPid(channel, cred.pid), cred.pid)
 
 proc acceptLoop(s: HostServer; listener: Listener;
                 channel: AgentChannel) {.async.} =
@@ -313,8 +321,9 @@ proc acceptLoop(s: HostServer; listener: Listener;
     when defined(windows):
       asyncCheck s.admitAndServe(client, channel)
     else:
-      if s.admit(client, channel):
-        asyncCheck s.serve(client, channel, @[])
+      let (ok, pid) = s.admit(client, channel)
+      if ok:
+        asyncCheck s.serve(client, channel, @[], pid)
       else:
         client.close()
 
