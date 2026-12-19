@@ -52,8 +52,8 @@
 ## No mocks: the manifest edits are read back through the real strict readers
 ## and the real resolver, and the commits land in a real git repo.
 
-import std/[algorithm, json, options, os, osproc, strutils, tempfiles,
-  unittest]
+import std/[algorithm, json, options, os, osproc, strutils, tables,
+  tempfiles, unittest]
 
 import repro_test_support
 import repro_test_support/reasoned_skip
@@ -453,6 +453,86 @@ suite "membership model — `repro ws sets` authoring":
         "--project=beta"])
       check aliasJson.code == 0
       check parseJson(aliasJson.output)["set"].getStr() == "beta"
+
+  test "repos_list_marks_first_party_by_owner_only":
+    ## Workspace-Settings-Files.md §9: `first_party` comes from the explicit
+    ## `[provenance] first_party_owners` list and the repository's fetch URL,
+    ## never from its checkout path or a built-in owner. A look-alike owner,
+    ## an unresolved prefix and a workspace without the table are not
+    ## first-party; a malformed entry, and the table in the local file, are
+    ## refused naming the file and the key.
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("no `git` on PATH: the fixture is a real git manifest repo")
+    else:
+      let fx = setupFixture(gitBin, "first-party")
+      defer: removeDir(fx.scratch)
+      let root = fx.workspaceRoot
+      createDir(root / "url-prefixes")
+      for (name, url) in [("acme", "https://github.com/acme"),
+                          ("acme-scp", "git@GitHub.com:Acme"),
+                          ("acme-evil", "https://github.com/acme-evil"),
+                          ("other", "https://github.com/other")]:
+        writeFile(root / "url-prefixes" / (name & ".toml"),
+          "schema = \"reprobuild.workspace.url-prefix.v1\"\n\n" &
+          "[url-prefix]\nname = \"" & name & "\"\nurl = \"" & url & "\"\n")
+      for (repo, path, prefix) in [
+          ("lib-a", "lib-a", "acme"),
+          ("lib-scp", "lib-scp", "acme-scp"),
+          ("lib-vendored", "third-party/lib-vendored", "acme"),
+          ("lib-evil", "lib-evil", "acme-evil"),
+          ("lib-other", "tools/lib-other", "other"),
+          ("lib-unresolved", "lib-unresolved", "nowhere")]:
+        writeFile(root / "repos" / (repo & ".toml"),
+          "schema = \"reprobuild.workspace.repo.v2\"\n\n" &
+          "[repo]\nname = \"" & repo & "\"\npath = \"" & path &
+          "\"\nurl_prefix = \"" & prefix & "\"\nmainline = \"dev\"\n")
+      let settingsFile = root / "repro-workspace.toml"
+      let settingsHead = "schema = \"reprobuild.workspace.settings.v1\"\n"
+
+      proc marks(): Table[string, bool] =
+        let listed = runRepro(fx, ["ws", "repos", "list", "--json", "--all"])
+        if listed.code != 0:
+          checkpoint("output: " & listed.output)
+        check listed.code == 0
+        for row in parseJson(listed.output)["repos"]:
+          result[row["repo"].getStr()] = row["first_party"].getBool()
+
+      writeFile(settingsFile, settingsHead &
+        "\n[provenance]\nfirst_party_owners = [\"github.com/acme\"]\n")
+      let withOwners = marks()
+      check withOwners["lib-a"]
+      check withOwners["lib-scp"]           # scp-like, other case
+      check withOwners["lib-vendored"]      # the path does not count
+      check not withOwners["lib-evil"]      # a look-alike owner
+      check not withOwners["lib-other"]     # third-party, outside third-party/
+      check not withOwners["lib-unresolved"]
+
+      # Negative control: no table, nothing first-party.
+      writeFile(settingsFile, settingsHead)
+      for repo, firstParty in marks():
+        checkpoint(repo)
+        check not firstParty
+
+      for bad in ["https://github.com/acme", "github.com/acme/lib-a",
+                  "github.com", "git@github.com/acme"]:
+        writeFile(settingsFile, settingsHead &
+          "\n[provenance]\nfirst_party_owners = [\"" & bad & "\"]\n")
+        let refused = runRepro(fx, ["ws", "repos", "list", "--json"])
+        checkpoint(bad & ": " & refused.output)
+        check refused.code != 0
+        check refused.output.contains("provenance.first_party_owners")
+        check refused.output.contains("repro-workspace.toml")
+
+      writeFile(settingsFile, settingsHead)
+      writeFile(root / "repro-workspace.local.toml",
+        "schema = \"reprobuild.workspace.settings-local.v1\"\n\n" &
+        "[provenance]\nfirst_party_owners = [\"github.com/acme\"]\n")
+      let local = runRepro(fx, ["ws", "repos", "list", "--json"])
+      checkpoint(local.output)
+      check local.code != 0
+      check local.output.contains("repro-workspace.local.toml")
+      check local.output.contains("provenance")
 
   test "t_definition_verbs_commit_only_their_own_paths":
     ## Regression: `commitAndPushManifest` staged its own paths and then ran

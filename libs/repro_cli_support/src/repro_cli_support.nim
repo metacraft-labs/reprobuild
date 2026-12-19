@@ -37,6 +37,7 @@ from repro_layout_analysis/partition import SearchOptions,
   defaultSearchOptions
 import repro_cli_support/force_push_records
 import repro_cli_support/repository_identities
+import repro_cli_support/first_party
 import repro_cli_support/health_progress
 import repro_cli_support/progress_heartbeat
 import repro_cli_support/store_bundle_cli
@@ -119765,6 +119766,17 @@ proc runWorkspaceReposCommand*(c: ReproCommandLineWorkspaceRepos): int =
         stderr.writeLine("repro workspace repos list: cannot resolve " &
           "repo-set '" & scopeSet & "': " & err.msg)
         return 1
+    # `first_party` (CLI/workspace.md §"`repro workspace repos`"): the owners
+    # the shared settings list, and the url prefixes each fragment's remote
+    # resolves through. A malformed settings file has already been refused
+    # above; with none, or a prefix table that cannot be read, nothing is
+    # first-party.
+    let firstPartyOwners = block:
+      let settings = findWorkspaceSettings(workspaceRoot)
+      if settings.isSome: settings.get().firstPartyOwners else: @[]
+    let urlPrefixes =
+      try: loadUrlPrefixes(manifestRoot)
+      except CatchableError: initTable[string, string]()
     let reposDir = manifestRoot / "repos"
     var files: seq[string]
     if dirExists(reposDir):
@@ -119780,9 +119792,12 @@ proc runWorkspaceReposCommand*(c: ReproCommandLineWorkspaceRepos): int =
       var repoPath = fragmentName
       var remote = ""
       var revision = ""
+      var firstParty = false
       try:
         let m = readRepoFragment(file)
         repoPath = m.repo.path
+        firstParty = isFirstPartyUrl(
+          fragmentFetchUrl(m.repo, fragmentName, urlPrefixes), firstPartyOwners)
         # Report whichever spelling the fragment actually uses, so a listing of
         # a half-converted manifest repo shows what is there rather than a
         # blank column for every converted fragment.
@@ -119802,7 +119817,8 @@ proc runWorkspaceReposCommand*(c: ReproCommandLineWorkspaceRepos): int =
       if wantDisabled and enabled: continue
       if asJson:
         arr.add(%*{"repo": fragmentName, "path": repoPath, "remote": remote,
-                   "revision": revision, "enabled": enabled})
+                   "revision": revision, "enabled": enabled,
+                   "first_party": firstParty})
       else:
         lines.add(fragmentName & "\t" & repoPath & "\t" &
           (if remote.len > 0: remote else: "-") & "\t" &
