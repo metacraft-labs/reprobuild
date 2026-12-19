@@ -12,9 +12,13 @@ script. The injection points are:
 
 The injection is idempotent: marker lines bracket the inserted blocks; a
 second invocation detects the marker and skips. ``--refresh`` instead
-re-renders the prelude of every script that carries the auto-wired marker,
-from PHASE_TABLE, and ``--check`` reports (exit 1) every such script whose
-prelude differs from what PHASE_TABLE renders, without writing.
+re-renders the prelude and postlude of every script that carries the
+auto-wired marker, from PHASE_TABLE, and ``--check`` reports (exit 1) every
+such script whose blocks differ from what PHASE_TABLE renders, without
+writing. Both also hold the hand-wired R4 scripts, which they do not render,
+to the key file's order: the prelude drops an earlier run's
+``.cache-key.hex`` before anything else, and only a restored cache hit or
+the postlude writes the new one.
 
 Inputs:
   Each invocation handles the build-*.sh scripts under
@@ -233,6 +237,16 @@ PRELUDE_MARKER_END = "# ---- /A3 P5 cache prelude --------------------"
 POSTLUDE_MARKER_START = "# ---- A3 P5 cache postlude (auto-wired) ----"
 POSTLUDE_MARKER_END = "# ---- /A3 P5 cache postlude -------------------"
 
+# A phase's .cache-key.hex names the finished output beside it, and the
+# next phase reads it as its --dep-key-file. So the prelude drops an earlier
+# run's key before anything else, and only a restored cache hit, or the
+# postlude once the build has finished, writes the new one: a build that
+# removes and recreates its output directory cannot lose it, and a build
+# that fails leaves none behind.
+KEY_FILE_COMMENT = (
+    "# The key file names the finished output beside it: a restored cache\n"
+    "# hit or the postlude writes it, so drop an earlier run's key first.\n")
+
 
 def render_identity_flags(spec, indent):
     """The flag lines of the identity block's ``cache_phase_prepare`` call,
@@ -266,24 +280,22 @@ _repo_root="$(cd "${{_script_dir}}/../../../.." && pwd)"
 # shellcheck source=/dev/null
 source "${{_repo_root}}/recipes/cache/scripts/cache-helper.sh"
 
+{KEY_FILE_COMMENT}rm -f "${{OUT_ABS}}/.cache-key.hex"
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
   # The identity covers what reaches the build: each --input's content,
   # the environment (cache-helper.sh) and each earlier phase's key, whose
   # missing key file stops the build rather than drop the dependency.
   cache_phase_prepare "${{BASH_SOURCE[0]}}" "${{OUT_ABS}}" \\
 {flags}  echo "[cache] {pkg_name} cache-entry-key=${{CACHE_KEY_HEX}}"
-  echo "${{CACHE_KEY_HEX}}" > "${{OUT_ABS}}/.cache-key.hex"
   if [[ "${{CACHE_HIT}}" == "1" ]]; then
     if [[ -d "${{OUT_ABS}}/prefix" ]]; then
       cp -a "${{OUT_ABS}}/prefix/." "${{OUT_ABS}}/"
       rm -rf "${{OUT_ABS}}/prefix"
+      echo "${{CACHE_KEY_HEX}}" > "${{OUT_ABS}}/.cache-key.hex"
       echo "[cache hit] {pkg_name} from cache"
       exit 0
     fi
     rm -rf "${{OUT_ABS}}/prefix"
-  elif [[ "${{CACHE_HIT}}" == "2" ]]; then
-    echo "[cache] {pkg_name}: cache dry-run cannot produce declared outputs" >&2
-    exit 2
   fi
 fi
 {PRELUDE_MARKER_END}
@@ -291,14 +303,28 @@ fi
     return block
 
 
-def render_postlude(spec):
-    return f'''
-{POSTLUDE_MARKER_START}
-if [[ -n "${{CACHE_KEY_HEX:-}}" ]]; then
-  cache_phase_publish "${{OUT_ABS}}"
+def render_postlude_block(r7):
+    """The postlude, marker to marker: publish the finished output, then
+    record its key beside it for the phases that build on it."""
+    if r7:
+        return f'''{POSTLUDE_MARKER_START}
+if [ -n "${{CACHE_KEY_HEX:-}}" ]; then
+  cache_phase_publish "${{OUT_ABS}}" || true
+  echo "${{CACHE_KEY_HEX}}" > "${{OUT_ABS}}/.cache-key.hex"
 fi
 {POSTLUDE_MARKER_END}
 '''
+    return f'''{POSTLUDE_MARKER_START}
+if [[ -n "${{CACHE_KEY_HEX:-}}" ]]; then
+  cache_phase_publish "${{OUT_ABS}}"
+  echo "${{CACHE_KEY_HEX}}" > "${{OUT_ABS}}/.cache-key.hex"
+fi
+{POSTLUDE_MARKER_END}
+'''
+
+
+def render_postlude(spec):
+    return "\n" + render_postlude_block(r7=False)
 
 
 def find_prelude_insert_pos(lines):
@@ -339,6 +365,7 @@ def render_prelude_r7(spec, prefix_path):
     block = f'''{PRELUDE_MARKER_START}
 # Hardcoded-prefix R7+ wiring: prefix derived from --prefix= line.
 __R7_OUT_ABS="{prefix_path}"
+{KEY_FILE_COMMENT}rm -f "$__R7_OUT_ABS/.cache-key.hex"
 __R7_REPO_ROOT="$(cd "$(dirname "${{BASH_SOURCE[0]}}")/../../../.." && pwd 2>/dev/null || echo "")"
 if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache-helper.sh" ]; then
   # shellcheck source=/dev/null
@@ -351,18 +378,15 @@ if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache
     # missing key file stops the build rather than drop the dependency.
     cache_phase_prepare "${{BASH_SOURCE[0]}}" "$OUT_ABS" \\
 {flags}    echo "[cache] {pkg_name} cache-entry-key=${{CACHE_KEY_HEX}}"
-    echo "${{CACHE_KEY_HEX}}" > "$OUT_ABS/.cache-key.hex"
     if [ "${{CACHE_HIT}}" = "1" ]; then
       if [ -d "$OUT_ABS/prefix" ]; then
         cp -a "$OUT_ABS/prefix/." "$OUT_ABS/"
         rm -rf "$OUT_ABS/prefix"
+        echo "${{CACHE_KEY_HEX}}" > "$OUT_ABS/.cache-key.hex"
         echo "[cache hit] {pkg_name} from cache"
         exit 0
       fi
       rm -rf "$OUT_ABS/prefix"
-    elif [ "${{CACHE_HIT}}" = "2" ]; then
-      echo "[cache] {pkg_name}: cache dry-run cannot produce declared outputs" >&2
-      exit 2
     fi
   fi
 fi
@@ -372,13 +396,7 @@ fi
 
 
 def render_postlude_r7():
-    return f'''
-{POSTLUDE_MARKER_START}
-if [ -n "${{CACHE_KEY_HEX:-}}" ]; then
-  cache_phase_publish "${{OUT_ABS}}" || true
-fi
-{POSTLUDE_MARKER_END}
-'''
+    return "\n" + render_postlude_block(r7=True)
 
 
 def find_r7_prelude_insert_pos(lines):
@@ -395,44 +413,112 @@ def already_wired(content):
            ("cache_phase_prepare " in content)
 
 
-def render_auto_prelude(content, spec):
+def block_span(content, start_marker, end_marker, begin=0):
+    """(start, end) of the block from ``start_marker`` through the end of
+    the line holding ``end_marker``; None without the start marker, and
+    (start, -1) without the end marker."""
+    start = content.find(start_marker, begin)
+    if start < 0:
+        return None
+    end = content.find(end_marker, start)
+    if end < 0:
+        return (start, -1)
+    newline = content.find("\n", end)
+    return (start, len(content) if newline < 0 else newline + 1)
+
+
+def render_auto_prelude(content, prelude_text, spec):
     """The prelude PHASE_TABLE renders for an auto-wired script, in the
-    shape its current prelude has (the OUT_ABS hook or the R7 prefix)."""
-    if "__R7_OUT_ABS=" in content:
-        prefix = find_r7_prefix(content.splitlines(keepends=True))
+    shape its current prelude has (the OUT_ABS hook or the R7 prefix, which
+    the build's own ``--prefix=`` line names)."""
+    if "__R7_OUT_ABS=" in prelude_text:
+        body = content.replace(prelude_text, "", 1)
+        prefix = find_r7_prefix(body.splitlines(keepends=True))
         if prefix is None:
             return None
         return render_prelude_r7(spec, prefix)
     return render_prelude(spec)
 
 
-def refresh_one(path, spec, write):
-    """Re-render the auto-wired prelude of ``path`` from ``spec``.
+# Any wired script's prelude and postlude, the auto-wired (P5) ones and the
+# hand-wired R4 (P3/P4) ones alike.
+ANY_PRELUDE = re.compile(
+    r"^# ---- A3 P\d cache prelude.*?^# ---- /A3 P\d cache prelude[^\n]*\n?",
+    re.M | re.S)
+ANY_POSTLUDE = re.compile(
+    r"^# ---- A3 P\d cache postlude.*?^# ---- /A3 P\d cache postlude[^\n]*\n?",
+    re.M | re.S)
+KEY_FILE_WRITE = re.compile(r'>\s*"[^"\n]*/\.cache-key\.hex"')
+KEY_FILE_DROP = re.compile(r'^\s*rm -f "[^"\n]*/\.cache-key\.hex"\s*$', re.M)
 
-    Returns (status, note): ``current`` when the prelude already matches,
-    ``refreshed`` / ``stale`` when it differs (written only when ``write``),
-    ``skipped`` for a script without the auto-wired marker."""
+
+def key_file_lifecycle_errors(content):
+    """What keeps a wired script from naming only a finished output in its
+    key file: its prelude must drop an earlier key before the client check,
+    write the key only on a restored cache hit (right before ``exit 0``),
+    and its postlude must write it once the build has finished."""
+    prelude = ANY_PRELUDE.search(content)
+    postlude = ANY_POSTLUDE.search(content)
+    if prelude is None or postlude is None:
+        return ["cache_phase_prepare outside a cache prelude/postlude pair"]
+    errors = []
+    text = prelude.group(0)
+    drop = KEY_FILE_DROP.search(text)
+    client = text.find("cache_repro_binary_cache_client_bin")
+    if drop is None or (client >= 0 and drop.start() > client):
+        errors.append("prelude does not drop an earlier .cache-key.hex "
+                      "before the client check")
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if KEY_FILE_WRITE.search(line):
+            following = [rest.strip() for rest in lines[i + 1:i + 4]]
+            if "exit 0" not in following:
+                errors.append("prelude writes .cache-key.hex before the "
+                              "build (outside a restored cache hit): "
+                              + line.strip())
+    if not KEY_FILE_WRITE.search(postlude.group(0)):
+        errors.append("postlude does not write .cache-key.hex after the build")
+    return errors
+
+
+def refresh_one(path, spec, write):
+    """Re-render the auto-wired prelude and postlude of ``path`` from
+    ``spec``.
+
+    Returns (status, note): ``current`` when both already match,
+    ``refreshed`` / ``stale`` when either differs (written only when
+    ``write``), ``skipped`` for a script without the auto-wired marker."""
     with open(path, "r", encoding="utf-8") as f:
         content = f.read()
-    start = content.find(PRELUDE_MARKER_START)
-    if start < 0:
+    span = block_span(content, PRELUDE_MARKER_START, PRELUDE_MARKER_END)
+    if span is None:
         if "cache_phase_prepare " in content:
+            errors = key_file_lifecycle_errors(content)
+            if errors:
+                return ("error", "; ".join(errors))
             return ("skipped", "manually wired; edit its identity block by hand")
         return ("skipped", "not wired")
-    end = content.find(PRELUDE_MARKER_END, start)
+    start, end = span
     if end < 0:
         return ("error", "prelude start marker without its end marker")
-    end = content.index("\n", end) + 1
-    prelude = render_auto_prelude(content, spec)
+    prelude = render_auto_prelude(content, content[start:end], spec)
     if prelude is None:
         return ("error", "R7 prelude without a --prefix= line")
-    if content[start:end] == prelude:
-        return ("current", "identity block matches PHASE_TABLE")
+    post_span = block_span(content, POSTLUDE_MARKER_START,
+                           POSTLUDE_MARKER_END, end)
+    if post_span is None or post_span[1] < 0:
+        return ("error", "auto-wired prelude without its postlude")
+    post_start, post_end = post_span
+    postlude = render_postlude_block(r7="__R7_OUT_ABS=" in prelude)
+    rendered = (content[:start] + prelude + content[end:post_start] +
+                postlude + content[post_end:])
+    if rendered == content:
+        return ("current", "identity block and postlude match PHASE_TABLE")
     if not write:
-        return ("stale", "identity block differs from PHASE_TABLE")
+        return ("stale", "identity block or postlude differs from PHASE_TABLE")
     with open(path, "w", encoding="utf-8") as f:
-        f.write(content[:start] + prelude + content[end:])
-    return ("refreshed", "identity block re-rendered from PHASE_TABLE")
+        f.write(rendered)
+    return ("refreshed", "identity block and postlude re-rendered")
 
 
 def wire_one(path, spec, dry_run):

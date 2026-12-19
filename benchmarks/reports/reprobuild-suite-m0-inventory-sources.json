@@ -5,7 +5,7 @@
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 944,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3767
+    "testEntries": 3768
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2134,7 +2134,7 @@
       "integration": 2106,
       "platform/destructive": 233,
       "pure unit": 944,
-      "unclassified": 450
+      "unclassified": 451
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2367,8 +2367,8 @@
       }
     ],
     "nimTestBinaryCount": 3701,
-    "pythonTestFileCount": 66,
-    "testEntryCount": 3767
+    "pythonTestFileCount": 67,
+    "testEntryCount": 3768
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -72375,7 +72375,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/test_bootstrap_cache_key_gates.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -79130,6 +79130,21 @@
       "source": "tests/unit/test_verify_release_needs_no_agent.py",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "",
+      "class": "unclassified",
+      "classificationReason": "imports `importlib.util`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "python",
+      "localDependencyShape": [],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/test_wire_cache_into_build_scripts.py",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

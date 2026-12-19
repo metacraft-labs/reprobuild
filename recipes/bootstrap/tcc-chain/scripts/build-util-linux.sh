@@ -3,6 +3,9 @@ set -e
 # ---- A3 P5 cache prelude (auto-wired) ----
 # Hardcoded-prefix R7+ wiring: prefix derived from --prefix= line.
 __R7_OUT_ABS="/tmp/r7-build/util-linux"
+# The key file names the finished output beside it: a restored cache
+# hit or the postlude writes it, so drop an earlier run's key first.
+rm -f "$__R7_OUT_ABS/.cache-key.hex"
 __R7_REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd 2>/dev/null || echo "")"
 if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache-helper.sh" ]; then
   # shellcheck source=/dev/null
@@ -26,18 +29,15 @@ if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache
       --dep-key-file="/tmp/r7-build/ncurses/.cache-key.hex" \
       || exit $?
     echo "[cache] util-linux cache-entry-key=${CACHE_KEY_HEX}"
-    echo "${CACHE_KEY_HEX}" > "$OUT_ABS/.cache-key.hex"
     if [ "${CACHE_HIT}" = "1" ]; then
       if [ -d "$OUT_ABS/prefix" ]; then
         cp -a "$OUT_ABS/prefix/." "$OUT_ABS/"
         rm -rf "$OUT_ABS/prefix"
+        echo "${CACHE_KEY_HEX}" > "$OUT_ABS/.cache-key.hex"
         echo "[cache hit] util-linux from cache"
         exit 0
       fi
       rm -rf "$OUT_ABS/prefix"
-    elif [ "${CACHE_HIT}" = "2" ]; then
-      echo "[cache] util-linux: cache dry-run cannot produce declared outputs" >&2
-      exit 2
     fi
   fi
 fi
@@ -97,5 +97,6 @@ ls /tmp/r7-build/util-linux/bin /tmp/r7-build/util-linux/sbin 2>&1
 # ---- A3 P5 cache postlude (auto-wired) ----
 if [ -n "${CACHE_KEY_HEX:-}" ]; then
   cache_phase_publish "${OUT_ABS}" || true
+  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
 fi
 # ---- /A3 P5 cache postlude -------------------

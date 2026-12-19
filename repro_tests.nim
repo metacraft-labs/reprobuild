@@ -44584,5 +44584,6 @@ const pythonTestPaths*: seq[string] = @[
   "tests/unit/test_test_group_fallback.py",
   "tests/unit/test_test_parallelism_grant.py",
   "tests/unit/test_verify_release_needs_no_agent.py",
+  "tests/unit/test_wire_cache_into_build_scripts.py",
   "tests/unit/test_wrapper_default_provenance.py"
 ]

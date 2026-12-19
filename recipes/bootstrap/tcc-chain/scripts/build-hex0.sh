@@ -48,6 +48,9 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 # shellcheck source=/dev/null
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
+# The key file names the finished output beside it: a restored cache
+# hit or the postlude writes it, so drop an earlier run's key first.
+rm -f "${OUT_ABS}/.cache-key.hex"
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
   # The identity covers what reaches the build: each --input's content and
   # the environment (cache-helper.sh). hex0 builds on no earlier phase.
@@ -60,20 +63,17 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     --input="${VENDOR_ABS}/minimal-bootstrap-sources.tar.gz" \
     || exit $?
   echo "[build-hex0] cache-entry-key=${CACHE_KEY_HEX}"
-  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then
     if [[ -f "${OUT_ABS}/prefix/hex0" ]]; then
       mv "${OUT_ABS}/prefix/hex0" "${OUT_ABS}/hex0"
       rm -rf "${OUT_ABS}/prefix"
       sha256sum "${OUT_ABS}/hex0" | awk '{print $1}' > "${OUT_ABS}/hex0.sha256"
+      echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
       echo "[cache hit] hex0 from cache; sha256=$(cat "${OUT_ABS}/hex0.sha256")"
       exit 0
     fi
     echo "[build-hex0] cache hit produced unexpected prefix shape; rebuilding"
     rm -rf "${OUT_ABS}/prefix"
-  elif [[ "${CACHE_HIT}" == "2" ]]; then
-    echo "[build-hex0] cache dry-run cannot produce declared outputs" >&2
-    exit 2
   else
     echo "[build-hex0] cache miss; proceeding with build."
   fi
@@ -107,5 +107,6 @@ echo "[build-hex0] hex0 size:   $(stat -c %s "$OUT_ABS/hex0")"
 # ---- A3 P3 cache postlude ---------------------------------------------------
 if [[ -n "${CACHE_KEY_HEX:-}" ]]; then
   cache_phase_publish "${OUT_ABS}/hex0"
+  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
 fi
 # ---- /A3 P3 cache postlude --------------------------------------------------

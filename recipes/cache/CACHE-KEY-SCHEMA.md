@@ -119,6 +119,14 @@ earlier phase is an error, not an omitted dependency, and so is the
 phase's own key file. ``wire-cache-into-build-scripts.py --check``
 compares the generated identity blocks with its phase table.
 
+A phase's key file, ``<out>/.cache-key.hex``, names the finished
+output beside it. The phase's script writes it with a restored cache
+hit, or in its postlude once the build has finished, and its prelude
+first drops the one an earlier run left there: a build that clears its
+output directory keeps its key for the next phase, and a run that stops
+before its build finishes leaves no key file at all. ``--check`` holds
+the hand-wired R4 scripts, which it does not render, to that order.
+
 Platform defaults to the host's ``uname -s`` (linux/darwin/windows)
 with the matching ABI (gnu/empty/msvc); ``REPRO_HOST_OS`` /
 ``REPRO_HOST_ABI`` override.

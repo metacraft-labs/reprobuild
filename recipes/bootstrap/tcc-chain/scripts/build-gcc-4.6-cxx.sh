@@ -40,6 +40,9 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 # shellcheck source=/dev/null
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
+# The key file names the finished output beside it: a restored cache
+# hit or the postlude writes it, so drop an earlier run's key first.
+rm -f "${OUT_ABS}/.cache-key.hex"
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
   # The identity covers what reaches the build: each --input's content,
   # the environment (cache-helper.sh) and each earlier phase's key, whose
@@ -60,18 +63,15 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     --dep-key-file="${BINUTILS_ABS}/.cache-key.hex" \
     || exit $?
   echo "[cache] gcc-cxx cache-entry-key=${CACHE_KEY_HEX}"
-  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then
     if [[ -d "${OUT_ABS}/prefix" ]]; then
       cp -a "${OUT_ABS}/prefix/." "${OUT_ABS}/"
       rm -rf "${OUT_ABS}/prefix"
+      echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
       echo "[cache hit] gcc-cxx from cache"
       exit 0
     fi
     rm -rf "${OUT_ABS}/prefix"
-  elif [[ "${CACHE_HIT}" == "2" ]]; then
-    echo "[cache] gcc-cxx: cache dry-run cannot produce declared outputs" >&2
-    exit 2
   fi
 fi
 # ---- /A3 P5 cache prelude --------------------
@@ -208,5 +208,6 @@ log "gcc 4.6.4 (Stage B C+C++) ready at $OUT_ABS"
 # ---- A3 P5 cache postlude (auto-wired) ----
 if [[ -n "${CACHE_KEY_HEX:-}" ]]; then
   cache_phase_publish "${OUT_ABS}"
+  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
 fi
 # ---- /A3 P5 cache postlude -------------------

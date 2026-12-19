@@ -282,11 +282,16 @@ cache_build_env_flags() {
 # the file, when it is missing, unreadable or not a 64-hex key: a phase
 # whose earlier phase cannot be identified has no key, and a key derived
 # without that phase would be shared by builds made on different ones. Also
-# refuses this phase's own key file, which is never an earlier phase's.
+# refuses this phase's own key file, which is never an earlier phase's. It
+# is told by its directory, not by the file: the prelude has already dropped
+# this phase's own key file by the time the key is derived.
 cache_phase_dep_key() {
-  local key_file="$1" out_dir="${2:-}" key=""
-  if [[ -n "$out_dir" && -e "$key_file" && -e "$out_dir/.cache-key.hex" &&
-        "$key_file" -ef "$out_dir/.cache-key.hex" ]]; then
+  local key_file="$1" out_dir="${2:-}" key="" key_dir="" own_dir=""
+  if [[ -n "$out_dir" && "${key_file##*/}" == ".cache-key.hex" ]]; then
+    key_dir="$(cd "$(dirname "$key_file")" 2>/dev/null && pwd -P)" || key_dir=""
+    own_dir="$(cd "$out_dir" 2>/dev/null && pwd -P)" || own_dir=""
+  fi
+  if [[ -n "$key_dir" && "$key_dir" == "$own_dir" ]]; then
     printf 'cache-helper.sh: earlier-phase key file %s is this phase'"'"'s own key file, not an earlier phase'"'"'s\n' \
       "$key_file" >&2
     return 1

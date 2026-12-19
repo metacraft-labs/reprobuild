@@ -20,7 +20,9 @@
 # from the script's own identity block and cache-helper.sh, through the CLI's
 # `derive-key`. The build never starts: the stand-in tinycc-musl output holds
 # only its key file, so the script stops at its input check right after its
-# identity block has written the key to <out>/.cache-key.hex.
+# identity block has derived the key and printed it. A run that stops there
+# writes no <out>/.cache-key.hex (that file names a finished output), and
+# drops one an earlier run left behind.
 #
 # Pure key derivation: no server, no publish, no compiler. Linux only.
 
@@ -72,24 +74,29 @@ make_tree() {
   printf '%s\n' "$TINYCC_KEY_A" > "$tree/tinycc-musl/.cache-key.hex"
 }
 
-# derive <tree> [NAME=value ...]: run the tree's build-binutils-tcc.sh under an
-# empty environment plus PATH, HOME, REPRO_CACHE_DISABLE=1 (no lookup, no
-# publish) and the given assignments. Prints the key its identity block wrote,
-# or nothing when it wrote none; the run's output is kept in <tree>/derive.log.
-derive() {
+# run_binutils <tree> [NAME=value ...]: run the tree's build-binutils-tcc.sh
+# into <tree>/out-binutils, as it is, under an empty environment plus PATH,
+# HOME, REPRO_CACHE_DISABLE=1 (no lookup, no publish) and the given
+# assignments. The run's output is kept in <tree>/derive.log.
+run_binutils() {
   local tree="$1"; shift
-  local out="$tree/out-binutils"
-  rm -rf "$out"
-  mkdir -p "$out"
+  mkdir -p "$tree/out-binutils"
   env -i PATH="$PATH" HOME="${HOME:-/tmp}" REPRO_CACHE_DISABLE=1 "$@" \
     bash "$tree/$SCRIPT_REL" \
       "$tree/$CHAIN_REL/vendor" \
       "$tree/$CHAIN_REL/recipes/binutils/patches" \
       "$tree/tinycc-musl" \
-      "$out" > "$tree/derive.log" 2>&1 || true
-  if [[ -f "$out/.cache-key.hex" ]]; then
-    cat "$out/.cache-key.hex"
-  fi
+      "$tree/out-binutils" > "$tree/derive.log" 2>&1 || true
+}
+
+# derive <tree> [NAME=value ...]: run_binutils into an empty output directory.
+# Prints the key its identity block derived, or nothing when it derived none.
+derive() {
+  local tree="$1"; shift
+  rm -rf "$tree/out-binutils"
+  run_binutils "$tree" "$@"
+  sed -n 's/^\[cache\] binutils cache-entry-key=\([0-9a-f]\{64\}\)$/\1/p' \
+    "$tree/derive.log" | tail -n 1
 }
 
 # flip_one_byte <file>: change exactly one byte, in the middle of the file.
@@ -113,7 +120,7 @@ failures=()
 expect_differs() {
   local what="$1" key="$2"
   if ! is_key "$key"; then
-    failures+=("$what: the identity block wrote no key (see the log below)")
+    failures+=("$what: the identity block derived no key (see the log below)")
   elif [[ "$key" == "$K0" ]]; then
     failures+=("$what left the key unchanged: $key")
   else
@@ -126,7 +133,23 @@ make_tree "$TREE_A"
 K0="$(derive "$TREE_A")"
 if ! is_key "$K0"; then
   cat "$TREE_A/derive.log" >&2
-  a2_fail "setup: the binutils identity block wrote no key in an unchanged tree"
+  a2_fail "setup: the binutils identity block derived no key in an unchanged tree"
+fi
+
+# The run above stopped at the input check, before its build: it must not
+# leave a key file that names an output it never produced.
+if [[ -e "$TREE_A/out-binutils/.cache-key.hex" ]]; then
+  failures+=("a run that stopped before its build finished left a .cache-key.hex beside its output")
+else
+  echo "ok: a run that stops before its build finishes writes no key file"
+fi
+# Nor may it keep the key an earlier run left there.
+printf '%s\n' "$TINYCC_KEY_B" > "$TREE_A/out-binutils/.cache-key.hex"
+run_binutils "$TREE_A"
+if [[ -e "$TREE_A/out-binutils/.cache-key.hex" ]]; then
+  failures+=("an earlier run's .cache-key.hex survived a run that stopped before its build finished")
+else
+  echo "ok: a run drops the key file an earlier run left beside its output"
 fi
 echo "K0 (unchanged tree)         = $K0"
 
@@ -198,9 +221,35 @@ rm -f "$TREE_A/tinycc-musl/.cache-key.hex"
 K_NODEP="$(derive "$TREE_A")"
 if [[ -n "$K_NODEP" ]]; then
   failures+=("with tinycc-musl's .cache-key.hex missing, the identity block still derived a key, without the dependency: $K_NODEP")
+elif ! grep -q "earlier-phase key file .*/tinycc-musl/.cache-key.hex is missing" "$TREE_A/derive.log"; then
+  cat "$TREE_A/derive.log" >&2
+  failures+=("with tinycc-musl's .cache-key.hex missing, the run failed for another reason than the missing key file")
 else
   echo "ok: a missing tinycc-musl key file fails key derivation:"
   grep -i -E 'cache-key|missing|error' "$TREE_A/derive.log" | head -3 | sed 's/^/    /'
+fi
+
+# A phase never takes its own key file for an earlier phase's: here the
+# tinycc-musl directory the binutils phase is handed is its own output
+# directory, with a key file in it.
+TREE_O="$SCRATCH/own"
+make_tree "$TREE_O"
+mkdir -p "$TREE_O/out-binutils"
+printf '%s\n' "$TINYCC_KEY_A" > "$TREE_O/out-binutils/.cache-key.hex"
+env -i PATH="$PATH" HOME="${HOME:-/tmp}" REPRO_CACHE_DISABLE=1 \
+  bash "$TREE_O/$SCRIPT_REL" \
+    "$TREE_O/$CHAIN_REL/vendor" \
+    "$TREE_O/$CHAIN_REL/recipes/binutils/patches" \
+    "$TREE_O/out-binutils" \
+    "$TREE_O/out-binutils" > "$TREE_O/derive.log" 2>&1 || true
+K_OWN="$(sed -n 's/^\[cache\] binutils cache-entry-key=\([0-9a-f]\{64\}\)$/\1/p' "$TREE_O/derive.log")"
+if [[ -n "$K_OWN" ]]; then
+  failures+=("with its own output directory for tinycc-musl's, the identity block derived a key on its own key file: $K_OWN")
+elif ! grep -q "out-binutils/.cache-key.hex is this phase's own key file" "$TREE_O/derive.log"; then
+  cat "$TREE_O/derive.log" >&2
+  failures+=("with its own output directory for tinycc-musl's, the run failed without naming its own key file")
+else
+  echo "ok: a phase's own key file is refused as an earlier phase's"
 fi
 
 if (( ${#failures[@]} > 0 )); then

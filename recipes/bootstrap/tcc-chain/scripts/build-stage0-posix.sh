@@ -68,14 +68,17 @@ _repo_root="$(cd "${_script_dir}/../../../.." && pwd)"
 # shellcheck source=/dev/null
 source "${_repo_root}/recipes/cache/scripts/cache-helper.sh"
 
+# The key file names the finished output beside it: a restored cache
+# hit or the postlude writes it, so drop an earlier run's key first.
+rm -f "${OUT_ABS}/.cache-key.hex"
 if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
   # The identity covers what reaches the build: each --input's content,
   # the environment (cache-helper.sh) and the hex0 this build runs. A
   # hex0 in build-hex0.sh's own output directory enters by the key that
   # script recorded beside it, whose missing key file stops the build
   # rather than drop the dependency. A hex0 in this phase's output
-  # directory sits beside the key this phase writes, which replaces
-  # hex0's, so it enters by its bytes.
+  # directory has no key of its own beside it (the one there is this
+  # phase's, dropped above), so it enters by its bytes.
   if [ "$(dirname "${HEX0}")" -ef "${OUT_ABS}" ]; then
     _hex0_identity=( --input="${HEX0}" )
   else
@@ -90,20 +93,17 @@ if cache_repro_binary_cache_client_bin >/dev/null 2>&1; then
     "${_hex0_identity[@]}" \
     || exit $?
   echo "[stage0-posix] cache-entry-key=${CACHE_KEY_HEX}"
-  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
   if [[ "${CACHE_HIT}" == "1" ]]; then
     if [[ -d "${OUT_ABS}/prefix" ]]; then
       # Migrate substituted prefix bytes into $OUT_ABS at the
       # expected layout.
       cp -a "${OUT_ABS}/prefix/." "${OUT_ABS}/"
       rm -rf "${OUT_ABS}/prefix"
+      echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
       echo "[cache hit] stage0-posix from cache"
       exit 0
     fi
     rm -rf "${OUT_ABS}/prefix"
-  elif [[ "${CACHE_HIT}" == "2" ]]; then
-    echo "[stage0-posix] cache dry-run cannot produce declared outputs" >&2
-    exit 2
   else
     echo "[stage0-posix] cache miss; proceeding with build."
   fi
@@ -426,5 +426,6 @@ log "wrote $B/SHA256SUMS"
 # ---- A3 P4 cache postlude --------------------------------------------------
 if [[ -n "${CACHE_KEY_HEX:-}" ]]; then
   cache_phase_publish "${OUT_ABS}"
+  echo "${CACHE_KEY_HEX}" > "${OUT_ABS}/.cache-key.hex"
 fi
 # ---- /A3 P4 cache postlude -------------------------------------------------

@@ -6,7 +6,10 @@ module runs the ones that hold the bootstrap phases' cache keys to
 recipes/cache/CACHE-KEY-SCHEMA.md, "Determination rules per R4-R9 phase":
 
   * t_a3_bootstrap_key_covers_patches_and_env.sh: a phase's key covers the
-    patches and archives it reads, its environment and its earlier phases.
+    patches and archives it reads, its environment and its earlier phases;
+  * t_a3_bootstrap_key_file_follows_output.sh: the key file a phase leaves
+    for the next one stands beside a finished or restored output, and only
+    there.
 
 Each gate runs the phase scripts themselves on stand-in inputs, through the
 cache client CLI that the suite's `.#test-helpers` collection builds into
@@ -61,6 +64,9 @@ class BootstrapCacheKeyGates(unittest.TestCase):
 
     def test_key_covers_patches_archives_environment_and_earlier_phases(self):
         self.run_gate("t_a3_bootstrap_key_covers_patches_and_env.sh")
+
+    def test_key_file_stands_beside_a_finished_or_restored_output(self):
+        self.run_gate("t_a3_bootstrap_key_file_follows_output.sh")
 
 
 if __name__ == "__main__":
