@@ -79144,7 +79144,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_wire_cache_into_build_scripts.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 12,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

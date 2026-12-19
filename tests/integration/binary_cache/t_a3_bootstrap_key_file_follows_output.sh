@@ -10,6 +10,8 @@
 #
 #   * a phase whose build clears its output directory (tcc-shim's layout
 #     step does) still leaves its key for the phase after it (tinycc-mes);
+#   * each R7 phase derives its key on the key files that wired phases
+#     write, and needs no other: a key file nothing writes would stop it;
 #   * a build that finished and a restored cache hit each leave the key
 #     they derived;
 #   * a run that stops before its build finishes leaves no key file, and
@@ -19,9 +21,9 @@
 # Each case runs a phase script itself, from a scratch copy of the recipe
 # tree, on stand-in inputs. Between them they cover each wiring shape: the
 # auto-wired one (tcc-shim, tinycc-mes), the hand-wired R4 one (hex0) and
-# the R7 one, whose output prefix is a fixed /tmp path (bash: its copy runs
-# with /tmp moved into the scratch directory). The generator's --check holds
-# every wired script to the same order without running it.
+# the R7 one, whose output prefix is a fixed /tmp path (each R7 phase: its
+# copy runs with /tmp moved into the scratch directory). The generator's
+# --check holds every wired script to the same order without running it.
 #
 # Starts a binary-cache server for the restored hit. No compiler. Linux only.
 
@@ -207,48 +209,78 @@ fi
 expect_no_key_file "$H/out-stopped-without-cli/.cache-key.hex" \
   "hex0 without the cache client, a run that stops, over an earlier run's key file"
 
-# --- bash (R7 shape, a fixed /tmp prefix): a stopped run, no client ---
-# r7_copy <tree> <root>: the tree's build-bash.sh with each /tmp/ path moved
-# under <root>, so the run reads and writes only the scratch directory.
-r7_copy() {
-  sed "s#/tmp/#$2/#g" "$1/$SCRIPTS_REL/build-bash.sh" > "$1/$SCRIPTS_REL/build-bash.scratch.sh"
-  printf '%s\n' "$1/$SCRIPTS_REL/build-bash.scratch.sh"
-}
-# r7_inputs <root>: the inputs and earlier phases bash reads, as stand-ins.
-# The archive is no archive, so the build stops after the identity block.
-r7_inputs() {
-  local root="$1" dep
-  mkdir -p "$root/r7-src" "$root/r7-build/wrapper/bin" "$root/r7-build/bash"
-  printf 'bash-5.3 stand-in, not an archive\n' > "$root/r7-src/bash-5.3.tar.gz"
+# --- the R7 phases: fixed /tmp prefixes, earlier phases by fixed path ---
+# Each R7 phase runs from a copy of its script with every /tmp/ path moved
+# under a scratch root, so it reads and writes only the scratch directory,
+# on stand-in archives that are no archives: it stops right after its
+# identity block. The root holds a key file in each output directory a
+# wired phase writes one into, and no other: gcc 15.2's, glibc's and
+# binutils-final's (build-gcc-15.2.sh, build-glibc.sh and
+# build-binutils-tcc.sh write them, given those output directories), and
+# each R7 phase's own prefix.
+R7_PHASES=()
+R7_WRITTEN=(r5-build/gcc152 r6-build/glibc r5-build/binutils-final)
+for script in "$S"/build-*.sh; do
+  out="$(sed -n 's#^__R7_OUT_ABS="/tmp/\(.*\)"$#\1#p' "$script")"
+  if [[ -n "$out" ]]; then
+    R7_PHASES+=("$(basename "$script")")
+    R7_WRITTEN+=("$out")
+  fi
+done
+if (( ${#R7_PHASES[@]} < 6 )); then
+  a2_fail "setup: found ${#R7_PHASES[@]} R7 phase scripts, expected at least 6"
+fi
+
+# r7_root <root>: the stand-in archives and cc wrapper the R7 phases read,
+# and the key files wired phases write, afresh.
+r7_root() {
+  local root="$1" name archive dir
+  mkdir -p "$root/r7-src" "$root/r7-build/wrapper/bin"
   printf '#!/bin/sh\nexit 1\n' > "$root/r7-build/wrapper/bin/gcc-glibc"
-  for dep in r5-build/gcc152 r6-build/glibc r5-build/binutils-final; do
-    mkdir -p "$root/$dep"
-    printf '%s\n' "$KEY_DEP" > "$root/$dep/.cache-key.hex"
+  for name in "${R7_PHASES[@]}"; do
+    for archive in $(grep -o '/tmp/r7-src/[^"[:space:]]*' "$S/$name" | sort -u); do
+      printf 'stand-in, not an archive\n' > "$root/${archive#/tmp/}"
+    done
   done
-  printf '%s\n' "$KEY_STALE" > "$root/r7-build/bash/.cache-key.hex"
+  for dir in "${R7_WRITTEN[@]}"; do
+    mkdir -p "$root/$dir"
+    printf '%s\n' "$KEY_DEP" > "$root/$dir/.cache-key.hex"
+  done
 }
 
-R="$SCRATCH/r7-with-cli"
-r7_inputs "$R"
-R7_SCRIPT="$(r7_copy "$TREE" "$R")"
-if "${RUN[@]}" bash "$R7_SCRIPT" > "$SCRATCH/bash.log" 2>&1; then
-  a2_fail "setup: the bash phase finished on a stand-in archive"
-fi
-if ! is_key "$(logged_key "$SCRATCH/bash.log" "[cache] bash")"; then
-  cat "$SCRATCH/bash.log" >&2
-  a2_fail "setup: the bash phase stopped before its identity block"
-fi
-expect_no_key_file "$R/r7-build/bash/.cache-key.hex" \
-  "bash (R7 shape), a run that stops after its identity block, over an earlier run's key file"
+# r7_run <tree> <root> <script>: run <tree>'s copy of <script> with each
+# /tmp/ path moved under <root>.
+r7_run() {
+  local copy="$1/$SCRIPTS_REL/${3%.sh}.scratch.sh"
+  sed "s#/tmp/#$2/#g" "$1/$SCRIPTS_REL/$3" > "$copy"
+  "${RUN[@]}" bash "$copy"
+}
+
+R="$SCRATCH/r7"
+for name in "${R7_PHASES[@]}"; do
+  r7_root "$R"
+  pkg="$(sed -n 's/^ *--package-name=\([^ ]*\) .*/\1/p' "$S/$name" | head -n 1)"
+  own="$(sed -n 's#^__R7_OUT_ABS="/tmp/\(.*\)"$#\1#p' "$S/$name")"
+  if r7_run "$TREE" "$R" "$name" > "$SCRATCH/$name.log" 2>&1; then
+    a2_fail "setup: $name finished on a stand-in archive"
+  fi
+  K_R7="$(logged_key "$SCRATCH/$name.log" "[cache] $pkg")"
+  if is_key "$K_R7"; then
+    echo "ok: $name derives its key on the key files wired phases write ($K_R7)"
+  else
+    failures+=("$name derived no key on the key files wired phases write: $(grep -m 1 'cache-helper.sh:' "$SCRATCH/$name.log" || tail -n 1 "$SCRATCH/$name.log")")
+  fi
+  expect_no_key_file "$R/$own/.cache-key.hex" \
+    "$name (R7 shape), a run that stops after its identity block, over an earlier run's key file"
+done
 
 R="$SCRATCH/r7-without-cli"
-r7_inputs "$R"
-R7_SCRIPT="$(r7_copy "$NOCLI" "$R")"
-if "${RUN[@]}" bash "$R7_SCRIPT" > "$SCRATCH/bash-without-cli.log" 2>&1; then
-  a2_fail "setup: the bash phase finished on a stand-in archive"
+r7_root "$R"
+if r7_run "$NOCLI" "$R" build-bash.sh > "$SCRATCH/bash-without-cli.log" 2>&1; then
+  a2_fail "setup: build-bash.sh finished on a stand-in archive"
 fi
 expect_no_key_file "$R/r7-build/bash/.cache-key.hex" \
-  "bash (R7 shape) without the cache client, a run that stops, over an earlier run's key file"
+  "build-bash.sh (R7 shape) without the cache client, a run that stops, over an earlier run's key file"
 
 # --- hex0 restored from the cache leaves the key it derived ---
 a2_start_server

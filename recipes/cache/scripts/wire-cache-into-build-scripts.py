@@ -18,7 +18,11 @@ such script whose blocks differ from what PHASE_TABLE renders, without
 writing. Both also hold the hand-wired R4 scripts, which they do not render,
 to the key file's order: the prelude drops an earlier run's
 ``.cache-key.hex`` before anything else, and only a restored cache hit or
-the postlude writes the new one.
+the postlude writes the new one. Every mode refuses (exit 1) a PHASE_TABLE
+entry whose script does not exist, a wired script without an entry, an
+``--only`` that names neither, and an earlier-phase key file named by fixed
+path that no wired script writes (FIXED_OUTPUT_PRODUCERS): each would key a
+phase on a file nothing produces.
 
 Inputs:
   Each invocation handles the build-*.sh scripts under
@@ -85,6 +89,19 @@ def r7_phase(pkg, version, tarball, deps=()):
     return phase(pkg, version, "gcc-wrapper", "1.0",
                  inputs=("/tmp/r7-src/" + tarball, R7_WRAPPER),
                  deps=R7_TOOLCHAIN_DEPS + tuple(deps))
+
+
+# The earlier-phase outputs that phases name by fixed path, each with the
+# wired script that writes its key file when that path is its output
+# directory (these scripts take their output directory as an argument). An
+# R7 phase's own output is the fixed prefix its script installs to. A fixed
+# dependency no wired script writes would stop every build that names it,
+# so --check refuses one.
+FIXED_OUTPUT_PRODUCERS = {
+    "/tmp/r5-build/gcc152": "build-gcc-15.2.sh",
+    "/tmp/r6-build/glibc": "build-glibc.sh",
+    "/tmp/r5-build/binutils-final": "build-binutils-tcc.sh",
+}
 
 
 KERNEL_ENV = ("KBUILD_BUILD_TIMESTAMP", "KBUILD_BUILD_USER",
@@ -195,15 +212,18 @@ PHASE_TABLE = {
         deps=[key_of("GCC_15_2_ABS"), key_of("GLIBC_ABS")]),
 
     # R7 scripts.
-    "build-ncurses.sh": r7_phase("ncurses", "6.5", "ncurses-6.5.tar.gz"),
     "build-libxcrypt.sh": r7_phase(
         "libxcrypt", "4.4.36", "libxcrypt-4.5.2.tar.xz"),
     "build-bash.sh": r7_phase("bash", "5.2", "bash-5.3.tar.gz"),
     "build-coreutils.sh": r7_phase(
         "coreutils", "9.5", "coreutils-9.11.tar.xz"),
+    # util-linux also builds on the ncurses in /tmp/r7-build/ncurses
+    # (NCURSES_CFLAGS, NCURSES_LIBS), but that ncurses is built by hand:
+    # no wired script writes its key file, and a --dep-key-file on it would
+    # stop every util-linux build. Until a wired build-ncurses.sh exists,
+    # util-linux's key does not cover it (CACHE-KEY-SCHEMA.md, "Known gaps").
     "build-util-linux.sh": r7_phase(
-        "util-linux", "2.41", "util-linux-2.42.tar.xz",
-        deps=["/tmp/r7-build/ncurses/.cache-key.hex"]),
+        "util-linux", "2.41", "util-linux-2.42.tar.xz"),
     "build-linux-pam.sh": r7_phase(
         "linux-pam", "1.6", "Linux-PAM-1.5.3.tar.xz",
         deps=["/tmp/r7-build/libxcrypt/.cache-key.hex"]),
@@ -413,6 +433,38 @@ def already_wired(content):
            ("cache_phase_prepare " in content)
 
 
+R7_OUT = re.compile(r'^__R7_OUT_ABS="([^"]+)"', re.M)
+
+
+def key_file_producers(scripts):
+    """Each fixed output directory a wired script writes its key file
+    into, mapped to that script; ``scripts`` maps a script's name to its
+    content."""
+    producers = {}
+    for name, content in scripts.items():
+        out = R7_OUT.search(content)
+        if out and already_wired(content):
+            producers[out.group(1)] = name
+    for out, name in FIXED_OUTPUT_PRODUCERS.items():
+        if name in scripts and already_wired(scripts[name]):
+            producers[out] = name
+    return producers
+
+
+def unwritten_dep_key_files(spec, producers):
+    """The earlier-phase key files ``spec`` names by fixed path that no
+    wired script writes. A dependency named in the script's own variables
+    is the caller's to supply, and is not judged here."""
+    unwritten = []
+    for dep in spec.deps:
+        if not dep.startswith("/"):
+            continue
+        directory, _, base = dep.rpartition("/")
+        if base != ".cache-key.hex" or directory not in producers:
+            unwritten.append(dep)
+    return unwritten
+
+
 def block_span(content, start_marker, end_marker, begin=0):
     """(start, end) of the block from ``start_marker`` through the end of
     the line holding ``end_marker``; None without the start marker, and
@@ -565,8 +617,9 @@ def main():
     mode.add_argument("--refresh", action="store_true",
                       help="re-render the auto-wired preludes from PHASE_TABLE")
     mode.add_argument("--check", action="store_true",
-                      help="exit 1 if an auto-wired prelude differs from "
-                           "PHASE_TABLE; writes nothing")
+                      help="exit 1 if an auto-wired prelude or postlude "
+                           "differs from PHASE_TABLE, or a hand-wired one "
+                           "writes its key file out of order; writes nothing")
     parser.add_argument("--only", action="append", default=[],
                         help="restrict to listed scripts (basename)")
     args = parser.parse_args()
@@ -577,24 +630,49 @@ def main():
         repo_root / "recipes" / "bootstrap" / "systemd" / "scripts",
     ]
     counts = {}
+
+    def report(status, name, note):
+        print(f"{status:>12} {name}: {note}")
+        counts[status] = counts.get(status, 0) + 1
+
+    paths = {}
     for d in search_dirs:
-        if not d.is_dir():
+        if d.is_dir():
+            for path in sorted(d.glob("build-*.sh")):
+                paths.setdefault(path.name, path)
+    scripts = {name: path.read_text(encoding="utf-8")
+               for name, path in paths.items()}
+    producers = key_file_producers(scripts)
+    for name in args.only:
+        if name not in paths and name not in PHASE_TABLE:
+            report("error", name, "--only names no build script and no "
+                                  "PHASE_TABLE entry")
+    for name in PHASE_TABLE:
+        if name not in paths and (not args.only or name in args.only):
+            report("error", name, "PHASE_TABLE entry for a script that "
+                                  "does not exist")
+    for name, path in paths.items():
+        if args.only and name not in args.only:
             continue
-        for path in sorted(d.glob("build-*.sh")):
-            name = path.name
-            if args.only and name not in args.only:
-                continue
-            if name not in PHASE_TABLE:
-                print(f"SKIP {name}: no PHASE_TABLE entry")
-                continue
-            if args.refresh or args.check:
-                status, note = refresh_one(
-                    path, PHASE_TABLE[name],
-                    write=args.refresh and not args.dry_run)
+        if name not in PHASE_TABLE:
+            if already_wired(scripts[name]):
+                report("error", name, "carries cache wiring but has no "
+                                      "PHASE_TABLE entry")
             else:
-                status, note = wire_one(path, PHASE_TABLE[name], args.dry_run)
-            print(f"{status:>12} {name}: {note}")
-            counts[status] = counts.get(status, 0) + 1
+                print(f"SKIP {name}: no PHASE_TABLE entry")
+            continue
+        unwritten = unwritten_dep_key_files(PHASE_TABLE[name], producers)
+        if unwritten:
+            report("error", name, "no wired script writes the earlier-phase "
+                                  "key file " + ", ".join(unwritten))
+            continue
+        if args.refresh or args.check:
+            status, note = refresh_one(
+                path, PHASE_TABLE[name],
+                write=args.refresh and not args.dry_run)
+        else:
+            status, note = wire_one(path, PHASE_TABLE[name], args.dry_run)
+        report(status, name, note)
     print("\nTotal: " + str(sum(counts.values())) + "; " +
           "; ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
     if counts.get("error"):

@@ -127,9 +127,27 @@ output directory keeps its key for the next phase, and a run that stops
 before its build finishes leaves no key file at all. ``--check`` holds
 the hand-wired R4 scripts, which it does not render, to that order.
 
+A key file is only ever named as a dependency when a wired script
+writes it: a phase's script names its earlier phases by its own
+arguments, or by fixed path for the outputs the R7 phases build on
+(gcc 15.2, glibc and binutils-final, written by ``build-gcc-15.2.sh``,
+``build-glibc.sh`` and ``build-binutils-tcc.sh`` given those output
+directories, and each R7 phase's own prefix). ``--check`` refuses a
+fixed dependency no wired script writes, and a phase table that names a
+script the tree does not have.
+
 Platform defaults to the host's ``uname -s`` (linux/darwin/windows)
 with the matching ABI (gnu/empty/msvc); ``REPRO_HOST_OS`` /
 ``REPRO_HOST_ABI`` override.
+
+### Known gaps
+
+What reaches a build but is not in its key:
+
+- ``build-util-linux.sh`` builds on the ncurses in
+  ``/tmp/r7-build/ncurses``, which is built by hand: no wired script
+  writes its key file, so util-linux's key does not cover it until a
+  wired ``build-ncurses.sh`` exists.
 
 ## Hard invariants
 
@@ -137,7 +155,7 @@ with the matching ABI (gnu/empty/msvc); ``REPRO_HOST_OS`` /
   share one cache key.** The canonical encoding makes the key a
   deterministic function of the fields; the determination rules above
   make the fields complete, by covering every input that reaches the
-  build.
+  build, except the known gaps they list.
 - **Sort-order invariance.** Options are sorted by name before
   encoding; insertion order does not perturb the derived key.
 - **Determinism.** Identical identity tuples produce byte-identical

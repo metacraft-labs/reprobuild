@@ -26,7 +26,6 @@ if [ -n "$__R7_REPO_ROOT" ] && [ -f "$__R7_REPO_ROOT/recipes/cache/scripts/cache
       --dep-key-file="/tmp/r5-build/gcc152/.cache-key.hex" \
       --dep-key-file="/tmp/r6-build/glibc/.cache-key.hex" \
       --dep-key-file="/tmp/r5-build/binutils-final/.cache-key.hex" \
-      --dep-key-file="/tmp/r7-build/ncurses/.cache-key.hex" \
       || exit $?
     echo "[cache] util-linux cache-entry-key=${CACHE_KEY_HEX}"
     if [ "${CACHE_HIT}" = "1" ]; then

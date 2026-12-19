@@ -8,7 +8,9 @@ reads as its --dep-key-file, so it must name a finished output: the prelude
 drops an earlier run's key before anything else, and only a restored cache
 hit or the postlude, once the build has finished, writes the new one. The
 hand-wired R4 scripts are not rendered, so `--check` holds them to that order
-directly.
+directly. And since a missing earlier-phase key file stops the phase that
+names it, `--check` refuses a phase keyed on a key file no wired script
+writes, and a PHASE_TABLE that has drifted from the scripts on disk.
 
 Each case below feeds the tool a scratch copy of the recipe tree with one
 script broken the way the check exists to catch, and asserts the refusal.
@@ -177,6 +179,65 @@ class AutoWiredBlocks(ScratchTree):
         path.write_text(content[:start])
         self.assert_refused(self.check("--only", name), f"error {name}",
                             "without its postlude")
+
+
+class PhaseTableAgainstTheScripts(ScratchTree):
+    def producers(self):
+        scripts = {path.name: path.read_text()
+                   for path in (self.root / "recipes/bootstrap").glob("*/scripts/build-*.sh")}
+        return wire.key_file_producers(scripts)
+
+    def test_every_fixed_dependency_in_the_table_is_a_key_file_a_wired_script_writes(self):
+        producers = self.producers()
+        for name, spec in wire.PHASE_TABLE.items():
+            with self.subTest(script=name):
+                self.assertEqual(wire.unwritten_dep_key_files(spec, producers), [])
+
+    def test_a_dependency_on_the_hand_built_ncurses_is_refused(self):
+        # util-linux reads the ncurses in /tmp/r7-build/ncurses, which is
+        # built by hand: no wired script writes its key file, and a phase
+        # that names it as a --dep-key-file can never derive its key.
+        spec = wire.r7_phase("util-linux", "2.41", "util-linux-2.42.tar.xz",
+                             deps=["/tmp/r7-build/ncurses/.cache-key.hex"])
+        self.assertEqual(wire.unwritten_dep_key_files(spec, self.producers()),
+                         ["/tmp/r7-build/ncurses/.cache-key.hex"])
+
+    def test_a_dependency_whose_producer_is_gone_is_refused(self):
+        # linux-pam and shadow build on libxcrypt's key file.
+        self.script("build-libxcrypt.sh").unlink()
+        self.assert_refused(
+            self.check(), "error build-linux-pam.sh", "error build-shadow.sh",
+            "no wired script writes the earlier-phase key file "
+            "/tmp/r7-build/libxcrypt/.cache-key.hex")
+
+    def test_a_dependency_whose_producer_is_unwired_is_refused(self):
+        # Every R7 phase builds on glibc's key file, which only a wired
+        # build-glibc.sh writes.
+        path = self.script("build-glibc.sh")
+        content = path.read_text()
+        start = content.index(wire.PRELUDE_MARKER_START)
+        end = content.index(wire.PRELUDE_MARKER_END)
+        path.write_text(content[:start] + content[end + len(wire.PRELUDE_MARKER_END):]
+                        .replace("cache_phase_publish", "true"))
+        self.assertFalse(wire.already_wired(path.read_text()))
+        self.assert_refused(self.check("--only", "build-bash.sh"),
+                            "error build-bash.sh",
+                            "/tmp/r6-build/glibc/.cache-key.hex")
+
+    def test_an_entry_whose_script_does_not_exist_is_refused(self):
+        self.script("build-coreutils.sh").unlink()
+        self.assert_refused(self.check(), "error build-coreutils.sh",
+                            "PHASE_TABLE entry for a script that does not exist")
+
+    def test_a_wired_script_without_an_entry_is_refused(self):
+        self.script("build-extra.sh").write_text(
+            '#!/bin/bash\ncache_phase_prepare "${BASH_SOURCE[0]}" "${OUT_ABS}"\n')
+        self.assert_refused(self.check(), "error build-extra.sh",
+                            "carries cache wiring but has no PHASE_TABLE entry")
+
+    def test_an_only_that_names_no_script_is_refused(self):
+        self.assert_refused(self.check("--only", "build-nosuch.sh"),
+                            "error build-nosuch.sh")
 
 
 if __name__ == "__main__":
