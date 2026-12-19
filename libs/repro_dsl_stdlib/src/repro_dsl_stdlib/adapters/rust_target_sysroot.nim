@@ -74,9 +74,6 @@ proc rustStdFetchActionId*(packageName, triple: string): string =
 proc rustSysrootActionId*(packageName, triple: string): string =
   "rust-sysroot-" & sanitizedIdPart(packageName & "-" & triple)
 
-proc q(value: string): string =
-  "'" & value.replace("'", "'\\''") & "'"
-
 proc rustSysrootMergeScript*(hostRustcVersion, triple, extracted,
                              sysroot: string): string =
   ## The merge, as the shell that runs it. Pure, so a test can read it.
@@ -93,7 +90,7 @@ proc rustSysrootMergeScript*(hostRustcVersion, triple, extracted,
   ## refuses, naming every version it saw, when none is. Its prefix is two
   ## levels up. The component's `rust-std-<triple>/lib/rustlib/<triple>`
   ## is the one directory copied; everything else is a link into it.
-  "set -e; HOST_RUSTC=; SEEN=; IFS_SAVE=$IFS; IFS=:; " &
+  "set -e; " & ShellQuoteFunction & "HOST_RUSTC=; SEEN=; IFS_SAVE=$IFS; IFS=:; " &
   "for d in $PATH; do IFS=$IFS_SAVE; [ -x \"$d/rustc\" ] || continue; " &
   "v=$(\"$d/rustc\" --version 2>/dev/null || true); SEEN=\"$SEEN $v;\"; " &
   "case \"$v\" in \"rustc " & hostRustcVersion & " \"*) HOST_RUSTC=\"$d/rustc\"; " &
@@ -102,7 +99,7 @@ proc rustSysrootMergeScript*(hostRustcVersion, triple, extracted,
     " on the edge's PATH (seen:$SEEN), the " & triple &
     " standard library is " & hostRustcVersion & "\" >&2; exit 1; }; " &
   "HOST_PREFIX=$(CDPATH= cd -- \"$(dirname -- \"$HOST_RUSTC\")/..\" && pwd); " &
-  "OUT=" & q(sysroot) & "; rm -rf \"$OUT\"; " &
+  "OUT=" & shellQuotePath(sysroot) & "; rm -rf \"$OUT\"; " &
   "mkdir -p \"$OUT/bin\" \"$OUT/lib/rustlib\"; " &
   # `$OUT/bin/rustc` runs the host rustc with `--sysroot "$OUT"`. Copying
   # the binary does not move its sysroot: rustc derives it from the
@@ -110,8 +107,10 @@ proc rustSysrootMergeScript*(hostRustcVersion, triple, extracted,
   # absolute RUNPATH into its own prefix whatever sits beside the copy
   # (measured 2026-10-31 with rust-overlay 1.94.0). `--sysroot` is rustc's
   # own switch for this (https://doc.rust-lang.org/rustc/command-line-arguments.html).
+  # Both paths are learned at run time, so they reach the wrapper through
+  # `repro_sq`, one single-quoted word each (SEC-866).
   "printf '#!/bin/sh\\nexec %s --sysroot %s \"$@\"\\n' " &
-    "\"'$HOST_RUSTC'\" \"'$OUT'\" > \"$OUT/bin/rustc\"; " &
+    "\"$(repro_sq \"$HOST_RUSTC\")\" \"$(repro_sq \"$OUT\")\" > \"$OUT/bin/rustc\"; " &
     "chmod 755 \"$OUT/bin/rustc\"; " &
   "for f in \"$HOST_PREFIX\"/bin/*; do n=$(basename \"$f\"); " &
     "[ \"$n\" = rustc ] || ln -s \"$f\" \"$OUT/bin/$n\"; done; " &
@@ -120,7 +119,7 @@ proc rustSysrootMergeScript*(hostRustcVersion, triple, extracted,
   "for f in \"$HOST_PREFIX\"/lib/rustlib/*; do n=$(basename \"$f\"); " &
     "[ \"$n\" = " & triple & " ] || ln -s \"$f\" \"$OUT/lib/rustlib/$n\"; " &
     "done; " &
-  "cp -a " & q(extracted / ("rust-std-" & triple) / "lib" / "rustlib" / triple) &
+  "cp -a " & shellQuotePath(extracted / ("rust-std-" & triple) / "lib" / "rustlib" / triple) &
     " \"$OUT/lib/rustlib/\"; " &
   "test -d \"$OUT/lib/rustlib/" & triple & "/lib\"; " &
   # The proof the merge is what rustc sees: it must answer for the target
@@ -142,17 +141,16 @@ proc emitRustStdFetchAction*(projectRoot, packageName, triple: string):
   let extracted = rustStdExtractDir(projectRoot, triple)
   createDir(parentDir(extracted))
   let staged = extracted & ".repro-extract-" & c.sha256
-  proc dq(value: string): string =
-    value.replace("\\", "/").replace("\"", "\\\"")
   var script = "set -e; "
-  script.add("rm -rf \"" & dq(staged) & "\"; ")
-  script.add("mkdir -p \"" & dq(staged) & "\"; ")
-  script.appendCurlDownload(tarball, url)
-  script.add("echo \"" & c.sha256 & "  " & dq(tarball) &
-    "\" | sha256sum -c -; ")
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot, [tarball, staged, extracted, stamp])
+  script.add("rm -rf " & shellQuotePath(staged) & "; ")
+  script.add("mkdir -p " & shellQuotePath(staged) & "; ")
+  # SEC-866: downloaded under a temporary name, verified, then renamed.
+  script.appendVerifiedDownload(tarball, url, c.sha256)
   script.appendTarExtraction(tarball, staged, 1)
-  script.add("rm -rf \"" & dq(extracted) & "\"; ")
-  script.add("mv \"" & dq(staged) & "\" \"" & dq(extracted) & "\"; ")
+  script.add("rm -rf " & shellQuotePath(extracted) & "; ")
+  script.add("mv " & shellQuotePath(staged) & " " & shellQuotePath(extracted) & "; ")
   script.appendVerifiedFetchStamp(stamp)
   buildAction(
     id = rustStdFetchActionId(packageName, triple),
@@ -165,6 +163,7 @@ proc emitRustStdFetchAction*(projectRoot, packageName, triple: string):
     commandStatsId = "rust-sysroot.fetch",
     env = shellFetchRuntimeEnv(),
     networkEscapeHatch = shellFetchNetworkEscapeHatch(),
+    stdlibFetchHatch = true,
     toolIdentityRefs = shellFetchToolIdentityRefs(["sha256sum"],
       archiveUrl = url))
 

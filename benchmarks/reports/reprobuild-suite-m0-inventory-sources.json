@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3673,
+    "nimTestBinaries": 3675,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 936,
+    "pureUnitTests": 937,
     "staticallyDetectedRuntimeCompilerFlowTests": 173,
-    "testEntries": 3738
+    "testEntries": 3740
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -143,7 +143,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 6,
+      "count": 7,
       "defines": [],
       "dependencyShape": [
         "repro_build_engine"
@@ -151,6 +151,7 @@
       "owner": "libs/repro_build_engine",
       "sources": [
         "libs/repro_build_engine/tests/t_cache_refusal_always_names_its_reason.nim",
+        "libs/repro_build_engine/tests/t_create_action_record_refuses_the_stdlib_fetch_hatch.nim",
         "libs/repro_build_engine/tests/t_daemon_check_platform_refusal.nim",
         "libs/repro_build_engine/tests/t_monitor_scratch_is_not_a_cache_input.nim",
         "libs/repro_build_engine/tests/t_self_written_set_is_derived.nim",
@@ -2125,10 +2126,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2091,
+      "integration": 2094,
       "platform/destructive": 229,
-      "pure unit": 936,
-      "unclassified": 448
+      "pure unit": 937,
+      "unclassified": 446
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2360,9 +2361,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3673,
+    "nimTestBinaryCount": 3675,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3738
+    "testEntryCount": 3740
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -14077,6 +14078,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_create_action_record_refuses_the_stdlib_fetch_hatch",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": false,
+      "source": "libs/repro_build_engine/tests/t_create_action_record_refuses_the_stdlib_fetch_hatch.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_create_action_record_round_trips",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -23212,7 +23230,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_pinned_fetch.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -34052,6 +34070,23 @@
       "source": "libs/repro_project_dsl/tests/t_fetch_token_path_independent.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_fetch_values_are_never_shell_text",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_project_dsl",
+      "requiresReproBinary": false,
+      "source": "libs/repro_project_dsl/tests/t_fetch_values_are_never_shell_text.nim",
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 26,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -72818,7 +72853,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_cargo_vendor_action.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 11,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -72958,8 +72993,8 @@
     },
     {
       "binary": "build/test-bin/t_constructor_fetch_tool_refs",
-      "class": "unclassified",
-      "classificationReason": "imports `osproc`, which grants out-of-process reach",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
       "defines": [
         "reproProviderMode"
       ],
@@ -72974,8 +73009,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": false,
       "source": "tests/unit/t_constructor_fetch_tool_refs.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 11,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -73757,8 +73792,8 @@
     },
     {
       "binary": "build/test-bin/t_hackage_vendor_manifest",
-      "class": "unclassified",
-      "classificationReason": "imports `osproc`, which grants out-of-process reach",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [

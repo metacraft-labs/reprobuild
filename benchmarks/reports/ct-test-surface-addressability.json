@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24464,
-      "suite": 5762
+      "case": 24504,
+      "suite": 5771
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29190,
+      "nim-unittest": 29239,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30226,
+    "itemsTotal": 30275,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.21,
-    "caseItemsInCatalog": 24464,
-    "casesAddressableThroughTheSurface": 23134,
+    "caseItemsInCatalog": 24504,
+    "casesAddressableThroughTheSurface": 23174,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24428,
+    "distinctCaseIdentities": 24468,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3655,
-      "compared": 3665,
+      "agree": 3657,
+      "compared": 3667,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3665,
+    "sourcesAddressableThroughTheSurface": 3667,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3673,
-    "trackedStaticCaseCount": 23556
+    "trackedNimSuiteSources": 3675,
+    "trackedStaticCaseCount": 23596
   },
   "schemaVersion": 2,
   "surface": {
@@ -816,6 +816,7 @@
     "libs/repro_build_engine/tests/t_create_action_record_carries_dependency_policy.nim",
     "libs/repro_build_engine/tests/t_create_action_record_isolates_and_scratches.nim",
     "libs/repro_build_engine/tests/t_create_action_record_keys_its_argv.nim",
+    "libs/repro_build_engine/tests/t_create_action_record_refuses_the_stdlib_fetch_hatch.nim",
     "libs/repro_build_engine/tests/t_create_action_record_round_trips.nim",
     "libs/repro_build_engine/tests/t_created_action_joins_producer_targets.nim",
     "libs/repro_build_engine/tests/t_created_action_removal_is_exclusive.nim",
@@ -1878,6 +1879,7 @@
     "libs/repro_project_dsl/tests/t_env_passthrough_codec.nim",
     "libs/repro_project_dsl/tests/t_explicit_contract_import_precedence.nim",
     "libs/repro_project_dsl/tests/t_fetch_token_path_independent.nim",
+    "libs/repro_project_dsl/tests/t_fetch_values_are_never_shell_text.nim",
     "libs/repro_project_dsl/tests/t_install_mirror_target_root.nim",
     "libs/repro_project_dsl/tests/t_isolate_host_environment_codec.nim",
     "libs/repro_project_dsl/tests/t_l5_environment_reaches_the_service_argv.nim",

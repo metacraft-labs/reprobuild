@@ -92,33 +92,24 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
   let tarball = scratch / (spec.hashHex & ".tar")
   let extracted = projectRoot / extractedRel
   createDir(parentDir(extracted))
-  var resolvedUrl = spec.url
-  if resolvedUrl.startsWith("file:./") or resolvedUrl.startsWith("file:../"):
-    resolvedUrl = "file://" &
-      (projectRoot / resolvedUrl[5 .. ^1]).replace("\\", "/")
   let hashTools = @[sourceFetchHashTool(spec.hashAlg)]
-  let fetchToolRefs = shellFetchToolIdentityRefs(hashTools,
+  var fetchToolRefs = shellFetchToolIdentityRefs(hashTools,
     copiesDataFile = spec.kind == dfkDataFile,
-    archiveUrl = resolvedUrl)
-  let escapedHash = spec.hashHex.replace("\"", "\\\"")
-  let escapedTarball = tarball.replace("\\", "/").replace("\"", "\\\"")
-  let escapedExtracted = extracted.replace("\\", "/").replace("\"", "\\\"")
+    archiveUrl = spec.url)
+  if vendoredFileRelPath(spec.url).len > 0:
+    fetchToolRefs.add("cp")
   let staged = extracted & ".repro-extract-" & spec.hashHex
-  let escapedStaged = staged.replace("\\", "/").replace("\"", "\\\"")
   var script = "set -e; "
-  script.add("rm -rf \"" & escapedStaged & "\"; ")
-  script.add("mkdir -p \"" & escapedStaged & "\"; ")
-  script.appendCurlDownload(tarball, resolvedUrl)
-  case spec.hashAlg
-  of dshaSha256:
-    script.add("echo \"" & escapedHash & "  " & escapedTarball &
-      "\" | sha256sum -c -; ")
-  of dshaBlake3:
-    script.add("echo \"" & escapedHash & "  " & escapedTarball &
-      "\" | b3sum -c -; ")
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot, [tarball, staged, extracted, stamp])
+  script.add("rm -rf " & shellQuotePath(staged) & "; ")
+  script.add("mkdir -p " & shellQuotePath(staged) & "; ")
+  # SEC-866: the source arrives verified at `tarball` or the edge fails (a
+  # vendored file:./ copy, or a download verified under a temporary name).
+  script.appendSourceAcquisition(spec, projectRoot, tarball)
   script.appendTarExtraction(tarball, staged, spec.extractStrip)
-  script.add("rm -rf \"" & escapedExtracted & "\"; ")
-  script.add("mv \"" & escapedStaged & "\" \"" & escapedExtracted & "\"; ")
+  script.add("rm -rf " & shellQuotePath(extracted) & "; ")
+  script.add("mv " & shellQuotePath(staged) & " " & shellQuotePath(extracted) & "; ")
   script.appendVerifiedFetchStamp(stamp)
   some(buildAction(
     id = cabalFetchActionId(packageName),
@@ -132,7 +123,8 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "cabal_package.fetch",
     env = shellFetchRuntimeEnv(),
-    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
+    networkEscapeHatch = sourceFetchNetworkEscapeHatch(spec),
+    stdlibFetchHatch = true,
     toolIdentityRefs = fetchToolRefs))
 
 proc cabal_package*(target: string;
@@ -254,3 +246,10 @@ proc cabal_package*(target: string;
     installEdge: installEdge,
     destdir: effectiveDestdir,
     components: standardComponents())
+
+proc cabalSourceFetchAction*(packageName, projectRoot, extractedRel: string):
+    Option[BuildActionDef] =
+  ## The fetch edge `cabal_package` emits for `packageName`'s registered
+  ## `fetch:` block, if any. Exposed so a test can check its exact command
+  ## (SEC-866: every value one single-quoted word).
+  maybeEmitFetchAction(packageName, projectRoot, extractedRel)

@@ -5991,6 +5991,44 @@ proc resetDslPortFetchState*() =
   ## with ``resetDslPortBootloaderState`` / ``resetDslPortVariantState``.
   dslPortFetchSpecs.clear()
 
+proc vendoredFileRelPath*(url: string): string =
+  ## The project-relative path of a vendored ``file:./<path>`` source, or
+  ## "" when ``url`` is not one (SEC-866: only ``file:./``; ``file:../``,
+  ## an absolute ``file:`` URL and any other host file are refused by
+  ## ``validateFetchSpecValues``).
+  if url.startsWith("file:./"): url[7 .. ^1] else: ""
+
+proc validateFetchSpecValues*(url, gitRevision, hashHex: string;
+                              kind: DslFetchKind; extractStrip: int;
+                              extractedRoot: string) =
+  ## Every value of a ``fetch:`` block, checked when it is registered,
+  ## before any edge or script exists (SEC-866; Sandbox-And-Monitoring.md,
+  ## "What a hatched shell fetch edge runs"). Raises ``FetchValueError``
+  ## naming the field.
+  if url.toLowerAscii().startsWith("file:"):
+    if kind == dfkGitArchive:
+      raise newException(FetchValueError,
+        "fetch url refused (a git source cannot be a file: URL): " & escape(url))
+    if not url.startsWith("file:./"):
+      raise newException(FetchValueError,
+        "fetch url refused (only file:./<path> inside the project): " & escape(url))
+    validateRelativePath(vendoredFileRelPath(url), "url (file:./ path)")
+    if vendoredFileRelPath(url).len == 0:
+      raise newException(FetchValueError, "fetch url refused (empty file:./ path)")
+  else:
+    validateFetchUrl(url)
+  if kind == dfkGitArchive:
+    if gitRevision.isFullObjectId: validateGitPin(gitRevision, "")
+    else:
+      validateGitPin("", gitRevision)
+      # A ref with no object id rests on no content digest: https only.
+      validateHttpsUrl(url, "url (a git ref without an object id)")
+  validateDigestHex(hashHex)
+  if extractStrip < 0 or extractStrip > 64:
+    raise newException(FetchValueError,
+      "fetch extractStrip refused (outside 0..64): " & $extractStrip)
+  validateRelativePath(extractedRoot, "extractedRoot")
+
 proc registerFetchSpec*(packageName, url, gitRevision: string;
                        hashAlg: DslSourceHashAlg;
                        hashHex: string;
@@ -6006,6 +6044,11 @@ proc registerFetchSpec*(packageName, url, gitRevision: string;
   ## NOTE: M9.H performs NO network I/O. The registered spec is the
   ## INPUT to a future M9.K fetch action; this proc never opens a
   ## socket, never touches the filesystem, never computes a hash.
+  ##
+  ## SEC-866: every value is validated first; a refused value raises
+  ## ``FetchValueError`` and nothing is registered.
+  validateFetchSpecValues(url, gitRevision, hashHex, kind, extractStrip,
+    extractedRoot)
   dslPortFetchSpecs[packageName] = DslFetchSpec(
     packageName: packageName,
     kind: kind,
@@ -6038,6 +6081,35 @@ proc sourceFetchHashTool*(hashAlg: DslSourceHashAlg): string =
   case hashAlg
   of dshaSha256: "sha256sum"
   of dshaBlake3: "b3sum"
+
+proc sourceFetchNetworkEscapeHatch*(spec: DslFetchSpec): string =
+  ## The hatch a fetch edge for ``spec`` declares: none for a vendored
+  ## ``file:./`` source, which needs no network and runs confined; the
+  ## standard library's for a real http(s) or git fetch (SEC-866).
+  if vendoredFileRelPath(spec.url).len > 0: ""
+  elif spec.kind == dfkGitArchive:
+    shellFetchGitNetworkEscapeHatch(sourceFetchHashTool(spec.hashAlg))
+  else: shellFetchNetworkEscapeHatch(sourceFetchHashTool(spec.hashAlg))
+
+proc appendSourceAcquisition*(script: var string; spec: DslFetchSpec;
+                              projectRoot, tarball: string) =
+  ## The acquisition half every fetch edge shares (SEC-866): the source
+  ## ends up at ``tarball``, verified against its digest, or the edge
+  ## fails and leaves nothing behind. A vendored ``file:./`` source is
+  ## copied from inside the project; a git source is fetched by its pinned
+  ## object id (``gitArchiveFetchScript``) and its archive then verified;
+  ## anything else is downloaded to a temporary name and verified there.
+  let tool = sourceFetchHashTool(spec.hashAlg)
+  let vendored = vendoredFileRelPath(spec.url)
+  if vendored.len > 0:
+    script.appendVendoredCopy(projectRoot, vendored, tarball, spec.hashHex, tool)
+  elif spec.kind == dfkGitArchive:
+    let oid = if spec.gitRevision.isFullObjectId: spec.gitRevision else: ""
+    let hint = if oid.len == 0: spec.gitRevision else: ""
+    script.add(gitArchiveFetchScript(spec.url, oid, hint, tarball))
+    script.appendVerifiedTarball(tarball, spec.hashHex, tool)
+  else:
+    script.appendVerifiedDownload(tarball, spec.url, spec.hashHex, tool)
 
 # ---------------------------------------------------------------------------
 # DSL-port M9.R.6.1 — M9.I per-package flag-injection registry RETIRED.
@@ -6587,35 +6659,25 @@ proc registeredShellActions*(packageName: string): seq[DslShellAction] =
 # (the last shell action stamps the cache identity).
 # ---------------------------------------------------------------------------
 
-proc dslPortCustomFetchScriptShell(spec: DslFetchSpec; tarball, extracted,
-                                   stamp: string): string =
+proc dslPortCustomFetchScriptShell(spec: DslFetchSpec; projectRoot, tarball,
+                                   extracted, stamp: string): string =
   ## Compose the fetch-script body. Mirrors the autotools / cmake /
-  ## meson constructors' fetch-script shape: curl → hash-verify → tar
-  ## extract → touch stamp. ``file://`` URLs work natively
-  ## via curl.
-  let escapedHash = spec.hashHex.replace("\"", "\\\"")
-  let escapedTarball = tarball.replace("\\", "/").replace("\"", "\\\"")
-  let escapedExtracted = extracted.replace("\\", "/").replace("\"", "\\\"")
+  ## meson constructors' fetch-script shape: acquire verified (SEC-866:
+  ## `appendSourceAcquisition`) → tar extract → touch stamp.
   let staged = extracted & ".repro-extract-" & spec.hashHex
-  let escapedStaged = staged.replace("\\", "/").replace("\"", "\\\"")
   var script = "set -e; "
-  script.add("rm -rf \"" & escapedStaged & "\"; ")
-  script.add("mkdir -p \"" & escapedStaged & "\"; ")
-  script.appendCurlDownload(tarball, spec.url)
-  case spec.hashAlg
-  of dshaSha256:
-    script.add("echo \"" & escapedHash & "  " & escapedTarball &
-      "\" | sha256sum -c -; ")
-  of dshaBlake3:
-    script.add("echo \"" & escapedHash & "  " & escapedTarball &
-      "\" | b3sum -c -; ")
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot, [tarball, staged, extracted, stamp])
+  script.add("rm -rf " & shellQuotePath(staged) & "; ")
+  script.add("mkdir -p " & shellQuotePath(staged) & "; ")
+  script.appendSourceAcquisition(spec, projectRoot, tarball)
   if spec.kind == dfkDataFile:
-    script.add("cp \"" & escapedTarball & "\" \"" &
-      escapedStaged & "/source\"; ")
+    script.add("cp -- " & shellQuotePath(tarball) & " " &
+      shellQuotePath(staged / "source") & "; ")
   else:
     script.appendTarExtraction(tarball, staged, spec.extractStrip)
-  script.add("rm -rf \"" & escapedExtracted & "\"; ")
-  script.add("mv \"" & escapedStaged & "\" \"" & escapedExtracted & "\"; ")
+  script.add("rm -rf " & shellQuotePath(extracted) & "; ")
+  script.add("mv " & shellQuotePath(staged) & " " & shellQuotePath(extracted) & "; ")
   script.appendVerifiedFetchStamp(stamp)
   script
 
@@ -6793,12 +6855,14 @@ proc synthesizeCustomShellBuildActions*(packageName: string) {.dynOrStatic.} =
       case spec.hashAlg
       of dshaSha256: "sha256"
       of dshaBlake3: "blake3"
-    let fetchScript = dslPortCustomFetchScriptShell(spec, fetchPath,
-      extracted, fetchStamp)
+    let fetchScript = dslPortCustomFetchScriptShell(spec, projectRoot,
+      fetchPath, extracted, fetchStamp)
     let hashTools = @[sourceFetchHashTool(spec.hashAlg)]
-    let fetchToolRefs = shellFetchToolIdentityRefs(hashTools,
+    var fetchToolRefs = shellFetchToolIdentityRefs(hashTools,
       copiesDataFile = spec.kind == dfkDataFile,
       archiveUrl = spec.url)
+    if vendoredFileRelPath(spec.url).len > 0:
+      fetchToolRefs.add("cp")
     fetchId = "ccpp-fetch-" & dslPortSanitizeIdPart(packageName)
     discard buildAction(
       id = fetchId,
@@ -6810,7 +6874,8 @@ proc synthesizeCustomShellBuildActions*(packageName: string) {.dynOrStatic.} =
       dependencyPolicy = automaticMonitorPolicy(),
       commandStatsId = "from-source-custom.fetch." & hashAlgTag,
       env = shellFetchRuntimeEnv(),
-      networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
+      networkEscapeHatch = sourceFetchNetworkEscapeHatch(spec),
+      stdlibFetchHatch = true,
       toolIdentityRefs = fetchToolRefs)
   # Shell-action chain: action[0] depends on the fetch action (or no
   # deps when no fetch); action[i>0] depends on action[i-1].

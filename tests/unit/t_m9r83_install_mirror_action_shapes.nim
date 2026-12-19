@@ -244,16 +244,17 @@ suite "M9.R.83 install mirror emitted action shape":
       check InstallMirrorPublishToolName in script
       check InstallMirrorModeEnvVar in script
       check "hashed|hashed-with-legacy-fallback" in script
-      check "--package \"typed-recipe\"" in script
-      check "--package \"" & PackageName & "\"" notin script
-      check "--version \"2.4.6\"" in script
-      check "--source \"" & (projectRoot / ".repro" / "output" /
-        "install").replace("\\", "/") & "\"" in script
-      check "*) mkdir -p \"" & parentDir(sidecar).replace("\\", "/") &
-        "\"; : > \"" & sidecar.replace("\\", "/") in script
+      # Every value is one single-quoted word (SEC-866): never expanded.
+      check "--package 'typed-recipe'" in script
+      check "--package '" & PackageName & "'" notin script
+      check "--version '2.4.6'" in script
+      check "--source '" & (projectRoot / ".repro" / "output" /
+        "install").replace("\\", "/") & "'" in script
+      check "*) mkdir -p '" & parentDir(sidecar).replace("\\", "/") &
+        "'; : > '" & sidecar.replace("\\", "/") in script
       # The platform line, then the declared object-check exemptions appended
       # one per line (CLI/build.md), then the end of the legacy branch.
-      let sidecarQ = "\"" & sidecar.replace("\\", "/") & "\""
+      let sidecarQ = "'" & sidecar.replace("\\", "/") & "'"
       check "printf '%s\\n' 'platform=" & currentRealizationPlatformTag() &
         "' > " & sidecarQ & "; printf '%s\\n' \"${" &
         TargetObjectExemptionsEnvVar & ":-}\" | while IFS= read -r l;" in script
@@ -385,14 +386,14 @@ suite "M9.R.83 install mirror emitted action shape":
       check InstallMirrorPublishToolName in script
       check InstallMirrorModeEnvVar in script
       check "hashed|hashed-with-legacy-fallback" in script
-      check "--package \"custom-shell-recipe\"" in script
-      check "--package \"" & PackageName & "\"" notin script
-      check "--version \"8.3.0\"" in script
-      check "*) mkdir -p \"" & parentDir(sidecar).replace("\\", "/") &
-        "\"; : > \"" & sidecar.replace("\\", "/") in script
+      check "--package 'custom-shell-recipe'" in script
+      check "--package '" & PackageName & "'" notin script
+      check "--version '8.3.0'" in script
+      check "*) mkdir -p '" & parentDir(sidecar).replace("\\", "/") &
+        "'; : > '" & sidecar.replace("\\", "/") in script
       # The platform line, then the declared object-check exemptions appended
       # one per line (CLI/build.md), then the end of the legacy branch.
-      let sidecarQ = "\"" & sidecar.replace("\\", "/") & "\""
+      let sidecarQ = "'" & sidecar.replace("\\", "/") & "'"
       check "printf '%s\\n' 'platform=" & currentRealizationPlatformTag() &
         "' > " & sidecarQ & "; printf '%s\\n' \"${" &
         TargetObjectExemptionsEnvVar & ":-}\" | while IFS= read -r l;" in script

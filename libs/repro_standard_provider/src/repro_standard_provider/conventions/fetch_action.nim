@@ -108,66 +108,34 @@ proc emitFetchAction*(projectRoot, packageName: string;
   var fetchToolRefs = shellFetchToolIdentityRefs(hashTools,
     copiesDataFile = spec.kind == dfkDataFile,
     archiveUrl = spec.url)
+  if vendoredFileRelPath(spec.url).len > 0:
+    fetchToolRefs.add("cp")
   if spec.kind == dfkGitArchive:
+    # http(s) only (SEC-866): ssh needs an approved credential, not yet
+    # resolved, so no `ssh` tool.
     fetchToolRefs.add("git")
-    fetchToolRefs.add("ssh")   # a private repository is reached over ssh
+    fetchToolRefs.add("env")
   let shExe = findExe("sh")
-  let escapedUrl = spec.url.replace("\"", "\\\"")
-  let escapedHash = spec.hashHex.replace("\"", "\\\"")
-  let escapedTarball =
-    tarball.replace("\\", "/").replace("\"", "\\\"")
-  let escapedExtracted =
-    extracted.replace("\\", "/").replace("\"", "\\\"")
   let staged = extracted & ".repro-extract-" & spec.hashHex
-  let escapedStaged = staged.replace("\\", "/").replace("\"", "\\\"")
-  let escapedRev = spec.gitRevision.replace("\"", "\\\"")
   var argv: seq[string]
   if shExe.len > 0:
     var script = "set -e; "
-    script.add("rm -rf \"")
-    script.add(escapedStaged)
-    script.add("\"; mkdir -p \"")
-    script.add(escapedStaged)
-    script.add("\"; ")
+    # SEC-866: no symbolic link on any path this edge changes.
+    script.appendNoLinkGuard(projectRoot, [tarball, staged, extracted, stamp])
+    script.add("rm -rf " & shellQuotePath(staged) & "; ")
+    script.add("mkdir -p " & shellQuotePath(staged) & "; ")
+    # SEC-866: the source arrives verified at `tarball` or the edge fails
+    # (a vendored file:./ copy, a git source pinned by object id, or a
+    # download verified under a temporary name).
+    script.appendSourceAcquisition(spec, projectRoot, tarball)
     case spec.kind
-    of dfkTarball:
-      # Download (curl) → hash-verify → extract → touch stamp. Local
-      # ``file://`` URLs are handled by curl natively.
-      script.appendCurlDownload(tarball, spec.url)
-      case spec.hashAlg
-      of dshaSha256:
-        script.add("echo \"" & escapedHash & "  " & escapedTarball &
-          "\" | sha256sum -c -; ")
-      of dshaBlake3:
-        script.add("echo \"" & escapedHash & "  " & escapedTarball &
-          "\" | b3sum -c -; ")
-      script.appendTarExtraction(tarball, staged, spec.extractStrip)
-    of dfkGitArchive:
-      # Shallow clone + archive. The git rev is verified by extracting
-      # archive contents and then hashing the resulting tarball — the
-      # archive's deterministic output makes the hash stable.
-      script.add(gitArchiveFetchScript(escapedUrl, escapedRev, escapedTarball))
-      case spec.hashAlg
-      of dshaSha256:
-        script.add("echo \"" & escapedHash & "  " & escapedTarball &
-          "\" | sha256sum -c -; ")
-      of dshaBlake3:
-        script.add("echo \"" & escapedHash & "  " & escapedTarball &
-          "\" | b3sum -c -; ")
+    of dfkTarball, dfkGitArchive:
       script.appendTarExtraction(tarball, staged, spec.extractStrip)
     of dfkDataFile:
-      script.appendCurlDownload(tarball, spec.url)
-      case spec.hashAlg
-      of dshaSha256:
-        script.add("echo \"" & escapedHash & "  " & escapedTarball &
-          "\" | sha256sum -c -; ")
-      of dshaBlake3:
-        script.add("echo \"" & escapedHash & "  " & escapedTarball &
-          "\" | b3sum -c -; ")
-      script.add("cp \"" & escapedTarball & "\" \"" &
-        escapedStaged & "/source\"; ")
-    script.add("rm -rf \"" & escapedExtracted & "\"; ")
-    script.add("mv \"" & escapedStaged & "\" \"" & escapedExtracted & "\"; ")
+      script.add("cp -- " & shellQuotePath(tarball) & " " &
+        shellQuotePath(staged / "source") & "; ")
+    script.add("rm -rf " & shellQuotePath(extracted) & "; ")
+    script.add("mv " & shellQuotePath(staged) & " " & shellQuotePath(extracted) & "; ")
     script.appendVerifiedFetchStamp(stamp)
     argv = @[shExe, "-c", script]
   else:
@@ -208,5 +176,6 @@ proc emitFetchAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "ccpp-fetch." & kindTag & "." & hashAlgTag,
     env = shellFetchRuntimeEnv(),
-    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
+    networkEscapeHatch = sourceFetchNetworkEscapeHatch(spec),
+    stdlibFetchHatch = true,
     toolIdentityRefs = fetchToolRefs)

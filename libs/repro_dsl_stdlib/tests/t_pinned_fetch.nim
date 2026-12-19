@@ -8,11 +8,12 @@
 ## NO MOCKS. The archives are real files built in a temp dir -- a gzipped
 ## tarball with one leading directory, and a `.deb` assembled with `ar`
 ## from a `debian-binary`, a `control.tar.xz` and a `data.tar.xz` -- served
-## through curl's `file://` scheme, so the edge's own script runs end to end
+## from a loopback HTTP server (a pinned fetch takes http(s) only, SEC-866),
+## so the edge's own script runs end to end
 ## with no network. Without curl, sha256sum, tar, xz or ar on PATH the
 ## script cases skip with the reason, and fail in a gate run.
 
-import std/[os, osproc, strutils, tempfiles, unittest]
+import std/[os, osproc, streams, strutils, tempfiles, unittest]
 
 import repro_test_support/reasoned_skip
 import repro_project_dsl
@@ -75,6 +76,22 @@ proc runEdge(act: BuildActionDef; dir: string): tuple[output: string, code: int]
       return sh(argv[argv.find("-c") + 1], dir)
   ("no argv", 1)
 
+proc serveDir(dir: string): tuple[server: Process, base: string] =
+  ## A loopback HTTP server for `dir`, and its base URL. A pinned fetch takes
+  ## http(s) only (SEC-866), so the fixtures are served, not `file://`.
+  let server = startProcess("python3", args = ["-u", "-m", "http.server",
+    "--bind", "127.0.0.1", "0", "--directory", dir],
+    options = {poStdErrToStdOut, poUsePath})
+  let line = server.outputStream.readLine()
+  let at = line.find("port ")
+  doAssert at >= 0, "the fixture server did not report its port: " & line
+  (server, "http://127.0.0.1:" & line[at + 5 .. ^1].split(' ')[0])
+
+proc stop(server: Process) =
+  server.terminate()
+  discard server.waitForExit()
+  server.close()
+
 suite "pinned archives: verified, then unpacked whole":
 
   test "the edge is a non-cacheable fetch that writes the stamp":
@@ -88,7 +105,24 @@ suite "pinned archives: verified, then unpacked whole":
     check "sha256sum" in act.toolIdentityRefs
     check "gzip" in act.toolIdentityRefs
     # A second call returns the registered edge.
-    check emitPinnedFetchAction("/proj", "nim-fork", a, "/x").id == act.id
+    check emitPinnedFetchAction("/proj", "nim-fork", a, "/proj/x").id == act.id
+
+  test "a destination outside the project is refused before any edge exists":
+    # SEC-866: the edge runs unconfined and replaces its destination.
+    resetBuildActionRegistry()
+    let a = PinnedArchive(name: "stew", url: "https://example.org/s.tar.gz",
+      sha256: repeat('a', 64), kind: pakTarball, stripComponents: 1)
+    # "/proj/a/../b" normalises to a path inside the root: only the check for
+    # a raw '..' component refuses it.
+    for dest in ["/etc/stew", "/proj", "/proj/../etc", "/proj/a/../../etc",
+                 "/projx/stew", "relative/stew", "/proj/a/../b"]:
+      checkpoint dest
+      expect ValueError:
+        discard emitPinnedFetchAction("/proj", "nim-fork", a, dest)
+    check registeredBuildActions().len == 0
+    # CONTROL: inside the project is accepted.
+    check emitPinnedFetchAction("/proj", "nim-fork", a, "/proj/dist/stew").id ==
+      "pinned-fetch-nim-fork-stew"
 
   test "a malformed pin is refused before any edge exists":
     resetBuildActionRegistry()
@@ -101,8 +135,10 @@ suite "pinned archives: verified, then unpacked whole":
       let root = createTempDir("pinned-tar-", "")
       defer: removeDir(root)
       let tarball = makeTarball(root)
+      let srv = serveDir(parentDir(tarball))
+      defer: srv.server.stop()
       resetBuildActionRegistry()
-      let a = PinnedArchive(name: "pkg", url: "file://" & tarball,
+      let a = PinnedArchive(name: "pkg", url: srv.base & "/" & extractFilename(tarball),
         sha256: sha256Of(tarball), kind: pakTarball, stripComponents: 1)
       let act = emitPinnedFetchAction(root / "proj", "probe", a,
         root / "proj" / "dist" / "pkg")
@@ -117,8 +153,10 @@ suite "pinned archives: verified, then unpacked whole":
       let root = createTempDir("pinned-bad-", "")
       defer: removeDir(root)
       let tarball = makeTarball(root)
+      let srv = serveDir(parentDir(tarball))
+      defer: srv.server.stop()
       resetBuildActionRegistry()
-      let a = PinnedArchive(name: "pkg", url: "file://" & tarball,
+      let a = PinnedArchive(name: "pkg", url: srv.base & "/" & extractFilename(tarball),
         sha256: repeat('0', 64), kind: pakTarball, stripComponents: 1)
       let act = emitPinnedFetchAction(root / "proj", "probe", a,
         root / "proj" / "dist" / "pkg")
@@ -128,13 +166,41 @@ suite "pinned archives: verified, then unpacked whole":
       check not dirExists(root / "proj" / "dist" / "pkg")
       check not fileExists(pinnedFetchStamp(root / "proj", a))
 
+  test "a linked intermediate directory stops the edge before it changes anything":
+    # SEC-866: the edge runs unconfined and creates, removes and
+    # renames its destination; a symbolic link on that path, here an
+    # INTERMEDIATE directory, would redirect all three outside the project.
+    requireTools:
+      let root = createTempDir("pinned-link-", "")
+      defer: removeDir(root)
+      let tarball = makeTarball(root)
+      let srv = serveDir(parentDir(tarball))
+      defer: srv.server.stop()
+      createDir(root / "outside" / "pkg")
+      writeFile(root / "outside" / "pkg" / "keep.txt", "untouched\n")
+      createDir(root / "proj")
+      createSymlink(root / "outside", root / "proj" / "dist")
+      resetBuildActionRegistry()
+      let a = PinnedArchive(name: "pkg", url: srv.base & "/" & extractFilename(tarball),
+        sha256: sha256Of(tarball), kind: pakTarball, stripComponents: 1)
+      let act = emitPinnedFetchAction(root / "proj", "probe", a,
+        root / "proj" / "dist" / "pkg")
+      let r = runEdge(act, root)
+      checkpoint(r.output)
+      check r.code != 0
+      check "is a symbolic link" in r.output
+      check readFile(root / "outside" / "pkg" / "keep.txt") == "untouched\n"
+      check not fileExists(root / "outside" / "pkg" / "hello.txt")
+
   test "a .deb yields its data tree and nothing of its control member":
     requireTools:
       let root = createTempDir("pinned-deb-", "")
       defer: removeDir(root)
       let deb = makeDeb(root)
+      let srv = serveDir(parentDir(deb))
+      defer: srv.server.stop()
       resetBuildActionRegistry()
-      let a = PinnedArchive(name: "libprobe", url: "file://" & deb,
+      let a = PinnedArchive(name: "libprobe", url: srv.base & "/" & extractFilename(deb),
         sha256: sha256Of(deb), kind: pakDeb)
       let act = emitPinnedFetchAction(root / "proj", "prefix", a,
         root / "proj" / "deb" / "libprobe")

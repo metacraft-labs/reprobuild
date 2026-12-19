@@ -5,15 +5,16 @@
 ## skipped would be a package missing from the repository, and that surfaces
 ## inside cabal's solver, far from the manifest. So each refusal is asserted.
 ## The vendor action is then EXECUTED -- its emitted shell bytes, run by `sh`
-## against archives served from `file://` URLs -- to show that it lays out
+## against archives served by a loopback HTTP server -- to show that it lays out
 ## the repository, writes the private cabal configuration, and refuses an
 ## archive whose bytes do not match the pin.
 ##
 ## No mocks: the manifest is parsed by the reader the convention and the
 ## constructor use, and the action runs the real `curl` / `sha256sum` / `cp`.
-## Only the URLs are local, so the test needs no network.
+## Only the server is local, so the test needs no network. (`file://` is not
+## an option: the action's guard takes http(s) only, SEC-866.)
 
-import std/[os, osproc, strutils, tempfiles, unittest]
+import std/[os, osproc, streams, strutils, tempfiles, unittest]
 
 import repro_attest/measurement
 import repro_core/ambient_execution
@@ -43,11 +44,20 @@ proc runAction(action: BuildActionDef): int =
         process.close()
   raise newException(ValueError, "action has no argv")
 
-proc fileUrl(path: string): string =
-  var p = path.replace('\\', '/')
-  if not p.startsWith("/"):
-    p = "/" & p
-  "file://" & p
+proc serveDir(dir: string): tuple[server: Process, base: string] =
+  ## A loopback HTTP server for `dir`, and its base URL.
+  let server = startProcess("python3", args = ["-u", "-m", "http.server",
+    "--bind", "127.0.0.1", "0", "--directory", dir],
+    options = {poStdErrToStdOut, poUsePath})
+  let line = server.outputStream.readLine()
+  let at = line.find("port ")
+  doAssert at >= 0, "the fixture server did not report its port: " & line
+  (server, "http://127.0.0.1:" & line[at + 5 .. ^1].split(' ')[0])
+
+proc stop(server: Process) =
+  server.terminate()
+  discard server.waitForExit()
+  server.close()
 
 suite "hackage vendor manifest":
   test "a tarball and its revised description round-trip":
@@ -122,13 +132,14 @@ suite "hackage vendor action":
     writeFile(served / "colour-2.3.7.cabal", "name: colour\n")
     let tarSha = fileSha256(served / "colour-2.3.7.tar.gz")
     let cabalSha = fileSha256(served / "colour-2.3.7.cabal")
-    # The action's loop reads the manifest file itself, so a `file://` URL
-    # (which the strict reader would refuse) stands in for Hackage here.
+    # The action's loop reads the manifest file itself, so a loopback
+    # http:// URL (which the strict reader would refuse) stands in for
+    # Hackage here.
+    let srv = serveDir(served)
+    defer: srv.server.stop()
     writeFile(root / HackageVendorManifestName, Header &
-      line("colour-2.3.7.tar.gz", tarSha,
-        fileUrl(served / "colour-2.3.7.tar.gz")) &
-      line("colour-2.3.7.cabal", cabalSha,
-        fileUrl(served / "colour-2.3.7.cabal")))
+      line("colour-2.3.7.tar.gz", tarSha, srv.base & "/colour-2.3.7.tar.gz") &
+      line("colour-2.3.7.cabal", cabalSha, srv.base & "/colour-2.3.7.cabal"))
     let action = emitHackageVendorAction(root, "nixfmtSource", @[],
       "fetch-id", root / "fetch.stamp")
     check action.id == hackageVendorActionId("nixfmtSource")

@@ -132,48 +132,30 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
   let tarball = scratch / (spec.hashHex & ".tar")
   let extracted = projectRoot / extractedRel
   createDir(parentDir(extracted))
-  var resolvedUrl = spec.url
-  if resolvedUrl.startsWith("file:./") or resolvedUrl.startsWith("file:../"):
-    resolvedUrl = "file://" &
-      (projectRoot / resolvedUrl[5 .. ^1]).replace("\\", "/")
   let hashTools = @[sourceFetchHashTool(spec.hashAlg)]
   var fetchToolRefs = shellFetchToolIdentityRefs(hashTools,
     copiesDataFile = spec.kind == dfkDataFile,
-    archiveUrl = resolvedUrl)
+    archiveUrl = spec.url)
+  if vendoredFileRelPath(spec.url).len > 0:
+    fetchToolRefs.add("cp")
   if spec.kind == dfkGitArchive:
-    # `ssh` as well as `git`: a private repository is reached over ssh (an
-    # https remote would need a credential helper, which is not a tool the
-    # edge can declare), and git execs `ssh` from the edge's PATH.
+    # git over http(s) only (SEC-866: ssh needs an approved credential,
+    # which is not resolved yet), so no `ssh` tool.
     fetchToolRefs.add("git")
-    fetchToolRefs.add("ssh")
-  let escapedHash = spec.hashHex.replace("\"", "\\\"")
-  let escapedTarball = tarball.replace("\\", "/").replace("\"", "\\\"")
-  let escapedExtracted = extracted.replace("\\", "/").replace("\"", "\\\"")
+    fetchToolRefs.add("env")
   let staged = extracted & ".repro-extract-" & spec.hashHex
-  let escapedStaged = staged.replace("\\", "/").replace("\"", "\\\"")
   var script = "set -e; "
-  script.add("rm -rf \"" & escapedStaged & "\"; ")
-  script.add("mkdir -p \"" & escapedStaged & "\"; ")
-  case spec.kind
-  of dfkGitArchive:
-    # A repository source (a private one has no archive URL): acquired as
-    # `git archive` of the pinned revision, by the shared script, and
-    # verified like any tarball below.
-    script.add(gitArchiveFetchScript(
-      resolvedUrl.replace("\"", "\\\""), spec.gitRevision.replace("\"", "\\\""),
-      escapedTarball))
-  else:
-    script.appendCurlDownload(tarball, resolvedUrl)
-  case spec.hashAlg
-  of dshaSha256:
-    script.add("echo \"" & escapedHash & "  " & escapedTarball &
-      "\" | sha256sum -c -; ")
-  of dshaBlake3:
-    script.add("echo \"" & escapedHash & "  " & escapedTarball &
-      "\" | b3sum -c -; ")
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot, [tarball, staged, extracted, stamp])
+  script.add("rm -rf " & shellQuotePath(staged) & "; ")
+  script.add("mkdir -p " & shellQuotePath(staged) & "; ")
+  # SEC-866: the source arrives verified at `tarball` or the edge fails
+  # (a vendored file:./ copy, a git source pinned by object id, or a
+  # download verified under a temporary name).
+  script.appendSourceAcquisition(spec, projectRoot, tarball)
   script.appendTarExtraction(tarball, staged, spec.extractStrip)
-  script.add("rm -rf \"" & escapedExtracted & "\"; ")
-  script.add("mv \"" & escapedStaged & "\" \"" & escapedExtracted & "\"; ")
+  script.add("rm -rf " & shellQuotePath(extracted) & "; ")
+  script.add("mv " & shellQuotePath(staged) & " " & shellQuotePath(extracted) & "; ")
   script.appendVerifiedFetchStamp(stamp)
   some(buildAction(
     id = cargoFetchActionId(packageName),
@@ -187,7 +169,8 @@ proc maybeEmitFetchAction(packageName, projectRoot, extractedRel: string):
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "cargo_package.fetch",
     env = shellFetchRuntimeEnv(),
-    networkEscapeHatch = shellFetchNetworkEscapeHatch(hashTools[0]),
+    networkEscapeHatch = sourceFetchNetworkEscapeHatch(spec),
+    stdlibFetchHatch = true,
     toolIdentityRefs = fetchToolRefs))
 
 proc cargo_package*(srcDir = "src";
@@ -380,3 +363,10 @@ proc cargo_package*(srcDir = "src";
     installEdge: installEdge,
     destdir: effectiveDestdir,
     components: standardComponents())
+
+proc cargoSourceFetchAction*(packageName, projectRoot, extractedRel: string):
+    Option[BuildActionDef] =
+  ## The fetch edge `cargo_package` emits for `packageName`'s registered
+  ## `fetch:` block, if any. Exposed so a test can check its exact command
+  ## (SEC-866: every value one single-quoted word).
+  maybeEmitFetchAction(packageName, projectRoot, extractedRel)

@@ -142,8 +142,8 @@ suite "cargo vendor action":
     let plan = readVendorManifest(root)
     let script = scriptOf(emitCargoVendorAction(root, "justSource", plan,
       "", ""))
-    check script.contains("rm -rf \"" &
-      cargoVendorDir(root).replace('\\', '/') & "\"")
+    # One single-quoted word (SEC-866: the shared shellQuotePath).
+    check script.contains("rm -rf '" & cargoVendorDir(root) & "'")
 
   test "the download cache survives a rebuild of the tree":
     # Wiping the unpacked tree must not mean re-downloading a closure the
@@ -187,8 +187,7 @@ suite "cargo vendor action":
     let script = scriptOf(emitCargoVendorAction(root, "justSource", plan,
       "", ""))
     check not script.contains("ansi_term-0.12.1")
-    check script.contains("done < \"" &
-      cargoVendorManifestPath(root).replace('\\', '/') & "\"")
+    check script.contains("done < '" & cargoVendorManifestPath(root) & "'")
 
   const GitManifest = "# repro cargo vendor manifest v2\n" &
     "https://static.crates.io/crates/camino/camino-1.1.9.crate\t" &
@@ -196,6 +195,25 @@ suite "cargo vendor action":
     "camino-1.1.9\n" &
     "git\tgit+https://github.com/dylanhart/ulid-rs?tag=v1.1.3#" &
     "a33a00f8dadbade0fd55b82ccb392589b7e3006d\t.\tulid-1.1.3\n"
+
+  test "a cargo git source over plain http is refused when the edge is emitted":
+    # SEC-866: a git dependency is pinned by its commit id alone, with no
+    # content digest, so it must be fetched over https.
+    let commit = repeat("a", 40)
+    for (scheme, refused) in [("http", true), ("https", false)]:
+      checkpoint scheme
+      let root = withRecipeRoot("# repro cargo vendor manifest v2\n" &
+        "git\tgit+" & scheme & "://x.invalid/r.git#" & commit &
+        "\t.\tdemo-0.1.0\n")
+      defer:
+        try: removeDir(root) except CatchableError: discard
+      let plan = readVendorManifest(root)
+      var raised = false
+      try:
+        discard emitCargoVendorAction(root, "httpGit" & scheme, plan, "", "")
+      except ValueError:
+        raised = true
+      check raised == refused
 
   test "a git line drives a clone-and-copy, and the config carries its source":
     # The single loop handles both kinds: a git line clones at the pinned

@@ -162,8 +162,6 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   let configDir = cargoConfigDir(projectRoot)
   createDir(extendedPath(cargoVendorRoot(projectRoot)))
 
-  proc q(value: string): string =
-    value.replace("\\", "/").replace("\"", "\\\"")
 
   # A literal tab, bound once. Writing it inline would put a raw tab in the
   # emitted script where no reader could see it, and `IFS` is the one place
@@ -172,44 +170,62 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   let tab = "\t"
   let forceLocal = when defined(windows): "--force-local " else: ""
 
-  var script = "set -e; "
-  script.add("mkdir -p \"" & q(cacheDir) & "\"; ")
+  var script = "set -e; " & ShellFetchGuardPrelude
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot,
+    [cacheDir, vendorDir, configDir, configDir / "config.toml", stamp])
+  script.add("mkdir -p " & shellQuotePath(cacheDir) & "; ")
   # The vendor tree is rebuilt from scratch: a stale crate directory left by
   # a previous closure would still satisfy cargo, and the build would
   # succeed against a dependency the manifest no longer names.
-  script.add("rm -rf \"" & q(vendorDir) & "\"; ")
-  script.add("mkdir -p \"" & q(vendorDir) & "\"; ")
+  script.add("rm -rf " & shellQuotePath(vendorDir) & "; ")
+  script.add("mkdir -p " & shellQuotePath(vendorDir) & "; ")
   script.add("while IFS=\"" & tab & "\" read -r repro_url repro_sha " &
     "repro_dir; do ")
   script.add("case \"$repro_url\" in ''|'#'*) continue;; esac; ")
-  script.add("repro_crate=\"" & q(cacheDir) & "/$repro_dir.crate\"; ")
+  # SEC-866: each manifest value is checked before use.
+  script.add("repro_url_ok \"$repro_url\" || repro_refuse \"crate url\"; ")
+  script.add("repro_sha256_ok \"$repro_sha\" || repro_refuse \"crate sha256\"; ")
+  script.add("repro_rel_ok \"$repro_dir\" || repro_refuse \"crate dir\"; ")
+  script.add("repro_crate=" & shellQuotePath(cacheDir) & "\"/$repro_dir.crate\"; ")
+  # Known only at run time: checked before `[ -f ]` follows it (SEC-866).
+  script.add(noLinkCheck(cacheDir, "\"$repro_crate\"") &
+    noLinkCheck(cacheDir, "\"$repro_crate.part\""))
   # Download only what is missing. The cache is keyed by <name>-<version>,
-  # so a hit is a hit on exactly the crate the manifest names.
-  script.add("if [ ! -f \"$repro_crate\" ]; then ")
-  script.add("curl -fsSL " & CurlFetchRetryArgs &
-    " -o \"$repro_crate.part\" \"$repro_url\"; ")
+  # so a hit is a hit on exactly the crate the manifest names. Verified on
+  # every run (a cache entry corrupted in place is exactly what this check
+  # exists to catch), and a download is verified BEFORE it is renamed into
+  # the cache; a mismatch deletes it (SEC-866).
+  script.add("if [ -f \"$repro_crate\" ]; then " &
+    "printf '%s  %s\\n' \"$repro_sha\" \"$repro_crate\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_crate\"; " &
+    "repro_refuse \"cached crate failed its digest\"; }; else ")
+  script.add("rm -f \"$repro_crate.part\"; ")
+  script.add("curl -q -fsSL " & CurlFetchRetryArgs & " " & CurlFetchTransportArgs &
+    " -o \"$repro_crate.part\" --url \"$repro_url\" || " &
+    "{ rm -f \"$repro_crate.part\"; repro_refuse \"crate download\"; }; ")
+  script.add("printf '%s  %s\\n' \"$repro_sha\" \"$repro_crate.part\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_crate.part\"; " &
+    "repro_refuse \"crate failed its digest\"; }; ")
   script.add("mv -f \"$repro_crate.part\" \"$repro_crate\"; fi; ")
-  # Verified on every run, not only after a download: a cache entry that
-  # was corrupted in place is exactly what this check exists to catch.
-  script.add("printf '%s  %s\\n' \"$repro_sha\" \"$repro_crate\" | " &
-    "sha256sum -c - > /dev/null; ")
   # A .crate is a gzipped tar whose single top-level directory is
   # <name>-<version>, so extracting into the vendor root lands it at the
   # name cargo expects with no strip.
-  script.add("tar " & forceLocal & "-xf \"$repro_crate\" -C \"" &
-    q(vendorDir) & "\"; ")
-  script.add("printf '{\"files\":{},\"package\":\"%s\"}' \"$repro_sha\" > \"" &
-    q(vendorDir) & "/$repro_dir/.cargo-checksum.json\"; ")
-  script.add("done < \"" & q(manifest) & "\"; ")
-  script.add("mkdir -p \"" & q(configDir) & "\"; ")
+  script.add("tar " & forceLocal & "-xf \"$repro_crate\" -C " & shellQuotePath(vendorDir) & "; ")
+  # The crate directory came out of the archive: checked before the write
+  # into it (SEC-866).
+  script.add(noLinkCheck(vendorDir, shellQuotePath(vendorDir) &
+    "\"/$repro_dir/.cargo-checksum.json\""))
+  script.add("printf '{\"files\":{},\"package\":\"%s\"}' \"$repro_sha\" > " &
+    shellQuotePath(vendorDir) & "\"/$repro_dir/.cargo-checksum.json\"; ")
+  script.add("done < " & shellQuotePath(manifest) & "; ")
+  script.add("mkdir -p " & shellQuotePath(configDir) & "; ")
+  # Written verbatim: one single-quoted word through `printf '%s'` (SEC-866).
   var configText = ""
   for line in cargoVendorConfig(vendorDir).splitLines():
-    if line.len == 0:
-      configText.add("\\n")
-    else:
-      configText.add(line.replace("'", "'\\''") & "\\n")
-  script.add("printf '%b' '" & configText & "' > \"" &
-    q(configDir) & "/config.toml\"; ")
+    configText.add(line & "\n")
+  script.add("printf '%s' " & shellQuote(configText) & " > " &
+    shellQuotePath(configDir / "config.toml") & "; ")
   script.appendVerifiedFetchStamp(stamp)
 
   result = buildAction(
@@ -227,5 +243,6 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
     commandStatsId = "cargo-vendor.crates-io",
     env = shellFetchRuntimeEnv(),
     networkEscapeHatch = shellFetchNetworkEscapeHatch(),
+    stdlibFetchHatch = true,
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "tar", "gzip",
       "sha256sum", "printf"])

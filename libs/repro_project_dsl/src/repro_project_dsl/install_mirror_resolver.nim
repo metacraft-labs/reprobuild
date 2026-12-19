@@ -429,7 +429,10 @@ proc packageInstallMirrorHumanFriendlyPath*(recipesRoot, depName: string):
   legacyDepMirrorRoot(recipesRoot, depName)
 
 proc shellDoubleQuote(value: string): string =
-  "\"" & value.replace("\\", "/").replace("\"", "\\\"") & "\""
+  ## One shell word for ``value`` (a recipe's package name and version
+  ## among them): single-quoted, so nothing in it is expanded (SEC-866).
+  ## The name is kept for its callers; the quoting is not double any more.
+  "'" & value.replace("\\", "/").replace("'", "'\\''") & "'"
 
 proc installMirrorPublishToolCommand*(): string =
   ## How an emitted mirror fragment invokes the publish helper: the one

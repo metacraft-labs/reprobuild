@@ -58,7 +58,7 @@
 ## the network and has no monitorable file-dependency evidence. Its stamp is
 ## what short-circuits the work on a second run.
 
-import std/[os, strutils]
+import std/[os, sequtils, strutils]
 
 import repro_core/cargo_lock
 import repro_core/paths
@@ -135,8 +135,6 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   # paths.
   providerFileInput(manifest)
 
-  proc q(value: string): string =
-    value.replace("\\", "/").replace("\"", "\\\"")
 
   # ``sh`` is emitted as a bare token, not as an absolute path found here.
   # Tool resolution belongs to the engine, which satisfies the
@@ -153,15 +151,37 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   # in this loop where the difference between a tab and a space decides
   # whether every field parses.
   let tab = "\t"
+  # SEC-866: the closure's values are checked when the edge is emitted;
+  # the script checks them again as it reads the manifest.
+  for entry in plan:
+    # A git entry is marked by `gitSource` and carries its URL and commit in
+    # `gitUrl` / `gitCommit` (repro_core/cargo_lock); `url` is a crate's.
+    if entry.gitSource.len > 0:
+      # Pinned by its commit id alone, with no content digest: https only.
+      validateHttpsUrl(entry.gitUrl, "cargo git source url")
+      if not entry.gitCommit.isFullObjectId:
+        raise newException(FetchValueError,
+          "cargo git source refused (no full commit id): " &
+          escape(entry.gitSource & "#" & entry.gitCommit))
+      if entry.gitSubdir.len > 0 and entry.gitSubdir != ".":
+        validateRelativePath(entry.gitSubdir, "cargo git subdirectory")
+    elif entry.url.len > 0:
+      validateFetchUrl(entry.url, "crate url")
+    if entry.sha256.len > 0: validateDigestHex(entry.sha256, "crate sha256")
+    if entry.directoryName.len > 0:
+      validateRelativePath(entry.directoryName, "crate directory")
   let forceLocal = when defined(windows): "--force-local " else: ""
 
-  var script = "set -e; "
-  script.add("mkdir -p \"" & q(cacheDir) & "\"; ")
+  var script = "set -e; " & ShellFetchGuardPrelude
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot,
+    [cacheDir, vendorDir, configDir, configDir / "config.toml", stamp])
+  script.add("mkdir -p " & shellQuotePath(cacheDir) & "; ")
   # Rebuilt from scratch: a stale crate directory left by a previous closure
   # would still satisfy cargo, and the build would succeed against a
   # dependency the manifest no longer names.
-  script.add("rm -rf \"" & q(vendorDir) & "\"; ")
-  script.add("mkdir -p \"" & q(vendorDir) & "\"; ")
+  script.add("rm -rf " & shellQuotePath(vendorDir) & "; ")
+  script.add("mkdir -p " & shellQuotePath(vendorDir) & "; ")
   # Four fields are read, not three: a crates.io line fills the first three
   # and leaves the fourth empty, and a git line uses all four with a leading
   # ``git`` marker in the first. Branching on that marker keeps the two
@@ -179,20 +199,34 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   script.add("repro_srckey=\"${repro_b%#*}\"; ")
   script.add("repro_giturl=\"${repro_srckey#git+}\"; ")
   script.add("repro_giturl=\"${repro_giturl%%\\?*}\"; ")
-  script.add("repro_gitco=\"" & q(cacheDir) & "/git-$repro_commit\"; ")
+  # SEC-866: every manifest value is checked before use; git runs with
+  # the fetch environment (http(s) only, none of the operator's
+  # configuration or identity) and takes the URL after `--`.
+  script.add("repro_oid_ok \"$repro_commit\" || repro_refuse \"git commit\"; ")
+  script.add("repro_https_ok \"$repro_giturl\" || repro_refuse \"git url (https only)\"; ")
+  script.add("[ \"$repro_c\" = . ] || repro_rel_ok \"$repro_c\" || " &
+    "repro_refuse \"git subdir\"; ")
+  script.add("repro_rel_ok \"$repro_d\" || repro_refuse \"crate dir\"; ")
+  script.add("repro_gitco=" & shellQuotePath(cacheDir) & "\"/git-$repro_commit\"; ")
+  # Paths known only at run time are checked before `[ -d ]` follows them
+  # (SEC-866): the cached clone, its temporary name, and the crate's
+  # directory in the vendor tree.
+  script.add(noLinkCheck(cacheDir, "\"$repro_gitco\"") &
+    noLinkCheck(cacheDir, "\"$repro_gitco.part\"") &
+    noLinkCheck(vendorDir, shellQuotePath(vendorDir) & "\"/$repro_d\""))
   script.add("if [ ! -d \"$repro_gitco\" ]; then ")
   script.add("rm -rf \"$repro_gitco.part\"; ")
-  script.add("git clone -q --no-checkout \"$repro_giturl\" " &
-    "\"$repro_gitco.part\"; ")
-  script.add("git -C \"$repro_gitco.part\" checkout -q \"$repro_commit\"; ")
+  script.add("env " & GitFetchEnv & " git clone -q --no-checkout -- " &
+    "\"$repro_giturl\" \"$repro_gitco.part\"; ")
+  script.add("env " & GitFetchEnv & " git -C \"$repro_gitco.part\" " &
+    "checkout -q \"$repro_commit\"; ")
   script.add("rm -rf \"$repro_gitco.part/.git\"; ")
   script.add("mv -f \"$repro_gitco.part\" \"$repro_gitco\"; fi; ")
   # Copy the crate subtree out. A '.' subdir is the whole repo (a
   # single-crate repo); anything else is a crate nested in the tree. Either
   # way it lands at ``<vendor>/<name>-<version>``.
-  script.add("rm -rf \"" & q(vendorDir) & "/$repro_d\"; ")
-  script.add("cp -R \"$repro_gitco/$repro_c\" \"" &
-    q(vendorDir) & "/$repro_d\"; ")
+  script.add("rm -rf " & shellQuotePath(vendorDir) & "\"/$repro_d\"; ")
+  script.add("cp -R \"$repro_gitco/$repro_c\" " & shellQuotePath(vendorDir) & "\"/$repro_d\"; ")
   # A vendored crate is ONE package: exactly one Cargo.toml, at its root.
   # A git subtree carries the crate's own sub-projects too — `examples/*`,
   # `fuzz/`, `benches/` each with their own Cargo.toml — and cargo, reading
@@ -205,7 +239,7 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   # deepest paths first so a nested sub-project inside a sub-project also
   # goes. (A crates.io `.crate` is already packaged, so this is the git
   # path only.)
-  script.add("find \"" & q(vendorDir) & "/$repro_d\" -mindepth 2 " &
+  script.add("find " & shellQuotePath(vendorDir) & "\"/$repro_d\" -mindepth 2 " &
     "-name Cargo.toml 2>/dev/null | while IFS= read -r repro_sub; do " &
     "rm -rf \"$(dirname \"$repro_sub\")\"; done; ")
   # A committed de-inherited manifest, if this git crate is a workspace
@@ -215,36 +249,56 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
   # crate's own Cargo.toml with it. Absent for a crate that inherits
   # nothing, which is why this is a conditional copy rather than a required
   # one.
-  script.add("if [ -f \"" & q(overridesDir) & "/$repro_d/Cargo.toml\" ]; " &
-    "then cp -f \"" & q(overridesDir) & "/$repro_d/Cargo.toml\" \"" &
-    q(vendorDir) & "/$repro_d/Cargo.toml\"; fi; ")
-  script.add("printf '{\"files\":{},\"package\":null}' > \"" &
-    q(vendorDir) & "/$repro_d/.cargo-checksum.json\"; ")
+  # Each file written into the extracted tree is checked first: a crate
+  # directory that came out of the checkout is not trusted to be real
+  # (SEC-866).
+  script.add("if [ -f " & shellQuotePath(overridesDir) & "\"/$repro_d/Cargo.toml\" ]; " &
+    "then " & noLinkCheck(vendorDir, shellQuotePath(vendorDir) &
+      "\"/$repro_d/Cargo.toml\"") &
+    "cp -f " & shellQuotePath(overridesDir) & "\"/$repro_d/Cargo.toml\" " &
+    shellQuotePath(vendorDir) & "\"/$repro_d/Cargo.toml\"; fi; ")
+  script.add(noLinkCheck(vendorDir, shellQuotePath(vendorDir) &
+    "\"/$repro_d/.cargo-checksum.json\""))
+  script.add("printf '{\"files\":{},\"package\":null}' > " &
+    shellQuotePath(vendorDir) & "\"/$repro_d/.cargo-checksum.json\"; ")
   script.add("continue; fi; ")
   # crates.io line: repro_a=url, repro_b=sha256, repro_c=<name-version>.
-  script.add("repro_crate=\"" & q(cacheDir) & "/$repro_c.crate\"; ")
-  script.add("if [ ! -f \"$repro_crate\" ]; then ")
-  script.add("curl -fsSL " & CurlFetchRetryArgs &
-    " -o \"$repro_crate.part\" \"$repro_a\"; ")
-  script.add("mv -f \"$repro_crate.part\" \"$repro_crate\"; fi; ")
+  script.add("repro_url_ok \"$repro_a\" || repro_refuse \"crate url\"; ")
+  script.add("repro_sha256_ok \"$repro_b\" || repro_refuse \"crate sha256\"; ")
+  script.add("repro_rel_ok \"$repro_c\" || repro_refuse \"crate name\"; ")
+  script.add("repro_crate=" & shellQuotePath(cacheDir) & "\"/$repro_c.crate\"; ")
+  script.add(noLinkCheck(cacheDir, "\"$repro_crate\"") &
+    noLinkCheck(cacheDir, "\"$repro_crate.part\""))
   # Verified on every run, not only after a download: a cache entry
-  # corrupted in place is exactly what this check exists to catch.
-  script.add("printf '%s  %s\\n' \"$repro_b\" \"$repro_crate\" | " &
-    "sha256sum -c - > /dev/null; ")
-  script.add("tar " & forceLocal & "-xf \"$repro_crate\" -C \"" &
-    q(vendorDir) & "\"; ")
-  script.add("printf '{\"files\":{},\"package\":\"%s\"}' \"$repro_b\" > \"" &
-    q(vendorDir) & "/$repro_c/.cargo-checksum.json\"; ")
-  script.add("done < \"" & q(manifest) & "\"; ")
-  script.add("mkdir -p \"" & q(configDir) & "\"; ")
+  # corrupted in place is exactly what this check exists to catch. A
+  # download is verified BEFORE it is renamed into the cache, and a
+  # mismatch deletes it (SEC-866).
+  script.add("if [ -f \"$repro_crate\" ]; then " &
+    "printf '%s  %s\\n' \"$repro_b\" \"$repro_crate\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_crate\"; " &
+    "repro_refuse \"cached crate failed its digest\"; }; else ")
+  script.add("rm -f \"$repro_crate.part\"; ")
+  script.add("curl -q -fsSL " & CurlFetchRetryArgs & " " & CurlFetchTransportArgs &
+    " -o \"$repro_crate.part\" --url \"$repro_a\" || " &
+    "{ rm -f \"$repro_crate.part\"; repro_refuse \"crate download\"; }; ")
+  script.add("printf '%s  %s\\n' \"$repro_b\" \"$repro_crate.part\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_crate.part\"; " &
+    "repro_refuse \"crate failed its digest\"; }; ")
+  script.add("mv -f \"$repro_crate.part\" \"$repro_crate\"; fi; ")
+  script.add("tar " & forceLocal & "-xf \"$repro_crate\" -C " & shellQuotePath(vendorDir) & "; ")
+  script.add(noLinkCheck(vendorDir, shellQuotePath(vendorDir) &
+    "\"/$repro_c/.cargo-checksum.json\""))
+  script.add("printf '{\"files\":{},\"package\":\"%s\"}' \"$repro_b\" > " &
+    shellQuotePath(vendorDir) & "\"/$repro_c/.cargo-checksum.json\"; ")
+  script.add("done < " & shellQuotePath(manifest) & "; ")
+  script.add("mkdir -p " & shellQuotePath(configDir) & "; ")
+  # Written verbatim: one single-quoted word through `printf '%s'`, so no
+  # backslash in it is interpreted (SEC-866).
   var configText = ""
   for line in cargoVendorConfig(vendorDir, plan).splitLines():
-    if line.len == 0:
-      configText.add("\\n")
-    else:
-      configText.add(line.replace("'", "'\\''") & "\\n")
-  script.add("printf '%b' '" & configText & "' > \"" &
-    q(configDir) & "/config.toml\"; ")
+    configText.add(line & "\n")
+  script.add("printf '%s' " & shellQuote(configText) & " > " &
+    shellQuotePath(configDir / "config.toml") & "; ")
   script.appendVerifiedFetchStamp(stamp)
 
   var inputs: seq[string] = @[manifest]
@@ -261,6 +315,8 @@ proc emitCargoVendorAction*(projectRoot, packageName: string;
     dependencyPolicy = automaticMonitorPolicy(),
     commandStatsId = "cargo-vendor.crates-io",
     env = shellFetchRuntimeEnv(),
-    networkEscapeHatch = shellFetchNetworkEscapeHatch(),
+    networkEscapeHatch = shellFetchNetworkEscapeHatch(
+      cargoGit = plan.anyIt(it.gitSource.len > 0)),
+    stdlibFetchHatch = true,
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "tar", "gzip",
-      "sha256sum", "printf", "git", "cp", "find", "dirname"])
+      "sha256sum", "printf", "git", "env", "cp", "find", "dirname"])

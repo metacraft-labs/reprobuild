@@ -18,6 +18,7 @@ proc registerSourceFetchTools*(packageName, sourceFile: string; sourceLine: int)
     copiesDataFile = spec.kind == dfkDataFile, archiveUrl = spec.url)
   if spec.kind == dfkGitArchive:
     tools.add("git")
+    tools.add("env")   # the script runs `env <GitFetchEnv> git`
   for toolName in tools:
     if registerPackageNativeTool(packageName, sourceFile, sourceLine, PackageUseDef(
         rawConstraint: toolName, packageSelector: toolName,

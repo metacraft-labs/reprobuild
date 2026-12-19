@@ -2380,6 +2380,30 @@ proc preserveTreeManifestOutput(actionId: string): string =
     sanitized = "action"
   ".repro/preserve-tree/" & sanitized & ".manifest"
 
+const StdlibFetchHatchTag* = coreFetchHatch.StdlibFetchHatchTag
+  ## The reserved prefix of the standard library's shell-fetch hatch
+  ## (SEC-866): what a build report groups apart from every other hatch.
+  ## Only an edge registered with ``stdlibFetchHatch = true`` carries it.
+
+proc stdlibFetchHatchText*(justification: string; stdlibFetchHatch: bool;
+                           actionId: string): string =
+  ## The hatch an action is registered with (SEC-866; Sandbox-And-
+  ## Monitoring.md, "The hatch belongs to the standard library"). The
+  ## standard library's fetch edges pass ``stdlibFetchHatch = true`` and get
+  ## ``StdlibFetchHatchTag`` in front of their justification. Any other
+  ## registration that spells the tag, or the shell-fetch justification
+  ## itself, is refused: a recipe that needs the network declares a hatch
+  ## of its own, with its own reason. Hardened in Phase B (see SEC-866).
+  if justification.len == 0:
+    return ""
+  if stdlibFetchHatch:
+    return StdlibFetchHatchTag & justification
+  if coreFetchHatch.claimsStdlibFetchHatch(justification):
+    raise newException(ValueError, "action " & actionId & " declares the " &
+      "standard library's shell-fetch network escape hatch, which is " &
+      "reserved to its own fetch edges; declare a hatch with your own reason")
+  justification
+
 proc buildAction*(id: string; call: PublicCliCall;
                   deps: openArray[string] = [];
                   inputs: openArray[string] = [];
@@ -2418,7 +2442,8 @@ proc buildAction*(id: string; call: PublicCliCall;
                   isolateHostEnvironment = false;
                   scratchEnv: openArray[string] = [];
                   stateDependentPeak = false;
-                  networkEscapeHatch = ""):
+                  networkEscapeHatch = "";
+                  stdlibFetchHatch = false):
     BuildActionDef {.dynOrStatic.} =
   ## ``networkEscapeHatch``: a non-empty justification lets the edge reach
   ## the network, which run-time ``netDenied`` enforcement otherwise refuses
@@ -2552,7 +2577,8 @@ proc buildAction*(id: string; call: PublicCliCall;
     cpuPreferredMilli: width.preferredMilli,
     widthFlag: width.flag,
     stateDependentPeak: markedStateDependent,
-    networkEscapeHatch: networkEscapeHatch,
+    networkEscapeHatch: stdlibFetchHatchText(networkEscapeHatch,
+      stdlibFetchHatch, id),
     depfile: depfile,
     dynamicDepsFile: dynamicDepsFile,
     cacheable: cacheable,
@@ -3450,10 +3476,12 @@ proc withNetworkEscapeHatch*(action: BuildActionDef;
   ## justification is not filtered here: the engine refuses it when it
   ## lowers the edge.
   result = action
-  result.networkEscapeHatch = justification
+  # SEC-866: the standard library's shell-fetch hatch is not for recipes.
+  let declared = stdlibFetchHatchText(justification, false, action.id)
+  result.networkEscapeHatch = declared
   for i in 0 ..< buildActionRegistry.len:
     if buildActionRegistry[i].id == action.id:
-      buildActionRegistry[i].networkEscapeHatch = justification
+      buildActionRegistry[i].networkEscapeHatch = declared
       return
 
 proc appendRegisteredActionToolIdentityRefs*(actionId: string;

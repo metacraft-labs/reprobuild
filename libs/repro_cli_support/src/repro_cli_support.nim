@@ -27,6 +27,7 @@ else:
     ENOENT, execvp
 from repro_core/target_object_check import objectCheckTripleFromVariants
 import repro_core/engine_build_info
+import repro_core/stdlib_fetch_hatch
 import repro_core
 import repro_cli_support/workspace_restore
 import repro_cli_support/layout_cli
@@ -8341,14 +8342,30 @@ proc networkEscapeHatchLines*(buildResult: BuildRunResult): seq[string] =
   ## declared network escape hatch, with its justification
   ## (Sandbox-And-Monitoring.md, "The declared network escape hatch
   ## (SRE-AREQ2)": reported whenever it is used).
+  ##
+  ## SEC-866: hatches that are NOT the standard library's fetch edges come
+  ## first, each with its justification, so an operator scanning the build
+  ## sees them before anything else; the standard library's fetch hatches
+  ## (`StdlibFetchHatchTag`) follow as one group.
   if buildResult.networkEscapeHatches.len == 0:
     return
-  var parts: seq[string] = @[]
+  const stdlibTag = stdlib_fetch_hatch.StdlibFetchHatchTag
+  var others, stdlibIds: seq[string] = @[]
   for use in buildResult.networkEscapeHatches:
-    parts.add(use.actionId & " (" & use.justification & ")")
-  result.add("repro build: network escape hatch used by " &
+    if use.justification.startsWith(stdlibTag):
+      stdlibIds.add(use.actionId)
+    else:
+      others.add(use.actionId & " (" & use.justification & ")")
+  var text = "repro build: network escape hatch used by " &
     $buildResult.networkEscapeHatches.len & " action(s), which ran " &
-    "without network enforcement: " & parts.join("; "))
+    "without network enforcement: "
+  if others.len > 0:
+    text.add($others.len & " declared by recipes: " & others.join("; "))
+  if stdlibIds.len > 0:
+    if others.len > 0: text.add("; and ")
+    text.add($stdlibIds.len & " standard-library fetch(es): " &
+      stdlibIds.join(", "))
+  result.add(text)
 
 proc portableCacheWarningLines*(buildResult: BuildRunResult): seq[string] =
   ## The build output's portable-cache warning: AT MOST ONE line, naming the

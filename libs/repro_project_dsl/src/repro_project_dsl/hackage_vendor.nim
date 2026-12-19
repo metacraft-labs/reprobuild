@@ -82,34 +82,62 @@ proc emitHackageVendorAction*(projectRoot, packageName: string;
   let stamp = hackageVendorStampPath(projectRoot)
   let manifest = hackageVendorManifestPath(projectRoot)
   createDir(extendedPath(hackageVendorRoot(projectRoot)))
-  discard plan.len
+  # SEC-866: the closure's values are checked when the edge is emitted;
+  # the script checks them again as it reads the manifest.
+  for entry in plan:
+    validateFetchUrl(entry.url, "hackage url")
+    validateDigestHex(entry.sha256, "hackage sha256")
+    validateRelativePath(entry.fileName, "hackage file name")
+    if '/' in entry.fileName or '\\' in entry.fileName:
+      raise newException(FetchValueError,
+        "hackage file name refused (not one path component): " &
+        escape(entry.fileName))
 
-  proc q(value: string): string =
-    value.replace("\\", "/").replace("\"", "\\\"")
 
-  var script = "set -e; "
-  script.add("mkdir -p \"" & q(cacheDir) & "\"; ")
-  script.add("rm -rf \"" & q(repoDir) & "\"; ")
-  script.add("mkdir -p \"" & q(repoDir) & "\" \"" & q(cabalDir) & "\"; ")
+  var script = "set -e; " & ShellFetchGuardPrelude
+  # SEC-866: no symbolic link on any path this edge changes.
+  script.appendNoLinkGuard(projectRoot,
+    [cacheDir, repoDir, cabalDir, cabalDir / "config", stamp])
+  script.add("mkdir -p " & shellQuotePath(cacheDir) & "; ")
+  script.add("rm -rf " & shellQuotePath(repoDir) & "; ")
+  script.add("mkdir -p " & shellQuotePath(repoDir) & " " & shellQuotePath(cabalDir) & "; ")
   # One whitespace-separated triple per line; the header and comments start
   # with `#`.
   script.add("while read -r repro_name repro_sha repro_url; do ")
   script.add("case \"$repro_name\" in ''|'#'*) continue;; esac; ")
-  script.add("repro_cached=\"" & q(cacheDir) & "/$repro_name\"; ")
-  script.add("if [ ! -f \"$repro_cached\" ]; then ")
-  script.add("curl -fsSL " & CurlFetchRetryArgs &
-    " -o \"$repro_cached.part\" \"$repro_url\"; ")
+  script.add("repro_url_ok \"$repro_url\" || repro_refuse \"hackage url\"; ")
+  script.add("repro_sha256_ok \"$repro_sha\" || repro_refuse \"hackage sha256\"; ")
+  script.add("repro_rel_ok \"$repro_name\" || repro_refuse \"hackage name\"; ")
+  script.add("case \"$repro_name\" in */*) repro_refuse \"hackage name\";; esac; ")
+  script.add("repro_cached=" & shellQuotePath(cacheDir) & "\"/$repro_name\"; ")
+  # Known only at run time: checked before `[ -f ]` follows it, with the
+  # copy's destination in the local repository (SEC-866).
+  script.add(noLinkCheck(cacheDir, "\"$repro_cached\"") &
+    noLinkCheck(cacheDir, "\"$repro_cached.part\"") &
+    noLinkCheck(repoDir, shellQuotePath(repoDir) & "\"/$repro_name\""))
+  # Verified before it is renamed into the cache, and on every run; a
+  # mismatch deletes it (SEC-866).
+  script.add("if [ -f \"$repro_cached\" ]; then " &
+    "printf '%s  %s\\n' \"$repro_sha\" \"$repro_cached\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_cached\"; " &
+    "repro_refuse \"cached archive failed its digest\"; }; else ")
+  script.add("rm -f \"$repro_cached.part\"; ")
+  script.add("curl -q -fsSL " & CurlFetchRetryArgs & " " & CurlFetchTransportArgs &
+    " -o \"$repro_cached.part\" --url \"$repro_url\" || " &
+    "{ rm -f \"$repro_cached.part\"; repro_refuse \"hackage download\"; }; ")
+  script.add("printf '%s  %s\\n' \"$repro_sha\" \"$repro_cached.part\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_cached.part\"; " &
+    "repro_refuse \"archive failed its digest\"; }; ")
   script.add("mv -f \"$repro_cached.part\" \"$repro_cached\"; fi; ")
-  script.add("printf '%s  %s\\n' \"$repro_sha\" \"$repro_cached\" | " &
-    "sha256sum -c - > /dev/null; ")
-  script.add("cp -f \"$repro_cached\" \"" & q(repoDir) & "/$repro_name\"; ")
-  script.add("done < \"" & q(manifest) & "\"; ")
+  script.add("cp -f \"$repro_cached\" " & shellQuotePath(repoDir) & "\"/$repro_name\"; ")
+  script.add("done < " & shellQuotePath(manifest) & "; ")
+  # Written verbatim through `printf '%s'` (SEC-866).
   var configText = ""
   for line in hackageCabalConfig(repoDir).splitLines():
     if line.len > 0:
-      configText.add(line.replace("'", "'\\''") & "\\n")
-  script.add("printf '%b' '" & configText & "' > \"" & q(cabalDir) &
-    "/config\"; ")
+      configText.add(line & "\n")
+  script.add("printf '%s' " & shellQuote(configText) & " > " &
+    shellQuotePath(cabalDir / "config") & "; ")
   script.appendVerifiedFetchStamp(stamp)
 
   var inputs: seq[string] = @[manifest]
@@ -127,5 +155,6 @@ proc emitHackageVendorAction*(projectRoot, packageName: string;
     commandStatsId = "hackage-vendor.repository",
     env = shellFetchRuntimeEnv(),
     networkEscapeHatch = shellFetchNetworkEscapeHatch(),
+    stdlibFetchHatch = true,
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "sha256sum",
       "printf", "cp"])
