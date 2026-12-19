@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3702,
+    "nimTestBinaries": 3703,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 944,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3767
+    "testEntries": 3768
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2134,7 +2134,7 @@
       "integration": 2106,
       "platform/destructive": 233,
       "pure unit": 944,
-      "unclassified": 450
+      "unclassified": 451
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2366,9 +2366,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3702,
+    "nimTestBinaryCount": 3703,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3767
+    "testEntryCount": 3768
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -17493,7 +17493,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_daemon_carried_environment.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 18,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -20304,7 +20304,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_attested_endpoint_descriptor.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36226,6 +36226,27 @@
       "source": "libs/repro_standard_provider/tests/test_ada_direct_convention.nim",
       "sourceSuiteCount": 6,
       "staticCaseCount": 12,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_attested_endpoint_through_io_mon",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [
+        "reproProviderMode"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_standard_provider",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_standard_provider",
+      "requiresReproBinary": false,
+      "source": "libs/repro_standard_provider/tests/test_attested_endpoint_through_io_mon.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -69630,7 +69651,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_thin_daemon_client.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 12,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

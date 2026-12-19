@@ -786,6 +786,63 @@ suite "MAC-1 thin daemon client":
     # and this directory would not exist.
     check dirExists(tempRoot / "runtime")
 
+  test "integration_thin_client_keeps_a_descriptor_attested_build_on_the_full_client":
+    # A RunQuota endpoint attestation that names a DESCRIPTOR
+    # (`RUNQUOTA_ENDPOINT_ATTESTED=fd=...`) names one of THIS process's
+    # descriptors; a build the daemon hosted would run its actions without it,
+    # and every strict RunQuota client in them would refuse. So the thin client
+    # must hand such a build to the full client without trying the daemon.
+    # BOTH FORMS IN ONE CASE: the path-only form names no descriptor and is
+    # routed exactly as before, so a gate that refused every attested build
+    # fails here too. The witness is the one `..._routes_a_plain_quiet_build`
+    # uses: `startUserDaemon` creates the endpoint's parent directory before
+    # it launches anything.
+    proc attempt(label, attestation: string): bool =
+      let tempRoot = createTempDir("repro-mac1-attest-" & label, "")
+      defer: removeDirEventually(tempRoot)
+      let fallback = tempRoot / "fallback.sh"
+      writeFallbackScript(fallback)
+      let stateDir = tempRoot / "state"
+      createDir(stateDir)
+      let endpoint = tempRoot / "runtime" / "repro-daemon.sock"
+      let run = runCaptured(thinCliBin(), @["build", ".", "--progress=quiet"],
+        tempRoot,
+        @[("REPRO_FULL_CLI", fallback),
+          ("REPRO_DAEMON_ENDPOINT", endpoint),
+          ("REPRO_DAEMON_STATE_DIR", stateDir),
+          ("REPROBUILD_PROGRESS", ""),
+          ("RUNQUOTA_ENDPOINT_ATTESTED", attestation)])
+      checkpoint(label & " stdout:\n" & run.output & "\nstderr:\n" & run.errors)
+      check run.code == 23
+      check run.output.contains(FallbackMarker)
+      dirExists(tempRoot / "runtime")
+    check not attempt("fd",
+      "fd=9;path=/run/runquota/runquotad.sock;sockid=2049:12")
+    check attempt("path",
+      "path=/run/runquota/runquotad.sock;sockid=2049:12")
+
+  test "integration_full_client_refuses_require_for_a_descriptor_attested_build":
+    # The full client's own daemon route has the same rule: with
+    # `--daemon=require` a build whose attestation names a descriptor cannot
+    # be honoured, and the refusal names why, before any daemon is contacted.
+    # (Under the default `--daemon=auto` the build runs directly.)
+    let tempRoot = createTempDir("repro-mac1-attest-require", "")
+    let endpoint = tempRoot / "runtime" / "repro-daemon.sock"
+    defer: removeDirEventually(tempRoot)
+    createDir(tempRoot / "state")
+    let project = freshProject(tempRoot)
+    let run = runCaptured(fullCliBin(),
+      buildArgs(project, tempRoot) & @["--daemon=require"], tempRoot,
+      @[("REPRO_DAEMON_ENDPOINT", endpoint),
+        ("REPRO_DAEMON_STATE_DIR", tempRoot / "state"),
+        ("RUNQUOTA_ENDPOINT_ATTESTED",
+          "fd=9;path=/run/runquota/runquotad.sock;sockid=2049:12")],
+      strippedSourceRootNames())
+    checkpoint("stdout:\n" & run.output & "\nstderr:\n" & run.errors)
+    check run.code != 0
+    check "names a descriptor of this process" in (run.output & run.errors)
+    check not dirExists(tempRoot / "runtime")
+
   when defined(posix):
     test "integration_thin_client_keeps_a_terminal_build_on_the_full_client":
       # THE GUARD THIS PINS, and why it is load-bearing rather than cautious.

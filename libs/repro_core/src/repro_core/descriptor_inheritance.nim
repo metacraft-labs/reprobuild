@@ -40,37 +40,67 @@
 ## owned by an id the namespace cannot name, or absent. Every launcher between
 ## the two must therefore pass that one descriptor on, and only when it really
 ## is the attested socket: ``attestedEndpointDescriptor`` decides, from the
-## descriptor as received (``fstat``: it is a socket, and its device and inode
-## are the ``sockid`` the variable names), and the launcher hands the result to
+## descriptor as received (``fcntl(F_GETFL)``: it was opened ``O_PATH``;
+## ``fstat``: it is a socket, and its device and inode are the ``sockid`` the
+## variable names), and the launcher hands the result to
 ## ``markInheritableDescriptorsCloseOnExec`` as its explicit ``keep`` list.
 ## Anything else keeps NOTHING extra: a malformed value, a missing ``sockid``,
 ## a closed descriptor, a directory (a directory descriptor would hand the
-## child a view of the creator's file system), or an inode mismatch (a reused
-## descriptor number). The descriptor is never created, duplicated or
+## child a view of the creator's file system), an inode mismatch (a reused
+## descriptor number), or a LIVE socket -- a listening, accepted or connected
+## one, which the attestation never is and which would hand the child a
+## channel this process uses. The descriptor is never created, duplicated or
 ## renumbered here, and the variable is left as it is: a client that finds no
-## usable descriptor refuses cleanly by itself. RunQuota's launchers apply the
-## same rule in ``closeInheritedChildFds``.
+## usable descriptor refuses cleanly by itself.
+##
+## THE DESCRIPTOR EXISTS ONLY IN THE PROCESS THAT INHERITED IT. A build the
+## user daemon hosts runs in a process that never held it, so a build whose
+## attestation names a descriptor (``attestationNamesDescriptor``) is not
+## handed to the daemon, and the daemon drops such an attestation from any
+## request: it never keeps a descriptor of its own that a request named.
 ##
 ## THIS MODULE STARTS NOTHING, so the build engine -- whose imports
 ## ``t_every_launch_path_is_monitored`` audits for ways to spawn a child --
 ## can import it.
 
+import std/strutils
+
 const AttestedEndpointEnvVar* = "RUNQUOTA_ENDPOINT_ATTESTED"
   ## The variable ``runquota endpoint attest`` sets. Its grammar: ``key=value``
   ## fields separated by ``;``, each key at most once, the keys ``fd``
-  ## (decimal), ``path`` (an absolute path, every byte outside
+  ## (decimal, at least 3), ``path`` (an absolute path, every byte outside
   ## ``A-Z a-z 0-9 . _ - /`` percent-encoded as ``%XX`` with upper-case hex)
   ## and ``sockid`` (two decimals joined by ``:``).
 
+proc attestationNamesDescriptor*(attestation: string): bool =
+  ## Whether an attestation value carries an ``fd`` field at all, well formed
+  ## or not: such a build depends on a descriptor of the process that started
+  ## it, so it must not be hosted by a process that does not hold it (the
+  ## user daemon), and the daemon drops such a value from a request. The
+  ## ``path``-only form names no descriptor.
+  for field in attestation.split(';'):
+    if field == "fd" or field.startsWith("fd="):
+      return true
+  false
+
 when defined(posix):
-  import std/[os, strutils]
-  from std/posix import fcntl, F_GETFD, F_SETFD, FD_CLOEXEC, fstat, Stat,
-    S_ISSOCK
+  import std/os
+  from std/posix import fcntl, F_GETFD, F_SETFD, F_GETFL, FD_CLOEXEC, fstat,
+    Stat, S_ISSOCK, getrlimit, RLimit, RLIMIT_NOFILE
+
+  when defined(linux):
+    const OPathFlag = cint(0o10000000)
+      ## Linux ``O_PATH`` (the same value on every Linux architecture).
 
   proc isAttestationPath(value: string): bool =
-    ## ``path`` as the grammar writes it: absolute, and every byte either in
-    ## the unreserved set or a ``%XX`` escape with upper-case hex digits.
+    ## ``path`` as the grammar writes it: absolute, every byte either in the
+    ## unreserved set or a ``%XX`` escape with upper-case hex digits, and
+    ## naming a file: its last component is non-empty and neither ``.`` nor
+    ## ``..`` (so ``/`` and ``/run/..`` are refused).
     if value.len == 0 or value[0] != '/':
+      return false
+    let last = value[value.rfind('/') + 1 .. ^1]
+    if last.len == 0 or last == "." or last == "..":
       return false
     var i = 0
     while i < value.len:
@@ -86,9 +116,13 @@ when defined(posix):
     true
 
   proc parseDecimal(value: string; parsed: var uint64): bool =
-    ## A non-empty run of ASCII digits that fits in 64 bits; nothing else (no
-    ## sign, no spaces, no ``0x``).
+    ## A canonical decimal: a non-empty run of ASCII digits without a leading
+    ## zero (``0`` itself aside) that fits in 64 bits; nothing else (no sign,
+    ## no spaces, no ``0x``). The attesting verb writes numbers this way, so
+    ## refusing every other spelling never refuses a real attestation.
     if value.len == 0 or value.len > 20 or not value.allCharsInSet(Digits):
+      return false
+    if value.len > 1 and value[0] == '0':
       return false
     try:
       parsed = parseBiggestUInt(value)
@@ -101,10 +135,15 @@ when defined(posix):
     ## ``RUNQUOTA_ENDPOINT_ATTESTED`` (value ``attestation``), or ``-1`` for
     ## none. It is the ``fd`` field's descriptor ONLY when the value is well
     ## formed and carries ``fd``, ``path`` and ``sockid``, the descriptor is
-    ## above 2 and open (``fstat`` succeeds), it is a SOCKET, and its
-    ## ``st_dev:st_ino`` equal ``sockid``. The check reads the descriptor as
-    ## received, whatever its flags; it never changes them.
+    ## above 2 and open, it was opened ``O_PATH`` (the attestation is a
+    ## socket FILE descriptor, never a live socket), ``fstat`` shows a SOCKET,
+    ## and its ``st_dev:st_ino`` equal ``sockid``. The check reads the
+    ## descriptor as received, whatever its close-on-exec flag; it never
+    ## changes it. Off Linux there is no ``O_PATH``, and no descriptor of a
+    ## socket file to attest, so nothing is ever kept there.
     result = -1
+    when not defined(linux):
+      return
     if attestation.len == 0:
       return
     var fdText, pathText, sockidText: string
@@ -142,6 +181,10 @@ when defined(posix):
         not parseDecimal(sockidText[0 ..< colon], dev) or
         not parseDecimal(sockidText[colon + 1 .. ^1], ino):
       return
+    when defined(linux):
+      let statusFlags = fcntl(cint(fdNumber), F_GETFL)
+      if statusFlags < 0 or (statusFlags and OPathFlag) == 0:
+        return
     var info: Stat
     if fstat(cint(fdNumber), info) != 0 or not S_ISSOCK(info.st_mode):
       return
@@ -172,18 +215,37 @@ when defined(posix):
     ## a million ``fcntl`` calls on hosts that raise it. A descriptor that
     ## vanishes between the listing and the ``fcntl`` (the listing's own
     ## directory handle, for one) fails the ``F_GETFD`` and is skipped.
+    ##
+    ## IT FAILS CLOSED. When the table cannot be listed (no ``/proc``, a
+    ## sandbox that hides it), every number up to ``RLIMIT_NOFILE`` -- capped,
+    ## as RunQuota caps its own numeric fallback -- is tried instead, so an
+    ## unlistable table never lets every descriptor through.
     let listing = when defined(linux): "/proc/self/fd" else: "/dev/fd"
     var candidates: seq[cint] = @[]
+    var listed = false
     try:
-      for kind, path in walkDir(listing, relative = true):
+      for kind, path in walkDir(listing, relative = true, checkDir = true):
         try:
           let fd = parseInt(path)
           if fd > 2:
             candidates.add(cint(fd))
         except ValueError:
           discard
+      listed = true
     except OSError:
-      return
+      listed = false
+    if not listed:
+      const MaxNumericFdScan = 65536
+      var limit: RLimit
+      var maxFd = 1024
+      if getrlimit(RLIMIT_NOFILE, limit) == 0:
+        let current = uint64(limit.rlim_cur)
+        if current > 0'u64:
+          maxFd = (if current > uint64(MaxNumericFdScan): MaxNumericFdScan
+                   else: int(current))
+      candidates.setLen(0)
+      for fd in 3 ..< maxFd:
+        candidates.add(cint(fd))
     for fd in candidates:
       if fd in keep:
         continue

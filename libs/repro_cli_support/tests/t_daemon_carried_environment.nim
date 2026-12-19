@@ -188,6 +188,29 @@ suite "daemon carried environment":
     ]
     check sanitizeUserDaemonRequestEnvironment(input) == expected
 
+  test "a RunQuota attestation that names a descriptor never reaches the daemon":
+    # The descriptor exists only in the client process; a daemon that kept
+    # "the descriptor the request names" would keep one of its OWN, chosen by
+    # the client. The path-only form names no descriptor and is carried.
+    const Attested = "RUNQUOTA_ENDPOINT_ATTESTED"
+    let input = @[
+      "PATH=/first",
+      Attested & "=fd=7;path=/run/runquota/runquotad.sock;sockid=2049:12",
+      Attested & "=path=/run/runquota/runquotad.sock;sockid=2049:12",
+      Attested & "=sockid=1:2;fd=3",
+      Attested & "=fd",
+      Attested,
+      "RUNQUOTA_ENDPOINT_ATTESTED_SUFFIX=fd=7",
+      "VALUE_CONTAINS=" & Attested & "=fd=7",
+    ]
+    let expected = @[
+      "PATH=/first",
+      Attested & "=path=/run/runquota/runquotad.sock;sockid=2049:12",
+      "RUNQUOTA_ENDPOINT_ATTESTED_SUFFIX=fd=7",
+      "VALUE_CONTAINS=" & Attested & "=fd=7",
+    ]
+    check sanitizeUserDaemonRequestEnvironment(input) == expected
+
   test "caller environment snapshot excludes private runner ownership":
     const
       OwnerTokenEnv = "REPRO_TEST_RUNNER_OWNER_TOKEN"

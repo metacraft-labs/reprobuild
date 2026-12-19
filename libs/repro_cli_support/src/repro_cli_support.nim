@@ -367,6 +367,9 @@ import repro_cli_support/committed_lock_self_pin
 when not defined(windows):
   from repro_core/descriptor_inheritance import
     markInheritableDescriptorsCloseOnExec, restoreInheritableDescriptors
+from repro_core/descriptor_inheritance import AttestedEndpointEnvVar,
+  attestationNamesDescriptor
+
 import repro_cli_support/cmake_direct
 import repro_cli_support/cmake_develop_interface
 import repro_cli_support/daemon_working_directory
@@ -12484,6 +12487,22 @@ proc parseBuildDaemonMode(value, source: string): BuildDaemonMode =
     raise newException(ValueError,
       "unsupported " & source & "=" & value &
         " (expected auto, require, or off)")
+
+proc refuseDaemonForAttestedDescriptor(verb: string;
+    daemonMode: BuildDaemonMode): bool =
+  ## Whether this invocation must not be hosted by the user daemon because its
+  ## RunQuota endpoint attestation names a descriptor: the descriptor exists
+  ## only in this process, so a daemon-hosted run would execute its actions
+  ## without it and every strict RunQuota client in them would refuse.
+  ## ``--daemon=require`` cannot be honoured then, and says why.
+  if not attestationNamesDescriptor(getEnv(AttestedEndpointEnvVar, "")):
+    return false
+  if daemonMode == bdmRequire:
+    raise newException(ValueError,
+      "daemon mode required, but " & AttestedEndpointEnvVar & " names a " &
+      "descriptor of this process, which a daemon-hosted " & verb &
+      " cannot hold; run it without --daemon=require")
+  true
 
 proc supportsAnsiProgress(): bool =
   isatty(stderr) and getEnv("NO_COLOR", "").len == 0 and
@@ -38410,7 +38429,8 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
   # `--publish` runs after the build in this process, so it takes the
   # direct route.
   if forceDirect or daemonMode == bdmOff or actionOutcomeSink != nil or
-      graphAugmenter != nil or publishEdgeSpec.len > 0:
+      graphAugmenter != nil or publishEdgeSpec.len > 0 or
+      refuseDaemonForAttestedDescriptor("build", daemonMode):
     return runDirectBuild()
   try:
     return runDaemonBuild()
@@ -44629,7 +44649,8 @@ proc runWatchCommand(args: openArray[string]; publicCliPath: string;
       finally:
         watcher.closeFilesystemWatcher()
 
-  if forceDirect or daemonMode == bdmOff:
+  if forceDirect or daemonMode == bdmOff or
+      refuseDaemonForAttestedDescriptor("watch", daemonMode):
     return runDirectWatch()
 
   try:

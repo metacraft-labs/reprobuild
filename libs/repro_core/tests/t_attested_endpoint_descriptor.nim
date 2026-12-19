@@ -13,6 +13,12 @@
 ## NOTHING extra -- a directory descriptor above all, since it would hand the
 ## action a view of the creator's file system.
 ##
+## THE DESCRIPTOR MUST BE THE ATTESTED SOCKET FILE. A live socket (listening,
+## accepted or connected) has the right type and a true `st_dev:st_ino` too, so
+## the rule also requires that the descriptor was opened `O_PATH`, which the
+## attesting verb always does; that is what keeps a launcher from passing on a
+## channel of its own that a variable happens to name.
+##
 ## NO MOCKS. Real Unix-domain sockets and `O_PATH` descriptors under a private
 ## temporary directory, and a real child started through the same spawn
 ## context the build engine uses (`beginMonitorSpawnContext` with the
@@ -36,6 +42,7 @@ when defined(linux):
   const
     OPath = cint(0o10000000)        ## Linux `O_PATH`
     ODirectory = cint(0o200000)     ## Linux `O_DIRECTORY`
+    OCloexec = cint(0o2000000)      ## Linux `O_CLOEXEC`
     CloneNewUser = cint(0x10000000) ## Linux `CLONE_NEWUSER`
 
   proc unshareNs(flags: cint): cint {.importc: "unshare", header: "<sched.h>".}
@@ -167,8 +174,9 @@ suite "the monitored action keeps the attested RunQuota endpoint descriptor":
       check ("fd " & $other & " closed") in report
       check "connect ok" in report
       if "unshare ok" notin report:
-        checkpoint("this host refuses unprivileged user namespaces; the " &
-          "connection was made in the host namespace")
+        skip("this host refuses unprivileged user namespaces (sysctl " &
+          "user.max_user_namespaces or a hardened kernel), so the unmapped " &
+          "case the attestation exists for cannot be entered here")
       # The keep path changes no flags: both are as they were.
       check not isCloseOnExec(fx.attested)
       check not isCloseOnExec(other)
@@ -283,3 +291,115 @@ suite "the monitored action keeps the attested RunQuota endpoint descriptor":
       fx.close()
       check attestedEndpointDescriptor(value) == -1
       check fcntl(closedFd, F_GETFD) < 0
+
+  test "a live socket with its true sockid keeps nothing: only an O_PATH socket file is the attestation":
+    when not defined(linux):
+      skip("O_PATH descriptors are Linux's")
+    else:
+      let fx = makeFixture()
+      defer: fx.close()
+      # The listening socket bound at the attested path: same file type, and
+      # its own true device and inode, but a live channel, not O_PATH.
+      check attestedEndpointDescriptor(
+        attestation(fx.listener, fx.socketPath, sockid(fx.listener))) == -1
+      var pair: array[2, cint]
+      doAssert socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0
+      defer:
+        discard close(pair[0])
+        discard close(pair[1])
+      check attestedEndpointDescriptor(
+        attestation(pair[0], fx.socketPath, sockid(pair[0]))) == -1
+      # Control: the O_PATH descriptor of the same socket file is kept.
+      check attestedEndpointDescriptor(
+        attestation(fx.attested, fx.socketPath, sockid(fx.attested))) ==
+        fx.attested
+
+  test "a FIFO or a regular file opened O_PATH keeps nothing":
+    when not defined(linux):
+      skip("O_PATH descriptors are Linux's")
+    else:
+      let fx = makeFixture()
+      defer: fx.close()
+      let fifo = fx.dir / "endpoint.fifo"
+      doAssert mkfifo(fifo.cstring, Mode(0o600)) == 0
+      let fifoFd = openPath(fifo)
+      defer: discard close(fifoFd)
+      check attestedEndpointDescriptor(
+        attestation(fifoFd, fifo, sockid(fifoFd))) == -1
+      let regular = fx.dir / "endpoint.file"
+      writeFile(regular, "x")
+      let regularFd = openPath(regular)
+      defer: discard close(regularFd)
+      check attestedEndpointDescriptor(
+        attestation(regularFd, regular, sockid(regularFd))) == -1
+
+  test "an attested descriptor that is close-on-exec stays uninherited: the keep never clears the flag":
+    when not defined(linux):
+      skip("O_PATH descriptors are Linux's")
+    else:
+      let fx = makeFixture()
+      defer: fx.close()
+      let cloexecFd = openPath(fx.socketPath, OCloexec)
+      defer: discard close(cloexecFd)
+      check isCloseOnExec(cloexecFd)
+      let other = posix.open("/dev/null", O_RDONLY)
+      defer: discard close(other)
+      putEnv(AttestedEndpointEnvVar,
+        attestation(cloexecFd, fx.socketPath, sockid(cloexecFd)))
+      defer: delEnv(AttestedEndpointEnvVar)
+      let keep = inheritedAttestedEndpoint()
+      check keep == @[cloexecFd]
+      let report = runAction(fx, cloexecFd, other, keep)
+      checkpoint(report)
+      check ("fd " & $cloexecFd & " closed") in report
+      check isCloseOnExec(cloexecFd)
+
+  test "numbers are canonical decimals: whitespace, leading zeros and overflow keep nothing":
+    when not defined(linux):
+      skip("O_PATH descriptors are Linux's")
+    else:
+      let fx = makeFixture()
+      defer: fx.close()
+      let fd = $fx.attested
+      let path = pctEncode(fx.socketPath)
+      let id = sockid(fx.attested)
+      let parts = id.split(':')
+      for bad in [
+          " fd=" & fd & ";path=" & path & ";sockid=" & id,
+          "fd= " & fd & ";path=" & path & ";sockid=" & id,
+          "fd=" & fd & " ;path=" & path & ";sockid=" & id,
+          "fd=0" & fd & ";path=" & path & ";sockid=" & id,
+          "fd=" & fd & ";path=" & path & ";sockid=0" & id,
+          "fd=4294967299;path=" & path & ";sockid=" & id,
+          "fd=" & fd & ";path=" & path & ";sockid=" & parts[0] &
+            ":18446744073709551616",
+          "fd=" & fd & ";path=" & path & ";sockid=" & parts[0] & ":" &
+            parts[1] & ":0",
+        ]:
+        checkpoint(bad)
+        check attestedEndpointDescriptor(bad) == -1
+
+  test "a path that names no file keeps nothing":
+    when not defined(linux):
+      skip("O_PATH descriptors are Linux's")
+    else:
+      let fx = makeFixture()
+      defer: fx.close()
+      let fd = $fx.attested
+      let id = sockid(fx.attested)
+      for bad in ["/", "/run/", "/run/.", "/run/..", pctEncode(fx.dir) & "/"]:
+        checkpoint(bad)
+        check attestedEndpointDescriptor(
+          "fd=" & fd & ";path=" & bad & ";sockid=" & id) == -1
+
+  test "a socket file unlinked after the attestation is still the attested endpoint":
+    when not defined(linux):
+      skip("O_PATH descriptors are Linux's")
+    else:
+      # The descriptor, not the path, is what the client connects through;
+      # removing the name does not make it a different object.
+      let fx = makeFixture()
+      defer: fx.close()
+      let value = attestation(fx.attested, fx.socketPath, sockid(fx.attested))
+      removeFile(fx.socketPath)
+      check attestedEndpointDescriptor(value) == fx.attested

@@ -4,6 +4,8 @@ import repro_core
 import blake3
 
 import ./ipc
+from repro_core/descriptor_inheritance import AttestedEndpointEnvVar,
+  attestationNamesDescriptor
 export ipc
 
 when defined(posix):
@@ -123,11 +125,22 @@ proc sanitizeUserDaemonRequestEnvironment*(
   ## Preserve every unrelated entry byte-for-byte and in its original order.
   ## A malformed marker entry without ``=`` is filtered as well so even its
   ## private name cannot cross the wire.
+  ##
+  ## A RunQuota endpoint attestation that names a DESCRIPTOR
+  ## (``RUNQUOTA_ENDPOINT_ATTESTED`` with an ``fd`` field) is dropped too: the
+  ## descriptor exists only in the client process, and a daemon that kept
+  ## "the descriptor the request names" would be keeping one of its OWN
+  ## descriptors, chosen by the client. Clients do not route such a build
+  ## here at all; this is the daemon's own guarantee for a client that does.
   for item in environment:
     let split = item.find('=')
     let key = if split < 0: item else: item[0 ..< split]
-    if key != ReproTestRunnerOwnerTokenEnv:
-      result.add(item)
+    if key == ReproTestRunnerOwnerTokenEnv:
+      continue
+    if key == AttestedEndpointEnvVar and
+        (split < 0 or attestationNamesDescriptor(item[split + 1 .. ^1])):
+      continue
+    result.add(item)
 
 proc daemonCarriedEnvironment*(): seq[string] =
   ## Snapshot the user-facing CLI environment for the daemon-hosted build/watch

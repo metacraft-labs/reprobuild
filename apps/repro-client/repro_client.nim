@@ -264,6 +264,8 @@ else:
 
 import repro_core/ambient_execution
 import repro_core/cli_images
+from repro_core/descriptor_inheritance import AttestedEndpointEnvVar,
+  attestationNamesDescriptor
 import repro_daemon_core
 import repro_cli_support/dev_env_fast_path
 # repro's command-line description, read at COMPILE TIME only: the flag
@@ -535,6 +537,10 @@ proc shouldRouteToDaemon(args: seq[string]): bool =
   for name in DaemonEnv:
     if getEnv(name, "").len > 0:
       return false
+  if attestationNamesDescriptor(getEnv(AttestedEndpointEnvVar, "")):
+    # The attested RunQuota endpoint is a descriptor of THIS process; a build
+    # the daemon hosts would run without it (see descriptor_inheritance).
+    return false
   if stderrIsTerminal():
     # ``supportsAnsiProgress`` is then true in the full image, which makes
     # its progress renderer emit ANSI line-clears and OSC 9;4 terminal

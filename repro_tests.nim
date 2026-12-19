@@ -16741,6 +16741,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_standard_provider_tests_o757f6dd4_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_standard_provider/tests/test_attested_endpoint_through_io_mon.nim",
+    binary: "build/test-bin/test_attested_endpoint_through_io_mon",
+    defines: @["reproProviderMode"],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_standard_provider/tests/test_c_cpp_autotools_convention.nim",
     binary: "build/test-bin/test_c_cpp_autotools_convention",
     defines: @["reproProviderMode"],
