@@ -291,6 +291,43 @@ suite "M9.L.4-refactor Step A — engine binary-cache publisher hook":
     check recorder.invocations[0].publishPrefix == prefix
     check recorder.invocations[0].identity.packageName == "materialized-pkg"
 
+  test "materialized backfill refuses a netDenied process with no known level":
+    # SRE-M3 (Sandbox-And-Monitoring.md, "Where M3-b and M3-w1 apply",
+    # reading (b)): a backfilled tree has no execution record, so a
+    # `netDenied` process action the rule covers fails closed. The escape
+    # hatch takes it out of the rule, and it publishes (the control).
+    # Falsifying mutation: removing the gate from
+    # `publishMaterializedBinaryCacheEntries` (the refused case publishes).
+    for hatched in [false, true]:
+      checkpoint "hatched=" & $hatched
+      resetTmp()
+      let prefix = absolutePath(TmpDir / "materialized-net")
+      let outputPath = prefix / "artifact.txt"
+      createDir(prefix)
+      writeFile(outputPath, "already built\n")
+      let recorder = newRecorder()
+      var g = oneAction(outputPath, "unused\n", publish = true,
+        identity = some(stubIdentity("net-pkg", "1.0", "net-rev")),
+        fingerprintToken = "materialized-net", publishPrefix = prefix)
+      g.actions[0].kind = bakProcess
+      g.actions[0].argv = @["/bin/true"]
+      g.actions[0].networkMode = netDenied
+      if hatched:
+        g.actions[0].networkEscapeHatch =
+          "the test's fixture server is the edge's subject"
+      let backfill = publishMaterializedBinaryCacheEntries(
+        g, makePublisher(recorder))
+      require backfill.results.len == 1
+      if hatched:
+        check recorder.invocations.len == 1
+      else:
+        check recorder.invocations.len == 0
+        check backfill.results[0].reason ==
+          "materialized-binary-cache-publish-refused"
+        check "states no network confinement level" in
+          backfill.results[0].stderr or
+          "observed" in backfill.results[0].stderr
+
   test "materialized backfill rejects a prefix without action outputs":
     resetTmp()
     let prefix = absolutePath(TmpDir / "incomplete-materialized-prefix")

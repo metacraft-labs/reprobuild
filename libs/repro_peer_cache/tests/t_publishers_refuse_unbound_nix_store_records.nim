@@ -149,6 +149,12 @@ proc theAction(ws: string; shape: Shape): BuildAction =
       # (§3.4 item 5): no other publication rule may explain a refusal.
       isolateHostEnvironment = true,
       governingLockIdentity = lockIdentityOutsideSolvedGraph())
+    # Nor may the network rule (Sandbox-And-Monitoring SRE-M3): this engine
+    # has no monitor driver to confine the step, so its network would be
+    # unenforced, which publication refuses. The escape hatch takes the step
+    # out of that rule, so the Nix-store rule is the only one in play.
+    result.networkEscapeHatch =
+      "the test's engine has no monitor driver to confine the step"
   var reads = @[ws / "src" / "main.c"]
   if shape.absentRead.len > 0:
     reads.add(shape.absentRead)

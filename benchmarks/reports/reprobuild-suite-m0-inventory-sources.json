@@ -16061,7 +16061,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_build_engine/tests/test_binary_cache_publisher_hook.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 12,
+      "staticCaseCount": 13,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

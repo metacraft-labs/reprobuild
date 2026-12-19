@@ -167,6 +167,12 @@ proc theAction(ws: string; shape: Shape): BuildAction =
     isolateHostEnvironment = true,
     governingLockIdentity = lockIdentityOutsideSolvedGraph())
   result.publishToBinaryCache = true
+  # The network rule (Sandbox-And-Monitoring SRE-M3) is not in play: this
+  # engine has no monitor driver to confine the step, so its network would
+  # be unenforced, which publication refuses. The escape hatch takes the
+  # step out of that rule.
+  result.networkEscapeHatch =
+    "the test's engine has no monitor driver to confine the step"
   result.cacheEntryIdentity = some(publicInterfaceIdentity(
     packageName = "m19-bind", packageVersion = "1",
     toolchainName = "sh", providerRevision = "r1"))
@@ -347,7 +353,10 @@ suite "a PATH tool's /nix/store root is bound by its NAR hash":
       check bindings.bound.len == 1
       check bindings.bound.len == 1 and bindings.bound[0].root == RealRoot and
         isSha256Sri(bindings.bound[0].narHash)
-      let unboundKey = passthroughValuesPeerKey(action, false).bytes
+      # The engine keys the action with its network escape hatch folded in
+      # (`withNetworkEscapeHatchIdentity`), before any cache route.
+      let unboundKey = passthroughValuesPeerKey(
+        withNetworkEscapeHatchIdentity(action), false).bytes
       check produced.built.peerKeysAsked.len == 1
       check produced.built.peerKeysAsked.len == 1 and
         produced.built.peerKeysAsked[0] ==

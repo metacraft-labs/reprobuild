@@ -5375,7 +5375,9 @@ proc networkPublicationRefusal*(action: BuildAction;
   of nelUnstated:
     if networkLevelBase(action) in {nelUnstated, nelObserved}:
       "the step's record states no network confinement level; " &
-        "publication refuses it until it is rebuilt (Sandbox-And-Monitoring SRE-M3)"
+        "publication refuses it. Only a fresh execution of the step " &
+        "records one: a local hit of this record is still served, and " &
+        "stays unpublished (Sandbox-And-Monitoring SRE-M3)"
     else:
       ""
   of nelEnforced, nelHatched, nelNotApplicable:
@@ -24153,6 +24155,18 @@ proc publishMaterializedBinaryCacheEntries*(g: BuildGraph;
     if entry.unboundRoot.len > 0:
       item.reason = "materialized-binary-cache-publish-refused"
       item.stderr = unboundNixStoreRootRefusal(entry.unboundRoot)
+      result.results.add(item)
+      continue
+    # SRE-M3 (Sandbox-And-Monitoring.md, "Where M3-b and M3-w1 apply",
+    # reading (b)): a backfilled tree has no execution record, so how its
+    # network was confined is not known. An action the rule covers (a
+    # `netDenied` process without the escape hatch) fails closed, as a
+    # record that states no level does.
+    let backfillNetRefusal =
+      networkPublicationRefusal(action, networkLevelBase(action))
+    if backfillNetRefusal.len > 0:
+      item.reason = "materialized-binary-cache-publish-refused"
+      item.stderr = backfillNetRefusal
       result.results.add(item)
       continue
     item.reason = "materialized-binary-cache-publish key=" & entry.keyHex
