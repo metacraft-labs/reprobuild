@@ -168,8 +168,8 @@
   entrypointsSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-entrypoints";
-    rev = "7faba39727e5b7c8aa8f05fa36877e6b9aa52ef7";
-    hash = "sha256-4ywIs9gbM+ZreodLEZpyGHXp81RHSE82Yc2DZ0prsUc=";
+    rev = "b84c27235a679bd3b4d1174c8c5d5a34b9753764";
+    hash = "sha256-aMlsE/raPsi9kyPnkPt6ZsWMtvNE3gwQZhFFluBGorw=";
   },
   # Added after the `src` commit too: nim-exec-protocols, the
   # `exec_protocols` package (the Executable Protocol Note's library), which
