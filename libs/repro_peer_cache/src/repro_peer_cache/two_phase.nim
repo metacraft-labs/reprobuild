@@ -100,6 +100,12 @@ type
       ## another host, so `publishTwoPhase` does not publish for it and
       ## `installTwoPhaseBundle` installs nothing for it
       ## (`unboundNixStoreRootRefusal`).
+    hardened*: bool
+      ## The consumer's peer-cache trust profile is `hardened`
+      ## (`TrustProfile.tpHardened`): it accepts only an entry whose
+      ## `netDenied` confinement was fully enforced or did not apply
+      ## (`memoEntryNetworkRefusal`). A `trusted` consumer accepts every
+      ## level.
 
   TwoPhasePublishOutcome* = object
     published*: bool
@@ -406,6 +412,32 @@ proc memoEntryRefusal*(entry: MemoEntry; record: ActionResultRecord): string =
       "§3.1, §3.3)"
   publicationRefusalOf(record, entry.evidenceLevel, entry.evidenceSource)
 
+proc memoEntryNetworkRefusal*(entry: MemoEntry; hardened: bool): string =
+  ## Why a `hardened` consumer may not use a memo entry for its `netDenied`
+  ## confinement, or "" when it may (Sandbox-And-Monitoring.md, "Run-time
+  ## `netDenied` on macOS and Windows (SRE-M3)", "Where M3-b and M3-w1
+  ## apply"). A `trusted` consumer accepts every level: the trusted plane
+  ## holds enforced-lossy (macOS) and observed (Windows) results by the
+  ## operator's decision of 2026-12-18 (M3-b, M3-w1). A hardened one accepts
+  ## `enforced`, `hatched` and `not-applicable`, and refuses an entry that
+  ## states no level (versions 1-4) as well: such an entry cannot say
+  ## whether its action was `netDenied` at all. It refills as producers
+  ## republish at version 5.
+  if not hardened:
+    return ""
+  case entry.networkLevel
+  of nelEnforced, nelHatched, nelNotApplicable:
+    ""
+  of nelUnstated:
+    "the memo entry states no network confinement level (version " &
+      $entry.formatVersion & ", before the level was signed in version " &
+      $MemoEntryVersion & "), and this host's peer-cache trust profile is " &
+      "hardened: it is refused until its producer republishes it"
+  of nelEnforcedLossy, nelObserved, nelUnenforced:
+    "its network confinement was " & $entry.networkLevel & ", and this " &
+      "host's peer-cache trust profile is hardened, which accepts only an " &
+      "enforced one"
+
 proc inputsStillMatch*(record: ActionResultRecord;
                        cwd: string): tuple[ok: bool; changed: string] =
   ## Whether every input the record names still observes as recorded, under
@@ -525,7 +557,8 @@ proc publishTwoPhase*(store: PeerMemoStore; cas: var CasStore;
                       ctx: TwoPhaseContext;
                       attestor: LeafProvider = nil;
                       evidenceLevel = elUnstated;
-                      evidenceSource = UnstatedEvidence):
+                      evidenceSource = UnstatedEvidence;
+                      networkLevel = nelUnstated):
                       TwoPhasePublishOutcome =
   ## Publishes one freshly recorded execution into the two-phase stores.
   ##
@@ -619,7 +652,12 @@ proc publishTwoPhase*(store: PeerMemoStore; cas: var CasStore;
     recordBytes: encodeActionResultRecord(normalized),
     outputDigests: outputDigests,
     evidenceLevel: evidenceLevel,
-    evidenceSource: evidenceSource)
+    evidenceSource: evidenceSource,
+    # SRE-M3: the trusted plane holds every level; the level travels signed
+    # so a hardened consumer can refuse what it does not accept. A level
+    # needs a stated source (`encodeMemoEntry`), which a publishable record
+    # always has (`publicationRefusalOf` refuses an unstated one above).
+    networkLevel: networkLevel)
   try:
     attest(entry, attestor())
   except CatchableError as err:
@@ -835,6 +873,15 @@ proc fetchTwoPhase*(client: PeerCacheClient; ctx: TwoPhaseContext;
         inc outcome.publicationRuleMisses
         outcome.reason = "peer " & $item.peerId & " serves a record this " &
           "host does not accept from another host: " & ruleRefusal
+        continue
+      # SRE-M3: a hardened consumer's network rule, judged like the
+      # publication rule above (after the consistency checks, before any
+      # output is fetched), and like it a miss without suspicion.
+      let networkRefusal = memoEntryNetworkRefusal(entry, ctx.hardened)
+      if networkRefusal.len > 0:
+        inc outcome.publicationRuleMisses
+        outcome.reason = "peer " & $item.peerId & " serves a record this " &
+          "host does not accept from another host: " & networkRefusal
         continue
       # The PathSet names its declared inputs by their role; this action's
       # own declared inputs must be the same ones (Edge-Derived-Identities.md

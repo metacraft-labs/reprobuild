@@ -12901,6 +12901,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_peer_cache_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_peer_cache/tests/t_memo_entry_network_level.nim",
+    binary: "build/test-bin/t_memo_entry_network_level",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_peer_cache_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_peer_cache/tests/t_n7_multicast_windows_smoke.nim",
     binary: "build/test-bin/t_n7_multicast_windows_smoke",
     defines: @[],

@@ -99930,7 +99930,8 @@ proc buildPeerCacheWiringFor*(spec: string): BuildPeerCacheWiring =
       let session = startWorkerPeerCacheSession(daemonHost, members,
         peerIdFromBytes(randomPeerIdBytes('W')))
       let hooks = newPeerCacheEngineHooks(session.client, storage, nil,
-        session.workerLeafProvider())
+        session.workerLeafProvider(),
+        hardened = daemonHost.config.trustProfile == tpHardened)
       return BuildPeerCacheWiring(fetcher: hooks.fetcher,
         publisher: hooks.publisher, installer: hooks.installer,
         stats: hooks.stats, workerClient: session.client,
@@ -99938,7 +99939,8 @@ proc buildPeerCacheWiringFor*(spec: string): BuildPeerCacheWiring =
     # Non-POSIX daemons run the build in-process: use the host directly.
     daemonHost.addStorage(cacheRoot)
     let hooks = newPeerCacheEngineHooks(daemonHost.client, storage,
-      daemonHost.registry, daemonHost.attestorFor())
+      daemonHost.registry, daemonHost.attestorFor(),
+      hardened = daemonHost.config.trustProfile == tpHardened)
     return BuildPeerCacheWiring(fetcher: hooks.fetcher,
       publisher: hooks.publisher, installer: hooks.installer,
       stats: hooks.stats)
@@ -99948,7 +99950,8 @@ proc buildPeerCacheWiringFor*(spec: string): BuildPeerCacheWiring =
     cacheRoot = cacheRoot)
   lastStartedBuildPeerCacheRuntime = runtimeOf(host)
   let hooks = newPeerCacheEngineHooks(host.client,
-    openPeerCacheStorage(cacheRoot), host.registry, host.attestorFor())
+    openPeerCacheStorage(cacheRoot), host.registry, host.attestorFor(),
+    hardened = host.config.trustProfile == tpHardened)
   BuildPeerCacheWiring(fetcher: hooks.fetcher, publisher: hooks.publisher,
     installer: hooks.installer, stats: hooks.stats, ownedHost: host)
 

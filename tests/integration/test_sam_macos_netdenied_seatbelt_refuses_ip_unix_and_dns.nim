@@ -18,15 +18,21 @@
 ##
 ## What this asserts is what is reliably observable (threat model G41): the
 ## DENIAL always holds, so the probe's results are exact; the action is
-## recorded `network-enforced-lossy`; its result is not served from the cache
-## to a second build; and every denial report that does arrive fails the
-## action as a build error naming the destination. Whether a given report
-## arrives is not asserted: the kernel can drop it before the log.
+## recorded `network-enforced-lossy` and its result's level is
+## `enforced-lossy`; every denial report that does arrive fails the action as
+## a build error naming the destination; and a run whose reports were all
+## lost is held by the local cache (position M3-b: the local and trusted
+## caches keep an enforced-lossy result, publication refuses it), so a second
+## build is served from it. Whether a given report arrives is not asserted:
+## the kernel can drop it before the log.
 ##
 ## POSITIVE CONTROL: the same probe run outside the engine reaches both host
 ## listeners, its own TCP listener and its own unix socket, so a refusal
 ## under the engine is the profile's doing. The name is checked only when
 ## the control resolves it (a host without a resolver cannot show it).
+##
+## Both actions are cacheable: before 2026-12-19 neither was, so the check
+## that a second build is not served from the cache held for any level.
 ##
 ## Falsifying mutations (each applied, the case observed to fail, reverted):
 ## dropping the unix-socket deny from `seatbeltNetDeniedProfile` (the host
@@ -98,9 +104,12 @@ suite "netDenied is enforced at run time on macOS (SRE-M3)":
       let tools = prepareMonitorTools(repoRoot, work / "monitor", "samnetmac")
       putEnv("REPRO_MONITOR_SHIM_LIB", tools.shim)
       let outFile = work / "probe.txt"
-      let act = action("probe", @[probe, NetProbeVerb, outFile] & ops,
+      var act = action("probe", @[probe, NetProbeVerb, outFile] & ops,
         cwd = work, outputs = [outFile], commandStatsId = "sam-net-mac-probe",
         governingLockIdentity = lockIdentityOutsideSolvedGraph())
+      # Cacheable, so whether a second build is served from the cache says
+      # something about the network level, not the action's own policy.
+      act.cacheable = true
       let config = BuildEngineConfig(cacheRoot: work / "cache",
         runQuotaCliPath: tools.monitorCliPath,
         monitorCliPath: tools.monitorCliPath,
@@ -137,15 +146,53 @@ suite "netDenied is enforced at run time on macOS (SRE-M3)":
       check listener.accepted == 0
       check unixAcceptedCount() == acceptedBefore
       check run.lossyTrace
-      # A report that arrived fails the action, naming what was denied.
-      if r.status == asFailed:
+      check r.networkLevel == "enforced-lossy"
+      # A report that arrived fails the action, naming what was denied, and
+      # a failed action is not cached: a second build runs it again. A run
+      # whose reports were all lost succeeded at `enforced-lossy`, which the
+      # local cache holds (M3-b): a second build is served from it.
+      let failed = r.status == asFailed
+      if failed:
         check "network-outbound" in r.reason or "mach-lookup" in r.reason
       else:
         checkpoint "no denial report reached the stream this run (G41)"
-      # Not served from the cache: a second build runs the action again.
-      if fileExists(outFile): removeFile(outFile)
       if fileExists(ownSock): removeFile(ownSock)
       let again = runBuild(graph(@[act]), config)
       require again.results.len == 1
-      check again.results[0].status notin {asCacheHit, asUpToDate}
-      check fileExists(outFile)
+      checkpoint "first: " & $r.cacheDecision & "; again: " &
+        $again.results[0].status & " " & $again.results[0].cacheDecision &
+        " " & again.results[0].reason
+      for t in run.trace:
+        if "cache" in t.event or "refus" in t.event or "inelig" in t.event:
+          checkpoint "first trace " & t.event & " " & t.detail
+      for t in again.trace:
+        if "cache" in t.event or "miss" in t.event or "inelig" in t.event:
+          checkpoint "again trace " & t.event & " " & t.detail
+      if failed:
+        check again.results[0].status notin {asCacheHit, asUpToDate}
+      else:
+        check again.results[0].status in {asCacheHit, asUpToDate}
+
+      # M3-b, deterministically: a confined step that attempts nothing is
+      # enforced-lossy and succeeds, and the local cache serves it to a
+      # second build.
+      let quietOut = work / "quiet.txt"
+      var quiet = action("quiet", @["/bin/sh", "-c", "echo ok > quiet.txt"],
+        cwd = work, outputs = [quietOut], commandStatsId = "sam-net-mac-quiet",
+        governingLockIdentity = lockIdentityOutsideSolvedGraph())
+      quiet.cacheable = true
+      let q1 = runBuild(graph(@[quiet]), config)
+      require q1.results.len == 1
+      checkpoint "quiet first: " & $q1.results[0].status & " " &
+        $q1.results[0].cacheDecision & " " & q1.results[0].reason
+      for t in q1.trace:
+        checkpoint "quiet first trace " & t.event & " " & t.detail
+      check q1.results[0].status == asSucceeded
+      check q1.results[0].networkLevel == "enforced-lossy"
+      let q2 = runBuild(graph(@[quiet]), config)
+      require q2.results.len == 1
+      checkpoint "quiet again: " & $q2.results[0].status & " " &
+        $q2.results[0].cacheDecision & " " & q2.results[0].reason
+      for t in q2.trace:
+        checkpoint "quiet again trace " & t.event & " " & t.detail
+      check q2.results[0].status in {asCacheHit, asUpToDate}

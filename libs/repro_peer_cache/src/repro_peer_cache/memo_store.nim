@@ -36,6 +36,8 @@ import blake3
 from repro_core/codec import elementCountFits
 import repro_core/evidence_level
 import repro_core/evidence_source
+from repro_local_store import NetworkEnforcementLevel
+export NetworkEnforcementLevel
 
 export evidence_level
 export evidence_source
@@ -44,7 +46,7 @@ import ./types
 
 const
   MemoEntryMagic = "RPME"
-  MemoEntryVersion* = 4'u16
+  MemoEntryVersion* = 5'u16
     ## v2 (Distributed-Execution M7) appends the issuer attestation. A v1
     ## entry still decodes — with an empty attestation, which every
     ## consumer refuses (`memo_attestation.nim`).
@@ -70,6 +72,15 @@ const
     ## what it holds -- and every consumer of this build refuses them across
     ## hosts as pre-rbpm-v2 records (`two_phase.memoEntryRefusal`), a miss
     ## with a diagnostic.
+    ##
+    ## v5 (Sandbox-And-Monitoring.md, "Run-time `netDenied` on macOS and
+    ## Windows (SRE-M3)", "Where M3-b and M3-w1 apply") adds one byte after
+    ## the evidence source: the `netDenied` enforcement level of the
+    ## execution (`NetworkEnforcementLevel`, its ordinal), which the
+    ## attestation covers. A v5 entry STATES it; an entry with no stated
+    ## level is written in the v4 layout, byte for byte, so an older entry
+    ## re-encodes as its issuer signed it. A `hardened` consumer refuses an
+    ## entry that states no level (`two_phase.memoEntryNetworkRefusal`).
   FirstPublishedTraceEntryVersion* = 4'u16
     ## The first entry version a consumer accepts from another host.
   MaxIssuerLeafBytes* = 8 * 1024
@@ -135,6 +146,10 @@ type
       ## Campaign M17 chunk 2: where the execution's evidence came from
       ## (Edge-Derived-Identities.md §3.1), signed with the rest. Stated by
       ## every v4 entry; `eskUnstated` for an older entry.
+    networkLevel*: NetworkEnforcementLevel
+      ## SRE-M3: how run-time `netDenied` enforcement confined the
+      ## execution, signed by the issuer with the rest. Stated by every v5
+      ## entry; `nelUnstated` for an older entry.
     formatVersion*: uint16
       ## The version the entry was DECODED from (0 for an entry built in
       ## memory and not yet encoded). Not encoded itself: the encoder writes
@@ -314,21 +329,28 @@ proc twoPhaseStrongFingerprint*(weakFingerprint, pathSetDigest: BlobDigest;
 proc encodeMemoEntry*(entry: MemoEntry): seq[byte] =
   ## "RPME" u16 version weak[32] pathSet[32] strong[32]
   ## u32 recordLen record u32 outputCount {digest[32]}*
-  ## [v3+: u8 evidenceLevel] [v4: u16 sourceLen source]
+  ## [v3+: u8 evidenceLevel] [v4+: u16 sourceLen source]
+  ## [v5: u8 networkLevel]
   ## u32 leafLen leaf i64 issuedAt issuer[32] u32 sigLen sig
   ##
   ## The layout is the one the STATED fields need, so an entry decoded from
   ## an older version re-encodes byte for byte as its issuer signed it: a
-  ## stated source writes v4 (and needs a stated level); a stated level alone
+  ## stated network level writes v5 (and needs a stated source); a stated
+  ## source writes v4 (and needs a stated level); a stated level alone
   ## writes v3; neither writes v2.
   let stated = entry.evidenceLevel != elUnstated
   let sourced = entry.evidenceSource.kind != eskUnstated
+  let networked = entry.networkLevel != NetworkEnforcementLevel.nelUnstated
   if sourced and not stated:
     raise newException(PeerMemoStoreError,
       "a memo entry that states its evidence source must state its level")
+  if networked and not sourced:
+    raise newException(PeerMemoStoreError,
+      "a memo entry that states its network level must state its source")
   for ch in MemoEntryMagic:
     result.add(byte(ord(ch)))
-  result.putU16(if sourced: MemoEntryVersion elif stated: 3'u16 else: 2'u16)
+  result.putU16(if networked: MemoEntryVersion elif sourced: 4'u16
+    elif stated: 3'u16 else: 2'u16)
   result.putDigest(entry.weakFingerprint)
   result.putDigest(entry.pathSetDigest)
   result.putDigest(entry.strongFingerprint)
@@ -345,6 +367,8 @@ proc encodeMemoEntry*(entry: MemoEntry): seq[byte] =
     result.putU16(uint16(text.len))
     for ch in text:
       result.add(byte(ord(ch)))
+  if networked:
+    result.add(byte(ord(entry.networkLevel)))
   result.putU32(uint32(entry.issuerLeafDer.len))
   for b in entry.issuerLeafDer:
     result.add(b)
@@ -377,7 +401,7 @@ proc decodeMemoEntryHeader(data: openArray[byte]):
   checkMagic(data, MemoEntryMagic, "memo entry")
   var pos = MemoEntryMagic.len
   let version = getU16(data, pos, "memo entry version")
-  if version notin [1'u16, 2'u16, 3'u16, MemoEntryVersion]:
+  if version notin [1'u16, 2'u16, 3'u16, 4'u16, MemoEntryVersion]:
     raise newException(PeerMemoStoreError,
       "unsupported memo entry version " & $version)
   result.version = version
@@ -429,6 +453,18 @@ proc decodeMemoEntry*(data: openArray[byte]): MemoEntry =
         result.evidenceSource.kind == eskUnstated:
       raise newException(PeerMemoStoreError,
         "memo entry carries an unknown evidence source '" & text & "'")
+  if header.version >= 5'u16:
+    need(data, pos, 1, "memo entry network level")
+    # A v5 entry STATES its network level; the unstated ordinal is a v4
+    # entry's to have, and an ordinal past the enum is not one this build
+    # knows.
+    let raw = int(data[pos])
+    if raw > ord(high(NetworkEnforcementLevel)) or
+        raw == ord(NetworkEnforcementLevel.nelUnstated):
+      raise newException(PeerMemoStoreError,
+        "memo entry carries an unknown network level " & $raw)
+    result.networkLevel = NetworkEnforcementLevel(raw)
+    pos += 1
   if header.version >= 2'u16:
     let leafLen = int(getU32(data, pos, "memo entry issuer leaf length"))
     if leafLen > MaxIssuerLeafBytes:

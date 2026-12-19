@@ -103,7 +103,11 @@
 ## TRUST PROFILES (Distributed-Execution M7): the gate runs twice — with
 ## hardened nodes (one-hour host-CA leaves) and with trusted nodes (pinned
 ## long-lived host keys, the product default) — every node of a run in the
-## same profile.
+## same profile. On Linux the hardened run's consumers also apply the
+## hardened network rule (SRE-M3, `hardenedConsumer`): A's entry states the
+## enforced level, so it still crosses. Falsifying mutation: the engine's
+## peer publish not passing the level (`publishPeerCacheBundle`), so the
+## entry states none and B's hardened lookup misses at step 2.
 ##
 ## WINDOWS (campaign M17 chunk 2). There is no `/bin/sh`, so the build step
 ## is this test binary in its `--build-tool` mode, which compiles with the
@@ -330,6 +334,24 @@ proc nodePeerId(tag: char): PeerId =
 # Node A: the producer process.
 # ---------------------------------------------------------------------------
 
+proc hardenedConsumer(profile: TrustProfile): bool =
+  ## SRE-M3 (Sandbox-And-Monitoring.md, "Where M3-b and M3-w1 apply"): a
+  ## hardened consumer refuses a memo entry whose `netDenied` confinement
+  ## was not fully enforced, or that states none. The compile is `netDenied`
+  ## (the default) and on Linux it is enforced, so this gate's hardened run
+  ## carries a version 5 entry across a hardened consumer end to end. On
+  ## macOS (enforced-lossy) and Windows (observed) a hardened consumer
+  ## refuses that entry by design, which `t_memo_entry_network_level` pins;
+  ## there the hooks keep the trusted rule, so the round trip is still about
+  ## the two-phase protocol, and only the level the entry states is checked.
+  profile == tpHardened and defined(linux)
+
+# What the compile's `netDenied` confinement is on this platform.
+const ProducerNetworkLevel =
+  when defined(linux): nelEnforced
+  elif defined(macosx): nelEnforcedLossy
+  else: nelObserved
+
 proc runProducerNode(ws, cacheRoot, stateDir, readyFile, stopFile: string;
                      profile: TrustProfile): int =
   ## Child-process entry. Starts a node serving `cacheRoot`, builds in `ws`
@@ -358,7 +380,8 @@ proc runProducerNode(ws, cacheRoot, stateDir, readyFile, stopFile: string;
       if result.isNone:
         result = rawStorage.memo.readMemoEntryBytes(weak, strong)
   let hooks = newPeerCacheEngineHooks(host.client,
-    openPeerCacheStorage(cacheRoot), host.registry, host.attestorFor())
+    openPeerCacheStorage(cacheRoot), host.registry, host.attestorFor(),
+    hardened = hardenedConsumer(profile))
   let res = runBuild(helloGraph(ws), nodeEngineConfig(cacheRoot, ws, hooks))
   let item = res.byId(ActionId)
   if item.status != asSucceeded or hooks.stats.publishes != 1:
@@ -524,7 +547,8 @@ proc runTwoPhaseRoundtrip(profile: TrustProfile): bool =
     let peerA = hostB.client.connectedPeers()[0]
     let storageB = openPeerCacheStorage(cacheB)
     let hooksB = newPeerCacheEngineHooks(hostB.client, storageB,
-      hostB.registry, hostB.attestorFor())
+      hostB.registry, hostB.attestorFor(),
+      hardened = hardenedConsumer(profile))
     let configB = nodeEngineConfig(cacheB, wsB, hooksB)
 
     # ---- (2) peer hit across roots ---------------------------------------
@@ -556,6 +580,10 @@ proc runTwoPhaseRoundtrip(profile: TrustProfile): bool =
     # The entry B re-serves still carries A's attestation (M7): who
     # computed it survives the hop.
     check entryA.issuerHostId == nodeA.identity.hostId
+    # SRE-M3: A signed the compile's network level into the entry (version
+    # 5), and on Linux B's hardened run accepted it above.
+    check entryA.formatVersion == 5'u16
+    check entryA.networkLevel == ProducerNetworkLevel
     # The published record is workspace-normalized: it names
     # `$WORKSPACE/...`, never node A's checkout path.
     let recordA = decodeActionResultRecord(entryA.recordBytes)

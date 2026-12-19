@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3696,
+    "nimTestBinaries": 3697,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 942,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3761
+    "testEntries": 3762
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2131,7 +2131,7 @@
     "classificationCounts": {
       "graph-fixture": 34,
       "integration": 2101,
-      "platform/destructive": 234,
+      "platform/destructive": 235,
       "pure unit": 942,
       "unclassified": 450
     },
@@ -2365,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3696,
+    "nimTestBinaryCount": 3697,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3761
+    "testEntryCount": 3762
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -3113,7 +3113,7 @@
             "wsA",
             "wsB"
           ],
-          "line": 205,
+          "line": 209,
           "path": "libs/repro_peer_cache/tests/t_peer_cache_two_phase_lan_roundtrip.nim",
           "patterns": [
             "cc"
@@ -30399,6 +30399,26 @@
       "source": "libs/repro_peer_cache/tests/t_memo_attestation_trusted_time.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_memo_entry_network_level",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_peer_cache",
+      "requiresReproBinary": false,
+      "source": "libs/repro_peer_cache/tests/t_memo_entry_network_level.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

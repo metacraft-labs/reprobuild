@@ -1082,6 +1082,7 @@ libs/repro_peer_cache/tests/t_evidence_sink_append_only_and_liveness.nim	nim	6
 libs/repro_peer_cache/tests/t_evidence_store_receipts_and_key_separation.nim	nim	3
 libs/repro_peer_cache/tests/t_host_identity_key_file_is_owner_only.nim	nim	5
 libs/repro_peer_cache/tests/t_memo_attestation_trusted_time.nim	nim	1
+libs/repro_peer_cache/tests/t_memo_entry_network_level.nim	nim	9
 libs/repro_peer_cache/tests/t_n7_multicast_windows_smoke.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_action_cache_reader_consults_peer_on_miss.nim	nim	1
 libs/repro_peer_cache/tests/t_peer_cache_admin_cli_status.nim	nim	1

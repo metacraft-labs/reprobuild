@@ -449,7 +449,9 @@ suite "M17: the peer-cache PRODUCER publishes only checksum/hybrid Level-0 recor
     # the level (u16 length, then the text): `unstated`, or a text no writer
     # produces, is malformed rather than a legacy entry's absence of one.
     check decodeMemoEntry(encoded).evidenceSource == MonitoredEvidence
-    check decodeMemoEntry(encoded).formatVersion == MemoEntryVersion
+    # This entry states no network level, so it keeps the v4 layout
+    # (SRE-M3 adds the level in v5, after the source).
+    check decodeMemoEntry(encoded).formatVersion == 4'u16
     let sourceLen = int(encoded[levelAt + 1]) or (int(encoded[levelAt + 2]) shl 8)
     check sourceLen == ($MonitoredEvidence).len
     proc withSource(text: string): seq[byte] =

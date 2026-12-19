@@ -303,6 +303,10 @@ proc installTwoPhaseBundle*(cas: var CasStore; cache: var ActionCache;
   let ruleRefusal = memoEntryRefusal(entry, normalized)
   if ruleRefusal.len > 0:
     return (false, "refused a record from another host: " & ruleRefusal)
+  # SRE-M3: a hardened consumer's network rule, whatever the lookup decided.
+  let networkRefusal = memoEntryNetworkRefusal(entry, ctx.hardened)
+  if networkRefusal.len > 0:
+    return (false, "refused a record from another host: " & networkRefusal)
   # The consumer's own key binds a `/nix/store` root by its path alone
   # (Edge-Derived-Identities.md §10 decision 13 C6): the producer matched it
   # with whatever bytes ITS store holds under that path, which nothing here

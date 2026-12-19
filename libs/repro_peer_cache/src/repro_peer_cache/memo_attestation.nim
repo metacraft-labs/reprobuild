@@ -84,6 +84,11 @@ const
     "reprobuild/peer-cache/memo-attestation/v2\x00"
   AttestationDomainWithSource =
     "reprobuild/peer-cache/memo-attestation/v3\x00"
+  AttestationDomainWithNetwork =
+    "reprobuild/peer-cache/memo-attestation/v4\x00"
+    ## SRE-M3: a v5 entry's network level is signed with the rest, under its
+    ## own domain so a v4 signature cannot be replayed onto a v5 entry with
+    ## a level the issuer never stated.
   PublishingRoles* = {lrDaemon, lrBuildWorker}
 
 type
@@ -103,8 +108,10 @@ proc putU32(dst: var seq[byte]; v: uint32) =
 proc attestationMessage*(entry: MemoEntry): seq[byte] =
   let stated = entry.evidenceLevel != elUnstated
   let sourced = entry.evidenceSource.kind != eskUnstated
+  let networked = entry.networkLevel != NetworkEnforcementLevel.nelUnstated
   let domain =
-    if sourced: AttestationDomainWithSource
+    if networked: AttestationDomainWithNetwork
+    elif sourced: AttestationDomainWithSource
     elif stated: AttestationDomainWithEvidence
     else: AttestationDomain
   for ch in domain:
@@ -128,6 +135,8 @@ proc attestationMessage*(entry: MemoEntry): seq[byte] =
     result.add(byte((text.len shr 8) and 0xff))
     for ch in text:
       result.add(byte(ord(ch)))
+  if networked:
+    result.add(byte(ord(entry.networkLevel)))
 
 proc attest*(entry: var MemoEntry; leaf: LeafCredential; now = 0'i64) =
   ## Signs `entry` as `leaf`'s host. Raises `IdentityError` for a role that

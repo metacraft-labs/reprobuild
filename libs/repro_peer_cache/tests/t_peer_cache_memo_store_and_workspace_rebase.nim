@@ -83,7 +83,9 @@ proc entryFor(weak: BlobDigest; seed: byte): MemoEntry =
     # without (v1-v3) is refused across hosts as a miss by every consumer
     # (Edge-Derived-Identities.md §3.1, §3.3; ``memoEntryRefusal``), so an
     # entry this suite expects to be SERVED must state one.
-    evidenceLevel: elComplete, evidenceSource: MonitoredEvidence)
+    evidenceLevel: elComplete, evidenceSource: MonitoredEvidence,
+    # A producer states its network confinement level (RPME v5, SRE-M3).
+    networkLevel: nelEnforced)
 
 suite "Distributed-Execution M0: workspace rebasing":
 

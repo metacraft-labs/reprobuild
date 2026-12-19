@@ -99,12 +99,6 @@ type
       ## enforcement and did not (Sandbox-And-Monitoring.md, "Run-time
       ## enforcement of `netDenied` on Linux (SRE-M1)", "Consequences"):
       ## nothing it produced is served to a later build.
-    cirNetworkEnforcedLossy = "network-enforced-lossy"
-      ## A ``netDenied`` action enforced on macOS by its Seatbelt profile,
-      ## whose denial reports can be lost (Sandbox-And-Monitoring.md, SRE-M3,
-      ## enforced-lossy). Withheld until the level's cache rules land
-      ## (position M3-b: the local and trusted caches may hold it, the
-      ## hardened profile and publication refuse it).
 
   CacheRefusal* = object
     ## Whether, and why, an action's cache publication is withheld. See the

@@ -260,8 +260,13 @@ proc advertiseStorage*(registry: PeerRegistry;
 # Engine hooks.
 # ---------------------------------------------------------------------------
 
-proc twoPhaseContextOf*(query: PeerCacheActionQuery): TwoPhaseContext =
+proc twoPhaseContextOf*(query: PeerCacheActionQuery;
+                        hardened = false): TwoPhaseContext =
+  ## `hardened`: the consumer's trust profile is `tpHardened`, so the lookup
+  ## and the install refuse an entry whose `netDenied` confinement was not
+  ## fully enforced (`memoEntryNetworkRefusal`, SRE-M3).
   TwoPhaseContext(peerKey: blobDigestFromBytes(query.peerKey),
+                  hardened: hardened,
                   cwd: query.cwd,
                   workspaceRoot: query.workspaceRoot,
                   portable: query.portable,
@@ -271,7 +276,8 @@ proc twoPhaseContextOf*(query: PeerCacheActionQuery): TwoPhaseContext =
 proc newPeerCacheEngineHooks*(client: PeerCacheClient;
                               storage: PeerCacheStorage;
                               registry: PeerRegistry = nil;
-                              attestor: LeafProvider = nil):
+                              attestor: LeafProvider = nil;
+                              hardened = false):
                               PeerCacheEngineHooks =
   ## Engine closures over a peer-cache client and one disk storage.
   ##
@@ -290,6 +296,8 @@ proc newPeerCacheEngineHooks*(client: PeerCacheClient;
   ## `attestor` is the identity published entries are attested with
   ## (Distributed-Execution M7); without one nothing is published, because
   ## an unattested entry is one every consumer refuses.
+  ## `hardened`, from the node's trust profile, makes the fetcher and the
+  ## installer refuse what a hardened consumer does not accept (SRE-M3).
   ## Every closure is soft-fail: a peer-cache problem degrades to a miss or
   ## an unpublished result, never to a failed build.
   let stats = PeerCacheWiringStats()
@@ -308,7 +316,8 @@ proc newPeerCacheEngineHooks*(client: PeerCacheClient;
         return none(seq[byte])
       try:
         let reportedBefore = c.detectionsReported
-        let outcome = waitFor fetchTwoPhase(c, twoPhaseContextOf(query),
+        let outcome = waitFor fetchTwoPhase(c,
+          twoPhaseContextOf(query, hardened),
           localReaderFor(@[st]))
         if c.detectionsReported > reportedBefore:
           # DET-6: what the lookup detected leaves the host now, before the
@@ -336,7 +345,7 @@ proc newPeerCacheEngineHooks*(client: PeerCacheClient;
           inc stats.installFailures
           stats.lastInstallReason = "decode failed: " & err.msg
           return (false, stats.lastInstallReason)
-      let ctx = twoPhaseContextOf(query)
+      let ctx = twoPhaseContextOf(query, hardened)
       let installed = installTwoPhaseBundle(engineCas, engineCache[], bundle,
         query.weakFingerprint, query.policy, ctx)
       if not installed.ok:
@@ -359,7 +368,7 @@ proc newPeerCacheEngineHooks*(client: PeerCacheClient;
       try:
         let outcome = publishTwoPhase(st.memo, engineCas, record,
           twoPhaseContextOf(query), att, query.evidenceLevel,
-          query.evidenceSource)
+          query.evidenceSource, query.networkLevel)
         if not outcome.published:
           inc stats.publishSkips
           stats.lastPublishReason = outcome.reason
