@@ -31,17 +31,138 @@
 ## one spawn, and state why no other thread of theirs passes a descriptor
 ## above 2 to a child during it.
 ##
+## THE ONE EXCEPTION: AN ATTESTED RUNQUOTA ENDPOINT. A sandbox creator may run
+## the namespace's first process under ``runquota endpoint attest --fd``, which
+## leaves an ``O_PATH`` descriptor of the RunQuota socket open and names it in
+## ``RUNQUOTA_ENDPOINT_ATTESTED=fd=<n>;path=<path>;sockid=<st_dev>:<st_ino>``.
+## A RunQuota client deeper in the tree connects through that descriptor
+## instead of resolving the socket path, which inside the namespace may be
+## owned by an id the namespace cannot name, or absent. Every launcher between
+## the two must therefore pass that one descriptor on, and only when it really
+## is the attested socket: ``attestedEndpointDescriptor`` decides, from the
+## descriptor as received (``fstat``: it is a socket, and its device and inode
+## are the ``sockid`` the variable names), and the launcher hands the result to
+## ``markInheritableDescriptorsCloseOnExec`` as its explicit ``keep`` list.
+## Anything else keeps NOTHING extra: a malformed value, a missing ``sockid``,
+## a closed descriptor, a directory (a directory descriptor would hand the
+## child a view of the creator's file system), or an inode mismatch (a reused
+## descriptor number). The descriptor is never created, duplicated or
+## renumbered here, and the variable is left as it is: a client that finds no
+## usable descriptor refuses cleanly by itself. RunQuota's launchers apply the
+## same rule in ``closeInheritedChildFds``.
+##
 ## THIS MODULE STARTS NOTHING, so the build engine -- whose imports
 ## ``t_every_launch_path_is_monitored`` audits for ways to spawn a child --
 ## can import it.
 
+const AttestedEndpointEnvVar* = "RUNQUOTA_ENDPOINT_ATTESTED"
+  ## The variable ``runquota endpoint attest`` sets. Its grammar: ``key=value``
+  ## fields separated by ``;``, each key at most once, the keys ``fd``
+  ## (decimal), ``path`` (an absolute path, every byte outside
+  ## ``A-Z a-z 0-9 . _ - /`` percent-encoded as ``%XX`` with upper-case hex)
+  ## and ``sockid`` (two decimals joined by ``:``).
+
 when defined(posix):
   import std/[os, strutils]
-  from std/posix import fcntl, F_GETFD, F_SETFD, FD_CLOEXEC
+  from std/posix import fcntl, F_GETFD, F_SETFD, FD_CLOEXEC, fstat, Stat,
+    S_ISSOCK
 
-  proc markInheritableDescriptorsCloseOnExec*(): seq[cint] =
+  proc isAttestationPath(value: string): bool =
+    ## ``path`` as the grammar writes it: absolute, and every byte either in
+    ## the unreserved set or a ``%XX`` escape with upper-case hex digits.
+    if value.len == 0 or value[0] != '/':
+      return false
+    var i = 0
+    while i < value.len:
+      let c = value[i]
+      if c in {'A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-', '/'}:
+        inc i
+      elif c == '%' and i + 2 < value.len and
+          value[i + 1] in {'0'..'9', 'A'..'F'} and
+          value[i + 2] in {'0'..'9', 'A'..'F'}:
+        inc i, 3
+      else:
+        return false
+    true
+
+  proc parseDecimal(value: string; parsed: var uint64): bool =
+    ## A non-empty run of ASCII digits that fits in 64 bits; nothing else (no
+    ## sign, no spaces, no ``0x``).
+    if value.len == 0 or value.len > 20 or not value.allCharsInSet(Digits):
+      return false
+    try:
+      parsed = parseBiggestUInt(value)
+    except ValueError:
+      return false
+    true
+
+  proc attestedEndpointDescriptor*(attestation: string): cint =
+    ## The descriptor a launcher keeps inheritable for its child because of
+    ## ``RUNQUOTA_ENDPOINT_ATTESTED`` (value ``attestation``), or ``-1`` for
+    ## none. It is the ``fd`` field's descriptor ONLY when the value is well
+    ## formed and carries ``fd``, ``path`` and ``sockid``, the descriptor is
+    ## above 2 and open (``fstat`` succeeds), it is a SOCKET, and its
+    ## ``st_dev:st_ino`` equal ``sockid``. The check reads the descriptor as
+    ## received, whatever its flags; it never changes them.
+    result = -1
+    if attestation.len == 0:
+      return
+    var fdText, pathText, sockidText: string
+    var seenFd, seenPath, seenSockid = false
+    for field in attestation.split(';'):
+      let eq = field.find('=')
+      if eq <= 0:
+        return
+      let value = field[eq + 1 .. ^1]
+      case field[0 ..< eq]
+      of "fd":
+        if seenFd: return
+        seenFd = true
+        fdText = value
+      of "path":
+        if seenPath: return
+        seenPath = true
+        pathText = value
+      of "sockid":
+        if seenSockid: return
+        seenSockid = true
+        sockidText = value
+      else:
+        return
+    if not (seenFd and seenPath and seenSockid):
+      return
+    if not isAttestationPath(pathText):
+      return
+    var fdNumber, dev, ino: uint64
+    if not parseDecimal(fdText, fdNumber) or fdNumber <= 2'u64 or
+        fdNumber > uint64(high(cint)):
+      return
+    let colon = sockidText.find(':')
+    if colon <= 0 or
+        not parseDecimal(sockidText[0 ..< colon], dev) or
+        not parseDecimal(sockidText[colon + 1 .. ^1], ino):
+      return
+    var info: Stat
+    if fstat(cint(fdNumber), info) != 0 or not S_ISSOCK(info.st_mode):
+      return
+    if uint64(info.st_dev) != dev or uint64(info.st_ino) != ino:
+      return
+    result = cint(fdNumber)
+
+  proc inheritedAttestedEndpoint*(): seq[cint] =
+    ## The ``keep`` list for a launcher whose child must be able to lease from
+    ## inside a sandbox: the attested endpoint descriptor this process holds,
+    ## when ``RUNQUOTA_ENDPOINT_ATTESTED`` names a usable one, else empty.
+    let fd = attestedEndpointDescriptor(getEnv(AttestedEndpointEnvVar))
+    if fd >= 0:
+      result.add(fd)
+
+  proc markInheritableDescriptorsCloseOnExec*(
+      keep: openArray[cint] = []): seq[cint] =
     ## Every descriptor above 2 that THIS process holds without
-    ## ``FD_CLOEXEC`` is given it, and the ones changed are returned so
+    ## ``FD_CLOEXEC`` is given it, except exactly the descriptors in
+    ## ``keep`` (the launcher's explicit allow-list, see
+    ## ``inheritedAttestedEndpoint``), and the ones changed are returned so
     ## ``restoreInheritableDescriptors`` can put them back exactly as they
     ## were.
     ##
@@ -64,6 +185,8 @@ when defined(posix):
     except OSError:
       return
     for fd in candidates:
+      if fd in keep:
+        continue
       let flags = fcntl(fd, F_GETFD)
       if flags < 0 or (flags and FD_CLOEXEC) != 0:
         continue
@@ -89,3 +212,8 @@ when defined(posix):
     if (flags and FD_CLOEXEC) != 0:
       return true
     fcntl(fd, F_SETFD, flags or FD_CLOEXEC) == 0
+else:
+  proc inheritedAttestedEndpoint*(): seq[cint] =
+    ## No descriptor attestation off POSIX: a Windows child inherits only the
+    ## handles its launcher lists, and none is kept for this.
+    @[]

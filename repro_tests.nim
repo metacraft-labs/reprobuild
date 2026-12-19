@@ -6397,6 +6397,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_core_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_core/tests/t_attested_endpoint_descriptor.nim",
+    binary: "build/test-bin/t_attested_endpoint_descriptor",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim",
     binary: "build/test-bin/t_bounded_lock_refuses_at_its_deadline_on_every_platform",
     defines: @[],

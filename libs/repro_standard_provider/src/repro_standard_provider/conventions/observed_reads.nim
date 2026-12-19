@@ -30,6 +30,7 @@ import std/[algorithm, os, strutils, tables, times]
 import io_mon
 import repro_core
 import repro_core/monitor_spawn_stdio
+from repro_core/descriptor_inheritance import inheritedAttestedEndpoint
 import repro_provider_runtime
 import repro_project_dsl
 import repro_standard_provider/conventions/emit_cache
@@ -189,7 +190,8 @@ proc runMonitoredTool*(argv: seq[string]; cwd, scratchDir, stem,
       request.captureStdioPath = outPath
       monitored = runMonitored(request)
     else:
-      var ctx = beginMonitorSpawnContext(outPath, errPath)
+      var ctx = beginMonitorSpawnContext(outPath, errPath,
+        inheritedAttestedEndpoint())
       var handle: MonitorHandle
       try:
         handle = startMonitor(request)

@@ -40,7 +40,8 @@ when defined(posix):
     madeCloseOnExec: seq[cint]
     active: bool
 
-  proc beginMonitorSpawnContext*(outPath, errPath: string): MonitorSpawnContext =
+  proc beginMonitorSpawnContext*(outPath, errPath: string;
+      keep: openArray[cint] = []): MonitorSpawnContext =
     ## Re-establish, across io-mon's spawn, the three things the retired
     ## ``/bin/sh -c 'umask 022 && <repro> internal io monitor …'`` wrapper and
     ## RunQuota's process backend used to provide for free.
@@ -142,7 +143,11 @@ when defined(posix):
     discard dup2(cint(getFileHandle(result.outFile)), cint(1))
     discard dup2(cint(getFileHandle(result.errFile)), cint(2))
     result.savedMask = umask(Mode(0o022))
-    result.madeCloseOnExec = markInheritableDescriptorsCloseOnExec()
+    # ``keep`` is the launcher's explicit allow-list of descriptors the child
+    # must inherit (``inheritedAttestedEndpoint``: the attested RunQuota
+    # endpoint, when there is one). Every other descriptor above 2 is still
+    # marked close-on-exec.
+    result.madeCloseOnExec = markInheritableDescriptorsCloseOnExec(keep)
     result.active = true
 
   proc endMonitorSpawnContext*(ctx: var MonitorSpawnContext) =
@@ -166,9 +171,11 @@ else:
   type MonitorSpawnContext* = object
     active: bool
 
-  proc beginMonitorSpawnContext*(outPath, errPath: string): MonitorSpawnContext =
+  proc beginMonitorSpawnContext*(outPath, errPath: string;
+      keep: openArray[cint] = []): MonitorSpawnContext =
     discard outPath
     discard errPath
+    discard keep
 
   proc endMonitorSpawnContext*(ctx: var MonitorSpawnContext) =
     discard ctx

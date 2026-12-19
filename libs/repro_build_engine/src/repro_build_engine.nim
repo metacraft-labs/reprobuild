@@ -21513,6 +21513,7 @@ proc monitorHostRequest(action: BuildAction;
 # monitored ``go list``.
 from repro_core/monitor_spawn_stdio import MonitorSpawnContext,
   beginMonitorSpawnContext, endMonitorSpawnContext
+from repro_core/descriptor_inheritance import inheritedAttestedEndpoint
 
 proc monitorHostStdioStem(actionId: string): string =
   sanitizeActionId(actionId) & "-" & actionIdFileSuffix(actionId)
@@ -21574,7 +21575,11 @@ proc startMonitorHost(pool: var MonitorHostPool; action: BuildAction;
   let depTemp = monitorFlushTempPath(depDest, pool.flushNonce)
   if depDest.len > 0:
     createDir(extendedPath(depDest.parentDir))
-  var ctx = beginMonitorSpawnContext(outPath, errPath)
+  # A RunQuota client inside the action leases through the attested endpoint
+  # descriptor when the engine runs inside a sandbox that attested one; it is
+  # the only descriptor above 2 the action inherits.
+  var ctx = beginMonitorSpawnContext(outPath, errPath,
+    inheritedAttestedEndpoint())
   var slot = -1
   try:
     slot = allocMonitorHostSlot(pool)
