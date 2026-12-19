@@ -35,6 +35,14 @@ import io_mon/blessed_daemon
 export blessed_daemon.BlessedDaemonEnvVar
 
 const
+  NetDeniedReportDirSuffix* = ".net-denied.d"
+    ## The engine gives each confined run's report a directory of its own,
+    ## named with this suffix, which only the supervisor writes (on macOS
+    ## the Seatbelt profile denies the action writes beneath it).
+  NetDeniedReportName* = "report"
+  NetDeniedFailName* = "fail"
+    ## The macOS child's note that the profile was refused, beside the
+    ## report.
   NetDeniedReportFlag* = "--net-denied-report="
     ## ``repro internal io monitor --net-denied-report=<file> ... -- <cmd>``:
     ## run ``<cmd>`` confined, and write the supervisor's report to
@@ -185,7 +193,14 @@ when defined(macosx):
     ## ``DYLD_INSERT_LIBRARIES`` when starting it.
     let tag = "repro-net-" & $getCurrentProcessId() & "-" &
       $int64(epochTime() * 1_000_000)
-    let failPath = reportPath & ".fail"
+    # The report and the failure note live in a directory of their own,
+    # which the profile denies the action writes to (`supervisorDirs`): a
+    # step that could rewrite the report could raise its own level.
+    let reportDir = reportPath.parentDir
+    var resolvedReportDir = reportDir
+    try: resolvedReportDir = expandFilename(reportDir)
+    except CatchableError: discard
+    let failPath = reportDir / NetDeniedFailName
     proc writeUnenforced(cause: string): tuple[entry: NetConfinementEntry,
                                                note: string] =
       try:
@@ -240,7 +255,7 @@ when defined(macosx):
       # The confined child: apply the profile and run the monitor.
       let profile = seatbeltNetDeniedProfile(
         "(with message " & sbplQuote(tag) & ")", ownDirs, exemptSockets,
-        NetDeniedMachServices)
+        NetDeniedMachServices, supervisorDirs = [resolvedReportDir])
       var err: cstring = nil
       if sandboxInitWithParameters(profile.cstring, 0'u64, nil, addr err) != 0:
         try:

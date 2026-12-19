@@ -89,3 +89,27 @@ suite "publication by network level (SRE-M3 step 5b)":
     check networkPublicationRefusal(processAction(netDenied,
       hatch = "the test's fixture server is the edge's subject"),
       nelUnstated) == ""
+
+suite "a macOS report never claims full enforcement (SRE-M3)":
+  # The macOS supervisor writes `enforced-lossy` or `unenforced`; a report
+  # claiming `enforced` there was written by something else (the confined
+  # step can reach the report), so it is believed as `unenforced` and its
+  # result is neither cached nor published.
+  #
+  # Falsifying mutation: `platformReportKind` passing `ndrEnforced` through
+  # on macOS (the first case fails).
+  test "a plain enforced report on macOS is believed as unenforced":
+    let (kind, cause) = platformReportKind(ndrEnforced, "", onMacos = true)
+    check kind == ndrUnenforced
+    check cause == MacosEnforcedReportCause
+    check networkLevelOfReport(kind) == nelUnenforced
+
+  test "an enforced-lossy or unenforced report on macOS is kept":
+    check platformReportKind(ndrEnforcedLossy, "", onMacos = true) ==
+      (ndrEnforcedLossy, "")
+    check platformReportKind(ndrUnenforced, "why", onMacos = true) ==
+      (ndrUnenforced, "why")
+
+  test "an enforced report elsewhere is kept":
+    check platformReportKind(ndrEnforced, "", onMacos = false) ==
+      (ndrEnforced, "")

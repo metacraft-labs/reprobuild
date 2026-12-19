@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24604,
-      "suite": 5797
+      "case": 24609,
+      "suite": 5799
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29365,
+      "nim-unittest": 29372,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30401,
+    "itemsTotal": 30408,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24604,
-    "casesAddressableThroughTheSurface": 23274,
+    "caseItemsInCatalog": 24609,
+    "casesAddressableThroughTheSurface": 23279,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24568,
+    "distinctCaseIdentities": 24573,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3677,
-      "compared": 3687,
+      "agree": 3678,
+      "compared": 3688,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3687,
+    "sourcesAddressableThroughTheSurface": 3688,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3695,
-    "trackedStaticCaseCount": 23696
+    "trackedNimSuiteSources": 3696,
+    "trackedStaticCaseCount": 23701
   },
   "schemaVersion": 2,
   "surface": {
@@ -3989,6 +3989,7 @@
     "tests/integration/test_rqe_cg5_plan_edge_shared_across_checkouts.nim",
     "tests/integration/test_rqe_cg5_record_run_reads_no_host_tls_or_git_config.nim",
     "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+    "tests/integration/test_sam_macos_netdenied_report_is_supervisor_only.nim",
     "tests/integration/test_sam_macos_netdenied_seatbelt_refuses_ip_unix_and_dns.nim",
     "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
     "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",

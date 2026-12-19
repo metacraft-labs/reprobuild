@@ -4,7 +4,7 @@
 ##
 ## Sandbox-And-Monitoring.md, "Run-time `netDenied` on macOS and Windows
 ## (SRE-M3)", "Mechanism (macOS)". The lines below are verbatim from
-## `log stream --style compact` on macOS 26.5.1 (m3, 2026-12-18).
+## `log stream --style compact` on macOS 26.5.1 (2026-12-18).
 ##
 ## Falsifying mutation: the parser treating `enforced-lossy` as `enforced`
 ## (the lossy case's kind check fails); `parseSandboxDenyLine` keeping the

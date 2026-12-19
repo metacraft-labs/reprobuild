@@ -17405,8 +17405,35 @@ const NetDeniedUnmonitoredFlag* = "--net-denied-unmonitored"
 
 proc netDeniedReportPathFor(capturePath: string): string =
   ## The supervisor's report beside a monitor capture: private to this run
-  ## for the same reason the capture is.
-  capturePath & ".net-denied"
+  ## for the same reason the capture is, in a directory of its own that
+  ## only the supervisor writes (`prepareNetDeniedReport`; on macOS the
+  ## profile denies the action writes beneath it, Sandbox-And-Monitoring
+  ## SRE-M3).
+  capturePath & NetDeniedReportDirSuffix / NetDeniedReportName
+
+proc prepareNetDeniedReport(reportPath: string): bool =
+  ## Create the report's directory before the run, so the supervisor can
+  ## write into it and the profile can name it. False when it cannot be
+  ## created: the run then reports nothing and is believed unenforced.
+  try:
+    createDir(extendedPath(reportPath.parentDir))
+    true
+  except CatchableError:
+    false
+
+proc removeNetDeniedReport(reportPath: string) =
+  ## Remove a read report and its directory (only a directory the engine
+  ## named, `NetDeniedReportDirSuffix`).
+  try:
+    removeFile(extendedPath(reportPath))
+  except CatchableError:
+    discard
+  let dir = reportPath.parentDir
+  if dir.endsWith(NetDeniedReportDirSuffix):
+    try:
+      removeDir(extendedPath(dir))
+    except CatchableError:
+      discard
 
 proc netFetchFlags(action: BuildAction): seq[string] =
   ## A confined ``netFetch`` action's tracked network destinations
@@ -17480,10 +17507,10 @@ proc confinedUnmonitored(action: BuildAction; config: BuildEngineConfig;
   let dir = cacheRoot / "monitor-depfiles"
   try:
     createDir(extendedPath(dir))
-    let report = createTempFile("." & sanitizeActionId(action.id) &
-      ".net-denied-", ".tmp", extendedPath(dir))
-    report.cfile.close()
-    result.netDeniedReport = dir / report.path.extractFilename
+    let reportDir = createTempDir("." & sanitizeActionId(action.id) & "-",
+      NetDeniedReportDirSuffix, extendedPath(dir))
+    result.netDeniedReport = dir / reportDir.extractFilename /
+      NetDeniedReportName
   except CatchableError:
     return
   result.argv = @[monitorCli] & config.monitorCliArgs &
@@ -17514,6 +17541,26 @@ proc networkReachedDiagnostic*(reached: openArray[string];
     result.add(" … and " & $(reached.len - shown) & " more")
   if unrecorded > 0:
     result.add("; and " & $unrecorded & " more the report had no room for")
+
+const MacosEnforcedReportCause* =
+  "the report claims full enforcement, which macOS's Seatbelt mechanism " &
+  "cannot give (its denial reports can be lost: enforced-lossy at best), so " &
+  "it is not the supervisor's report"
+
+proc platformReportKind*(kind: NetDeniedReportKind; cause: string;
+                         onMacos = defined(macosx)):
+    tuple[kind: NetDeniedReportKind; cause: string] =
+  ## The report kind the engine believes on this platform (Sandbox-And-
+  ## Monitoring.md, "Run-time `netDenied` on macOS and Windows (SRE-M3)",
+  ## "Mechanism (macOS)"). The macOS supervisor writes `enforced-lossy` or
+  ## `unenforced`, never plain `enforced`: Seatbelt's denial reports reach
+  ## the supervisor through the unified log, which can drop them. A macOS
+  ## report that claims `enforced` was therefore written by something else,
+  ## such as the confined step itself, and is believed as `unenforced`.
+  if onMacos and kind == ndrEnforced:
+    (ndrUnenforced, MacosEnforcedReportCause)
+  else:
+    (kind, cause)
 
 proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
     tuple[failure, unenforced: string, refuseCache: bool,
@@ -17571,13 +17618,11 @@ proc settleNetDenied(action: BuildAction; hosted, driverConfigured: bool):
     else:
       result.unenforced = "no monitor driver is configured to confine it"
     return
-  let report = readNetDeniedReport(action.netDeniedReport)
+  var report = readNetDeniedReport(action.netDeniedReport)
+  (report.kind, report.cause) = platformReportKind(report.kind, report.cause)
   if result.level == nelUnstated:
     result.level = networkLevelOfReport(report.kind)
-  try:
-    removeFile(extendedPath(action.netDeniedReport))
-  except CatchableError:
-    discard
+  removeNetDeniedReport(action.netDeniedReport)
   # Refusals fail the action even from an incomplete report: each one was
   # an attempt the supervisor saw.
   result.failure = netDeniedFailureReason(report,
@@ -17689,6 +17734,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
     result.action.provisionWrapperLen = wrapper.len
     if action.netConfined:
       result.action.netDeniedReport = netDeniedReportPathFor(result.capturePath)
+      discard prepareNetDeniedReport(result.action.netDeniedReport)
     return
   if action.kind != bakProcess:
     return
@@ -17783,6 +17829,7 @@ proc monitoredAction(action: BuildAction; config: BuildEngineConfig;
       if action.netConfined:
         result.action.netDeniedReport =
           netDeniedReportPathFor(result.capturePath)
+        discard prepareNetDeniedReport(result.action.netDeniedReport)
     # M9.R.13c.2: shim-library env seed is layered at LAUNCH time via
     # ``launchChildEnv`` (NOT here on ``result.action.env``). The seed
     # MUST NOT enter the action's fingerprint — the absolute path of

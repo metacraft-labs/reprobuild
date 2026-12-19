@@ -98,3 +98,18 @@ suite "Seatbelt network rules":
     # `launchservicesd`, `lsd.open`, `lsd.openurl` or `lsd.xpc` does not
     # stop it. A launched application reaches the network for the action.
     check "com.apple.lsd.mapdb" in NetDeniedMachServices
+
+  test "a netDenied profile denies writes beneath the supervisor's directories":
+    # The supervisor's report says how the action was confined; an action
+    # that could write it could raise its own level (SRE-M3). Nothing in the
+    # profile re-allows a write there.
+    # Falsifying mutation: dropping the `supervisorDirs` loop (no deny line).
+    let p = seatbeltNetDeniedProfile(Tag, ownDirs = ["/w/out"],
+      exemptSockets = [], machDenies = [],
+      supervisorDirs = ["/w/cache/x.net-denied.d"])
+    check p.indexOfLine(
+      "(deny file-write* (subpath \"/w/cache/x.net-denied.d\"))") >= 0
+    check "(allow file-write" notin p
+    let none = seatbeltNetDeniedProfile(Tag, ownDirs = [], exemptSockets = [],
+      machDenies = [])
+    check "file-write" notin none

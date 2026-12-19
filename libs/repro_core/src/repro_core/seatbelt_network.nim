@@ -39,7 +39,7 @@ const NetDeniedMachServices* = [
     # AppleEvents: `osascript` drives another application outside the
     # sandbox.
   "com.apple.lsd.mapdb",
-    # LaunchServices' database. Measured on macOS 26.5.1 (m3, 2026-12-18):
+    # LaunchServices' database. Measured on macOS 26.5.1 (2026-12-18):
     # `open -a` launches an application outside the sandbox unless this is
     # denied; denying `launchservicesd`, `lsd.open`, `lsd.openurl` or
     # `lsd.xpc` does not stop it. With it denied, 13 of 13 toolchain checks
@@ -76,16 +76,25 @@ proc seatbeltIpEgressDeny*(tag: string; loopbackPorts: openArray[int]): string =
       "\"))\n")
 
 proc seatbeltNetDeniedProfile*(tag: string; ownDirs, exemptSockets,
-                               machDenies: openArray[string]): string =
+                               machDenies: openArray[string];
+                               supervisorDirs: openArray[string] = []):
+                               string =
   ## The whole Seatbelt profile for a `netDenied` action. It starts from
   ## `(allow default)`: it confines the network only, and the action's
   ## filesystem is the monitor's concern. `ownDirs` are the action's own
   ## writable directories (a unix socket beneath one is the action's own),
   ## `exemptSockets` the exempt endpoints' socket paths (the blessed harness
   ## endpoint and RunQuota), and `machDenies` the Mach services to deny
-  ## (`NetDeniedMachServices` by default). Paths must be resolved, since
-  ## Seatbelt matches resolved paths (`/tmp` is `/private/tmp`).
+  ## (`NetDeniedMachServices` by default). `supervisorDirs` are directories
+  ## only the supervisor writes (its report and failure note): the action
+  ## may not write beneath them, so it cannot rewrite what the supervisor
+  ## says of it. Paths must be resolved, since Seatbelt matches resolved
+  ## paths (`/tmp` is `/private/tmp`).
   result = "(version 1)\n(allow default)\n"
+  if supervisorDirs.len > 0:
+    result.add("; the supervisor's own directories: the action may not write there\n")
+  for d in supervisorDirs:
+    result.add("(deny file-write* (subpath " & sbplQuote(d) & "))\n")
   result.add("; netDenied: no unix-socket peer but the action's own and the exempt endpoints\n")
   result.add(seatbeltUnixSocketDeny(tag))
   for d in ownDirs:

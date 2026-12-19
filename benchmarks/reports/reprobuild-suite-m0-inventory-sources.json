@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3695,
+    "nimTestBinaries": 3696,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 942,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3760
+    "testEntries": 3761
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2131,7 +2131,7 @@
     "classificationCounts": {
       "graph-fixture": 34,
       "integration": 2101,
-      "platform/destructive": 233,
+      "platform/destructive": 234,
       "pure unit": 942,
       "unclassified": 450
     },
@@ -2365,9 +2365,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3695,
+    "nimTestBinaryCount": 3696,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3760
+    "testEntryCount": 3761
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -15059,8 +15059,8 @@
       "owner": "libs/repro_build_engine",
       "requiresReproBinary": false,
       "source": "libs/repro_build_engine/tests/t_network_enforcement_level.nim",
-      "sourceSuiteCount": 2,
-      "staticCaseCount": 9,
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -20734,7 +20734,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_seatbelt_network.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -72550,6 +72550,25 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/test_rqe_cg5_refused_plan_builds_through_mode_b.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_macos_netdenied_report_is_supervisor_only",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/test_sam_macos_netdenied_report_is_supervisor_only.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
