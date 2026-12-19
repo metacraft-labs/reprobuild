@@ -296,7 +296,23 @@ proc lockingFromTree(c: TreeCtx; n: TomlValueRef): BootstrapLockingBody =
 const settingsTopLevelKeys = ["schema", "push_gateway", "workspace",
   "projects", "records",
   "manifest", "profiles", "branch-roles", "verify", "develop", "locking",
-  "foreign_env", "nimble", "extensions", ToolProvisioningTableKey]
+  "foreign_env", "nimble", "extensions", "provenance", ToolProvisioningTableKey]
+
+proc firstPartyOwnerProblem(entry: string): string =
+  ## Why `entry` is not a `[provenance] first_party_owners` entry, or "" when
+  ## it is one: `<host>/<owner>`, two non-empty segments with no scheme, user,
+  ## port, whitespace or further path (Workspace-Settings-Files.md §3).
+  let parts = entry.split('/')
+  if parts.len != 2 or parts[0].len == 0 or parts[1].len == 0:
+    return "is not `<host>/<owner>` (such as \"github.com/metacraft-labs\")"
+  for part in parts:
+    if part in [".", ".."]:
+      return "has a `" & part & "` segment"
+    for ch in part:
+      if ch in Whitespace or ch in {':', '@', '?', '#', '\\'}:
+        return "carries '" & $ch & "': give the host and owner only, " &
+          "with no scheme, user or port"
+  ""
 
 proc decodeSettingsTree(path, content: string): WorkspaceSettings =
   ## A `settings.v1` file, decoded and checked on its own. Cross-file rules
@@ -311,6 +327,17 @@ proc decodeSettingsTree(path, content: string): WorkspaceSettings =
   result.toolProvisioningOverrides = toolProvisioningOverridesFromTree(path,
     content, schemaWorkspaceSettingsV1, tree)
   let settingsDir = parentDir(absolutePath(path))
+
+  let provenance = child(tree, "provenance")
+  if not provenance.isNil:
+    c.requireTable("provenance", provenance)
+    c.checkKeys("provenance", provenance, ["first_party_owners"])
+    for entry in c.stringArray("provenance", provenance, "first_party_owners"):
+      let problem = firstPartyOwnerProblem(entry)
+      if problem.len > 0:
+        c.fail("provenance.first_party_owners",
+          "entry \"" & entry & "\" " & problem)
+      result.firstPartyOwners.add(entry.toLowerAscii)
 
   let ws = child(tree, "workspace")
   if not ws.isNil:

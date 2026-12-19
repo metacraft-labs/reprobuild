@@ -981,6 +981,11 @@ type
       ## own. It outranks the shared file's.
     nimble*: NimbleConfigBody
       ## `[nimble]`: the organization's Nimble source mirrors (NPC-AREQ13).
+    firstPartyOwners*: seq[string]
+      ## `[provenance] first_party_owners` (Workspace-Settings-Files.md §3):
+      ## the `<host>/<owner>` entries, lowercased, whose repositories
+      ## `repos list --json` marks `first_party`. Empty: none is. Shared
+      ## policy; the local file may not set it.
     extensions*: Extensions
 
   # --- reprobuild.config.v1 (HL-1 layered configuration file) -----------------
