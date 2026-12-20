@@ -415,9 +415,10 @@ suite "from-source-custom convention M9.N Batch C.1 — meson recipe":
     check InstallMirrorPublishToolName in script
     check InstallMirrorModeEnvVar in script
     check "hashed|hashed-with-legacy-fallback" in script
-    check "--package \"" & MesonRecipe.extractFilename & "\"" in script
-    check "--version \"1.6.1\"" in script
-    check "--source \"" & legacyMirror.replace("\\", "/") & "\"" in script
+    # Every value is one single-quoted word (SEC-866): never expanded.
+    check "--package '" & MesonRecipe.extractFilename & "'" in script
+    check "--version '1.6.1'" in script
+    check "--source '" & legacyMirror.replace("\\", "/") & "'" in script
     check "if [ ! -d" in script
 
   test "emitFragment: last shell + stage carry publishToBinaryCache":

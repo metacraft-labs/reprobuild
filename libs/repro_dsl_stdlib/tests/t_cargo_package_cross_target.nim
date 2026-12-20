@@ -488,7 +488,9 @@ suite "rust-std: the catalog arm and the target sysroot":
     # prefix's rustc is the host rustc run with --sysroot.
     check "cp \"$HOST_RUSTC\" \"$OUT/bin/rustc\"" notin s
     check "exec %s --sysroot %s" in s
-    check "\"'$HOST_RUSTC'\" \"'$OUT'\" > \"$OUT/bin/rustc\"" in s
+    # Both paths reach the wrapper as single-quoted words built at run time
+    # (SEC-866).
+    check "\"$(repro_sq \"$HOST_RUSTC\")\" \"$(repro_sq \"$OUT\")\" > \"$OUT/bin/rustc\"" in s
     check "ln -s \"$f\" \"$OUT/bin/$n\"" in s
     check "ln -s \"$f\" \"$OUT/lib/$n\"" in s
     check ("cp -a '/x/rust-std/rust-std-" & Triple & "/lib/rustlib/" & Triple &

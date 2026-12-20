@@ -102,6 +102,7 @@ import repro_core/tree_removal
 import repro_core/case_folding
 import repro_core/canonical_work_dir
 import repro_core/source_root
+import repro_core/stdlib_fetch_hatch
 from repro_core/scratch_env import fingerprintedEnvValue
 import repro_core/arg_files
 import repro_core/target_object_check
@@ -7085,6 +7086,12 @@ proc parseCreatedActionSpec*(payload: string): CreatedActionSpec =
   result.widthFlag = stringField("widthFlag")
   result.stateDependentPeak = boolField("stateDependentPeak")
   result.networkEscapeHatch = stringField("networkEscapeHatch")
+  # SEC-866: the standard library's shell-fetch hatch is its fetch edges'
+  # alone; a created action declares a hatch with its own reason.
+  block:
+    if claimsStdlibFetchHatch(result.networkEscapeHatch):
+      fail("a create-action record may not declare the standard library's " &
+        "shell-fetch network escape hatch; declare one with its own reason")
   result.commandStatsId = stringField("commandStatsId")
   result.cacheable = boolField("cacheable")
   # The input-check policy, as a declared edge's `actionCachePolicy`:

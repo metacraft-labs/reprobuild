@@ -16,7 +16,7 @@
 ## * a missing manifest is refused at emission time, naming the file,
 ##   instead of producing an action that fails later inside cargo.
 
-import std/[os, strutils, tempfiles, unittest]
+import std/[os, osproc, strutils, tempfiles, unittest]
 
 import repro_core/cargo_lock
 import repro_project_dsl
@@ -142,8 +142,8 @@ suite "cargo vendor action":
     let plan = readVendorManifest(root)
     let script = scriptOf(emitCargoVendorAction(root, "justSource", plan,
       "", ""))
-    check script.contains("rm -rf \"" &
-      cargoVendorDir(root).replace('\\', '/') & "\"")
+    # One single-quoted word (SEC-866: the shared shellQuotePath).
+    check script.contains("rm -rf '" & cargoVendorDir(root) & "'")
 
   test "the download cache survives a rebuild of the tree":
     # Wiping the unpacked tree must not mean re-downloading a closure the
@@ -187,8 +187,7 @@ suite "cargo vendor action":
     let script = scriptOf(emitCargoVendorAction(root, "justSource", plan,
       "", ""))
     check not script.contains("ansi_term-0.12.1")
-    check script.contains("done < \"" &
-      cargoVendorManifestPath(root).replace('\\', '/') & "\"")
+    check script.contains("done < '" & cargoVendorManifestPath(root) & "'")
 
   const GitManifest = "# repro cargo vendor manifest v2\n" &
     "https://static.crates.io/crates/camino/camino-1.1.9.crate\t" &
@@ -196,6 +195,25 @@ suite "cargo vendor action":
     "camino-1.1.9\n" &
     "git\tgit+https://github.com/dylanhart/ulid-rs?tag=v1.1.3#" &
     "a33a00f8dadbade0fd55b82ccb392589b7e3006d\t.\tulid-1.1.3\n"
+
+  test "a cargo git source over plain http is refused when the edge is emitted":
+    # SEC-866: a git dependency is pinned by its commit id alone, with no
+    # content digest, so it must be fetched over https.
+    let commit = repeat("a", 40)
+    for (scheme, refused) in [("http", true), ("https", false)]:
+      checkpoint scheme
+      let root = withRecipeRoot("# repro cargo vendor manifest v2\n" &
+        "git\tgit+" & scheme & "://x.invalid/r.git#" & commit &
+        "\t.\tdemo-0.1.0\n")
+      defer:
+        try: removeDir(root) except CatchableError: discard
+      let plan = readVendorManifest(root)
+      var raised = false
+      try:
+        discard emitCargoVendorAction(root, "httpGit" & scheme, plan, "", "")
+      except ValueError:
+        raised = true
+      check raised == refused
 
   test "a git line drives a clone-and-copy, and the config carries its source":
     # The single loop handles both kinds: a git line clones at the pinned
@@ -224,3 +242,181 @@ suite "cargo vendor action":
     check script.contains(
       "[source.\"git+https://github.com/dylanhart/ulid-rs?tag=v1.1.3\"]")
     check script.contains("tag = \"v1.1.3\"")
+
+suite "a vendored git crate's nested sub-projects are pruned safely (SEC-975)":
+  proc prune(crate: string): tuple[output: string, code: int] =
+    let (o, c) = execCmdEx(quoteShellCommand(["sh", "-c",
+      "set -e; " & cargoNestedPruneScript(shellQuotePath(crate))]))
+    (o, c)
+
+  proc newCrate(base: string): string =
+    result = base / "vendor" / "crate-1.0.0"
+    createDir(result / "src")
+    writeFile(result / "Cargo.toml", "[package]\n")
+    writeFile(result / "src" / "lib.rs", "")
+
+  test "a name holding a newline and an absolute path is one name":
+    # Mutant mS1 (the old read loop over find's output) turns this red.
+    # A directory named `a` + newline, holding a copy of the sentinel's
+    # absolute path, prints as two lines; the second names the sentinel.
+    # Read as lines, that removed the sentinel's directory. Passed as one
+    # argument, only the crate's own sub-project goes.
+    let base = createTempDir("sec975-newline-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    let sentinel = base / "sentinel"
+    createDir(sentinel)
+    writeFile(sentinel / "keep", "k")
+    writeFile(sentinel / "Cargo.toml", "")
+    let trap = crate / "a\n" & sentinel
+    createDir(trap)
+    writeFile(trap / "Cargo.toml", "")
+    let r = prune(crate)
+    checkpoint r.output
+    check r.code == 0
+    check fileExists(sentinel / "keep")
+    check fileExists(sentinel / "Cargo.toml")
+    check fileExists(crate / "Cargo.toml")
+    check fileExists(crate / "src" / "lib.rs")
+    check not dirExists(trap)
+
+  test "a crate's own nested sub-projects go, its root stays":
+    let base = createTempDir("sec975-nested-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    createDir(crate / "examples" / "ex1" / "inner")
+    writeFile(crate / "examples" / "ex1" / "Cargo.toml", "")
+    writeFile(crate / "examples" / "ex1" / "inner" / "Cargo.toml", "")
+    # A name that starts with '-' is a path, never an option.
+    createDir(crate / "-rf")
+    writeFile(crate / "-rf" / "Cargo.toml", "")
+    let r = prune(crate)
+    checkpoint r.output
+    check r.code == 0
+    check not dirExists(crate / "examples" / "ex1")
+    check dirExists(crate / "examples")
+    check not dirExists(crate / "-rf")
+    check fileExists(crate / "Cargo.toml")
+    check fileExists(crate / "src" / "lib.rs")
+
+  test "a candidate inside one already removed is skipped, not refused":
+    # Mutant mS3 (no skip for a vanished candidate) turns this red.
+    # Whether `find` lists an outer sub-project before an inner one depends
+    # on the directory's entry order, so the removal pass is driven here
+    # with the outer one first: the inner one's directory is then gone, and
+    # must be skipped (the first pass checked it), not fail the edge.
+    let base = createTempDir("sec975-order-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    let outer = crate / "examples" / "ex1"
+    createDir(outer / "inner")
+    writeFile(outer / "Cargo.toml", "")
+    writeFile(outer / "inner" / "Cargo.toml", "")
+    let canonical = expandFilename(crate)
+    let (o, c) = execCmdEx(quoteShellCommand(["sh", "-c", CargoPruneRemove, "sh",
+      canonical, outer / "Cargo.toml", outer / "inner" / "Cargo.toml"]))
+    checkpoint o
+    check c == 0
+    check not dirExists(outer)
+    check fileExists(crate / "src" / "lib.rs")
+
+  test "a linked directory in the crate fails the edge before anything goes":
+    # Mutant mS2 (no link refusal) turns this red.
+    # The link points outside, at a directory holding its own Cargo.toml.
+    # The edge refuses, removes none of the crate's own sub-projects (the
+    # check runs before the first removal), and the target is untouched.
+    let base = createTempDir("sec975-link-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    createDir(crate / "examples" / "ex1")
+    writeFile(crate / "examples" / "ex1" / "Cargo.toml", "")
+    let outside = base / "outside"
+    createDir(outside / "proj")
+    writeFile(outside / "proj" / "Cargo.toml", "")
+    writeFile(outside / "keep", "k")
+    createSymlink(outside, crate / "linked")
+    let r = prune(crate)
+    checkpoint r.output
+    check r.code != 0
+    check "symbolic link" in r.output
+    check fileExists(crate / "examples" / "ex1" / "Cargo.toml")
+    check fileExists(outside / "keep")
+    check fileExists(outside / "proj" / "Cargo.toml")
+
+  proc checkPass(root: string; candidates: openArray[string]): tuple[output: string, code: int] =
+    var argv = @["sh", "-c", CargoPruneCheck, "sh", root]
+    for c in candidates: argv.add c
+    let (o, c) = execCmdEx(quoteShellCommand(argv))
+    (o, c)
+
+  test "the check refuses a sibling crate and the crate root itself":
+    # Mutant mS4 (any absolute path accepted instead of strictly below the
+    # crate's directory) turns this red.
+    let base = createTempDir("sec975-below-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    createDir(crate / "examples" / "ex1")
+    writeFile(crate / "examples" / "ex1" / "Cargo.toml", "")
+    let sibling = base / "vendor" / "crate-1.0.0-x" / "a"
+    createDir(sibling)
+    writeFile(sibling / "Cargo.toml", "")
+    let root = expandFilename(crate)
+    # CONTROL: a sub-project of the crate passes.
+    check checkPass(root, [crate / "examples" / "ex1" / "Cargo.toml"]).code == 0
+    # A directory that only starts with the crate's name is not below it.
+    let s = checkPass(root, [sibling / "Cargo.toml"])
+    check s.code != 0
+    check "not strictly below" in s.output
+    # The crate's own root is not below itself.
+    let r = checkPass(root, [crate / "Cargo.toml"])
+    check r.code != 0
+    check "not strictly below" in r.output
+
+  test "the check refuses to run without a crate directory":
+    # Mutant mS6 (no guard on an empty crate directory) turns this red.
+    let base = createTempDir("sec975-empty-", "")
+    defer: removeDir(base)
+    createDir(base / "any")
+    writeFile(base / "any" / "Cargo.toml", "")
+    let r = checkPass("", [base / "any" / "Cargo.toml"])
+    check r.code != 0
+    check "no crate directory" in r.output
+
+  test "a batch with one bad candidate removes nothing":
+    # Every candidate is checked before the first removal. A stand-in `find`
+    # (which exits with an error unless it is given `-exec ... {}`)
+    # first on PATH hands the edge a batch of one good and one bad
+    # candidate, which a real tree cannot produce without a link.
+    # Mutant mS5 (no first, check-only pass) turns this red: the good one
+    # would be removed before the bad one is refused.
+    let base = createTempDir("sec975-batch-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    let good = crate / "examples" / "ex1"
+    createDir(good)
+    writeFile(good / "Cargo.toml", "")
+    let bad = base / "vendor" / "crate-1.0.0-x" / "a"
+    createDir(bad)
+    writeFile(bad / "Cargo.toml", "")
+    let stub = base / "stub"
+    createDir(stub)
+    writeFile(base / "candidates", good / "Cargo.toml" & "\n" & bad / "Cargo.toml" & "\n")
+    writeFile(stub / "find", "#!/usr/bin/env bash\n" &
+      "for a; do [ \"$a\" = -type ] && exit 0; done\n" &
+      "while [ $# -gt 0 ] && [ \"$1\" != -exec ]; do shift; done\n" &
+      "[ $# -gt 0 ] || { echo 'stand-in find: no -exec' >&2; exit 2; }; shift\n" &
+      "cmd=(); while [ $# -gt 0 ] && [ \"$1\" != '{}' ]; do cmd+=(\"$1\"); shift; done\n" &
+      "[ $# -gt 0 ] || { echo 'stand-in find: no {} after -exec' >&2; exit 2; }\n" &
+      "mapfile -t cands < \"$REPRO_TEST_CANDIDATES\"\n" &
+      "exec \"${cmd[@]}\" \"${cands[@]}\"\n")
+    setFilePermissions(stub / "find", {fpUserRead, fpUserWrite, fpUserExec})
+    let (o, c) = execCmdEx(quoteShellCommand(["sh", "-c",
+      "set -e; PATH=" & shellQuotePath(stub) & ":$PATH; " &
+      "REPRO_TEST_CANDIDATES=" & shellQuotePath(base / "candidates") &
+      "; export REPRO_TEST_CANDIDATES; " &
+      cargoNestedPruneScript(shellQuotePath(crate))]))
+    checkpoint o
+    check c != 0
+    check "not strictly below" in o
+    check fileExists(good / "Cargo.toml")
+    check fileExists(bad / "Cargo.toml")

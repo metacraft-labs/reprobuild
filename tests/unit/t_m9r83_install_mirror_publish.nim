@@ -268,7 +268,8 @@ suite "M9.R.83 install-mirror store publication":
     check InstallMirrorPublishToolName in snippet
     check "REPRO_INSTALL_MIRROR_MODE" in snippet
     check "hashed-with-legacy-fallback" in snippet
-    check "--source \"/recipes/pkg/.repro/output/install\"" in snippet
+    # Every path is one single-quoted word (SEC-866): never expanded.
+    check "--source '/recipes/pkg/.repro/output/install'" in snippet
     check "platform=" & currentRealizationPlatformTag() in snippet
     check sidecar in snippet
 
@@ -334,8 +335,8 @@ suite "M9.R.83 install-mirror store publication":
     withEnv("REPRO_INVOKING_CLI", engine):
       let snippet = emitInstallMirrorStorePublish("/recipes", "pkg", "1.0",
         "/recipes/pkg/.repro/output/install")
-      check ("\"" & scratch / "bin" / InstallMirrorPublishToolName &
-        "\" --recipes-root") in snippet
+      check ("'" & scratch / "bin" / InstallMirrorPublishToolName &
+        "' --recipes-root") in snippet
     withoutEnv("REPRO_INVOKING_CLI"):
       let snippet = emitInstallMirrorStorePublish("/recipes", "pkg", "1.0",
         "/recipes/pkg/.repro/output/install")

@@ -25,7 +25,7 @@
 ## reaches the network, and its stamp says the archive was verified, not
 ## that the unpacked tree still exists.
 
-import std/[os, strutils]
+import std/[os, sequtils, strutils]
 
 import repro_project_dsl
 import repro_project_dsl/shell_fetch
@@ -79,6 +79,8 @@ proc validatePinnedArchive(a: PinnedArchive) =
   if a.stripComponents < 0:
     raise newException(ValueError, "pinned archive '" & a.name &
       "': stripComponents is negative")
+  # SEC-866: the URL can be neither shell text nor an option.
+  validateFetchUrl(a.url, "pinned_fetch url")
 
 proc pinnedFetchScript*(projectRoot: string; a: PinnedArchive;
                         extractDir: string): string =
@@ -88,29 +90,28 @@ proc pinnedFetchScript*(projectRoot: string; a: PinnedArchive;
   let archive = scratch / (a.sha256 & archiveSuffix(a.url, a.kind))
   let stamp = scratch / (a.sha256 & ".stamp")
   let staged = extractDir & ".repro-extract-" & a.sha256
-  proc dq(value: string): string =
-    value.replace("\\", "/").replace("\"", "\\\"")
+  let q = shellQuotePath
   result = "set -e; "
-  result.add("mkdir -p \"" & dq(scratch) & "\" \"" & dq(extractDir.parentDir) &
-    "\"; ")
-  result.add("rm -rf \"" & dq(staged) & "\"; ")
-  result.add("mkdir -p \"" & dq(staged) & "\"; ")
-  result.appendCurlDownload(archive, a.url)
-  result.add("echo \"" & a.sha256 & "  " & dq(archive) &
-    "\" | sha256sum -c -; ")
+  # SEC-866: no symbolic link on any path this edge changes.
+  result.appendNoLinkGuard(projectRoot, [scratch, archive, stamp, staged, extractDir])
+  result.add("mkdir -p " & q(scratch) & " " & q(extractDir.parentDir) & "; ")
+  result.add("rm -rf " & q(staged) & "; ")
+  result.add("mkdir -p " & q(staged) & "; ")
+  # SEC-866: downloaded under a temporary name, verified, then renamed.
+  result.appendVerifiedDownload(archive, a.url, a.sha256)
   case a.kind
   of pakTarball:
     result.appendTarExtraction(archive, staged, a.stripComponents)
   of pakDeb:
     # Only the `data.tar.*` member is taken out of the `ar` archive; GNU
     # tar detects its compression from the member's name.
-    result.add("(cd \"" & dq(staged) & "\" && member= && " &
-      "for m in $(ar t \"" & dq(archive) & "\"); do case $m in " &
+    result.add("(cd " & q(staged) & " && member= && " &
+      "for m in $(ar t " & q(archive) & "); do case $m in " &
       "data.tar*) member=$m;; esac; done && " &
-      "[ -n \"$member\" ] && ar x \"" & dq(archive) & "\" \"$member\" && " &
-      "tar -xf \"$member\" && rm -f \"$member\"); ")
-  result.add("rm -rf \"" & dq(extractDir) & "\"; ")
-  result.add("mv \"" & dq(staged) & "\" \"" & dq(extractDir) & "\"; ")
+      "[ -n \"$member\" ] && ar x " & q(archive) & " \"$member\" && " &
+      "tar -xf \"$member\" && rm -f -- \"$member\"); ")
+  result.add("rm -rf " & q(extractDir) & "; ")
+  result.add("mv " & q(staged) & " " & q(extractDir) & "; ")
   result.appendVerifiedFetchStamp(stamp)
 
 proc pinnedFetchStamp*(projectRoot: string; a: PinnedArchive): string =
@@ -118,12 +119,33 @@ proc pinnedFetchStamp*(projectRoot: string; a: PinnedArchive): string =
   ## unpacked: the output a consumer orders after.
   projectRoot / PinnedFetchScratchSubdir / (a.sha256 & ".stamp")
 
+proc validatePinnedDestination*(projectRoot, extractDir: string) =
+  ## SEC-866: the edge runs unconfined and removes and replaces
+  ## ``extractDir``, so it must lie strictly inside ``projectRoot``: its path
+  ## relative to the root is normalised, with no ``..``, ``.`` or empty
+  ## component, and does not start with ``/`` or ``-``.
+  let root = projectRoot.normalizedPath
+  let dest = extractDir.normalizedPath
+  if not dest.isAbsolute or not root.isAbsolute:
+    raise newException(FetchValueError, "pinned fetch destination refused " &
+      "(not an absolute path under the project root): " & extractDir)
+  let rel = relativePath(dest, root).replace('\\', '/')
+  if rel.len == 0 or rel == "." or rel == ".." or rel.startsWith("../") or
+      rel.isAbsolute:
+    raise newException(FetchValueError, "pinned fetch destination refused " &
+      "(outside the project root " & projectRoot & "): " & extractDir)
+  validateRelativePath(rel, "pinned fetch destination")
+  if extractDir.replace('\\', '/').split('/').anyIt(it == ".."):
+    raise newException(FetchValueError, "pinned fetch destination refused " &
+      "(a '..' component): " & extractDir)
+
 proc emitPinnedFetchAction*(projectRoot, packageName: string;
                             a: PinnedArchive; extractDir: string):
     BuildActionDef =
   ## The fetch edge for `a`, unpacking into `extractDir`. One edge per
   ## package and archive name: a second call returns the edge the first
   ## registered.
+  validatePinnedDestination(projectRoot, extractDir)
   let id = pinnedFetchActionId(packageName, a.name)
   for existing in registeredBuildActions():
     if existing.id == id:
@@ -147,4 +169,5 @@ proc emitPinnedFetchAction*(projectRoot, packageName: string;
     commandStatsId = "pinned-fetch",
     env = shellFetchRuntimeEnv(),
     networkEscapeHatch = shellFetchNetworkEscapeHatch(),
+    stdlibFetchHatch = true,
     toolIdentityRefs = tools)

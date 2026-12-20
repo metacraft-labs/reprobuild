@@ -3240,6 +3240,11 @@
               pkgs.autoconf
               # The version-bump helper and its regression invoke Perl.
               pkgs.perl
+              # A BLAKE3-pinned fetch edge checks its digest with `b3sum`;
+              # t_fetch_values_are_never_shell_text runs the real one (SEC-866:
+              # `b3sum -c --status` is a usage error, so only a real run
+              # catches a wrong flag).
+              pkgs.b3sum
               pkgs.pkg-config
               pkgs.nix
               # git, from THIS flake's nixpkgs — the same evaluation the

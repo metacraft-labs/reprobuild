@@ -204,6 +204,13 @@ not describe them yet:
 | `enactCertificatePolicy <policy>` | The test-certificate policy the repository applies to its branches |
 | `environment <name>:`, `instanceOverrides <package>.<service>:`, `contribute:` | Bindings to services shared between projects |
 
+A source fetch checks, before it changes anything under the project root,
+that none of the directories on the paths it creates, replaces or removes is
+a symbolic link: its `.repro/fetch` cache, the directory it unpacks into, a
+vendor directory and the configuration files it writes. If one is, the fetch
+step stops with an error naming it. Replace the link with a real directory
+and build again.
+
 Any other statement in a package body is ordinary Nim, so a misspelt section
 is not ignored: it is a compile error naming the misspelt word.
 

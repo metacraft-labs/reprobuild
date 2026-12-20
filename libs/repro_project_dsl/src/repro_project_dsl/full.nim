@@ -68,6 +68,7 @@ from repro_core/workspace_siblings import nearestWorkspaceSibling,
 # rendered by the one implementation; Core-Invariants.md §"One Implementation
 # Per Concern").
 from repro_core/managed_block as coreManagedBlock import nil
+from repro_core/stdlib_fetch_hatch as coreFetchHatch import nil
 from repro_core/target_object_check import TargetObjectExemption,
   TargetObjectExemptionsEnvVar, encodeTargetObjectExemptions,
   validateTargetObjectExemption

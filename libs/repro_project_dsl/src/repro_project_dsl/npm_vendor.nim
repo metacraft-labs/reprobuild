@@ -137,18 +137,16 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
   let stamp = npmVendorStampPath(projectRoot)
   createDir(extendedPath(npmVendorRoot(projectRoot)))
 
-  proc q(value: string): string =
-    value.replace("\\", "/").replace("\"", "\\\"")
 
   # The POPULATE body: download, verify and load every archive. Built on
   # its own so the up-to-date token below can bind it.
-  var script = ""
-  script.add("mkdir -p \"" & q(cacheDir) & "\"; ")
+  var script = ShellFetchGuardPrelude
+  script.add("mkdir -p " & shellQuotePath(cacheDir) & "; ")
   # The npm cache is rebuilt from scratch: an entry left by a previous
   # closure would still satisfy a lookup, and the build could succeed
   # against an archive the manifest no longer names.
-  script.add("rm -rf \"" & q(npmCache) & "\"; ")
-  script.add("mkdir -p \"" & q(npmCache) & "\"; ")
+  script.add("rm -rf " & shellQuotePath(npmCache) & "; ")
+  script.add("mkdir -p " & shellQuotePath(npmCache) & "; ")
   # The per-archive body below starts NO process when the archive is
   # already downloaded: only parameter expansion, `[ -f ]` and variable
   # appends, all shell builtins. Each batch is verified and loaded by one
@@ -157,13 +155,13 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
   # disk, the per-archive `mkdir -p` and `printf | sha256sum -c` cost about
   # 0.8 s an entry on a loaded Windows host unmonitored and 3.4 s monitored,
   # against about 0.14 s an entry for `npm cache add` itself.
-  let loadBatch = "(cd \"" & q(cacheDir) & "\" && " &
+  let loadBatch = "(cd " & shellQuotePath(cacheDir) & " && " &
     # Verified every run, not only after a download: a cache entry
     # corrupted in place is exactly what this catches. Verified BEFORE npm
     # sees the batch, so a bad archive never enters the cache. `printf`
     # repeats its format for each `<sha256> <path>` pair.
-    "printf '%s  %s\\n' $repro_sums | sha256sum -c - > /dev/null && " &
-    "npm cache add --cache \"" & q(npmCache) & "\" $repro_batch)"
+    "printf '%s  %s\\n' $repro_sums | sha256sum -c --strict --quiet - > /dev/null && " &
+    "npm cache add --cache " & shellQuotePath(npmCache) & " $repro_batch)"
   script.add("repro_n=0; repro_batch=''; repro_sums=''; ")
   # One space-separated triple per line: <node_modules-path> <sha256> <url>.
   script.add("while read -r repro_path repro_sha repro_url; do ")
@@ -176,11 +174,31 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
   # after the host (`@jsonjoy.com/base64/-/base64-1.1.2.tgz`) is unique.
   script.add("repro_rel=\"${repro_url#*://}\"; ")
   script.add("repro_rel=\"${repro_rel#*/}\"; ")
-  script.add("repro_cached=\"" & q(cacheDir) & "/$repro_rel\"; ")
+  # SEC-866: each manifest value is checked before use. `repro_rel` is
+  # word-split below (`repro_sums`, `repro_batch`), so it is held to a
+  # charset with no glob, space or quote character.
+  script.add("repro_url_ok \"$repro_url\" || repro_refuse \"npm url\"; ")
+  script.add("repro_sha256_ok \"$repro_sha\" || repro_refuse \"npm sha256\"; ")
+  script.add("repro_rel_ok \"$repro_rel\" || repro_refuse \"npm path\"; ")
+  script.add("case \"$repro_rel\" in *[!A-Za-z0-9@._/+-]*) " &
+    "repro_refuse \"npm path\";; esac; ")
+  script.add("repro_cached=" & shellQuotePath(cacheDir) & "\"/$repro_rel\"; ")
+  # A download is verified BEFORE it is renamed into the cache, and a
+  # mismatch deletes it; the whole batch is verified again below.
   script.add("if [ ! -f \"$repro_cached\" ]; then ")
+  # The path is known only now: no link on any of its components inside the
+  # download cache, nor on the temporary name (SEC-866). Only in this
+  # branch, so an archive already on disk still starts no process.
+  script.add(noLinkCheck(cacheDir, "\"$repro_cached\"") &
+    noLinkCheck(cacheDir, "\"$repro_cached.part\""))
   script.add("mkdir -p \"${repro_cached%/*}\"; ")
-  script.add("curl -fsSL " & CurlFetchRetryArgs &
-    " -o \"$repro_cached.part\" \"$repro_url\"; ")
+  script.add("rm -f \"$repro_cached.part\"; ")
+  script.add("curl -q -fsSL " & CurlFetchRetryArgs & " " & CurlFetchTransportArgs &
+    " -o \"$repro_cached.part\" --url \"$repro_url\" || " &
+    "{ rm -f \"$repro_cached.part\"; repro_refuse \"npm download\"; }; ")
+  script.add("printf '%s  %s\\n' \"$repro_sha\" \"$repro_cached.part\" | " &
+    "sha256sum -c --strict --status - || { rm -f \"$repro_cached.part\"; " &
+    "repro_refuse \"npm archive failed its digest\"; }; ")
   script.add("mv -f \"$repro_cached.part\" \"$repro_cached\"; fi; ")
   # Queue it for verification and for the npm cache. `file:` is
   # load-bearing: without it npm reads `@scope/name/-/x.tgz` as a GitHub
@@ -192,7 +210,7 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
   script.add("repro_n=$((repro_n + 1)); ")
   script.add("if [ \"$repro_n\" -ge " & $NpmCacheAddBatch & " ]; then ")
   script.add(loadBatch & "; repro_n=0; repro_batch=''; repro_sums=''; fi; ")
-  script.add("done < \"" & q(manifest) & "\"; ")
+  script.add("done < " & shellQuotePath(manifest) & "; ")
   script.add("if [ -n \"$repro_batch\" ]; then " & loadBatch & "; fi; ")
   # A committed lock (see `NpmBuildClosureLockName`) is what the closure
   # manifest was generated from, so its content is part of the up-to-date
@@ -250,11 +268,15 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
   let token = "repro-npm-vendor-v1:" & blake3.toHex(blake3.digest(
     withoutProjectPath(script, projectRoot) & "\n--manifest--\n" &
     manifestText & "\n--lock--\n" & lockText))
-  let escapedStamp = q(stamp)
-  let indexGlob = q(npmCache) & "/_cacache/index-v5/*/*/*"
+  let quotedStamp = shellQuotePath(stamp)
+  let indexGlob = shellQuotePath(npmCache) & "/_cacache/index-v5/*/*/*"
   var full = prologue
-  full.add("repro_up=0; if [ -f \"" & escapedStamp & "\" ] && " &
-    "IFS= read -r repro_tok < \"" & escapedStamp & "\" && " &
+  # SEC-866: no symbolic link on any path this edge changes, checked before
+  # either branch, since the up-to-date branch also clears `_logs`.
+  full.appendNoLinkGuard(projectRoot,
+    [cacheDir, npmCache, npmCache / "_logs", stamp])
+  full.add("repro_up=0; if [ -f " & quotedStamp & " ] && " &
+    "IFS= read -r repro_tok < " & quotedStamp & " && " &
     "[ \"$repro_tok\" = \"" & token & "\" ]; then repro_have=0; " &
     "for repro_f in " & indexGlob & "; do " &
     "[ -f \"$repro_f\" ] && repro_have=$((repro_have + 1)); done; " &
@@ -262,9 +284,9 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
   full.add("if [ \"$repro_up\" = 1 ]; then printf '%s\\n' " &
     "'npm vendor: private cache up to date (" & $uniqueUrls.len &
     " archives)'; else " & script & "printf '%s\\n' '" & token &
-    "' > \"" & escapedStamp & "\"; fi; ")
-  full.add("mkdir -p \"" & q(npmCache) & "/_logs\" && " &
-    "rm -rf \"" & q(npmCache) & "/_logs\"/*")
+    "' > " & quotedStamp & "; fi; ")
+  full.add("mkdir -p " & shellQuotePath(npmCache) & "\"/_logs\" && " &
+    "rm -rf " & shellQuotePath(npmCache) & "\"/_logs\"/*")
   script = full
 
   var inputs: seq[string] = @[manifest]
@@ -290,5 +312,6 @@ proc emitNpmVendorAction*(projectRoot, packageName: string;
     commandStatsId = "npm-vendor.registry",
     env = shellFetchRuntimeEnv(),
     networkEscapeHatch = shellFetchNetworkEscapeHatch(),
+    stdlibFetchHatch = true,
     toolIdentityRefs = @["sh", "rm", "mkdir", "curl", "mv", "sha256sum",
       "printf", "cp", "npm", "node"])

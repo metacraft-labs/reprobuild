@@ -99,10 +99,21 @@ suite "DSL-port M9.K — fetch action emission from registry":
     check argvJoined.contains(CurlFetchRetryArgs)
     check argvJoined.contains("--retry-all-errors")
     check argvJoined.contains("--max-time 300")
-    check argvJoined.contains("[ -s")
+    # SEC-866: the URL is one single-quoted `--url` word, the transport is
+    # http(s) only, and the download is verified under its temporary name
+    # before it is renamed into place (a mismatch deletes it).
+    check argvJoined.contains("--url '" & spec.url & "'")
+    check argvJoined.contains(CurlFetchTransportArgs)
+    # `-q` first: no ~/.curlrc option applies (SEC-866).
+    check argvJoined.contains("curl -q -fsSL ")
+    # An empty download is refused before it is verified.
+    check argvJoined.contains("[ ! -s ")
     check argvJoined.contains(".tar.part")
     check argvJoined.contains("mv -f")
     check argvJoined.contains("rm -f")
+    let verifyAt = argvJoined.find("sha256sum")
+    let renameAt = argvJoined.find("then mv -f")
+    check verifyAt >= 0 and renameAt > verifyAt
     check action.toolIdentityRefs ==
       @["sh", "rm", "mkdir", "curl", "mv", "sha256sum", "tar", "gzip"]
     when defined(windows):
@@ -156,20 +167,26 @@ suite "DSL-port M9.K — fetch action emission from registry":
       extractStrip: 0)
     let script = inlineArgvOf(emitFetchAction(scratch, "gitCommitPkg",
       byCommit)).join(" ")
-    check script.contains("git init -q")
-    check script.contains("fetch -q --depth 1 origin \"" & commit & "\"")
-    check script.contains("checkout -q FETCH_HEAD")
-    check script.contains("git archive --format=tar HEAD")
+    # SEC-866: git runs with none of the operator's configuration, every
+    # value is one single-quoted word after `--`, and the fetched commit must
+    # be the pinned object id before `git archive` writes the tarball.
+    check script.contains(GitFetchEnv)
+    check script.contains("git init -q -- ")
+    check script.contains("fetch -q --depth 1 -- origin '" & commit & "'")
+    check script.contains("rev-parse --verify -q 'FETCH_HEAD^{commit}'")
+    check script.contains("archive --format=tar -o ")
     check not script.contains("--branch")
-    # A tag keeps the clone form: the two spellings are distinguished by
-    # shape (40 hex digits), so a tag that happens to be 40 characters of
-    # other text still clones.
+    check not script.contains("checkout")
+    # A ref alone is not a pin (SEC-866): the script resolves it read-only
+    # and fails, naming the object id to pin. It fetches no objects.
     var byTag = byCommit
     byTag.gitRevision = "v1.2.3"
     let tagScript = inlineArgvOf(emitFetchAction(scratch, "gitCommitPkg",
       byTag)).join(" ")
-    check tagScript.contains("git clone --depth 1 --branch \"v1.2.3\"")
-    check not tagScript.contains("FETCH_HEAD")
+    check tagScript.contains("ls-remote -- '" & byTag.url & "' 'v1.2.3'")
+    check tagScript.contains("pin its object id")
+    check not tagScript.contains("fetch -q")
+    check not tagScript.contains("--branch")
     check isCommitId(commit)
     check not isCommitId("v1.2.3")
     check not isCommitId("23960db5e22b46357ffb93c71db141e3414bbd6g")
