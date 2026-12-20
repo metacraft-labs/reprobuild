@@ -565,6 +565,9 @@ proc isCopyFormBase*(baseId: string): bool =
   when mutated("debian-objects-link-form"):
     # FALSIFYING MUTATION: Debian and Ubuntu get link-form objects again.
     return isOmarchyBase(baseId)
+  when mutated("arch-objects-copy-form"):
+    # FALSIFYING MUTATION: plain Arch gets copy-form objects too.
+    return true
   isOmarchyBase(baseId) or
     baseId.toLowerAscii() in ["debian", "ubuntu", "raspbian"]
 

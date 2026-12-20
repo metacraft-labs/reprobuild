@@ -322,6 +322,9 @@
 ## ``debian-objects-link-form``              Debian and Ubuntu get
 ##                                            link-form objects (§13
 ##                                            decision 206)
+## ``arch-objects-copy-form``                plain Arch gets copy-form
+##                                            objects (the link form is
+##                                            plain Arch's, §7.2)
 ## ``recovery-skips-stubborn-instance``      a replay or revert plans no
 ##                                            transition for an unchanged
 ##                                            exclusive unit it starts
@@ -3377,6 +3380,7 @@ const
                           "omarchy-objects-link-form",
                           "guard-events-unlogged",
                           "debian-objects-link-form",
+                          "arch-objects-copy-form",
                           # §13 decisions 50 and 206: an EnvironmentFile=
                           # the generation installs as a copy is refused,
                           # or accepted whatever its bytes
