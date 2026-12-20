@@ -145,6 +145,16 @@ suite "M0 — the channels are separate sockets":
       declaredCapabilities: @[parseGrant("workspace.create:hello")])
     check b.call([tp("kind", cText("plan.submit")),
       tp("plan", encodePlanItem(plan))]).field("outcome").text == "ok"
+    # The capture also reached B, the current attachment, as an event: a
+    # frame with `kind` and no `outcome`, which the client kept aside while
+    # it waited for the submission's response.
+    check b.pendingEvents == 1
+    let ev = decodeItem(waitFor b.receiveEvent())
+    check ev.field("kind").text == "intent.captured"
+    check ev.field("outcome").isNil
+    check asDigest(ev.field("intent"), "intent") ==
+      asDigest(intent.field("intent"), "intent")
+    check ev.field("text").text == "check it out"
     # Control: closing B, the current attachment, suspends the session.
     b.close()
     for _ in 0 ..< 200:

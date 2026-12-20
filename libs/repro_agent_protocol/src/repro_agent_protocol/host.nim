@@ -661,6 +661,8 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
     h.intentsById[iid] = intent
     discard h.record(conn, "intent", "capture", "allowed", intent = iid)
     h.persist()
+    h.emit(sessionId, HostEvent(kind: heIntentCaptured,
+                                intent: intentId(intent), text: text))
     intent
 
 proc canonicalContextPath(path: string): string =
@@ -1002,6 +1004,8 @@ proc approvePlan*(h: Host; conn: Connection; planIdHex: string;
                      plan = planIdHex, intent = p.plan.intentId.hex,
                      approval = a.approvalId)
     conn.sessionId = saved
+    h.emit(s.id, HostEvent(kind: hePlanDecided, plan: p.id, approved: true,
+                           approval: a.approvalId))
     a.approvalId
 
 proc rejectPlan*(h: Host; conn: Connection; planIdHex: string) =
@@ -1011,11 +1015,13 @@ proc rejectPlan*(h: Host; conn: Connection; planIdHex: string) =
       refuse(arPlanUnknown, planIdHex)
     h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     let sid = h.plans[planIdHex].plan.sessionId
+    let pid = h.plans[planIdHex].id
     h.plans.del(planIdHex)
     let saved = conn.sessionId
     conn.sessionId = sid
     h.recordWithdrawal(conn, "approval", "reject", "reject", plan = planIdHex)
     conn.sessionId = saved
+    h.emit(sid, HostEvent(kind: hePlanDecided, plan: pid, approved: false))
 
 proc checkApproval(h: Host; s: Session; p: PendingPlan;
                    approvalId: string): string =

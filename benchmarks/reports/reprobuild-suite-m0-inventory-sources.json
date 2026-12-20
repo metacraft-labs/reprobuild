@@ -13116,7 +13116,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

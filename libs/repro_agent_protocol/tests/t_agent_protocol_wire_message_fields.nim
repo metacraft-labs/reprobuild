@@ -13,8 +13,10 @@
 ##
 ## Each case carries a control: the same request, checked for what the host
 ## answered before these fields existed. The other assertions encode the
-## specified fields (spec §"Messages"): `expiresAt` and the result keys
-## `workspace`, `release`, `generation` and `previous`.
+## specified fields (spec §"Messages"): `expiresAt`; the result keys
+## `workspace`, `release`, `generation` and `previous`; and the events
+## `plan.decided` and `intent.captured`, sent to the session's current
+## attachment only and told from responses by having no `outcome`.
 
 import std/[os, sequtils, strutils, unittest]
 
@@ -147,7 +149,7 @@ suite "wire message fields":
         declaredCapabilities: @[parseGrant(grant)])))])
 
   test "generation results name the release, the generation and the previous":
-    let (sid, _, provider, _) = attachedSession(@["workspace.create:hello"])
+    let (sid, _, provider, events) = attachedSession(@["workspace.create:hello"])
     let iid = capture(sid, "ship it")
     let co = provider.submit(sid, iid, okCheckoutCreate, "hello",
                              "workspace.create:hello")
@@ -173,6 +175,8 @@ suite "wire message fields":
     let back = approvedRun(okGenerationRollback, "gen-1", "rollback")
     check back.field("generation").text == "gen-1"
     check back.field("previous").text == "gen-2"
+    # Each approval reached the provider as `plan.decided`.
+    check events[].countIt(it.kind == hePlanDecided and it.approved) == 3
 
   test "a client tells an event from a response by its missing outcome":
     let ev = encodeEvent(HostEvent(kind: heIntentCaptured,
@@ -190,5 +194,61 @@ suite "wire message fields":
     check not isEventFrame(encodeDeterministic(cMap([
       tp("outcome", cText("refused")), tp("reason", cText("malformed")),
       tp("detail", cText("")), tp("auditSeq", cUInt(0))])))
+
+  test "plan.decided and intent.captured reach the current attachment only":
+    let (sid, secret, provider, events) =
+      attachedSession(@["workspace.create:hello"])
+    let iid = capture(sid, "make it blue")
+    check events[].len == 1
+    check events[0].kind == heIntentCaptured
+    check events[0].intent == iid
+    check events[0].text == "make it blue"
+    # The encoded event: `kind`, its fields, and no `outcome`.
+    let enc = decodeItem(encodeEvent(events[0]))
+    check enc.field("kind").text == "intent.captured"
+    check enc.field("outcome").isNil
+    check enc.field("intent").asDigest("intent") == iid
+    check enc.field("text").text == "make it blue"
+    # A plan that needs the user is approved; another is rejected.
+    proc rollbackPlan(target: string): string =
+      let sub = provider.submit(sid, iid, okGenerationRollback, target,
+                                "system.generation:rollback")
+      check sub.field("approvalRequired").asArray("a", 64).len == 1
+      sub.field("plan").asDigest("plan").hex
+    let p1 = rollbackPlan("gen-0")
+    let a = host.send(consent, [tp("kind", cText("plan.approve")),
+                                tp("plan", cText(p1))]).field("approval").text
+    check events[^1].kind == hePlanDecided
+    check events[^1].plan.hex == p1
+    check events[^1].approved
+    check events[^1].approval == a
+    let ev = decodeItem(encodeEvent(events[^1]))
+    check ev.field("decision").text == "approved"
+    check ev.field("approval").text == a
+    check ev.field("outcome").isNil
+    let p2 = rollbackPlan("gen-00")
+    check host.send(consent, [tp("kind", cText("plan.reject")),
+                              tp("plan", cText(p2))]).
+      field("outcome").text == "ok"
+    check events[^1].plan.hex == p2
+    check not events[^1].approved
+    let rej = decodeItem(encodeEvent(events[^1]))
+    check rej.field("decision").text == "rejected"
+    check rej.field("approval").isNil
+    # A second connection proves the secret and replaces the first: the
+    # replaced one receives nothing more, its replacement everything.
+    let n = events[].len
+    let next = host.helloed(chProvider)
+    let nextEvents = new seq[HostEvent]
+    next.onEvent = proc (e: HostEvent) {.gcsafe.} =
+      {.cast(gcsafe).}: nextEvents[].add e
+    check host.send(next, [tp("kind", cText("session.attach")),
+                           tp("session", cText(sid)),
+                           tp("secret", cText(secret))]).
+      field("outcome").text == "ok"
+    discard capture(sid, "and green")
+    check events[].len == n
+    check nextEvents[].len == 1
+    check nextEvents[0].text == "and green"
 
 removeDir(scratch)

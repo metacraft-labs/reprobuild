@@ -148,7 +148,6 @@ proc runConformance*(providerCmd: seq[string]; workRoot: string;
                  ($epochTime()).toBytes).hex[0 ..< 16]
   let intent = h.captureIntent(consent, sid,
     "conformance scenario " & ScenarioV1)
-  let approvalFile = workRoot / "approval"
   var env = newStringTable(modeCaseSensitive)
   for k, v in envPairs():
     env[k] = v
@@ -161,7 +160,6 @@ proc runConformance*(providerCmd: seq[string]; workRoot: string;
   env["REPROOS_AGENT_BASE_GENERATION"] = backend.activeGeneration()
   env["REPROOS_CONFORMANCE_SCENARIO"] = ScenarioV1
   env["REPROOS_CONFORMANCE_CONTENT"] = scenarioContent(nonce)
-  env["REPROOS_CONFORMANCE_APPROVAL_FILE"] = approvalFile
   # The provider under test is, by definition, a binary this harness does
   # not control.
   let p = uncontrolledStartProcess(providerCmd[0], args = providerCmd[1 .. ^1],
@@ -172,16 +170,16 @@ proc runConformance*(providerCmd: seq[string]; workRoot: string;
   var output = ""
   while p.running and epochTime() < deadline:
     poll(20)
-    # Approve the stage plan once the provider has submitted it, the way a
-    # user at the consent surface would, and hand the approval id over.
+    # Approve each plan that waits for the user once the provider has
+    # submitted it, the way a user at the consent surface would; the
+    # provider learns the approval from the host's `plan.decided` event.
     var waiting: seq[string]
     for pid, plan in h.pendingPlansNeedingApproval(sid):
       if pid notin approved:
         waiting.add pid
     for pid in waiting:
       approved.incl pid
-      writeFile(approvalFile & ".tmp", h.approvePlan(consent, pid))
-      moveFile(approvalFile & ".tmp", approvalFile)
+      discard h.approvePlan(consent, pid)
   if p.running:
     p.terminate()
     result.failures.add "the provider did not finish within " &
