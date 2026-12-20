@@ -39,6 +39,7 @@ libs/repro_homebrew_adapter/src/repro_homebrew_adapter/common.nim
 libs/repro_homebrew_adapter/src/repro_homebrew_adapter/formula.nim
 libs/repro_interface_artifacts/src/repro_interface_artifacts.nim
 libs/repro_lock_store/src/repro_lock_store.nim
+libs/repro_lock_store/src/repro_lock_store/store_trust.nim
 libs/repro_platform/src/repro_platform.nim
 libs/repro_profile/src/repro_profile/disk_apply.nim
 libs/repro_profile/src/repro_profile/disk_tools.nim
