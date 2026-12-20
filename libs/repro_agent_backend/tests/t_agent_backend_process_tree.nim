@@ -12,11 +12,21 @@ import repro_core/ambient_execution
 import repro_agent_backend/process_tree
 
 proc alive(pid: int): bool =
-  ## Running, not merely a zombie its parent has not reaped yet.
+  ## Running, not merely a zombie its parent has not reaped yet. Linux
+  ## reads the state from /proc; elsewhere `ps` is found on PATH, since not
+  ## every system has /bin/ps (NixOS has none).
   if pid <= 0 or posix.kill(Pid(pid), 0) != 0:
     return false
-  let (state, code) = uncontrolledExecCmdEx("/bin/ps -o stat= -p " & $pid)
-  code == 0 and not state.strip.startsWith("Z")
+  when defined(linux):
+    let stat = try: readFile("/proc/" & $pid & "/stat") except IOError: ""
+    let close = stat.rfind(')')
+    close >= 0 and close + 2 < stat.len and stat[close + 2] != 'Z'
+  else:
+    let ps = findExe("ps")
+    if ps.len == 0:
+      return true
+    let (state, code) = uncontrolledExecCmdEx(ps & " -o stat= -p " & $pid)
+    code == 0 and not state.strip.startsWith("Z")
 
 suite "M0 — a cancelled operation's process tree is stopped":
   test "descendants that left the process group are stopped too":
