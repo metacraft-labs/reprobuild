@@ -64,10 +64,30 @@ proc socketIsBound(path: string): bool =
   var info: Stat
   lstat(path.cstring, info) == 0 and S_ISSOCK(info.st_mode)
 
+const
+  IdlePsi = "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n" &
+    "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+    ## A pressure reading of an idle host, in the kernel's PSI format
+    ## (https://docs.kernel.org/accounting/psi.html).
+
 proc startDaemon(tag: string; extraArgs: openArray[string] = []): Daemon =
   ## A SHORT ROOT, because a Unix-domain socket path has a ~104 byte
   ## ceiling. The daemon's output goes to a file rather than a pipe nobody
   ## drains, which would otherwise wedge it on a write.
+  ##
+  ## NOTHING OF THE HOST DECIDES ADMISSION. The cases below that weigh
+  ## admission assert exactly which lease the budget they pass admits, so
+  ## the daemon must judge by that budget alone:
+  ##
+  ## * its host config is a private one that sets nothing. The host's
+  ##   ``/etc/runquota/runquotad.toml`` is otherwise read, and a host whose
+  ##   file sets ``[admission] oversubscription = "1"`` grants up to twice
+  ##   the CPU budget, so "one CPU, and every lease asks for all of it"
+  ##   admitted the second lease too;
+  ## * its CPU and I/O pressure signals read as an idle host, so the CPU
+  ##   gate cannot hold the second half-CPU lease of a one-CPU budget
+  ##   because other tenants keep the shared host busy;
+  ## * it reads no host memory pressure.
   result.root = getTempDir() / ("rq-cth-" & tag & "-" & $getCurrentProcessId())
   removeDir(result.root)
   createDir(result.root)
@@ -75,10 +95,18 @@ proc startDaemon(tag: string; extraArgs: openArray[string] = []): Daemon =
   result.logPath = result.root / "daemon.log"
   let stateDir = result.root / "state"
   createDir(stateDir)
+  let hostConfig = result.root / "runquotad.toml"
+  writeFile(hostConfig, "schema = \"runquota.host-config.v1\"\n")
+  let idlePressure = result.root / "idle-pressure"
+  writeFile(idlePressure, IdlePsi)
   var args = @["-c", "exec \"$0\" \"$@\" >" & quoteShell(result.logPath) &
     " 2>&1", requireRunQuotaDaemonBin(repoRoot()),
     "--socket", result.socketPath,
     "--host-identity-file", stateDir / "host-id",
+    "--host-config", hostConfig,
+    "--cpu-pressure-file", idlePressure,
+    "--io-pressure-file", idlePressure,
+    "--memory-pressure-source", "unavailable",
     # Capture is off by default; this test reads the rows it writes.
     "--measurement", "capture=on",
     "--ambient-sample-interval-millis", "0"]
@@ -230,10 +258,27 @@ proc spineFor(rows: seq[ExecutionSummaryWire];
 type Child = object
   process: Process
 
+proc sleepExecutable(): string =
+  ## ``sleep`` as the environment provides it, not ``/bin/sleep``: NixOS
+  ## has no ``/bin/sleep`` (its ``/bin`` holds only ``sh``), so a fixed path
+  ## failed every case that starts a child before it reached the reporter.
+  ##
+  ## THE SYMLINK IS KEPT. A Nix ``coreutils`` installs ``sleep`` as a link
+  ## to one multi-call ``coreutils`` binary, which picks the program by the
+  ## name it was started as. Resolving the link (``findExe``'s default)
+  ## starts ``coreutils`` itself, which exits at once instead of sleeping.
+  result = findExe("sleep", followSymlinks = false)
+  doAssert result.len > 0, "no `sleep` on PATH"
+  # Checked here rather than on the started child: ``coreutils`` started
+  # by its own name is still running for a moment after the spawn, so a
+  # ``running`` check straight after it never sees the wrong program.
+  doAssert result.extractFilename == "sleep",
+    "`sleep` resolved to " & result & ", which is not `sleep`"
+
 proc startChild(): Child =
   ## A REAL CHILD for ``markRunning`` to name. Handing the daemon this
   ## test's own pid would register the test itself for cleanup.
-  Child(process: startProcess("/bin/sleep", args = ["300"]))
+  Child(process: startProcess(sleepExecutable(), args = ["300"]))
 
 proc stop(child: var Child) =
   if child.process.running:
@@ -315,7 +360,19 @@ suite "sampleProcessTreeRss":
     var child = startChild()
     defer: child.stop()
     check sampleProcessTreeRss(uint64(getCurrentProcessId())) > 1'u64 * MiB
-    check sampleProcessTreeRss(uint64(child.process.processID)) > 0'u64
+    # A POLL FOR A MINIMUM. Right after the spawn the child has only just
+    # exec'd and faulted almost nothing in, and the kernel can still report
+    # its resident size as 0 (most samples taken straight after
+    # ``startProcess`` on Linux 6.18; none of 600 taken 20 ms later). Waiting
+    # until the child has paged its program in cannot make a sampler that
+    # reads 0 for a live tree pass.
+    let childPid = uint64(child.process.processID)
+    var childRss = sampleProcessTreeRss(childPid)
+    let deadline = epochTime() + 10.0
+    while childRss == 0'u64 and epochTime() < deadline:
+      sleep(20)
+      childRss = sampleProcessTreeRss(childPid)
+    check childRss > 0'u64
     # A pid that does not exist is "cannot be read", which is 0.
     check sampleProcessTreeRss(uint64(high(int32))) == 0'u64
 
