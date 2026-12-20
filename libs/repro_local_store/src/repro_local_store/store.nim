@@ -3847,18 +3847,54 @@ proc checkRecoveredContent(s: Store; dir: string; receipt: RealizationReceipt;
       getCurrentExceptionMsg()
     return rcDamaged
 
-proc dropCorruptPrefixRows*(s: var Store): seq[string] =
+type
+  DroppedRowLinks = object
+    ## What ``root_holds_prefix`` and ``prefix_references`` recorded for a
+    ## row ``dropCorruptPrefixRows`` dropped, when the row's ``prefix_id``
+    ## is a whole id. Both foreign keys cascade, so the drop deletes these
+    ## with the row; ``recover`` records them again in the transaction that
+    ## indexes the prefix again from its receipt
+    ## (``restoreDroppedLinks``).
+    prefixId: PrefixIdBytes
+    roots: seq[string]
+    references: seq[PrefixIdBytes]
+      ## The prefixes it references.
+    referrers: seq[PrefixIdBytes]
+      ## The prefixes that reference it.
+
+proc dropCorruptPrefixRows(s: var Store;
+                           links: var seq[DroppedRowLinks]): seq[string] =
   ## Delete every row of ``prefixes`` that no reader uses
   ## (``corruptPrefixRows``) and return each one described. The path a row
-  ## names is never acted on; whatever is there is left alone. What
-  ## ``root_holds_prefix`` and ``prefix_references`` recorded for the row
-  ## goes with it (both foreign keys cascade). A real prefix directory under
-  ## ``prefixes/`` is indexed again from its receipt by the reconciliation
-  ## that follows in ``recover``.
+  ## names is never acted on; whatever is there is left alone. A real
+  ## prefix directory under ``prefixes/`` is indexed again from its receipt
+  ## by the reconciliation that follows in ``recover``.
+  ##
+  ## The holds and references the cascade deletes with a row are added to
+  ## ``links`` first, when its ``prefix_id`` is a whole id, so that
+  ## ``recover`` can record them again for the prefix the reconciliation
+  ## indexes again. Without that, a prefix a root holds would come back
+  ## unheld, and the next collection would remove it while the root still
+  ## names it.
   s.db.exec("BEGIN IMMEDIATE")
   var committed = false
   try:
-    for row in s.corruptPrefixRows():
+    let rows = s.corruptPrefixRows()
+    # Every row's links are read before any row is deleted: two dropped
+    # rows that reference each other would otherwise lose the reference
+    # to the first deletion's cascade.
+    for row in rows:
+      var idq = s.db.prepare("SELECT prefix_id FROM prefixes WHERE rowid = ?")
+      idq.bindInt(1, row.rowid)
+      var id: PrefixIdBytes
+      let wholeId = idq.step() == SqliteRow and
+        copyDigestBlob(idq.columnBlob(0), id)
+      idq.finalize()
+      if wholeId:
+        links.add(DroppedRowLinks(prefixId: id, roots: s.rootsHolding(id),
+          references: s.prefixReferences(id),
+          referrers: s.prefixReferrers(id)))
+    for row in rows:
       var del = s.db.prepare("DELETE FROM prefixes WHERE rowid = ?")
       del.bindInt(1, row.rowid)
       discard del.step()
@@ -3872,6 +3908,48 @@ proc dropCorruptPrefixRows*(s: var Store): seq[string] =
     if not committed:
       try: s.db.exec("ROLLBACK") except CatchableError: discard
 
+proc restoreDroppedLinks(s: var Store; prefixId: PrefixIdBytes;
+                         links: var seq[DroppedRowLinks]) =
+  ## In the transaction that has just indexed ``prefixId`` again, record
+  ## again what a dropped row of it had (``dropCorruptPrefixRows``): each
+  ## hold of a root that still exists, and each reference between it and a
+  ## prefix that is still indexed. The entry is taken out of ``links``.
+  var at = -1
+  for i, l in links:
+    if l.prefixId == prefixId:
+      at = i
+      break
+  if at < 0:
+    return
+  let l = links[at]
+  links.delete(at)
+  for rootId in l.roots:
+    var q = s.db.prepare("INSERT OR IGNORE INTO root_holds_prefix " &
+      "(root_id, prefix_id) SELECT ?1, ?2 " &
+      "WHERE EXISTS (SELECT 1 FROM roots WHERE root_id = ?1)")
+    q.bindText(1, rootId)
+    q.bindBlob(2, prefixId)
+    discard q.step()
+    q.finalize()
+  var pairs: seq[(PrefixIdBytes, PrefixIdBytes)]
+  for referenced in l.references: pairs.add((prefixId, referenced))
+  for referrer in l.referrers: pairs.add((referrer, prefixId))
+  var references = 0
+  for (referrer, referenced) in pairs:
+    var q = s.db.prepare("INSERT OR IGNORE INTO prefix_references " &
+      "(prefix_id, referenced_id) SELECT ?1, ?2 " &
+      "WHERE EXISTS (SELECT 1 FROM prefixes WHERE prefix_id = ?1) " &
+      "AND EXISTS (SELECT 1 FROM prefixes WHERE prefix_id = ?2)")
+    q.bindBlob(1, referrer)
+    q.bindBlob(2, referenced)
+    discard q.step()
+    references += s.db.changes()
+    q.finalize()
+  let held = s.rootsHolding(prefixId)
+  s.appendAudit(gaRestore, prefixId, "recover: its dropped row's holds " &
+    "(" & (if held.len == 0: "none" else: held.join(", ")) & ") and " &
+    $references & " of its " & $pairs.len & " references recorded again")
+
 proc skipLinkedEntry(s: var Store; report: var RecoverReport; rel: string) =
   ## Recovery found a symbolic link where a directory of ``prefixes/``
   ## belongs. It does not follow it, index it or move it: it reports it.
@@ -3879,7 +3957,8 @@ proc skipLinkedEntry(s: var Store; report: var RecoverReport; rel: string) =
   s.appendAuditNoPrefix(gaCorrupt, "recover: left the symbolic link " & rel &
     " alone")
 
-proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
+proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport;
+                                links: var seq[DroppedRowLinks]) =
   ## For each `prefixes/<pkg>/<dir>/`, re-read its receipt and check the
   ## tree against what was recorded of it (``checkRecoveredContent``). A
   ## damaged tree -- what a power cut leaves of files whose names reached
@@ -4009,9 +4088,12 @@ proc reconcileUnindexedPrefixes(s: var Store; report: var RecoverReport) =
       s.db.exec("BEGIN IMMEDIATE")
       var committed = false
       try:
-        if s.insertPrefixOrIgnore(prow) and content == rcIntact:
+        let inserted = s.insertPrefixOrIgnore(prow)
+        if inserted and content == rcIntact:
           discard s.recordPrefixContentDigest(prow.prefixId, treeDigest,
                                               onlyIfUnrecorded = false)
+        if inserted:
+          s.restoreDroppedLinks(prow.prefixId, links)
         s.appendAudit(gaRestore, receipt.realizationHash,
           "recovered from disk: " & dir)
         s.db.exec("COMMIT")
@@ -4026,11 +4108,20 @@ proc recover*(s: var Store): RecoverReport =
   ## 1. `PRAGMA quick_check`
   ## 2. Sweep `tmp/` unconditionally.
   ## 3. Drop the index rows no reader can use (`dropCorruptPrefixRows`).
-  ## 4. Reconcile on-disk prefix directories against `prefixes` table.
+  ## 4. Reconcile on-disk prefix directories against `prefixes` table. A
+  ##    prefix whose row step 3 dropped gets back, when it is indexed again
+  ##    from its receipt, the holds and references the row had.
   result.quickCheck = s.db.quickCheck()
   result.sweptStagingDirs = s.sweepStaging()
-  result.droppedCorruptRows = s.dropCorruptPrefixRows()
-  s.reconcileUnindexedPrefixes(result)
+  var links: seq[DroppedRowLinks]
+  result.droppedCorruptRows = s.dropCorruptPrefixRows(links)
+  s.reconcileUnindexedPrefixes(result, links)
+  for l in links:
+    # Nothing under `prefixes/` carries its receipt any more.
+    s.appendAudit(gaCorrupt, l.prefixId, "recover: not indexed again, so " &
+      "the holds of its dropped row (" &
+      (if l.roots.len == 0: "none" else: l.roots.join(", ")) & ") and its " &
+      $(l.references.len + l.referrers.len) & " references are gone")
 
 proc indexSidecarPaths(root: string): seq[string] =
   @[

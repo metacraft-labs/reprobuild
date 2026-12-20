@@ -50,16 +50,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 23554,
-      "suite": 5544
+      "case": 23557,
+      "suite": 5545
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 28063,
+      "nim-unittest": 28067,
       "python-pytest": 7,
       "python-unittest": 1025
     },
-    "itemsTotal": 29098,
+    "itemsTotal": 29102,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -529,21 +529,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.16,
-    "caseItemsInCatalog": 23554,
-    "casesAddressableThroughTheSurface": 22226,
+    "caseItemsInCatalog": 23557,
+    "casesAddressableThroughTheSurface": 22229,
     "collidingIdentities": 30,
-    "distinctCaseIdentities": 23522,
+    "distinctCaseIdentities": 23525,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3546,
-      "compared": 3555,
+      "agree": 3547,
+      "compared": 3556,
       "disagree": 9
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3555,
+    "sourcesAddressableThroughTheSurface": 3556,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3563,
-    "trackedStaticCaseCount": 22642
+    "trackedNimSuiteSources": 3564,
+    "trackedStaticCaseCount": 22645
   },
   "schemaVersion": 2,
   "surface": {
@@ -1437,6 +1437,7 @@
     "libs/repro_local_store/tests/t_store_prefix_receipt_identity.nim",
     "libs/repro_local_store/tests/t_store_publish_is_durable_and_recover_verifies_prefix_contents.nim",
     "libs/repro_local_store/tests/t_store_reads_a_digest_blob_of_the_wrong_length_as_a_corrupt_row.nim",
+    "libs/repro_local_store/tests/t_store_recover_keeps_the_holds_of_a_row_it_drops.nim",
     "libs/repro_local_store/tests/t_store_refuses_squatted_cas_and_planted_prefixes.nim",
     "libs/repro_local_store/tests/t_store_sweeps_unlink_links_without_following_them.nim",
     "libs/repro_local_store/tests/t_store_use_record_lost_to_a_writer_leaves_no_lock.nim",
