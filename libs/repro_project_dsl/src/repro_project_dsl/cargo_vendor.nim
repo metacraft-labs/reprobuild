@@ -108,13 +108,14 @@ proc readVendorManifest*(projectRoot: string): seq[VendorEntry] =
         "from-source-cargo: cannot read " & path & ": " & err.msg)
   parseVendorManifest(text)
 
-const CargoPruneCheck* = """set -eu; repro_root=$1; shift; for repro_p do repro_d=${repro_p%/*}; repro_c=$(cd -P -- "$repro_d" && pwd -P && printf x) || { echo "repro: refused: cannot resolve $repro_d" >&2; exit 1; }; repro_c=${repro_c%?x}; case "$repro_c" in "$repro_root"/*) ;; *) echo "repro: refused: $repro_d is not strictly below the crate's vendor directory" >&2; exit 1;; esac; done"""
-  ## The inner script of SEC-975's first pass: every candidate's directory,
+const CargoPruneCheck* = """set -eu; repro_root=$1; shift; case "$repro_root" in /?*) ;; *) echo "repro: refused: no crate directory to prune below" >&2; exit 1;; esac; for repro_p do repro_d=${repro_p%/*}; repro_c=$(cd -P -- "$repro_d" && pwd -P && printf x) || { echo "repro: refused: cannot resolve $repro_d" >&2; exit 1; }; repro_c=${repro_c%?x}; case "$repro_c" in "$repro_root"/*) ;; *) echo "repro: refused: $repro_d is not strictly below the crate's vendor directory" >&2; exit 1;; esac; done"""
+  ## The inner script of SEC-975's first pass. It refuses to run without an
+  ## absolute crate directory. Then every candidate's directory,
   ## taken from the argument itself (never from command output, so a name's
   ## trailing newline stays), canonicalised and required to lie strictly
   ## below the crate's canonical vendor directory.
 
-const CargoPruneRemove* = """set -eu; repro_root=$1; shift; for repro_p do repro_d=${repro_p%/*}; [ -d "$repro_d" ] || [ -L "$repro_d" ] || continue; repro_c=$(cd -P -- "$repro_d" && pwd -P && printf x) || { echo "repro: refused: cannot resolve $repro_d" >&2; exit 1; }; repro_c=${repro_c%?x}; case "$repro_c" in "$repro_root"/*) rm -rf -- "$repro_c";; *) echo "repro: refused: $repro_d is not strictly below the crate's vendor directory" >&2; exit 1;; esac; done"""
+const CargoPruneRemove* = """set -eu; repro_root=$1; shift; case "$repro_root" in /?*) ;; *) echo "repro: refused: no crate directory to prune below" >&2; exit 1;; esac; for repro_p do repro_d=${repro_p%/*}; [ -d "$repro_d" ] || [ -L "$repro_d" ] || continue; repro_c=$(cd -P -- "$repro_d" && pwd -P && printf x) || { echo "repro: refused: cannot resolve $repro_d" >&2; exit 1; }; repro_c=${repro_c%?x}; case "$repro_c" in "$repro_root"/*) rm -rf -- "$repro_c";; *) echo "repro: refused: $repro_d is not strictly below the crate's vendor directory" >&2; exit 1;; esac; done"""
   ## The second pass: the same check again, then the removal of the
   ## canonical path. A candidate whose directory is already gone was inside
   ## one this pass removed (the first pass checked it), so it is skipped.

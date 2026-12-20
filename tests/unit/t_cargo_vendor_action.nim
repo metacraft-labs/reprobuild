@@ -256,6 +256,7 @@ suite "a vendored git crate's nested sub-projects are pruned safely (SEC-975)":
     writeFile(result / "src" / "lib.rs", "")
 
   test "a name holding a newline and an absolute path is one name":
+    # Mutant mS1 (the old read loop over find's output) turns this red.
     # A directory named `a` + newline, holding a copy of the sentinel's
     # absolute path, prints as two lines; the second names the sentinel.
     # Read as lines, that removed the sentinel's directory. Passed as one
@@ -299,6 +300,7 @@ suite "a vendored git crate's nested sub-projects are pruned safely (SEC-975)":
     check fileExists(crate / "src" / "lib.rs")
 
   test "a candidate inside one already removed is skipped, not refused":
+    # Mutant mS3 (no skip for a vanished candidate) turns this red.
     # Whether `find` lists an outer sub-project before an inner one depends
     # on the directory's entry order, so the removal pass is driven here
     # with the outer one first: the inner one's directory is then gone, and
@@ -319,6 +321,7 @@ suite "a vendored git crate's nested sub-projects are pruned safely (SEC-975)":
     check fileExists(crate / "src" / "lib.rs")
 
   test "a linked directory in the crate fails the edge before anything goes":
+    # Mutant mS2 (no link refusal) turns this red.
     # The link points outside, at a directory holding its own Cargo.toml.
     # The edge refuses, removes none of the crate's own sub-projects (the
     # check runs before the first removal), and the target is untouched.
@@ -339,3 +342,81 @@ suite "a vendored git crate's nested sub-projects are pruned safely (SEC-975)":
     check fileExists(crate / "examples" / "ex1" / "Cargo.toml")
     check fileExists(outside / "keep")
     check fileExists(outside / "proj" / "Cargo.toml")
+
+  proc checkPass(root: string; candidates: openArray[string]): tuple[output: string, code: int] =
+    var argv = @["sh", "-c", CargoPruneCheck, "sh", root]
+    for c in candidates: argv.add c
+    let (o, c) = execCmdEx(quoteShellCommand(argv))
+    (o, c)
+
+  test "the check refuses a sibling crate and the crate root itself":
+    # Mutant mS4 (any absolute path accepted instead of strictly below the
+    # crate's directory) turns this red.
+    let base = createTempDir("sec975-below-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    createDir(crate / "examples" / "ex1")
+    writeFile(crate / "examples" / "ex1" / "Cargo.toml", "")
+    let sibling = base / "vendor" / "crate-1.0.0-x" / "a"
+    createDir(sibling)
+    writeFile(sibling / "Cargo.toml", "")
+    let root = expandFilename(crate)
+    # CONTROL: a sub-project of the crate passes.
+    check checkPass(root, [crate / "examples" / "ex1" / "Cargo.toml"]).code == 0
+    # A directory that only starts with the crate's name is not below it.
+    let s = checkPass(root, [sibling / "Cargo.toml"])
+    check s.code != 0
+    check "not strictly below" in s.output
+    # The crate's own root is not below itself.
+    let r = checkPass(root, [crate / "Cargo.toml"])
+    check r.code != 0
+    check "not strictly below" in r.output
+
+  test "the check refuses to run without a crate directory":
+    # Mutant mS6 (no guard on an empty crate directory) turns this red.
+    let base = createTempDir("sec975-empty-", "")
+    defer: removeDir(base)
+    createDir(base / "any")
+    writeFile(base / "any" / "Cargo.toml", "")
+    let r = checkPass("", [base / "any" / "Cargo.toml"])
+    check r.code != 0
+    check "no crate directory" in r.output
+
+  test "a batch with one bad candidate removes nothing":
+    # Every candidate is checked before the first removal. A stand-in `find`
+    # (which exits with an error unless it is given `-exec ... {}`)
+    # first on PATH hands the edge a batch of one good and one bad
+    # candidate, which a real tree cannot produce without a link.
+    # Mutant mS5 (no first, check-only pass) turns this red: the good one
+    # would be removed before the bad one is refused.
+    let base = createTempDir("sec975-batch-", "")
+    defer: removeDir(base)
+    let crate = newCrate(base)
+    let good = crate / "examples" / "ex1"
+    createDir(good)
+    writeFile(good / "Cargo.toml", "")
+    let bad = base / "vendor" / "crate-1.0.0-x" / "a"
+    createDir(bad)
+    writeFile(bad / "Cargo.toml", "")
+    let stub = base / "stub"
+    createDir(stub)
+    writeFile(base / "candidates", good / "Cargo.toml" & "\n" & bad / "Cargo.toml" & "\n")
+    writeFile(stub / "find", "#!/usr/bin/env bash\n" &
+      "for a; do [ \"$a\" = -type ] && exit 0; done\n" &
+      "while [ $# -gt 0 ] && [ \"$1\" != -exec ]; do shift; done\n" &
+      "[ $# -gt 0 ] || { echo 'stand-in find: no -exec' >&2; exit 2; }; shift\n" &
+      "cmd=(); while [ $# -gt 0 ] && [ \"$1\" != '{}' ]; do cmd+=(\"$1\"); shift; done\n" &
+      "[ $# -gt 0 ] || { echo 'stand-in find: no {} after -exec' >&2; exit 2; }\n" &
+      "mapfile -t cands < \"$REPRO_TEST_CANDIDATES\"\n" &
+      "exec \"${cmd[@]}\" \"${cands[@]}\"\n")
+    setFilePermissions(stub / "find", {fpUserRead, fpUserWrite, fpUserExec})
+    let (o, c) = execCmdEx(quoteShellCommand(["sh", "-c",
+      "set -e; PATH=" & shellQuotePath(stub) & ":$PATH; " &
+      "REPRO_TEST_CANDIDATES=" & shellQuotePath(base / "candidates") &
+      "; export REPRO_TEST_CANDIDATES; " &
+      cargoNestedPruneScript(shellQuotePath(crate))]))
+    checkpoint o
+    check c != 0
+    check "not strictly below" in o
+    check fileExists(good / "Cargo.toml")
+    check fileExists(bad / "Cargo.toml")

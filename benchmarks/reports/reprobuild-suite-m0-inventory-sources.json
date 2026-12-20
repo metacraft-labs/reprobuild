@@ -72853,7 +72853,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_cargo_vendor_action.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 16,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
