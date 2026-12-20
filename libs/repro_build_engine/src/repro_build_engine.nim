@@ -16970,6 +16970,33 @@ proc envTable(env: openArray[EnvVar]): StringTableRef =
   for item in env:
     result[item.name] = item.value
 
+when defined(posix):
+  from repro_core/descriptor_inheritance import
+    markInheritableDescriptorsCloseOnExec, restoreInheritableDescriptors
+
+template withOnlyKeptDescriptorsInherited(keep: seq[cint];
+                                          body: untyped) =
+  ## Run ``body`` -- one ``startProcess`` -- with every descriptor above 2
+  ## this process holds marked close-on-exec except ``keep``, and the flags
+  ## put back afterwards (``repro_core/descriptor_inheritance``). A child the
+  ## engine starts begins with 0, 1 and 2 (plus ``keep``) and nothing else:
+  ## ``osproc``'s spawn would otherwise hand it every inheritable descriptor
+  ## the engine holds, its own stdio pipe copies included.
+  ##
+  ## The window is process-wide. That is safe here because the engine's
+  ## scheduler is single-threaded -- it runs N concurrent child PROCESSES from
+  ## one poll loop, not N threads (``beginMonitorSpawnContext``) -- and every
+  ## call site below is on that thread.
+  when defined(posix):
+    let madeCloseOnExecForSpawn = markInheritableDescriptorsCloseOnExec(keep)
+    try:
+      body
+    finally:
+      restoreInheritableDescriptors(madeCloseOnExecForSpawn)
+  else:
+    discard keep
+    body
+
 proc runConverter(action: BuildAction; converterSpec: PostBuildDependencyConverterSpec):
     tuple[ok: bool; diagnostic: string] =
   for input in converterSpec.inputs:
@@ -16980,11 +17007,14 @@ proc runConverter(action: BuildAction; converterSpec: PostBuildDependencyConvert
   if process.executable.value.len == 0:
     return (ok: false, diagnostic: "converter executable is empty")
   let env = if process.env.len > 0: envTable(process.env) else: nil
-  let child = startProcess($process.executable,
-    args = process.args,
-    env = env,
-    workingDir = action.processCwd(process),
-    options = {poUsePath, poStdErrToStdOut})
+  # A converter is a short tool, never a RunQuota client: it keeps nothing.
+  var child: Process
+  withOnlyKeptDescriptorsInherited(newSeq[cint]()):
+    child = startProcess($process.executable,
+      args = process.args,
+      env = env,
+      workingDir = action.processCwd(process),
+      options = {poUsePath, poStdErrToStdOut})
   # N51: drain BEFORE waiting, and drain to EOF rather than to the first
   # short read. Both halves were wrong here. Waiting first deadlocks outright
   # once a chatty converter fills the ~64 KiB pipe buffer — nobody is reading
@@ -19146,8 +19176,12 @@ proc nimCompilerLibraryRoot(command, searchPath, cwd: string;
       let separator = entry.find('=')
       if separator >= 0:
         childEnv[entry[0 ..< separator]] = entry[separator + 1 .. ^1]
-  let child = startProcess(executable, args = NimLibraryMetadataArgs,
-    workingDir = cwd, env = childEnv, options = {poStdErrToStdOut})
+  # The compiler's metadata query is never a RunQuota client: it keeps
+  # nothing.
+  var child: Process
+  withOnlyKeptDescriptorsInherited(newSeq[cint]()):
+    child = startProcess(executable, args = NimLibraryMetadataArgs,
+      workingDir = cwd, env = childEnv, options = {poStdErrToStdOut})
   let output = drainStream(child.outputStream)
   let code = child.waitForExit()
   closeProcessOnce(child)
@@ -22028,8 +22062,12 @@ proc startRunQuotaProcess(action: BuildAction; config: BuildEngineConfig;
   command.widthFlag = action.widthFlag
   let helper = if config.runQuotaCliPath.len > 0: config.runQuotaCliPath
     else: defaultRunQuotaHelperPath()
-  startProcess(helper, args = helperCliArgs(rq, command, resultPath,
-    memoryCap), options = {poUsePath, poStdErrToStdOut})
+  # The RunQuota helper LAUNCHES the action, so it is a launcher between this
+  # process and a RunQuota client in the action: it keeps the attested
+  # endpoint descriptor, when there is one, and nothing else.
+  withOnlyKeptDescriptorsInherited(inheritedAttestedEndpoint()):
+    result = startProcess(helper, args = helperCliArgs(rq, command,
+      resultPath, memoryCap), options = {poUsePath, poStdErrToStdOut})
 
 proc runQuotaRequest*(action: BuildAction): ReproResourceRequest =
   ## The lease request of an action launched inline (the helper path builds
@@ -23587,9 +23625,12 @@ when not defined(windows):
     # the helper's own environment for its lifetime.
     let helperEnv = environmentWithoutNixConfiguration()
     proc spawnDaemon(): Process =
-      startProcess(daemonExe, args = ["--idle-exit-ms=300000",
-        "--socket-path=" & socketPath], env = helperEnv,
-        options = {poDaemon, poUsePath})
+      # The Nix helper outlives this build and is never a RunQuota client:
+      # it keeps nothing, so no descriptor of this process stays open in it.
+      withOnlyKeptDescriptorsInherited(newSeq[cint]()):
+        result = startProcess(daemonExe, args = ["--idle-exit-ms=300000",
+          "--socket-path=" & socketPath], env = helperEnv,
+          options = {poDaemon, poUsePath})
     let exchange = exchangeWithNixDaemon(socketPath, sent, spawnDaemon)
     (socketPath: socketPath, connected: exchange.connected,
      response: exchange.response, attempts: exchange.attempts,

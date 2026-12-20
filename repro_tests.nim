@@ -25453,6 +25453,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_e2e_path_only_g01",
     singleReason: ""),
   TestSpec(
+    source: "tests/e2e/path-only/t_shell_action_keeps_the_attested_runquota_endpoint.nim",
+    binary: "build/test-bin/t_shell_action_keeps_the_attested_runquota_endpoint",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_e2e_path_only_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/e2e/path-only/t_shell_action_runs_its_package_uses_tools.nim",
     binary: "build/test-bin/t_shell_action_runs_its_package_uses_tools",
     defines: @[],
