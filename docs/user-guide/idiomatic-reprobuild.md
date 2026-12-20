@@ -1302,6 +1302,12 @@ network for the step: the RunQuota daemon, which nested `runquota`
 clients use, and a harness endpoint named in
 `REPRO_MONITOR_BLESSED_DAEMON`.
 
+A user, group or host lookup in a step (bash does one at start-up) asks
+the host's name-service cache (nscd) first. The step never reaches it: the
+connect fails, the C library reads the files instead, and the attempt is
+not a refusal, so it does not fail the step. This holds whether the host
+runs nscd, runs none, or restarts it while the step runs.
+
 ### The escape hatch
 
 A step that really must reach the network declares it, with a reason:

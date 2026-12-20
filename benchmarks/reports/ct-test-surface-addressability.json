@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24627,
-      "suite": 5804
+      "case": 24633,
+      "suite": 5805
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29395,
+      "nim-unittest": 29402,
       "python-pytest": 7,
       "python-unittest": 1026
     },
-    "itemsTotal": 30431,
+    "itemsTotal": 30438,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.22,
-    "caseItemsInCatalog": 24627,
-    "casesAddressableThroughTheSurface": 23297,
+    "caseItemsInCatalog": 24633,
+    "casesAddressableThroughTheSurface": 23303,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24591,
+    "distinctCaseIdentities": 24597,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3683,
-      "compared": 3693,
+      "agree": 3684,
+      "compared": 3694,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3693,
+    "sourcesAddressableThroughTheSurface": 3694,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3701,
-    "trackedStaticCaseCount": 23719
+    "trackedNimSuiteSources": 3702,
+    "trackedStaticCaseCount": 23725
   },
   "schemaVersion": 2,
   "surface": {
@@ -3998,6 +3998,7 @@
     "tests/integration/test_sam_macos_netdenied_seatbelt_refuses_ip_unix_and_dns.nim",
     "tests/integration/test_sam_netdenied_compile_edge_connect_is_refused_and_reported.nim",
     "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
+    "tests/integration/test_sam_netdenied_name_service_socket_is_denied_not_reported.nim",
     "tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim",
     "tests/integration/test_sam_netdenied_unenforced_backend_fails_cache_write.nim",
     "tests/integration/test_sam_netfetch_undeclared_destination_is_a_violation.nim",
