@@ -22,7 +22,10 @@
  * route but its own loopback, and scopes abstract unix sockets; the cover
  * makes every pathname socket the host had bound at start a non-socket in the
  * action's view, except the exempt ones (the blessed harness endpoint and the
- * RunQuota endpoint, neither of which talks to the network for the action); inherited sockets do not cross the action's execve; and
+ * RunQuota endpoint, neither of which talks to the network for the action); a
+ * connect to the name-service daemon's socket is answered ECONNREFUSED,
+ * unreported, whatever the host has bound there (decide_unix); inherited
+ * sockets do not cross the action's execve; and
  * io_uring_setup fails with ENOSYS because io_uring's operations do not pass
  * through seccomp.
  *
@@ -475,6 +478,21 @@ struct nc_open_how { uint64_t flags; uint64_t mode; uint64_t resolve; };
    practice; reaching it refuses, as any unresolvable destination does. */
 #define NC_OPENAT2_EAGAIN_TRIES 1024
 
+/* The names under which a C library's NSS client reaches the host's
+   name-service cache daemon (nscd, or a replacement such as nsncd): glibc's
+   and musl's _PATH_NSCDSOCKET, and the /run spelling a distribution that
+   moved /var/run uses. A user, group or host lookup connects here first and
+   reads the files when the connect fails. */
+static const char *const nc_name_service_sockets[] = {
+  "/var/run/nscd/socket", "/run/nscd/socket",
+};
+
+static int is_name_service_socket(const char *name) {
+  for (size_t i = 0; i < sizeof nc_name_service_sockets / sizeof nc_name_service_sockets[0]; i++)
+    if (strcmp(name, nc_name_service_sockets[i]) == 0) return 1;
+  return 0;
+}
+
 /* Decides a unix destination. A pathname is resolved the way the kernel
    resolves it for the child: an absolute one inside the child's root, a
    relative one from its cwd. */
@@ -489,6 +507,17 @@ static void decide_unix(pid_t pid, const struct sockaddr_un *un, socklen_t len,
   size_t l = strnlen(un->sun_path, n);
   memcpy(name, un->sun_path, l); name[l] = 0;
   snprintf(d->dest, sizeof d->dest, "unix:%s", name);
+  /* The name-service daemon: denied, never reached and never reported, by
+     name and before any lookup, so the answer is the same on every host and
+     every run. A Nix bash looks its user up at start-up, so every confined
+     step makes these connects. The cover alone did not decide them: nscd
+     binds a new socket each time it restarts (some hosts restart it many
+     times a day), and a step that runs across a restart, or starts while
+     the socket is missing, sees a host socket no cover hides, which was
+     refused and reported and failed a step that exited 0. The lookup
+     falls back to the files, so the step still resolves its user; a hosts
+     lookup reaches no daemon, so nscd is no route out. */
+  if (is_name_service_socket(name)) { d->v = V_ANSWER; d->err = ECONNREFUSED; return; }
   int absolute = name[0] == '/';
   char base[64];
   snprintf(base, sizeof base, "/proc/%d/%s", (int)pid, absolute ? "root" : "cwd");

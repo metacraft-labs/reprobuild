@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3704,
+    "nimTestBinaries": 3705,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 945,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3769
+    "testEntries": 3770
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2132,7 +2132,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 34,
-      "integration": 2109,
+      "integration": 2110,
       "platform/destructive": 233,
       "pure unit": 945,
       "unclassified": 448
@@ -2367,9 +2367,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3704,
+    "nimTestBinaryCount": 3705,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3769
+    "testEntryCount": 3770
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -72775,6 +72775,24 @@
       "source": "tests/integration/test_sam_netdenied_covered_socket_through_dotdot_is_never_refused.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_sam_netdenied_name_service_socket_is_denied_not_reported",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/test_sam_netdenied_name_service_socket_is_denied_not_reported.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
