@@ -400,8 +400,9 @@ proc storeManifest*(s: BinaryCacheServerState;
   # Written to a temporary file in the same directory and renamed over the
   # final path: a concurrent reader (`loadManifest`, a substituting client)
   # sees the old manifest or the new one, never a partial write, and a
-  # republish replaces whatever sat at the path -- a planted symlink
-  # included -- instead of writing through it. `createTempFile` creates the
+  # replacement replaces whatever sat at the path -- a planted symlink
+  # included -- instead of writing through it. Whether a publish may
+  # replace an existing manifest at all is `handlePublish`'s decision. `createTempFile` creates the
   # file 0600; a manifest is public, signed data that every reader of the
   # cache directory (a static file server, another account's client) must
   # be able to read, so it gets 0644 as `writeFile` gave it before the
@@ -451,6 +452,55 @@ proc manifestRawBytes*(s: BinaryCacheServerState;
 proc manifestExists*(s: BinaryCacheServerState;
                      entryKeyHex: string): bool =
   fileExists(manifestPathFor(s, entryKeyHex))
+
+# ---------------------------------------------------------------------------
+# An existing entry is never replaced by another producer.
+# ---------------------------------------------------------------------------
+
+const ReplacedSubdir* = "replaced"
+  ## ``replaced/<ab>/<key-hex>.<blake3 of the old envelope>.manifest``: the
+  ## envelope a producer's explicit replacement of its own entry displaced,
+  ## kept so a replacement leaves a trace (``retainReplacedManifest``).
+
+proc manifestEnvelopeDigestHex*(envelope: openArray[byte]): string =
+  ## Lower-case BLAKE3 hex of a stored manifest envelope, the bytes
+  ## ``GET /manifests/<key>`` serves. A replacement names the envelope it
+  ## replaces by this digest.
+  blake3.digest(envelope).toHex()
+
+proc sameSignedContent*(a, b: BinaryCacheManifest): bool =
+  ## True when ``a`` and ``b`` sign the same entry: every field is equal
+  ## except the signing time and the signature, which a producer's second
+  ## publish of the same bytes changes.
+  var x = a
+  var y = b
+  x.createdAtUnix = 0
+  y.createdAtUnix = 0
+  x.signature = default(typeof(x.signature))
+  y.signature = default(typeof(y.signature))
+  encodeManifest(x) == encodeManifest(y)
+
+proc replacedManifestPathFor*(s: BinaryCacheServerState; entryKeyHex,
+                              envelopeDigestHex: string): string =
+  discard manifestPathFor(s, entryKeyHex)  # validates the key's shape
+  let lower = entryKeyHex.toLowerAscii()
+  s.root / ReplacedSubdir / lower[0 .. 1] /
+    (lower & "." & envelopeDigestHex.toLowerAscii() & ManifestExt)
+
+proc retainReplacedManifest*(s: BinaryCacheServerState; entryKeyHex: string;
+                             envelope: openArray[byte]): string =
+  ## Copies the envelope a replacement is about to displace under
+  ## ``replaced/``, before the replacement is stored, and returns its path.
+  ## The store otherwise keeps only the current manifest of an entry.
+  let path = replacedManifestPathFor(s, entryKeyHex,
+    manifestEnvelopeDigestHex(envelope))
+  createDir(parentDir(path))
+  var content = newString(envelope.len)
+  for i in 0 ..< envelope.len:
+    content[i] = char(envelope[i])
+  writeFile(path, content)
+  setFilePermissions(path, ManifestFileMode)
+  path
 
 const IndexMutation {.strdefine: "reproAddonMutation".} = ""
   ## ``bcache-pins-skip-deps`` (``-d:reproAddonMutation`` builds only;

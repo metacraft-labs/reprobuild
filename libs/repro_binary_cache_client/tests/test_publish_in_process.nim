@@ -21,12 +21,13 @@
 ## Server subprocess is shared with the existing A2/A3 gates.
 
 from repro_core/process_streams import drainStream
-import std/[net, os, osproc, random, streams, strutils, times, unittest]
+import std/[httpclient, net, os, osproc, random, streams, strutils, times, unittest]
 
 import ../src/repro_binary_cache_client
 import ../../repro_binary_cache_server/src/repro_binary_cache_server/types
 import ../../repro_binary_cache_server/src/repro_binary_cache_server/manifest_codec as serverCodec
 import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
+import ../../blake3/src/blake3
 
 const
   ServerBinary = "build/test-bin" / addFileExt("repro_binary_cache", ExeExt)
@@ -517,3 +518,71 @@ suite "M9.L.4-refactor Step A — publishInProcess library API":
              " err=", res.error
       check res.ok
       check res.bytesUploaded > 0
+
+  test "a publish never replaces another producer's entry, nor its own unnamed":
+    # Binary-Caches.md §"An entry is not replaced by another producer",
+    # through the real publisher and the real server process: the same
+    # producer's same prefix again is `unchanged`; another producer is
+    # refused (409); the same producer's different prefix is refused
+    # unless it names the manifest it replaces (`--replace`).
+    let port = pickPort()
+    let serverRoot = getTempDir() / ("pub_in_proc_norep_srv_" & $rand(999_999))
+    let prefixDir = getTempDir() / ("pub_in_proc_norep_pfx_" & $rand(999_999))
+    removeDir(serverRoot); removeDir(prefixDir)
+    createDir(serverRoot); createDir(prefixDir)
+    defer:
+      try: removeDir(serverRoot) except CatchableError: discard
+      try: removeDir(prefixDir) except CatchableError: discard
+    writeFile(prefixDir / "tool", "first build\n")
+
+    let srvProc = startServer(serverRoot, port)
+    defer:
+      checkpointServerOutput("no-replace", stopServer(srvProc))
+    check waitForListener(srvProc, port)
+
+    let baseUrl = "http://127.0.0.1:" & $port
+    let owner = peerAuth.generateKeypair()
+    let other = peerAuth.generateKeypair()
+    let identity = stubIdentity(rev = "no-replace")
+    let hex = deriveCacheEntryKeyHex(identity)
+    proc publishAs(kp: PeerKeypair; replace = ""): PublishInProcessResult =
+      publishInProcess(PublishInProcessRequest(entryKeyHex: hex,
+        prefixDir: prefixDir, identity: identity, endpoint: baseUrl,
+        keypair: kp, replaceManifestDigestHex: replace))
+    proc currentManifest(): string =
+      let client = newHttpClient()
+      defer: client.close()
+      client.getContent(baseUrl & "/manifests/" & hex)
+
+    let first = publishAs(owner)
+    checkpoint(first.error)
+    check first.ok
+    check first.outcome == "stored"
+    let stored = currentManifest()
+
+    let again = publishAs(owner)
+    checkpoint(again.error)
+    check again.ok
+    check again.outcome == "unchanged"
+    check currentManifest() == stored
+
+    let foreign = publishAs(other)
+    check not foreign.ok
+    check foreign.statusCode == 409
+    check currentManifest() == stored
+
+    writeFile(prefixDir / "tool", "second build\n")
+    let unnamed = publishAs(owner)
+    check not unnamed.ok
+    check unnamed.statusCode == 409
+    check currentManifest() == stored
+
+    let foreignNamed = publishAs(other, blake3.digest(stored).toHex())
+    check not foreignNamed.ok
+    check foreignNamed.statusCode == 409
+
+    let named = publishAs(owner, blake3.digest(stored).toHex())
+    checkpoint(named.error)
+    check named.ok
+    check named.outcome == "replaced"
+    check currentManifest() != stored

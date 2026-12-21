@@ -116,6 +116,12 @@ type
     ## the digest the bytes do have. Empty publishes whatever the prefix
     ## holds (``repro cache publish``).
     expectedRawDigestHex*: string
+    ## When non-empty, the BLAKE3 hex of the manifest envelope this publish
+    ## replaces, sent as ``X-Repro-Replace-Manifest``. The server replaces an
+    ## entry's manifest only when its own producer names it this way; empty
+    ## publishes a new entry, or confirms the same content already there,
+    ## and is refused (``409``) over anything else.
+    replaceManifestDigestHex*: string
 
   PublishInProcessResult* = object
     ## Outcome of a single ``publishInProcess`` call.
@@ -141,6 +147,10 @@ type
     bytesUploaded*: int
     responseBody*: string
     rawArchiveDigestHex*: string
+    outcome*: string
+      ## The server's ``X-Repro-Publish-Outcome`` on success: ``stored``,
+      ## ``unchanged`` (this producer had already published the same
+      ## content) or ``replaced``. Empty from a server that does not say.
 
 const
   ArchiveMagic = "RBCA"
@@ -1128,6 +1138,8 @@ proc publishInProcess*(req: PublishInProcessRequest): PublishInProcessResult =
     else:
       newHttpClient(timeout = publishTimeoutMs)
   defer: client.close()
+  if req.replaceManifestDigestHex.len > 0:
+    client.headers["X-Repro-Replace-Manifest"] = req.replaceManifestDigestHex
   try:
     let resp = client.request(url, HttpPost, multipart = multipart)
     result.bytesUploaded = int(parseBiggestInt(client.headers["Content-Length"]))
@@ -1138,5 +1150,7 @@ proc publishInProcess*(req: PublishInProcessRequest): PublishInProcessResult =
         result.responseBody
       return
     result.ok = true
+    if resp.headers.hasKey("X-Repro-Publish-Outcome"):
+      result.outcome = $resp.headers["X-Repro-Publish-Outcome"]
   except CatchableError as e:
     result.error = "publish failed: " & e.msg

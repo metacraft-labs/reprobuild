@@ -3462,6 +3462,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       subcmd "publish", help = "Pack a directory, sign its manifest with " &
           "the producer key and upload it":
         `cacheIdentity`
+        boolFlag replace is bool,
+          help = "Replace this producer's own entry when it holds " &
+            "different content (refused for another producer's entry)"
         pos entryKey is string, help = "The entry key, 64 hex characters"
         pos prefixDir is string, help = "The directory to publish"
       subcmd "derive-key",

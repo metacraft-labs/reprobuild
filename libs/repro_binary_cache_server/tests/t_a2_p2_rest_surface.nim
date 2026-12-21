@@ -37,7 +37,8 @@ proc pickPort(): int =
   result = 23_000 + rand(8_999)
 
 proc buildSignedManifest(kp: PeerKeypair;
-                         payloadBytes: openArray[byte]): BinaryCacheManifest =
+                         payloadBytes: openArray[byte];
+                         packageName = "p2-fixture"): BinaryCacheManifest =
   let payloadDigestRaw = blake3.digest(payloadBytes)
   var payloadDigest: Blake3Hash
   for i in 0 ..< 32:
@@ -58,7 +59,7 @@ proc buildSignedManifest(kp: PeerKeypair;
     name: "prefix.tar.zst")
 
   let entryKey = CacheEntryKey(
-    packageName: "p2-fixture",
+    packageName: packageName,
     packageVersion: "1.0.0",
     selectedOptions: @[("opt", "default")],
     platform: PlatformTriple(cpu: "x86_64", os: "linux",
@@ -193,7 +194,11 @@ proc runScenario() {.async.} =
     var payload = newSeq[byte](8 * 1024 * 1024 + 1)
     for i in 0 ..< payload.len:
       payload[i] = byte(i and 0xff)
-    let manifest = buildSignedManifest(kp, payload)
+    # An entry of its own: the `publish` block above already holds
+    # "p2-fixture" under another producer's key, which this one may not
+    # replace (Binary-Caches.md §"An entry is not replaced by another
+    # producer").
+    let manifest = buildSignedManifest(kp, payload, "p2-fixture-large")
     let manifestBytes = encodeManifest(manifest)
     let boundary = "----RBC-large-" & $rand(99_999)
     let body = buildMultipartBody(boundary, manifestBytes, payload)

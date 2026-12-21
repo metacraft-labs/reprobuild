@@ -275,6 +275,7 @@ flag	repro cache publish	--platform-cpu
 flag	repro cache publish	--platform-libc
 flag	repro cache publish	--platform-os
 flag	repro cache publish	--provider-revision
+flag	repro cache publish	--replace
 flag	repro cache publish	--toolchain-extra
 flag	repro cache publish	--toolchain-host-ldso
 flag	repro cache publish	--toolchain-name
