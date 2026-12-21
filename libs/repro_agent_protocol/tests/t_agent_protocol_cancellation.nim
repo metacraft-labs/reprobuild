@@ -358,6 +358,22 @@ suite "M0 — cancellation of running operations":
     check kinds.find("cancel/cancel") > revoke
     check kinds.find("capture/allowed") > kinds.find("cancel/cancel")
 
+  test "a revocation is not held back by a torn audit log":
+    # A log another writer left with a torn frame refuses every append
+    # (`audit-corrupt`). A withdrawal of authority still takes effect: its
+    # record is owed, and nothing with an effect is served meanwhile.
+    let f = newFixture("audit-torn", auditOnDisk = true)
+    let path = fixtureRoot("audit-torn") / "audit.log"
+    let torn = open(path, fmAppend)
+    torn.write("\x00\x00") # half a frame header
+    torn.close()
+    f.h.revokeGrant(f.consent, f.sid, g("test.run:hello"))
+    check g("test.run:hello") notin f.h.sessionGrants(f.sid)
+    check f.h.owesAudit()
+    let refused = expectRefusal:
+      discard f.h.captureIntent(f.consent, f.sid, "go on")
+    check refused == arBoundsExceeded
+
   test "ordinary requests may not use the audit reserve; withdrawals may":
     let f = newFixture("audit-reserve", auditOnDisk = true)
     let reserve = f.h.audit.reserveBytes

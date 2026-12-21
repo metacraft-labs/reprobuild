@@ -5,10 +5,14 @@
 ## direct child, and not the compilers and helpers that child started. The
 ## tree is found by walking the process table's parent links from the
 ## child, so a descendant that left the child's process group (`setsid`,
-## `setpgid`) is found too. Each descendant is SIGSTOPped as it is found
-## and the walk is repeated until nothing new appears, so none can fork its
-## way out of the snapshot; then every process of the tree is SIGKILLed (a
-## stopped process dies of SIGKILL). The walk lists the tree BEFORE
+## `setpgid`) is found too. The root is SIGSTOPped first, then each
+## descendant as it is found, and the walk is repeated until nothing new
+## appears, so none can fork its way out of the snapshot; then every
+## process of the tree is SIGKILLed (a stopped process dies of SIGKILL).
+## `terminateProcessTree` first gives the stopped tree a SIGTERM and a
+## grace period to exit cleanly (a compiler removing its partial output),
+## then stops and kills whatever is left, including anything forked during
+## the grace. The walk lists the tree BEFORE
 ## anything dies, because a dead parent's children are reparented and the
 ## links the walk follows are gone.
 ##
@@ -67,9 +71,12 @@ when defined(posix):
         result.add c
         todo.add c
 
-  proc killProcessTree*(root: int) =
-    ## SIGKILL `root` and every descendant, found and stopped first.
-    var victims: seq[int]
+  proc stopTree(root: int; victims: var seq[int]) =
+    ## SIGSTOP `root`, then every descendant as the walk finds it, until a
+    ## walk finds nothing new. `victims` gains every process stopped.
+    if root notin victims:
+      victims.add root
+    discard posix.kill(Pid(root), SIGSTOP)
     for _ in 0 ..< 16:
       var fresh = false
       for d in descendantsOf(root):
@@ -78,9 +85,56 @@ when defined(posix):
           discard posix.kill(Pid(d), SIGSTOP)
           fresh = true
       if not fresh: break
-    discard posix.kill(Pid(root), SIGKILL)
-    for d in victims:
-      discard posix.kill(Pid(d), SIGKILL)
+
+  proc gone(pid: int): bool =
+    ## Exited: no such process, or a zombie its parent has not reaped.
+    if posix.kill(Pid(pid), 0) != 0:
+      return true
+    when defined(linux):
+      let stat = try: readFile("/proc/" & $pid & "/stat") except IOError: ""
+      let close = stat.rfind(')')
+      close >= 0 and close + 2 < stat.len and stat[close + 2] == 'Z'
+    else:
+      false
+
+  proc killProcessTree*(root: int) =
+    ## SIGKILL `root` and every descendant, all found and stopped first.
+    var victims: seq[int]
+    stopTree(root, victims)
+    for v in victims:
+      discard posix.kill(Pid(v), SIGKILL)
+
+  proc terminateProcessTree*(root: int; graceMs: int) =
+    ## Stop the tree, send every process SIGTERM and let it run again for
+    ## up to `graceMs` to exit, then SIGKILL the tree as it is then (what
+    ## was forked meanwhile included). `graceMs <= 0` is `killProcessTree`.
+    if graceMs <= 0:
+      killProcessTree(root)
+      return
+    var victims: seq[int]
+    stopTree(root, victims)
+    for v in victims:
+      discard posix.kill(Pid(v), SIGTERM)
+    for v in victims:
+      discard posix.kill(Pid(v), SIGCONT)
+    var waited = 0
+    while waited < graceMs:
+      var left = false
+      for v in victims:
+        if not gone(v):
+          left = true
+          break
+      if not left: break
+      sleep(20)
+      waited += 20
+    var rest: seq[int]
+    stopTree(root, rest)
+    for v in victims:
+      if v notin rest and not gone(v):
+        rest.add v
+        discard posix.kill(Pid(v), SIGSTOP)
+    for v in rest:
+      discard posix.kill(Pid(v), SIGKILL)
 
 elif defined(windows):
   import std/osproc
@@ -96,4 +150,9 @@ elif defined(windows):
                                     options = {poUsePath})
     except OSError:
       discard
+
+  proc terminateProcessTree*(root: int; graceMs: int) =
+    ## Windows has no SIGTERM to give a console tree; it is terminated at
+    ## once (`graceMs` is not used).
+    killProcessTree(root)
 

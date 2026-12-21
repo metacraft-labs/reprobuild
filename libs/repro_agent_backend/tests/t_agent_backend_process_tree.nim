@@ -75,3 +75,32 @@ wait
     check not alive(grandchild)
     check not alive(detached)
     removeDir(dir)
+
+  test "a tree given a grace period handles SIGTERM, then what is left dies":
+    let dir = getTempDir() / "t_ptree_grace_" & $getCurrentProcessId()
+    removeDir(dir)
+    createDir(dir)
+    # The child cleans up on SIGTERM; its grandchild ignores SIGTERM.
+    let script = dir / "tree.sh"
+    writeFile(script, """
+trap 'echo cleaned > "$1/cleaned"; exit 0' TERM
+sh -c 'trap "" TERM; echo $$ > "$1/stubborn.tmp"; mv "$1/stubborn.tmp" "$1/stubborn"; while :; do sleep 1; done' sh "$1" &
+while :; do sleep 1; done
+""")
+    let p = uncontrolledStartProcess("/bin/sh", args = [script, dir],
+                                     options = {})
+    defer: p.close()
+    var waited = 0
+    while not fileExists(dir / "stubborn") and waited < 5000:
+      sleep(20)
+      waited += 20
+    let stubborn = parseInt(readFile(dir / "stubborn").strip)
+    check alive(stubborn)
+    terminateProcessTree(p.processID, 1000)
+    discard p.waitForExit()
+    for _ in 0 ..< 100:
+      if not alive(stubborn): break
+      sleep(20)
+    check fileExists(dir / "cleaned") # the SIGTERM handler ran
+    check not alive(stubborn)         # and what ignored it was killed
+    removeDir(dir)

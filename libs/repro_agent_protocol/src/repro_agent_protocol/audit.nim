@@ -193,9 +193,14 @@ proc newAuditLog*(path = ""): AuditLog =
       releaseExclusiveFileLock(lock)
 
 proc writeDurably(path, data: string) =
-  ## Append `data` to `path` and return only once it is on stable storage.
-  ## A write that fails part-way (a full disk) is cut back off, so the file
-  ## never ends in a torn frame.
+  ## Append `data` to `path`. On POSIX it returns once `fsync` has
+  ## succeeded on the file, which is stable storage as far as the kernel
+  ## promises: macOS `fsync` does not flush the drive's cache (that is
+  ## `F_FULLFSYNC`), and the parent directory is not synced, so a newly
+  ## created log's directory entry is not yet durable. Elsewhere (Windows)
+  ## it only flushes the runtime's buffer to the OS. A write that fails
+  ## part-way (a full disk) is cut back off on POSIX, so the file never
+  ## ends in a torn frame.
   when defined(posix):
     let fd = posix.open(path.cstring, O_WRONLY or O_APPEND or O_CREAT or
                         O_CLOEXEC, Mode(0o600))
@@ -278,7 +283,9 @@ proc flushOwed*(log: AuditLog): bool =
   while log.owed.len > 0:
     try:
       discard log.writeRecord(log.owed[0], useReserve = true)
-    except IOError, OSError:
+    except CatchableError:
+      # Any failure, a torn or corrupt log (`audit-corrupt`) included,
+      # keeps the withdrawal owed; it never holds the action back.
       return false
     log.owed.delete(0)
   true
@@ -302,15 +309,16 @@ proc append*(log: AuditLog; r: AuditRecord): uint64 =
 
 proc appendWithdrawal*(log: AuditLog; r: AuditRecord): bool =
   ## Append a record of an action that only takes authority away. It may
-  ## use the reserve, and it never fails: when it cannot be written it is
-  ## owed (`owes`), and the action takes effect all the same. Whether it
-  ## was written now.
+  ## use the reserve, and it never fails: when it cannot be written, for
+  ## any reason (a full volume, a torn or corrupt log), it is owed
+  ## (`owes`), and the action takes effect all the same. Whether it was
+  ## written now.
   if log.flushOwed():
     try:
       discard log.writeRecord(r, useReserve = true)
       return true
-    except IOError, OSError:
-      discard
+    except CatchableError:
+      discard # owed below, whatever the failure (`audit-corrupt` included)
   log.owed.add r
   false
 
