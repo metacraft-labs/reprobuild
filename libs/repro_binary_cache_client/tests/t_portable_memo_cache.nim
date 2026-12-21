@@ -28,7 +28,8 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
-import std/[algorithm, net, options, os, osproc, strutils, times, unittest]
+import std/[algorithm, httpclient, net, options, os, osproc, strutils, times,
+  unittest]
 
 import cbor
 
@@ -41,6 +42,7 @@ import repro_local_store
 import ../src/repro_binary_cache_client
 import ../src/repro_binary_cache_client/portable_memo_cache
 import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
+import ../../blake3/src/blake3 as blake3lib
 
 const ServerBinary = "build/test-bin" / addFileExt("repro_binary_cache", ExeExt)
 
@@ -382,6 +384,10 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     # are in the bytes the producer signs. None of them is in the entry's KEY,
     # so a forger can publish an altered record under the honest key -- but
     # only signed with a key the consumer does not trust, and it is refused.
+    # A cache that already holds the honest record refuses to let the forger
+    # replace it (`409`, Binary-Caches.md §"An entry is not replaced by
+    # another producer"), so the consumer-side refusal is exercised against
+    # a second cache where the forged record came first.
     # Falsifier: a consumer that skips the signer-trust checks (the closure
     # walk's `isTrustedSigner` AND `checkCompat`'s trusted-signer list) takes
     # the altered policy and fixed-output flag; the other alterations are
@@ -424,21 +430,43 @@ suite "Cache-Scope P3.3 — remote memoization plane":
       stageMemoRecord(altered, stage)
       let id = memoRecordIdentity(r, weak, pathSetHash(honest.pathSet),
         honest.strongHex)
+      let over = publishInProcess(PublishInProcessRequest(
+        entryKeyHex: deriveCacheEntryKeyHex(id), prefixDir: stage,
+        identity: id, endpoint: baseUrl, keypair: forger.keypair))
+      checkpoint(over.error)
+      check not over.ok
+      check over.statusCode == 409
+      # A cache where the forged record came first, beside the honest
+      # producer's path-set slot naming it.
+      let other = startOtherServer()
       check publishInProcess(PublishInProcessRequest(
         entryKeyHex: deriveCacheEntryKeyHex(id), prefixDir: stage,
-        identity: id, endpoint: baseUrl, keypair: forger.keypair)).ok
-      let found = lookupRemoteMemo(remote("forged-c" & $(i + 1)),
-        rootsOf(consumer), weak)
+        identity: id, endpoint: other.url, keypair: forger.keypair)).ok
+      let slotStage = TmpDir / ("forged-stage-slot-" & $i)
+      createDir(slotStage)
+      writeFile(slotStage / StagedPathSetName, encodePathSet(honest.pathSet))
+      let slotId = pathSetSlotIdentity(r, weak, 0)
+      check publishInProcess(PublishInProcessRequest(
+        entryKeyHex: deriveCacheEntryKeyHex(slotId), prefixDir: slotStage,
+        identity: slotId, endpoint: other.url, keypair: kp)).ok
+      var onOther = remote("forged-c" & $(i + 1))
+      onOther.endpoints[0].baseUrl = other.url
+      let found = lookupRemoteMemo(onOther, rootsOf(consumer), weak)
       checkpoint(found.reason)
       check found.hit.isNone
-    # Control: the honest record, republished by its producer, is used again.
+      stopServer(other.process)
+    # Control: the honest record, republished by its producer, is accepted
+    # as the entry it already is, and used.
     let id = memoRecordIdentity(r, weak, pathSetHash(honest.pathSet),
       honest.strongHex)
     let stage = TmpDir / "forged-stage-honest"
     stageMemoRecord(honest, stage)
-    check publishInProcess(PublishInProcessRequest(
+    let republished = publishInProcess(PublishInProcessRequest(
       entryKeyHex: deriveCacheEntryKeyHex(id), prefixDir: stage,
-      identity: id, endpoint: baseUrl, keypair: kp)).ok
+      identity: id, endpoint: baseUrl, keypair: kp))
+    checkpoint(republished.error)
+    check republished.ok
+    check republished.outcome == "unchanged"
     let again = lookupRemoteMemo(remote("forged-c-honest"), rootsOf(consumer),
       weak)
     checkpoint(again.reason)
@@ -460,9 +488,21 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     let id = memoRecordIdentity(r, weak, pathSetHash(honest.pathSet),
       honest.strongHex)
     proc publishStaged(stage: string) =
-      check publishInProcess(PublishInProcessRequest(
-        entryKeyHex: deriveCacheEntryKeyHex(id), prefixDir: stage,
-        identity: id, endpoint: baseUrl, keypair: kp)).ok
+      # Each record below replaces the one before it under the same key, by
+      # the same producer: the cache takes that only from a publish that
+      # names the manifest it replaces.
+      let key = deriveCacheEntryKeyHex(id)
+      let client = newHttpClient()
+      let current = client.get(baseUrl & "/manifests/" & key)
+      client.close()
+      let replaced =
+        if current.code == Http200: blake3lib.digest(current.body).toHex()
+        else: ""
+      let res = publishInProcess(PublishInProcessRequest(
+        entryKeyHex: key, prefixDir: stage, identity: id, endpoint: baseUrl,
+        keypair: kp, replaceManifestDigestHex: replaced))
+      checkpoint(res.error)
+      check res.ok
     # rbpm-v1, the pre-M17 layout: [tag, weak, pathSet, strong, outputs].
     let v1Stage = TmpDir / "legacy-stage-v1"
     createDir(v1Stage)

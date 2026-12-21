@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3703,
+    "nimTestBinaries": 3704,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 945,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3768
+    "testEntries": 3769
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2135,7 +2135,7 @@
       "integration": 2109,
       "platform/destructive": 233,
       "pure unit": 945,
-      "unclassified": 447
+      "unclassified": 448
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2367,9 +2367,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3703,
+    "nimTestBinaryCount": 3704,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3768
+    "testEntryCount": 3769
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13656,7 +13656,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_binary_cache_client/tests/test_publish_in_process.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13693,6 +13693,25 @@
       "source": "libs/repro_binary_cache_server/tests/t_a2_p2_rest_surface.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_publish_never_replaces_another_producers_entry",
+      "class": "unclassified",
+      "classificationReason": "imports `httpclient`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_server",
+        "repro_local_store",
+        "repro_peer_cache"
+      ],
+      "owner": "libs/repro_binary_cache_server",
+      "requiresReproBinary": false,
+      "source": "libs/repro_binary_cache_server/tests/t_publish_never_replaces_another_producers_entry.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

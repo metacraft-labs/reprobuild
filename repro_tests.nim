@@ -2341,6 +2341,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_binary_cache_server_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_binary_cache_server/tests/t_publish_never_replaces_another_producers_entry.nim",
+    binary: "build/test-bin/t_publish_never_replaces_another_producers_entry",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_binary_cache_server_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_binary_cache_server/tests/t_repro_binary_cache_https_publish_authz.nim",
     binary: "build/test-bin/t_repro_binary_cache_https_publish_authz",
     defines: @["ssl"],

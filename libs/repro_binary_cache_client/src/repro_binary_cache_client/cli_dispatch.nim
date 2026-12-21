@@ -108,6 +108,7 @@ import std/[httpclient, httpcore, net, os, strutils]
 when defined(ssl):
   import wrappers/openssl
 
+import blake3
 import ../repro_binary_cache_client
 import repro_dsl_stdlib/packages_schema
 import ./in_process as inProcessArchive
@@ -157,6 +158,7 @@ type
     providerRevision: string
     depHex: seq[string]
     options: seq[(string, string)]
+    replace: bool
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -412,6 +414,23 @@ proc cacheGenKey*(): int =
   echo pubHex
   return 0
 
+proc currentManifestDigestHex(baseUrl, hex: string): string =
+  ## The BLAKE3 hex of the manifest envelope the cache at ``baseUrl`` holds
+  ## for ``hex``, which a ``--replace`` publish names as the one it
+  ## replaces; empty when the cache holds none. Raises ``IOError`` when the
+  ## cache answers anything else.
+  let client = newCacheHttpClient(baseUrl, 15_000)
+  defer: client.close()
+  let resp = client.get(baseUrl & "/manifests/" & hex)
+  case int(resp.code)
+  of 200:
+    blake3.digest(resp.body).toHex()
+  of 404:
+    ""
+  else:
+    raise newException(IOError, "publish --replace: reading the current " &
+      "manifest of " & hex & " failed: HTTP " & $resp.code)
+
 proc publish(args: PublishArgs): int =
   ## M9.L.4-refactor Step A: thin wrapper that translates CLI flags +
   ## env vars into a ``PublishInProcessRequest`` and forwards to the
@@ -435,12 +454,26 @@ proc publish(args: PublishArgs): int =
       # refused by name, nothing generated (`loadProducerKeypair`).
       stderr.writeLine(e.msg)
       return 2
+  # `--replace` names the manifest the cache holds now; the server replaces
+  # it only when this producer signed it, and only if it is still that one
+  # when the publish arrives (Binary-Caches.md §"An entry is not replaced by
+  # another producer"). Without it a publish never replaces different
+  # content.
+  let replaced =
+    if args.replace:
+      try:
+        currentManifestDigestHex(defaultCacheUrl(), args.entryKeyHex)
+      except CatchableError as e:
+        stderr.writeLine(e.msg)
+        return 1
+    else: ""
   let req = PublishInProcessRequest(
     entryKeyHex: args.entryKeyHex,
     prefixDir: args.prefixDir,
     identity: idy,
     endpoint: defaultCacheUrl(),
-    keypair: kp)
+    keypair: kp,
+    replaceManifestDigestHex: replaced)
   let res = publishInProcess(req)
   if not res.ok:
     stderr.writeLine(res.error)
@@ -454,6 +487,10 @@ proc publish(args: PublishArgs): int =
       return 2
     return 1
   echo "published ", res.responseBody.strip()
+  if res.outcome == "unchanged":
+    echo "unchanged: this producer had already published the same content"
+  elif res.outcome == "replaced":
+    echo "replaced manifest blake3:", replaced
   # What a substitute-only profile edge pins (`expectedOutputDigest`): the
   # raw archive's digest, printed so the producer never computes it by
   # hand and never hashes a near-identical archive from another packer.
@@ -461,12 +498,13 @@ proc publish(args: PublishArgs): int =
   return 0
 
 proc cachePublish*(entryKey, prefixDir: string;
-                   identity: CacheIdentityValues): int =
-  ## ``repro cache publish <entry-key-hex> <prefix-dir> [identity-flags]``.
-  ## Raises ``CacheUsageError`` for a malformed ``--option`` and
-  ## ``ValueError`` for another malformed value; the exit codes are
+                   identity: CacheIdentityValues; replace = false): int =
+  ## ``repro cache publish <entry-key-hex> <prefix-dir> [identity-flags]
+  ## [--replace]``. Raises ``CacheUsageError`` for a malformed ``--option``
+  ## and ``ValueError`` for another malformed value; the exit codes are
   ## ``publish``'s.
   var args = identityArgsOf(identity)
   args.entryKeyHex = parseEntryKeyHex(entryKey)
   args.prefixDir = prefixDir
+  args.replace = replace
   publish(args)

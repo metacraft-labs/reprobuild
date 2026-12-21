@@ -44,7 +44,7 @@ proc runCacheCommand*(conf: ReproCommandLineCache): int =
     of ReproCommandLineCacheCommand.publish:
       let c = conf.publish
       return bcCliDispatch.cachePublish(c.entryKey, c.prefixDir,
-        cacheIdentityValuesOf(c))
+        cacheIdentityValuesOf(c), c.replace)
     of ReproCommandLineCacheCommand.deriveKey:
       return bcCliDispatch.cacheDeriveKey(cacheIdentityValuesOf(
         conf.deriveKey))

@@ -60,6 +60,22 @@ type
   PublishRequest* = object
     manifestBytes*: seq[byte]
     payloadBlocks*: seq[seq[byte]]
+    replaceManifestDigestHex*: string
+      ## Set from the ``X-Repro-Replace-Manifest`` header: the BLAKE3 of the
+      ## manifest envelope this publish is meant to replace. Empty for an
+      ## ordinary publish, which never replaces an entry with different
+      ## content (``handlePublish``).
+
+  PublishOutcome* = enum
+    poStored      ## the entry had no manifest; this one is stored
+    poUnchanged   ## the same producer already published the same content
+    poReplaced    ## the same producer replaced its own entry, by name
+
+  PublishConflictError* = object of CatchableError
+    ## Raised by ``handlePublish`` when the entry already has a manifest the
+    ## publish may not replace: another producer's, or the same producer's
+    ## with different content and no matching replacement digest. The HTTP
+    ## layer maps it to ``Http409``. Nothing is stored.
 
   PublishError* = object of CatchableError
     ## Raised on malformed multipart, missing manifest, or rejected
@@ -309,11 +325,82 @@ proc enforceSoftCap*(s: BinaryCacheServerState): LruEvictionReport =
 # Publish handler.
 # ---------------------------------------------------------------------------
 
-proc handlePublish*(s: BinaryCacheServerState;
-                    req: PublishRequest): BinaryCacheManifest =
+proc pubKeyHex(pub: PublicKeyBytes): string =
+  const HexChars = "0123456789abcdef"
+  for b in pub:
+    result.add(HexChars[int(b shr 4) and 0x0f])
+    result.add(HexChars[int(b) and 0x0f])
+
+proc existingEntryDecision(s: BinaryCacheServerState;
+                           manifest: BinaryCacheManifest;
+                           req: PublishRequest): tuple[outcome: PublishOutcome,
+                                                       previous: seq[byte]] =
+  ## Whether ``manifest`` may be stored over the entry's current manifest
+  ## (Binary-Caches.md §"An entry is not replaced by another producer").
+  ## Raises ``PublishConflictError`` when it may not; nothing has been
+  ## stored at that point.
+  ##
+  ## * No manifest: ``poStored`` (a replacement digest names nothing, so a
+  ##   publish that carries one is refused).
+  ## * Another producer's manifest: refused, whatever the content. One
+  ##   allowlisted key must not be able to rewrite every entry the cache
+  ##   holds, other producers' included.
+  ## * The same producer, the same signed content (only the signing time and
+  ##   the signature differ): ``poUnchanged``; the stored manifest stays.
+  ## * The same producer, different content: refused unless the publish
+  ##   names the BLAKE3 of the current envelope, the way an appliance
+  ##   re-pin replaces its own build-action entry; then ``poReplaced``.
+  ##
+  ## The server is one event loop and nothing between this decision and
+  ## ``storeManifest`` yields, so no other publish can interleave.
+  let hex = cacheEntryKeyHex(manifest.entryKey)
+  let wanted = req.replaceManifestDigestHex.strip().toLowerAscii()
+  let named =
+    if wanted.startsWith("blake3:"): wanted["blake3:".len .. ^1]
+    else: wanted
+  if not manifestExists(s, hex):
+    if named.len > 0:
+      raise newException(PublishConflictError,
+        "publish refused: it names manifest blake3:" & named &
+        " to replace, but entry " & hex & " has no manifest")
+    return (poStored, @[])
+  let previous = manifestRawBytes(s, hex)
+  let current =
+    try:
+      decodeManifest(previous)
+    except BinaryCacheCodecError as e:
+      raise newException(PublishConflictError,
+        "publish refused: entry " & hex & " holds a manifest that cannot " &
+        "be decoded (" & e.msg & "); it is not replaced")
+  if current.producerPubKey != manifest.producerPubKey:
+    raise newException(PublishConflictError,
+      "publish refused: entry " & hex & " is already published by " &
+      "producer " & pubKeyHex(current.producerPubKey) & "; a producer " &
+      "never replaces another producer's entry")
+  if sameSignedContent(current, manifest):
+    return (poUnchanged, previous)
+  let currentDigest = manifestEnvelopeDigestHex(previous)
+  if named.len == 0:
+    raise newException(PublishConflictError,
+      "publish refused: entry " & hex & " is already published by this " &
+      "producer with different content (current manifest blake3:" &
+      currentDigest & "); a replacement must name the manifest it " &
+      "replaces (`repro cache publish --replace`)")
+  if named != currentDigest:
+    raise newException(PublishConflictError,
+      "publish refused: it names manifest blake3:" & named &
+      " to replace, but entry " & hex & " holds blake3:" & currentDigest)
+  (poReplaced, previous)
+
+proc handlePublishWithOutcome*(s: BinaryCacheServerState;
+                               req: PublishRequest):
+    tuple[manifest: BinaryCacheManifest, outcome: PublishOutcome] =
   ## Validates + ingests a publish request. Returns the decoded
   ## manifest so the HTTP layer can echo the entry-key hex back to
-  ## the client.
+  ## the client, and what became of the entry's manifest.
+  ##
+  ## An entry that already has a manifest is decided by
+  ## ``existingEntryDecision`` before any payload byte is stored.
   ##
   ## Debt 2 / A4 P4 — hard-cap rejection: BEFORE any payload bytes
   ## are written to the CAS the handler projects the post-publish
@@ -355,6 +442,16 @@ proc handlePublish*(s: BinaryCacheServerState;
     raise newException(BinaryCacheSignatureError,
       "publish rejected: producer pubkey is not in the publicSigners " &
       "allowlist (authorized signature required)")
+  let hex = cacheEntryKeyHex(manifest.entryKey)
+  let decision =
+    try:
+      existingEntryDecision(s, manifest, req)
+    except PublishConflictError as e:
+      # The daemon's only record of a refused overwrite: there is no other
+      # audit log, and the store keeps nothing of a refused publish.
+      stderr.writeLine("repro-binary-cache: " & e.msg & " (publisher " &
+        pubKeyHex(manifest.producerPubKey) & ")")
+      raise
   # Hard-cap projection — runs BEFORE any storeCasBlob call so a
   # rejection leaves the on-disk footprint unchanged.
   if s.evictionPolicy.hardCapBytes > 0:
@@ -391,13 +488,30 @@ proc handlePublish*(s: BinaryCacheServerState;
         payloadDigestHex(payload) & ": declared " &
         $payload.declaredSize & ", got " & $attached.len)
   # All checks pass. Persist the manifest under
-  # ``manifests/<ab>/<key>.manifest``.
-  discard storeManifest(s, manifest)
+  # ``manifests/<ab>/<key>.manifest``, unless the same producer's same
+  # content is already there: that manifest stays as it is, and the
+  # payloads above have only restored any blob the soft cap had evicted.
+  case decision.outcome
+  of poUnchanged:
+    discard
+  of poReplaced:
+    let kept = retainReplacedManifest(s, hex, decision.previous)
+    discard storeManifest(s, manifest)
+    stderr.writeLine("repro-binary-cache: entry " & hex & " replaced by " &
+      "its producer " & pubKeyHex(manifest.producerPubKey) &
+      "; the previous manifest is kept at " & kept)
+  of poStored:
+    discard storeManifest(s, manifest)
   # Back under the soft cap before the next request is served. The sweep
   # runs after the manifest is stored, so an entry key pinned before its
   # entry was published already protects the payloads just stored.
   discard enforceSoftCap(s)
-  return manifest
+  return (manifest, decision.outcome)
+
+proc handlePublish*(s: BinaryCacheServerState;
+                    req: PublishRequest): BinaryCacheManifest =
+  ## ``handlePublishWithOutcome`` for a caller that needs only the manifest.
+  handlePublishWithOutcome(s, req).manifest
 
 # ---------------------------------------------------------------------------
 # HTTP routing.
@@ -411,6 +525,12 @@ const
   RoutePrefixManifests = "/manifests/"
   RoutePrefixPayloads = "/payloads/"
   RoutePrefixSentinel = "/sentinel/"
+  ReplaceManifestHeader* = "x-repro-replace-manifest"
+    ## On ``POST /publish``: the BLAKE3 hex of the manifest envelope the
+    ## publish replaces (its producer's own, ``existingEntryDecision``).
+  PublishOutcomeHeader* = "X-Repro-Publish-Outcome"
+    ## On a ``200`` from ``POST /publish``: ``stored``, ``unchanged`` or
+    ## ``replaced``.
   SentinelProducerHeader = "x-repro-producer"
   SentinelTtlHeader = "x-repro-sentinel-ttl"
 
@@ -527,8 +647,10 @@ proc handlePublishHttp(s: BinaryCacheServerState;
     except PublishError as e:
       await req.respond(Http400, e.msg)
       return
+  if req.headers.hasKey(ReplaceManifestHeader):
+    parsed.replaceManifestDigestHex = $req.headers[ReplaceManifestHeader]
   try:
-    let manifest = handlePublish(s, parsed)
+    let (manifest, outcome) = handlePublishWithOutcome(s, parsed)
     let hex = cacheEntryKeyHex(manifest.entryKey)
     # Auto-release any sentinel the publishing producer was holding
     # for this entry. The producer self-identifies via the same
@@ -543,7 +665,16 @@ proc handlePublishHttp(s: BinaryCacheServerState;
       discard releaseSentinelIfHeldBy(s, hex, producer)
     var headers = newHttpHeaders()
     headers["Content-Type"] = "text/plain; charset=utf-8"
+    headers[PublishOutcomeHeader] =
+      case outcome
+      of poStored: "stored"
+      of poUnchanged: "unchanged"
+      of poReplaced: "replaced"
     await req.respond(Http200, hex & "\n", headers)
+  except PublishConflictError as e:
+    var headers = newHttpHeaders()
+    headers["Content-Type"] = "text/plain; charset=utf-8"
+    await req.respond(Http409, e.msg & "\n", headers)
   except PublishCapacityError as e:
     # Map the hard-cap rejection to 507 Insufficient Storage. The
     # producer's retry logic sees a structured signal it can act on

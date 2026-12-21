@@ -30,12 +30,12 @@
 ##   lookup probes slots ``0, 1, …`` until the first miss.
 ##
 ## Record and outputs keys are functions of everything the record claims, so a
-## republish can only write the same claim again. The server overwrites a
-## republished key, so two publishers racing for one SLOT can lose a path set.
-## That costs a cache MISS and nothing else: a slot only tells a consumer which
-## strong fingerprint to compute, and the record it then reads is keyed by that
-## computation. A publisher re-reads its slot after writing it, which narrows
-## the window to near nothing.
+## republish can only write the same claim again. The server never lets a
+## publish replace another producer's entry, nor its own with different
+## content (Binary-Caches.md §"An entry is not replaced by another
+## producer"), so of two publishers racing for one free SLOT the second is
+## refused (``409``) and moves on to the next slot. A publisher re-reads its
+## slot after writing it, so a slot it lost is never counted as its own.
 ##
 ## ## What makes a hit safe
 ##
@@ -351,7 +351,8 @@ proc fetchEntry(remote: MemoRemote; identity: CacheEntryIdentity;
     removeQuietly(store)
 
 proc publishEntry(remote: MemoRemote; identity: CacheEntryIdentity;
-                  stageDir: string): tuple[ok: bool, reason: string] =
+                  stageDir: string):
+    tuple[ok: bool, status: int, reason: string] =
   let res = publishInProcess(PublishInProcessRequest(
     entryKeyHex: deriveCacheEntryKeyHex(identity),
     prefixDir: stageDir,
@@ -359,9 +360,10 @@ proc publishEntry(remote: MemoRemote; identity: CacheEntryIdentity;
     endpoint: remote.publishEndpoint,
     keypair: remote.keypair))
   if res.ok:
-    (true, "")
+    (true, res.statusCode, "")
   else:
-    (false, "publish failed (status " & $res.statusCode & "): " & res.error)
+    (false, res.statusCode,
+     "publish failed (status " & $res.statusCode & "): " & res.error)
 
 type
   SlotState = enum
@@ -653,7 +655,10 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
         continue
       let written = publishEntry(remote,
         pathSetSlotIdentity(remote, record.weakHex, slot), stage)
-      if not written.ok:
+      # A 409 is the cache refusing to replace a path set another publisher
+      # wrote into this slot after it read as free: read it back like any
+      # other write, and go on to the next slot if it is not ours.
+      if not written.ok and written.status != 409:
         result.reason = "record published, path set not: " & written.reason
         return
       # Another publisher may have taken the same free slot a moment
