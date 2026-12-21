@@ -544,7 +544,8 @@ list-standalone-gates:
 dev-shell-hooks:
     bash ./tests/test_dev_shell_entry_roots_its_closure.sh
     bash ./tests/test_dev_shell_writes_nothing_elsewhere.sh
-    bash ./tests/test_dev_shell_hooks_warning_names_the_command_it_ran.sh
+    bash ./tests/test_dev_shell_hook_check_writes_nothing.sh
+    bash ./tests/test_dev_shell_entry_from_scripts_writes_no_hook.sh
     bash ./tests/test_pre_commit_runs_lint_in_dev_shell.sh
     bash ./tests/test_pre_push_refuses_stale_suite_artifacts.sh
     bash ./tests/test_pre_push_refuses_stale_generated_user_docs.sh

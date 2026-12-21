@@ -58,6 +58,31 @@ class DevShellHookScopeTests(unittest.TestCase):
         self.initialize()
         self.assertFalse(self.allowed(self.root / "scripts"))
 
+    def test_subdirectory_of_a_linked_worktree_inside_a_hook_is_refused(self):
+        # SEC-1015: Git exports GIT_DIR (and GIT_INDEX_FILE) to a hook running
+        # in a linked worktree, and with GIT_DIR set `rev-parse
+        # --show-toplevel` answers the current directory. The commit-time
+        # lint enters the dev shell from <worktree>/scripts inside the
+        # pre-commit hook, so the probe must still refuse there.
+        self.initialize()
+        self.git("-c", "user.email=t@example.invalid", "-c", "user.name=T",
+                 "commit", "-q", "--no-verify", "-m", "fixture")
+        worktree = self.root / "linked"
+        self.git("worktree", "add", "-q", str(worktree))
+        git_dir = subprocess.run(
+            ["git", "-C", str(worktree), "rev-parse", "--absolute-git-dir"],
+            check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+        env = dict(os.environ, GIT_DIR=git_dir,
+                   GIT_INDEX_FILE=os.path.join(git_dir, "index"), GIT_PREFIX="")
+        result = subprocess.run([self.bash, str(PROBE)],
+                                cwd=worktree / "scripts", env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertNotEqual(result.returncode, 0)
+        # Control: the worktree's own top level, in the same environment.
+        result = subprocess.run([self.bash, str(PROBE)], cwd=worktree, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0)
+
     def test_non_repository_is_untouched(self):
         self.assertFalse(self.allowed())
 
