@@ -274,6 +274,12 @@ suite "a recipe compile takes io-mon from the workspace beside its own library":
     # refused -- against the switched io-mon, not against
     # nim-stackable-hooks.
     fx = makeFixture()
+    # io-mon one commit past P: still taken (at or ahead of its pin), but no
+    # longer the revision the engine was built with. At P it would be the
+    # engine's revision set beside the engine's nim-shm-gset (the control at
+    # the end).
+    writeFile(fx.ioMon / "src" / "ahead.txt", "ahead\n")
+    let ahead = commitAll(fx.ioMon, "ahead")
     let gset = fx.ws / "nim-shm-gset"
     sh("git checkout -q --orphan elsewhere", gset)
     writeFile(gset / "src" / "unrelated.txt", "unrelated\n")
@@ -296,6 +302,22 @@ suite "a recipe compile takes io-mon from the workspace beside its own library":
     check ("its workspace checkout " & gset & " was judged") in refusal
     check "STACKABLE_HOOKS_SRC" notin refusal
     check "CLI_SPEC_SRC" notin refusal
+    # Both revisions of io-mon are named: where it is, and the engine's.
+    check ("its checkout " & fx.ioMon & " is at " & ahead & ", not the " &
+      "revision " & fx.ioMonPin) in refusal
+    # The control: io-mon back at P, the engine's own revision, goes with
+    # the engine's nim-shm-gset.
+    sh("git checkout -q " & fx.ioMonPin, fx.ioMon)
+    var atPin: SiblingPackagePaths
+    var atPinRefusal = ""
+    try:
+      atPin = fx.resolve()
+    except SiblingSourceUnavailableError as err:
+      atPinRefusal = err.msg
+    checkpoint("io-mon at P: " & atPinRefusal)
+    check atPinRefusal == ""
+    check ("--path:" & fx.wsSrc("io-mon")) in atPin.flags
+    check ("--path:" & fx.engineCopyOf("SHM_GSET_SRC")) in atPin.flags
 
   test "REPRO_SIBLING_POLICY decides the io-mon checkout as it decides any sibling":
     # `=sibling` compiles a checkout as it is, so even the stale io-mon of
@@ -331,6 +353,25 @@ suite "a recipe compile takes io-mon from the workspace beside its own library":
     check ("IO_MON_SRC", fx.wsSrc("io-mon")) in paths.chosenRoots
 
     putEnv("REPRO_SIBLING_POLICY", "pin")
+    # `=pin` does not take the io-mon checkout ahead of P: the engine's copy
+    # of P stands in. nim-stackable-hooks, the recipe's own tree, is clean at
+    # exactly the revision the engine's source tree pins for it, so beside
+    # the engine's io-mon it is the engine's revision set -- the very tree
+    # that io-mon was built with -- and the set compiles.
+    refusal = ""
+    paths = SiblingPackagePaths()
+    try:
+      paths = fx.resolve()
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("=pin at the engine's pins: " & refusal)
+    check refusal == ""
+    check ("IO_MON_SRC", fx.engineCopyOf("IO_MON_SRC")) in paths.chosenRoots
+    check ("--path:" & fx.wsSrc("io-mon")) notin paths.flags
+    # Moved off its pin, nim-stackable-hooks is another revision set, and
+    # the io-mon `=pin` passed over is named.
+    writeFile(fx.hooks / "src" / "stackable_hooks.nim", "# moved on\n")
+    discard commitAll(fx.hooks, "moved")
     refusal = ""
     paths = SiblingPackagePaths()
     try:

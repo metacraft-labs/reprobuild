@@ -6811,6 +6811,124 @@ proc rootIsEngines(identity: EngineSourceIdentity;
     if samePackageRoot(engineRoot, root): return true
   false
 
+type EngineRevisionCheck = object
+  ## A workspace checkout of a bootstrap package compared with the revision
+  ## THIS engine was built with for it (`engineRevisionOf`).
+  checkout: string
+    ## the checkout the package root lies in; "" when the root is no
+    ## workspace git checkout
+  head: string
+    ## its HEAD; "" when it could not be read
+  enginePin: string
+    ## the revision this engine's own source tree pins for it; "" when the
+    ## engine cannot name its source tree or that tree pins nothing for it
+  enginePinRoot: string
+    ## that source tree
+  atEnginePin: bool
+    ## HEAD IS ``enginePin`` and the work tree is exactly that commit's tree
+    ## (``notExact`` empty): the checkout holds the tree the engine was built
+    ## with
+  notExact: string
+    ## when HEAD is ``enginePin`` but the work tree is not shown to be that
+    ## commit's tree, why, as a clause for the refusal ("it carries
+    ## uncommitted changes", ...); "" otherwise
+
+proc engineRevisionOf(identity: EngineSourceIdentity;
+    root: string): EngineRevisionCheck =
+  ## Whether the package root ``root`` -- a workspace checkout, or a tree in
+  ## one -- holds the revision this engine was built with. A revision fact,
+  ## not a path fact: the engine's copy of a package and a checkout of the
+  ## same commit are the same source.
+  ##
+  ## The engine's revision is the pin of its own source tree
+  ## (`EngineSourceIdentity.roots`), and only of one that is not a checkout:
+  ## a store copy or an installed layout IS the tree the engine was built
+  ## from, and the package build takes the package roots from the inputs
+  ## those pins name (`staleSiblingRoot` relies on the same fact). A
+  ## checkout's pins describe a tree being worked on, which says nothing
+  ## about what this engine was built with.
+  if root.len == 0:
+    return
+  let checkout = packageCheckoutOf(root)
+  if not sdkIsSourceCheckout(checkout):
+    return
+  result.checkout = checkout
+  let name = checkout.extractFilename()
+  for sourceRoot in identity.roots:
+    if sourceRoot.len == 0 or sdkIsSourceCheckout(sourceRoot):
+      continue
+    let pin = sdkPinnedSiblingRevision(sourceRoot, name)
+    if pin.len > 0:
+      result.enginePin = pin
+      result.enginePinRoot = sourceRoot
+      break
+  if result.enginePin.len == 0:
+    return
+  # Every question is asked with replace refs off: a `refs/replace/` entry
+  # would let HEAD name the pin while git reads another commit's tree.
+  proc ask(args: openArray[string]): tuple[output: string, code: int] =
+    siblingGitQuery(checkout, @["-c", "core.useReplaceRefs=false"] & @args)
+  let head = ask(["rev-parse", "--verify", "--end-of-options", "HEAD"])
+  if head.code != 0:
+    return
+  result.head = head.output.strip()
+  if cmpIgnoreCase(result.head, result.enginePin) != 0:
+    return
+  # HEAD is the pin. The checkout is the engine's tree only when what a
+  # compile reads from it is exactly that commit's tree, so each way a work
+  # tree can hold something else is ruled out. A check that cannot be made
+  # refuses, and says so: acceptance is the exception, the refusal the rule.
+  template notExact(why: string) = result.notExact = why
+  let top = ask(["rev-parse", "--show-toplevel"])
+  if top.code != 0:
+    notExact("git could not say where its work tree is")
+    return
+  if not samePackageRoot(top.output.strip(), checkout):
+    # A `.git` file or `core.worktree` pointing elsewhere: the files beside
+    # the package are not the ones git answers for.
+    notExact("its work tree is " & top.output.strip() & ", not the checkout")
+    return
+  let status = ask(["status", "--porcelain", "--untracked-files=all",
+    "--ignore-submodules=none"])
+  if status.code != 0:
+    notExact("git could not report its status")
+    return
+  if status.output.strip().len > 0:
+    # Untracked files count too: an untracked `.nim` beside the package is
+    # compiled, and since workspace roots come early on the search path it
+    # could shadow a module of another member or of the engine's io-mon.
+    notExact("it carries uncommitted changes or untracked files")
+    return
+  # Ignored Nim sources and configuration are compiled just the same, and
+  # `git status` does not show them.
+  let ignored = ask(["ls-files", "--others", "--ignored", "--exclude-standard",
+    "--", "*.nim", "*.nims", "nim.cfg", "*.nim.cfg", "*.nimcfg"])
+  if ignored.code != 0:
+    notExact("git could not list its ignored files")
+    return
+  if ignored.output.strip().len > 0:
+    notExact("it holds ignored Nim sources or configuration (" &
+      ignored.output.strip().splitLines()[0] & ")")
+    return
+  # A file git is told not to look at (assume-unchanged, `h`..`z` in
+  # `ls-files -v`; skip-worktree, `S`) can differ from HEAD unseen, and a
+  # sparse checkout leaves files of HEAD absent.
+  let flagged = ask(["ls-files", "-v"])
+  if flagged.code != 0:
+    notExact("git could not list its index")
+    return
+  for line in flagged.output.splitLines():
+    if line.len > 0 and (line[0] in {'a'..'z'} or line[0] == 'S'):
+      notExact("git is told to ignore changes to " &
+        (if line.len > 2: line[2 .. ^1] else: line) &
+        " (assume-unchanged or skip-worktree)")
+      return
+  let sparse = ask(["config", "--bool", "core.sparseCheckout"])
+  if sparse.output.strip() == "true":
+    notExact("it is a sparse checkout")
+    return
+  result.atEnginePin = true
+
 proc packageSideText(pkg: ResolvedBootstrapPackage): string =
   if pkg.engineCopy:
     "this engine's own copy"
@@ -6831,7 +6949,8 @@ type EngineCopyVerdict = object
     ## the way out for THAT checkout; "" for the generic remedy
 
 proc mixedPackageClosureRefusal(dependent, library: ResolvedBootstrapPackage;
-    verdict = EngineCopyVerdict()): string =
+    verdict = EngineCopyVerdict();
+    projectRevision = EngineRevisionCheck()): string =
   ## The refusal of a compile that would take ``dependent`` and ``library``,
   ## a library it builds on, from different sides
   ## (`bootstrapSiblingPackagePathFlagsFor`). ``verdict`` says why the one
@@ -6839,11 +6958,47 @@ proc mixedPackageClosureRefusal(dependent, library: ResolvedBootstrapPackage;
   ## "check its repository out beside the recipe's" sent the reader to a
   ## checkout that was already there, at the recipe's pin, and had been
   ## judged against another repository's pin.
+  ##
+  ## ``projectRevision`` compares the project's side, when it is a workspace
+  ## checkout, with the revision this engine was built with
+  ## (`engineRevisionOf`). A checkout AT that revision is never refused (it
+  ## is the engine's revision set), so one that reaches here is not, and the
+  ## refusal names both revisions: what the engine was built with is a fact
+  ## about the engine, and the checkout's distance from it is the mix.
   let engineSide = if dependent.engineCopy: dependent else: library
   let otherSide = if dependent.engineCopy: library else: dependent
   let because =
     if verdict.reason.len > 0: " (" & verdict.reason & ")" else: ""
-  let remedy =
+  let otherRevision =
+    if projectRevision.enginePin.len > 0 and projectRevision.head.len > 0:
+      (if projectRevision.notExact.len > 0:
+         # HEAD is the engine's revision, but the work tree is not shown to
+         # be that commit's tree.
+         " (its checkout " & projectRevision.checkout & " is at " &
+           projectRevision.enginePin & ", the revision " &
+           projectRevision.enginePinRoot & " pins for '" &
+           projectRevision.checkout.extractFilename() & "' and this engine " &
+           "was built with, but its work tree is not that commit's tree: " &
+           projectRevision.notExact & ")"
+       else:
+         " (its checkout " & projectRevision.checkout & " is at " &
+           projectRevision.head & ", not the revision " &
+           projectRevision.enginePin & " that " &
+           projectRevision.enginePinRoot & " pins for '" &
+           projectRevision.checkout.extractFilename() &
+           "' and this engine was built with)")
+    else: ""
+  let revisionRemedy =
+    if otherRevision.len > 0:
+      "; or bring " & projectRevision.checkout & " to the revision this " &
+        "engine was built with (`git -C " &
+        quoteShell(projectRevision.checkout) & " checkout " &
+        quoteShell(projectRevision.enginePin) & "`, with nothing in its " &
+        "work tree but that commit), which compiles it with this engine's " &
+        "own copy of " &
+        engineSide.envName
+    else: ""
+  let baseRemedy =
     if verdict.remedy.len > 0:
       verdict.remedy &
         (if samePackageRoot(markedPackageRoot(
@@ -6866,14 +7021,17 @@ proc mixedPackageClosureRefusal(dependent, library: ResolvedBootstrapPackage;
       " to the tree of the revision " & library.envName & " goes with; " &
       "or leave " & library.envName & " unset to compile against this " &
       "engine's own copies of both"
+  let remedy = baseRemedy & revisionRemedy
   "refusing to compile one package against a library from another " &
     "revision set: " & dependent.envName & " (" & dependent.marker &
     ") resolves to " & dependent.root & ", " & packageSideText(dependent) &
-    (if engineSide.envName == dependent.envName: because else: "") &
+    (if engineSide.envName == dependent.envName: because
+     else: otherRevision) &
     ", but " & library.envName & " (" & library.marker & "), a library " &
     "it builds on, resolves to " & library.root & ", " &
     packageSideText(library) &
-    (if engineSide.envName == library.envName: because else: "") &
+    (if engineSide.envName == library.envName: because
+     else: otherRevision) &
     ". The two were never built together, so " &
     "the compile would fail (or pass) on a mismatch that is not the " &
     "recipe's. " & remedy
@@ -7501,8 +7659,33 @@ proc bootstrapSiblingPackagePathFlagsFor*(reprobuildRoot: string;
             "builds on come from one side")
           resolvedPackages[l] = library
           continue
+      # The engine's copy beside a workspace checkout of exactly the
+      # revision this engine was built with for it (`engineRevisionOf`) is
+      # one revision set too: a revision fact, not a path fact. Measured
+      # 2026-12-06 on codetracer's lock refresh with an engine built from
+      # reprobuild d525c28bd5: io-mon's checkout was behind the engine's pin,
+      # so the engine's copy stood in for it, while nim-stackable-hooks,
+      # nim-shm-gset and nim-cli-spec sat at exactly the revisions the
+      # engine's own flake.lock pins -- the trees the engine's io-mon was
+      # built with -- and the set was refused as mixed. Asked only after the
+      # replacement above, so a project package still takes the project's
+      # acceptable checkout of a library first; a checkout at another
+      # revision, or carrying uncommitted changes, is still refused, naming
+      # both revisions.
+      let projectSide = if dependent.engineCopy: library else: dependent
+      let revision = engineRevisionOf(identity, projectSide.root)
+      if revision.atEnginePin:
+        notices.add("repro: notice: " & projectSide.envName & ": compiling " &
+          "the workspace checkout " & revision.checkout & " beside this " &
+          "engine's own copy of " &
+          (if dependent.engineCopy: dependent.envName else: library.envName) &
+          ": it is at " & revision.enginePin & ", the revision " &
+          revision.enginePinRoot & " pins and this engine was built with, " &
+          "so the two are one revision set")
+        continue
       refuse(mixedPackageClosureRefusal(dependent, library,
-        engineCopyVerdict(if dependent.engineCopy: dependent else: library)))
+        engineCopyVerdict(if dependent.engineCopy: dependent else: library),
+        revision))
   for pkg in resolvedPackages:
     result.chosenRoots.add((pkg.envName, pkg.root))
   if runquotaRoot.len > 0:

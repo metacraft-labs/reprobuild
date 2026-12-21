@@ -36,6 +36,23 @@
 ## process environment and working directory are mutated, so this binary runs
 ## on its own.
 ##
+## Libraries at the ENGINE's own pins: every recipe load in a workspace whose
+## io-mon checkout sat behind the engine's pin, beside libraries at exactly
+## the engine's pins, was refused, and only REPRO_SIBLING_POLICY=sibling got
+## past it. When io-mon is judged against this engine's pin (its project pins none),
+## found stale and replaced by the engine's copy, a library whose clean
+## workspace checkout is at exactly the revision the engine's source tree
+## pins for it -- the tree the engine's io-mon was built with -- is the
+## engine's revision set, not another one, and the compile goes ahead. A
+## library at another revision, or with uncommitted changes, is still
+## refused, and the refusal names both revisions. Unfixed (reprobuild
+## `agents` 920407b5f): "a project that pins no io-mon compiles its libraries
+## at the engine's pins beside the engine's io-mon" is refused with
+## "refusing to compile one package against a library from another revision
+## set: IO_MON_SRC ... this engine's own copy ... STACKABLE_HOOKS_SRC ...
+## the workspace checkout", and the refusal of a library off the engine's pin
+## names only io-mon's pin.
+##
 ## Unfixed (reprobuild `agents` e91f4daf90): the first case is refused with
 ## "refusing to compile one package against a library from another revision
 ## set: IO_MON_SRC ... this engine's own copy" and takes the engine's runquota
@@ -306,18 +323,58 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     sh("git checkout -q " & fx.revB, fx.ioMon)
     check ("--path:" & fx.wsSrc("io-mon")) in fx.resolve(fx.recipe).flags
 
-  test "a project that pins no io-mon is judged against the engine's pins":
-    # The engine's copy stands in for an io-mon the recipe's repository does
-    # not pin, and the libraries are the workspace's: still refused as a
-    # mixed set, and the refusal now says which pin the sibling was judged
-    # against and why it was rejected.
+  test "a project that pins no io-mon compiles its libraries at the engine's pins beside the engine's io-mon":
+    # The issue's case: io-mon's checkout (A) is judged against the engine's
+    # pin (B), found stale, and the engine's copy -- built for B -- stands in.
+    # The three libraries sit clean at exactly the revisions the engine's
+    # source tree pins for them, so they ARE the trees the engine's io-mon was
+    # built with: one revision set, compiled without a refusal and without
+    # `REPRO_SIBLING_POLICY=sibling`.
     fx = makeFixture()
     fx.writeProjectPins("")
+    var paths: SiblingPackagePaths
+    var refusal = ""
+    try:
+      paths = fx.resolve(fx.recipe)
+    except SiblingSourceUnavailableError as err:
+      refusal = err.msg
+    checkpoint("refusal: " & refusal)
+    checkpoint("resolved: " & $paths.flags)
+    checkpoint("notices: " & $paths.notices)
+    check refusal == ""
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    check ("--path:" & fx.wsSrc("io-mon")) notin paths.flags
+    check ("IO_MON_SRC", fx.engineIoMon) in paths.chosenRoots
+    # The stale io-mon checkout is displaced, so no other layer of the
+    # compile reaches it.
+    check fx.ioMon in paths.displaced
+    for (name, rev) in fx.libraryRevs:
+      check ("--path:" & fx.wsSrc(name)) in paths.flags
+      var said = false
+      for notice in paths.notices:
+        if (fx.ws / name) in notice and rev in notice and
+            "one revision set" in notice:
+          said = true
+      check said
+
+  test "a library off the engine's pin is still refused, naming both revisions":
+    # The one-side rule's protection is kept: the engine's io-mon beside a
+    # library checkout one commit past the revision it was built with is a
+    # mix, and the refusal now says so in the engine's terms -- the revision
+    # the engine was built with, and where the checkout is.
+    fx = makeFixture()
+    fx.writeProjectPins("")
+    let shmGset = fx.ws / "nim-shm-gset"
+    let pinned = headOf(shmGset)
+    writeFile(shmGset / "src" / "shm_gset.nim", "const newer* = true\n")
+    let ahead = commitAll(shmGset, "ahead")
     let refusal = fx.refusalOf(fx.recipe)
     checkpoint("refusal: " & refusal)
     check "refusing to compile one package against a library from another " &
       "revision set" in refusal
+    check "SHM_GSET_SRC" in refusal
     check fx.engineIoMon in refusal
+    # io-mon's verdict, as before: which pin it was judged against, and why.
     check ("its workspace checkout " & fx.ioMon & " was judged against the " &
       "revision " & fx.revB & " that " & fx.sdk & " pins for 'io-mon'") in
       refusal
@@ -326,22 +383,101 @@ suite "a recipe compile judges io-mon against the recipe's pins":
       refusal
     # The misleading remedy is gone: the checkout is already beside the recipe.
     check "check its repository out beside the recipe's" notin refusal
+    # The library's side: both revisions, and the way to the engine's.
+    check ("its checkout " & shmGset & " is at " & ahead & ", not the " &
+      "revision " & pinned & " that " & fx.sdk & " pins for 'nim-shm-gset' " &
+      "and this engine was built with") in refusal
+    check ("git -C " & quoteShell(shmGset) & " checkout " & pinned) in refusal
+    # The libraries still at the engine's pins are not refused.
+    check "STACKABLE_HOOKS_SRC" notin refusal
+    check "CLI_SPEC_SRC" notin refusal
+    # The control: back at the engine's pin, the set compiles.
+    sh("git checkout -q " & pinned, shmGset)
+    check ("--path:" & fx.wsSrc("nim-shm-gset")) in fx.resolve(fx.recipe).flags
+
+  test "a library at the engine's pin with uncommitted changes is refused":
+    # HEAD alone does not make a checkout the engine's tree: an uncommitted
+    # edit to a tracked file is not what the engine was built with.
+    fx = makeFixture()
+    fx.writeProjectPins("")
+    let hooks = fx.ws / "nim-stackable-hooks"
+    let pinned = headOf(hooks)
+    writeFile(hooks / "src" / "stackable_hooks.nim", "const edited* = true\n")
+    let refusal = fx.refusalOf(fx.recipe)
+    checkpoint("refusal: " & refusal)
+    check "STACKABLE_HOOKS_SRC" in refusal
+    check ("its checkout " & hooks & " is at " & pinned & ", the revision " &
+      fx.sdk & " pins for 'nim-stackable-hooks' and this engine was built " &
+      "with, but its work tree is not that commit's tree: it carries " &
+      "uncommitted changes or untracked files") in refusal
+    # The control: without the edit, the set compiles.
+    sh("git checkout -q -- .", hooks)
+    check ("--path:" & fx.wsSrc("nim-stackable-hooks")) in
+      fx.resolve(fx.recipe).flags
+
+  test "a library at the engine's pin with a file git does not show is refused":
+    # HEAD at the pin and a clean `git status --untracked-files=no` are not
+    # enough: whatever else sits in the work tree is compiled too, and a
+    # workspace root comes early on the search path, so a stray module there
+    # could shadow one of another member or of the engine's io-mon. Each
+    # way of holding such a file is refused, with a control after it.
+    fx = makeFixture()
+    fx.writeProjectPins("")
+    let hooks = fx.ws / "nim-stackable-hooks"
+    let marker = hooks / "src" / "stackable_hooks.nim"
+    template refusedBecause(why: string) =
+      block:
+        let refusal = fx.refusalOf(fx.recipe)
+        checkpoint("refusal: " & refusal)
+        check "STACKABLE_HOOKS_SRC" in refusal
+        check ("its work tree is not that commit's tree: " & why) in refusal
+    template accepted() =
+      check ("--path:" & fx.wsSrc("nim-stackable-hooks")) in
+        fx.resolve(fx.recipe).flags
+    accepted()
+    # An untracked module.
+    writeFile(hooks / "src" / "io_mon.nim", "const revision* = \"shadow\"\n")
+    refusedBecause("it carries uncommitted changes or untracked files")
+    removeFile(hooks / "src" / "io_mon.nim")
+    accepted()
+    # An ignored one: `git status` does not show it at all.
+    writeFile(hooks / ".git" / "info" / "exclude", "*.nim\n")
+    writeFile(hooks / "src" / "shadow.nim", "")
+    refusedBecause("it holds ignored Nim sources or configuration " &
+      "(src/shadow.nim)")
+    removeFile(hooks / "src" / "shadow.nim")
+    writeFile(hooks / ".git" / "info" / "exclude", "")
+    accepted()
+    # An edit git is told not to look at.
+    sh("git update-index --assume-unchanged src/stackable_hooks.nim", hooks)
+    writeFile(marker, "const edited* = true\n")
+    refusedBecause("git is told to ignore changes to " &
+      "src/stackable_hooks.nim (assume-unchanged or skip-worktree)")
+    sh("git update-index --no-assume-unchanged src/stackable_hooks.nim", hooks)
+    sh("git checkout -q -- .", hooks)
+    accepted()
+    sh("git update-index --skip-worktree src/stackable_hooks.nim", hooks)
+    refusedBecause("git is told to ignore changes to " &
+      "src/stackable_hooks.nim (assume-unchanged or skip-worktree)")
+    sh("git update-index --no-skip-worktree src/stackable_hooks.nim", hooks)
+    accepted()
 
   test "the engine's own recipe is judged against the engine's pins as before":
     fx = makeFixture()
     # The SDK's own recipe: its repository is the SDK. Judged against the
     # SDK's pin B, the sibling at A is replaced by the engine's copy built
-    # for B; the libraries meet the SDK's pins, so the set is mixed and
-    # refused -- what an engine always did here.
+    # for B; the libraries sit at the SDK's own pins, the trees that copy was
+    # built with, so the set is one revision set and compiles.
     var own = ""
+    var ownPaths: SiblingPackagePaths
     try:
-      discard bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.sdk.parentDir,
+      ownPaths = bootstrapSiblingPackagePathFlagsFor(fx.sdk, fx.sdk.parentDir,
         fx.identity, recipeConfigurationWorkspaceRoots(fx.recipe), fx.sdk)
     except SiblingSourceUnavailableError as err:
       own = err.msg
     checkpoint("own recipe: " & own)
-    check fx.engineIoMon in own
-    check "STACKABLE_HOOKS_SRC" in own
+    check own == ""
+    check ("--path:" & fx.engineIoMon) in ownPaths.flags
     # A reprobuild checkout in the workspace, pinning io-mon at A: its pins
     # are not consulted either; the engine's source tree's are.
     let checkout = fx.ws / "reprobuild"
@@ -353,10 +489,15 @@ suite "a recipe compile judges io-mon against the recipe's pins":
       lockEntry("io-mon", fx.revA) & "]\n")
     writeFile(checkout / "repro.nim", "")
     discard commitAll(checkout, "reprobuild")
-    let refusal = fx.refusalOf(checkout / "repro.nim")
-    checkpoint("refusal: " & refusal)
-    check fx.engineIoMon in refusal
-    check ("that " & fx.sdk & " pins for 'io-mon'") in refusal
+    let paths = fx.resolve(checkout / "repro.nim")
+    checkpoint("notices: " & $paths.notices)
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    check ("--path:" & fx.wsSrc("io-mon")) notin paths.flags
+    var judged = false
+    for notice in paths.notices:
+      if "IO_MON_SRC" in notice and fx.revB in notice and fx.sdk in notice:
+        judged = true
+    check judged
 
   test "a library's own recipe takes an io-mon checkout that passes the pin":
     # The measured case (2026-12-11, packaged engine without the fix, under
@@ -565,16 +706,23 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     fx = makeFixture()
     fx.writeProjectPins("")
     let producerRecipe = fx.makeProducer()
+    var paths: SiblingPackagePaths
     var refusal = ""
     try:
-      discard fx.resolveForBuild(producerRecipe, fx.project)
+      paths = fx.resolveForBuild(producerRecipe, fx.project)
     except SiblingSourceUnavailableError as err:
       refusal = err.msg
     checkpoint("refusal: " & refusal)
-    # The engine's copy stands in for io-mon, the libraries are the
-    # workspace's: the mixed set is refused, naming the engine's pin.
-    check fx.engineIoMon in refusal
-    check ("that " & fx.sdk & " pins for 'io-mon'") in refusal
+    # The engine's copy stands in for io-mon, judged stale against the
+    # engine's pin B; the libraries sit at the engine's own pins, so they go
+    # with it.
+    check refusal == ""
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    var judged = false
+    for notice in paths.notices:
+      if "IO_MON_SRC" in notice and fx.revB in notice and fx.sdk in notice:
+        judged = true
+    check judged
 
   test "a producer's own pin wins over the consumer's":
     # The producer pins io-mon at A, its checkout's revision; the consumer
@@ -621,13 +769,16 @@ suite "a recipe compile judges io-mon against the recipe's pins":
     check fromRepos.source == ".github/sibling-repos"
     # A rejected pin pins nothing: the project's `--version` for io-mon
     # leaves the engine's pin B, so the sibling at A is replaced by the
-    # engine's copy and the mixed set is refused -- naming the engine's pin,
-    # never `--version`.
+    # engine's copy -- the notice naming the engine's pin, never `--version`.
     fx.writeProjectPins("--version")
-    let refusal = fx.refusalOf(fx.recipe)
-    checkpoint("refusal: " & refusal)
-    check fx.engineIoMon in refusal
-    check "--version" notin refusal
+    let paths = fx.resolve(fx.recipe)
+    checkpoint("notices: " & $paths.notices)
+    check ("--path:" & fx.engineIoMon) in paths.flags
+    var judged = false
+    for notice in paths.notices:
+      check "--version" notin notice
+      if "IO_MON_SRC" in notice and fx.revB in notice: judged = true
+    check judged
     # git itself: even handed such a value, the observation passes it after
     # `--end-of-options`, so git reads it as a revision, never as an option.
     # A `git` in front of the real one records every argv it is given.
