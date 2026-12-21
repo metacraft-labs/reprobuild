@@ -23,10 +23,23 @@
 #       repair first realises it, `nix build --no-link '<pin installable>'`,
 #       then names the re-anchor command.
 #
+#   (5) anchors that only LOOK like P, each an executable a prefix, pattern or
+#       normalising comparison would take for it: `<P's out>-evil/bin/
+#       reprobuild` and `<P>-evil` (P's spelling as a string prefix), and
+#       `<P's out>/bin/../bin/reprobuild` and `<P's out>/./bin/reprobuild`
+#       (P itself, reached through `..` / `.`). Each is foreign, exactly
+#       like X: the comparison is string equality between paths in normal
+#       form (scripts/lib/hook_anchor.sh, hook_anchor_is_required).
+#   (6) a hostile recorded anchor -- a space, a `$(...)` and an ESC byte in
+#       it: the warning prints it %q-quoted, exactly, with no raw control
+#       byte, the quoted form reads back as the anchor without running the
+#       command substitution, and the repair command is the exact one above.
+#
 # scripts/anchored-engine-prefix.sh, the cargo shim's reading of the same
 # anchor, is run the same way: it answers P's prefix only for hooks anchored
-# to P, and for a foreign anchor (X, which ships a shim) prints nothing on
-# stdout and one warning naming X, P and the repair command.
+# to P, and for a foreign anchor (X, which ships a shim, and each anchor of
+# (5) and (6)) prints nothing on stdout and one warning naming the found
+# anchor (%q), P and the repair command.
 #
 # Every case is run twice, with and without the
 # REPRO_BINARY_CACHE_* variables home-manager injects even into `env -i`
@@ -64,6 +77,7 @@ RAN="$SCRATCH/ran.log"
 P="$SCRATCH/pin out/bin/reprobuild"
 X="$SCRATCH/build x/bin/reprobuild"
 REQUIRED="$P"
+FOUND="$X" # the anchor a warning must name as found
 INST="github:example/reprobuild/0123?narHash=sha256-x#packages.x86_64-linux.default"
 
 # A binary that rewrites every hook it can reach and records that it ran.
@@ -103,7 +117,10 @@ run_check() { # $1: with|without the binary-cache variables
 
 check_repair() { # $1: label, $2: output -- the warning's anchors and repair
 	local label="$1" out="$2" repair
-	case "$out" in *"required anchor: $REQUIRED"*) ;; *) fail "$label: the required anchor $REQUIRED is not named: $out" ;; esac
+	case "$out" in *"found anchor: $(printf '%q' "$FOUND"); required anchor: $(printf '%q' "$REQUIRED")"*) ;;
+	*) fail "$label: the found anchor $(printf '%q' "$FOUND") and the required anchor $(printf '%q' "$REQUIRED") are not named, %q-quoted: $out" ;;
+	esac
+	case "$out" in *$'\e'*) fail "$label: a raw ESC byte reached the warning: $(printf '%q' "$out")" ;; esac
 	repair="cd / && env -u REPROBUILD_REPRO $(printf '%q' "$REQUIRED") hooks ensure --vcs --re-anchor --no-write-report $(printf '%q' "$CHECKOUT")"
 	case "$out" in *"$repair"*) ;; *) fail "$label: the repair command is not '$repair': $out" ;; esac
 	case "$out" in *"--workspace-root"*) fail "$label: the repair names --workspace-root: $out" ;; esac
@@ -130,7 +147,6 @@ check_case() { # $1: label, $2: expected status (0|1)
 			[ "$STATUS" -ne 0 ] || fail "$label ($mode): exit 0 for a mismatched anchor"
 			[ "$(printf '%s\n' "$OUT" | grep -c '^warning:')" -eq 1 ] ||
 				fail "$label ($mode): expected ONE warning, got: $OUT"
-			case "$OUT" in *"found anchor: $X"*) ;; *) fail "$label ($mode): the found anchor $X is not named: $OUT" ;; esac
 			check_repair "$label ($mode)" "$OUT"
 		fi
 		if [ "$mode" = without ]; then
@@ -173,6 +189,40 @@ REQUIRED="$SCRATCH/absent pin/bin/reprobuild"
 check_case "(4) pinned engine absent" 1
 REQUIRED="$P"
 
+# ---- (5) anchors that only look like the pinned engine ------------------------
+P_OUT="$SCRATCH/pin out"
+LOOKALIKES=(
+	"$P_OUT-evil/bin/reprobuild"
+	"$P-evil"
+	"$P_OUT/bin/../bin/reprobuild"
+	"$P_OUT/./bin/reprobuild"
+)
+writer evil-out "$P_OUT-evil/bin/reprobuild"
+mkdir -p "$P_OUT-evil/libexec/repro-cargo-shim" "$P_OUT/libexec/repro-cargo-shim"
+writer evil-sibling "$P-evil"
+for lookalike in "${LOOKALIKES[@]}"; do
+	[ -x "$lookalike" ] || fail "fixture: the lookalike $lookalike is not an executable"
+	install_hooks "$lookalike"
+	FOUND="$lookalike"
+	check_case "(5) lookalike $(printf '%q' "$lookalike")" 1
+done
+
+# ---- (6) a hostile recorded anchor --------------------------------------------
+HOSTILE="$SCRATCH/evil \$(touch pwned)"$'\e[2J'"/bin/reprobuild"
+writer hostile "$HOSTILE"
+install_hooks "$HOSTILE"
+FOUND="$HOSTILE"
+check_case "(6) hostile anchor" 1
+quoted="$(printf '%q' "$HOSTILE")"
+case "$quoted" in *$'\e'*) fail "fixture: %q left a raw ESC byte in $quoted" ;; esac
+case "$OUT" in *"found anchor: $quoted; required anchor: "*) ;; *) fail "(6): the hostile anchor is not printed exactly as $quoted: $OUT" ;; esac
+# Read back as a shell word, the printed anchor is the anchor, and reading it
+# runs nothing.
+(cd "$SCRATCH" && readback="" && eval "readback=$quoted" && [ "$readback" = "$HOSTILE" ]) ||
+	fail "(6): the printed anchor $quoted does not read back as the recorded one"
+[ ! -e "$CHECKOUT/pwned" ] && [ ! -e "$SCRATCH/pwned" ] || fail "(6): the hostile anchor's command substitution ran"
+FOUND="$X"
+
 # ---- the cargo shim's reading: anchored-engine-prefix.sh ----------------------
 run_prefix() {
 	STATUS=0
@@ -184,15 +234,27 @@ install_hooks "$P"
 run_prefix
 [ "$STATUS" -eq 0 ] && [ "$PREFIX_OUT" = "$SCRATCH/pin out" ] && [ -z "$PREFIX_ERR" ] ||
 	fail "prefix, anchored to the pin: exit $STATUS, '$PREFIX_OUT', stderr: $PREFIX_ERR"
+prefix_refuses() { # $1: label -- hooks anchored to $FOUND get no shim
+	run_prefix
+	[ "$STATUS" -ne 0 ] && [ -z "$PREFIX_OUT" ] ||
+		fail "prefix, $1: exit $STATUS, '$PREFIX_OUT' (the foreign engine's prefix must not be answered)"
+	[ "$(printf '%s\n' "$PREFIX_ERR" | grep -c '^warning: no cargo shim:')" -eq 1 ] ||
+		fail "prefix, $1: expected ONE warning, got: $PREFIX_ERR"
+	check_repair "prefix, $1" "$PREFIX_ERR"
+	[ ! -e "$RAN" ] || fail "prefix, $1: a binary ran: $(cat "$RAN")"
+}
 mkdir -p "$SCRATCH/build x/libexec/repro-cargo-shim"
 install_hooks "$X"
-run_prefix
-[ "$STATUS" -ne 0 ] && [ -z "$PREFIX_OUT" ] ||
-	fail "prefix, a foreign anchor: exit $STATUS, '$PREFIX_OUT' (the foreign engine's prefix must not be answered)"
-[ "$(printf '%s\n' "$PREFIX_ERR" | grep -c '^warning: no cargo shim:')" -eq 1 ] ||
-	fail "prefix, a foreign anchor: expected ONE warning, got: $PREFIX_ERR"
-case "$PREFIX_ERR" in *"found anchor: $X"*) ;; *) fail "prefix: the found anchor $X is not named: $PREFIX_ERR" ;; esac
-check_repair "prefix, a foreign anchor" "$PREFIX_ERR"
-[ ! -e "$RAN" ] || fail "prefix: a binary ran: $(cat "$RAN")"
+FOUND="$X"
+prefix_refuses "a foreign anchor"
+for lookalike in "${LOOKALIKES[@]}"; do
+	install_hooks "$lookalike"
+	FOUND="$lookalike"
+	prefix_refuses "a lookalike anchor $(printf '%q' "$lookalike")"
+done
+install_hooks "$HOSTILE"
+FOUND="$HOSTILE"
+prefix_refuses "a hostile anchor"
+[ ! -e "$CHECKOUT/pwned" ] && [ ! -e "$SCRATCH/pwned" ] || fail "prefix: the hostile anchor's command substitution ran"
 
 echo OK

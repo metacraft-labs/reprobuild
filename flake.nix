@@ -3624,7 +3624,9 @@
               # writes no file, so entering a shell never changes the managed
               # hooks or which build they run; only an explicit
               # `hooks ensure --re-anchor` does. Shell entry is not write-free:
-              # at the top level of a Reprobuild checkout the installer above
+              # at the top level of a Reprobuild main checkout (in a linked
+              # worktree, which shares the main checkout's hooks directory, it
+              # writes no hook file and only reports) the installer above
               # (re)writes the pre-commit framework's hooks, one per
               # `default_install_hook_types` stage (pre-commit, pre-push), as
               # `<stage>.repro-local` beside a Reprobuild dispatcher or as

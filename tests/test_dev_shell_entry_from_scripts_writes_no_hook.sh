@@ -40,6 +40,17 @@
 # not run, and the shell printed one `no cargo shim` warning naming the anchor
 # found (X), the anchor required (P) and the repair command.
 #
+# And the push-time checks (scripts/pre_push_suite_checks.sh) enter the same
+# shell from scripts/ inside the pre-push hook, so a real `git push` from the
+# linked worktree to a local bare remote, whose stand-in pre-push dispatcher
+# runs them, must leave every hook file byte-identical and run neither planted
+# binary, and `git -C <temporary repository>` inside the shell must answer
+# about that repository. The copy's scripts/check_suite_case_counts.sh, the
+# first check the script runs in the shell, is replaced by a probe that
+# records that answer: under the GIT_DIR the hook carries it answers about
+# the pushing worktree instead, which is how the script without its scrub of
+# the hook's git environment fails here.
+#
 # It evaluates the real dev shell (minutes, cached after the first entry), so
 # it is run by `just dev-shell-hooks`, not on every commit.
 #
@@ -92,9 +103,14 @@ lint:
     command -v cargo > "$SEC1015_CARGO_OUT" || true
     git -C "$SEC1015_TMP_REPO" rev-parse --absolute-git-dir > "$SEC1015_GITDIR_OUT"
 JUSTFILE
-git -C "$CLONE" add Justfile
+# The push-time checks' first check, replaced by a probe of what it sees.
+cat >"$CLONE/scripts/check_suite_case_counts.sh" <<'PROBE'
+#!/usr/bin/env bash
+git -C "$SEC1015_TMP_REPO" rev-parse --absolute-git-dir > "$SEC1015_PUSH_GITDIR_OUT"
+PROBE
+git -C "$CLONE" add Justfile scripts/check_suite_case_counts.sh
 git -C "$CLONE" -c user.email=t@example.invalid -c user.name=T \
-	commit -q --no-verify -m "a lint recipe that reports what it sees"
+	commit -q --no-verify -m "a lint recipe and a push check that report what they see"
 TMP_REPO="$SCRATCH/temporary repository"
 git init -q "$TMP_REPO"
 
@@ -123,6 +139,10 @@ install_hooks() { # $1: the anchor to record
 		printf '#!/usr/bin/env sh\n# managed-by: reprobuild hooks ensure\nREPRO_INSTALLING_BUILD=%s\n' "$q" >"$HOOKS/$hook.repro-managed"
 	done
 	printf '[ -n "${SEC1015_LINT:-}" ] && exec bash "$PWD/scripts/pre_commit_lint.sh" 2>>"$SEC1015_ENTRY_ERR"\nexit 0\n' >>"$HOOKS/pre-commit"
+	# The checks' own verdict is not under test (the probe above stands in
+	# for the first); the probe's output says whether the shell ran.
+	# shellcheck disable=SC2016 # expanded by the hook, not here
+	printf '[ -n "${SEC1015_PUSH:-}" ] && bash "$PWD/scripts/pre_push_suite_checks.sh" >>"$SEC1015_ENTRY_ERR" 2>&1\nexit 0\n' >>"$HOOKS/pre-push"
 	chmod +x "$HOOKS"/*
 	before="$(snapshot)"
 }
@@ -160,8 +180,9 @@ commit_in() { # $1: the checkout to commit in, $2: the cargo expected (pinned|fo
 		warning="$(grep '^warning: no cargo shim' "$err")" ||
 			fail "$root: no 'no cargo shim' warning for a foreign anchor: $(tail -20 "$err")"
 		[ "$(printf '%s\n' "$warning" | wc -l)" -eq 1 ] || fail "$root: more than one no-shim warning: $warning"
-		case "$warning" in *"found anchor: $X/bin/reprobuild;"*) ;; *) fail "$root: the warning does not name the found anchor: $warning" ;; esac
-		case "$warning" in *"required anchor: $P."*) ;; *) fail "$root: the warning does not name the required anchor $P: $warning" ;; esac
+		# Both anchors are printed %q-quoted (X's path has a space in it).
+		case "$warning" in *"found anchor: $(printf '%q' "$X/bin/reprobuild");"*) ;; *) fail "$root: the warning does not name the found anchor, %q-quoted: $warning" ;; esac
+		case "$warning" in *"required anchor: $(printf '%q' "$P")."*) ;; *) fail "$root: the warning does not name the required anchor $P: $warning" ;; esac
 		repair="cd / && env -u REPROBUILD_REPRO $(printf '%q' "$P") hooks ensure --vcs --re-anchor --no-write-report $(printf '%q' "$root")"
 		case "$warning" in *"$repair"*) ;; *) fail "$root: the warning does not carry the repair '$repair': $warning" ;; esac
 	fi
@@ -174,6 +195,24 @@ git -C "$CLONE" worktree add -q "$WT" HEAD
 mkdir -p "$WT/build/bin"
 cp "$CLONE/build/bin/repro" "$WT/build/bin/repro"
 commit_in "$WT" pinned
+push_from() { # $1: the checkout to push from
+	local root="$1" gitdir="$SCRATCH/push-gitdir.out" err="$SCRATCH/enter.err"
+	rm -f "$gitdir" "$RAN"
+	: >"$err"
+	SEC1015_PUSH=1 PATH="$STUB_ROOT/bin:$PATH" \
+		SEC1015_PUSH_GITDIR_OUT="$gitdir" SEC1015_TMP_REPO="$TMP_REPO" \
+		SEC1015_ENTRY_ERR="$err" \
+		git -C "$root" push -q "$REMOTE" HEAD:refs/heads/pushed ||
+		fail "$root: the push failed: $(tail -20 "$err")"
+	[ "$(snapshot)" = "$before" ] || fail "$root: hook files changed during the push"
+	[ ! -e "$RAN" ] || fail "$root: a planted binary ran during the push: $(cat "$RAN")"
+	[ -e "$gitdir" ] || fail "$root: the push-time checks did not run: $(tail -20 "$err")"
+	[ "$(cat "$gitdir")" = "$TMP_REPO/.git" ] ||
+		fail "$root: inside the push-time checks, git -C <temporary repository> answered '$(cat "$gitdir")'"
+}
+REMOTE="$SCRATCH/remote.git"
+git init -q --bare "$REMOTE"
+push_from "$WT"
 install_hooks "$X/bin/reprobuild"
 commit_in "$CLONE" foreign
 echo OK

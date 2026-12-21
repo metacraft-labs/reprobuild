@@ -25,6 +25,28 @@ hook_anchor_recorded() { # $1: <hooks dir>/<hook>.repro-managed
 	printf '%s\n' "$anchor"
 }
 
+# True only when the recorded anchor $1 IS the required anchor $2: exact
+# string equality, never a prefix or pattern match, and only between paths
+# already in normal form -- absolute, with no `.`, `..` or empty component
+# and no trailing slash. Neither side is normalised first: an anchor that
+# merely resolves to the pinned engine (`<pin>/../<pin>/bin/reprobuild`) is
+# not the anchor `hooks ensure` records for it, and one that only shares its
+# spelling as a prefix (`<pin>-evil/bin/reprobuild`,
+# `<pin>/bin/reprobuild-evil`) is another engine.
+hook_anchor_is_required() { # $1: recorded anchor, $2: required anchor
+	local path
+	for path in "$1" "$2"; do
+		case "$path" in
+		/*) ;;
+		*) return 1 ;;
+		esac
+		case "$path/" in
+		*//* | */./* | */../*) return 1 ;;
+		esac
+	done
+	[ "$1" = "$2" ]
+}
+
 # Print the repair advice: the re-anchor command, run with the pinned engine.
 # When that engine is not on this host (never built or substituted here), the
 # command alone would name a binary that does not exist, so the advice

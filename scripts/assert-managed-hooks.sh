@@ -16,7 +16,8 @@
 # `hooks ensure --vcs --re-anchor`, never by entering a shell. It reads each
 # managed body's recorded anchor (`REPRO_INSTALLING_BUILD=`) and, when a
 # managed stage is missing or displaced, or an anchor is missing, foreign
-# (not the required one) or dangling (gone), prints ONE warning naming the
+# (not exactly the required one: scripts/lib/hook_anchor.sh,
+# hook_anchor_is_required) or dangling (gone), prints ONE warning naming the
 # anchor found, the anchor required and the repair command (preceded by the
 # `nix build` that realises the pinned engine when it is absent).
 #
@@ -61,7 +62,7 @@ if [ -n "$hooks_dir" ]; then
 		[ "$seen" = 1 ] || found+=("$anchor")
 		if [ ! -x "$anchor" ]; then
 			problems+=("$hook anchor is gone")
-		elif [ -n "$required" ] && [ "$anchor" != "$required" ]; then
+		elif [ -n "$required" ] && ! hook_anchor_is_required "$anchor" "$required"; then
 			problems+=("$hook anchor is not the pinned engine")
 		fi
 	done
@@ -70,8 +71,17 @@ fi
 if [ "${#problems[@]}" -eq 0 ]; then
 	exit 0
 fi
-found_text="${found[*]:-<none>}"
+# Both anchors are printed %q-quoted: a recorded anchor is whatever the hook
+# file says, and must not put control characters on the terminal or shell
+# syntax beside the repair command.
+found_text="<none>"
+if [ "${#found[@]}" -gt 0 ]; then
+	found_text="$(printf '%q ' "${found[@]}")"
+	found_text="${found_text% }"
+fi
+required_text="<unknown>"
+[ -z "$required" ] || required_text="$(printf '%q' "$required")"
 printf 'warning: the managed hooks of %q do not run the pinned engine (%s); found anchor: %s; required anchor: %s; nothing was changed. Repair: %s\n' \
-	"$root" "$(IFS=';'; printf '%s' "${problems[*]}")" "$found_text" "${required:-<unknown>}" \
+	"$root" "$(IFS=';'; printf '%s' "${problems[*]}")" "$found_text" "$required_text" \
 	"$(hook_anchor_repair "$root" "$required" "$installable")" >&2
 exit 1

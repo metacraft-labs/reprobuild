@@ -14,11 +14,12 @@
 # set there moves the top of the tree just as GIT_DIR does. Anything a hook
 # starts that asks Git about a directory of its own -- the dev shell's
 # checkout guard, the commit-time lint and every test it runs -- must run
-# without them. Both users source this file, so the list cannot drift between
+# without them. Every user sources this file, so the list cannot drift between
 # them:
 #
 #   scripts/is_reprobuild_checkout.sh   the dev shell's checkout guard
 #   scripts/pre_commit_lint.sh          before it enters the dev shell
+#   scripts/pre_push_suite_checks.sh    before it enters the dev shell
 #
 # The names come from Git itself where it can say: `git rev-parse
 # --local-env-vars` lists every variable that binds a repository (the list

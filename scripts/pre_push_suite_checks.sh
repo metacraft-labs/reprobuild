@@ -107,7 +107,19 @@ fi
 
 # shellcheck source=scripts/lib/rooted_dev_shell.sh
 source "$repo_root/scripts/lib/rooted_dev_shell.sh"
+# shellcheck source=scripts/lib/git_hook_env.sh
+source "$repo_root/scripts/lib/git_hook_env.sh"
 profile="$(rooted_dev_shell_profile "$repo_root")"
+# SEC-1015, as in scripts/pre_commit_lint.sh: the dev shell and the checks in
+# it start without the repository bindings Git exported to this hook
+# (scripts/lib/git_hook_env.sh). Under the GIT_DIR a linked worktree's hook
+# carries, the shell's checkout guard misreads `scripts/` as the top level and
+# its hook step runs mid-push, and every `git -C <dir>` the checks make answers
+# about the pushing worktree. Everything above that reads the push's own git
+# state (the pushed commit, HEAD, the status, the temporary worktree) has
+# already run with them; from here the repository is named by the working
+# directory alone.
+scrub_git_hook_env
 cd "$repo_root/scripts"
 # A subshell, because rooted_dev_shell_exec execs: the temporary worktree must
 # still be removed when the checks return.

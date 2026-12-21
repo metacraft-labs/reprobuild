@@ -36,19 +36,24 @@ root="$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)" || :
 root="${root:-${1:-$PWD}}"
 anchor="$(hook_anchor_recorded "$hooks_dir/pre-push.repro-managed")" ||
 	no_shim "$(printf 'no managed hook of %q records an anchor' "$root")"
-# The equality gate: the shim is the pinned engine's or none.
+# The equality gate: the shim is the pinned engine's or none. Exact equality
+# of two paths in normal form (hook_anchor_is_required), never a prefix match.
 reason=""
 if [ -z "$required" ]; then
 	reason="the dev shell named no pinned engine to check against"
-elif [ "$anchor" != "$required" ]; then
+elif ! hook_anchor_is_required "$anchor" "$required"; then
 	reason="anchored to a foreign engine"
 fi
 if [ ! -x "$anchor" ]; then
 	reason="${reason:+$reason; }the anchored engine is gone"
 fi
 if [ -n "$reason" ]; then
-	no_shim "$(printf 'the managed hooks of %q are not anchored to the pinned engine (%s); found anchor: %s; required anchor: %s. Repair: %s' \
-		"$root" "$reason" "$anchor" "${required:-<unknown>}" \
+	# %q, as scripts/assert-managed-hooks.sh prints them: the recorded anchor
+	# is whatever the hook file says.
+	required_text="<unknown>"
+	[ -z "$required" ] || required_text="$(printf '%q' "$required")"
+	no_shim "$(printf 'the managed hooks of %q are not anchored to the pinned engine (%s); found anchor: %q; required anchor: %s. Repair: %s' \
+		"$root" "$reason" "$anchor" "$required_text" \
 		"$(hook_anchor_repair "$root" "$required" "$installable")")"
 fi
 printf '%s\n' "$(dirname -- "$(dirname -- "$anchor")")"

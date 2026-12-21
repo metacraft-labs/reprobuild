@@ -11,6 +11,9 @@
 # Where a dispatcher holds a hook slot, the check is written as
 # `<hook>.repro-local`, which the dispatcher runs.
 #
+# In a linked worktree, whose hooks directory is the main checkout's, it
+# writes no hook file and only reports what it would write (below).
+#
 #   bash scripts/install-git-hooks.sh /path/to/pre-commit
 set -euo pipefail
 pre_commit=$1
@@ -70,6 +73,23 @@ for stage in "${stages[@]}"; do
 	fi
 	targets+=("$hook")
 done
+# A LINKED worktree shares its hooks directory with the main checkout and
+# every other worktree of the repository (SEC-1015): a hook written from here
+# would make the whole repository run this worktree's pre-commit, from a
+# shell entered in this one worktree. So a linked worktree writes no hook
+# file, only says what it would write; the hooks are installed from the main
+# checkout. A per-worktree hooks directory (core.hooksPath set through
+# extensions.worktreeConfig, inside this worktree's own git directory) is not
+# shared and is installed as usual.
+git_dir=$(git rev-parse --path-format=absolute --git-dir)
+common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
+if [[ $git_dir != "$common_dir" && $hooks_dir/ != "$git_dir"/* ]]; then
+	for index in "${!stages[@]}"; do
+		printf 'git-hooks: %q is a linked worktree sharing %q; not writing %q (the %s hook). Run the installer from the main checkout to install it.\n' \
+			"$repo_root" "$hooks_dir" "${targets[$index]}" "${stages[$index]}" >&2
+	done
+	exit 0
+fi
 mkdir -p "$hooks_dir"
 for index in "${!stages[@]}"; do
 	hook="${targets[$index]}"
