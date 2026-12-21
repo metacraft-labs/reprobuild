@@ -83,6 +83,53 @@ class DevShellHookScopeTests(unittest.TestCase):
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.assertEqual(result.returncode, 0)
 
+    def test_probe_runs_git_without_injected_configuration(self):
+        # SEC-1015: `git -c <key>=<value> commit` reaches the hook as
+        # GIT_CONFIG_PARAMETERS, and GIT_CONFIG_COUNT / GIT_CONFIG_KEY_<n> /
+        # GIT_CONFIG_VALUE_<n> inject configuration the same way; either
+        # changes what every `git` the probe runs reads. A `git` first on
+        # PATH records the GIT_* environment of each call it receives (other
+        # than the scrub's own `rev-parse --local-env-vars`, which runs
+        # before anything is dropped) and hands it to the real one.
+        self.initialize()
+        real_git = shutil.which("git")
+        stubs = self.root / "stub-bin"
+        stubs.mkdir()
+        log = self.root / "git-env.log"
+        wrapper = stubs / "git"
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in "rev-parse --local-env-vars") ;; *)\n'
+            f'  {{ echo "call: $*"; env | grep "^GIT_"; }} >> "{log}" ;;\n'
+            "esac\n"
+            f'exec "{real_git}" "$@"\n', encoding="ascii")
+        wrapper.chmod(0o755)
+        injected = dict(
+            GIT_CONFIG_PARAMETERS="'safe.directory'='*'",
+            GIT_CONFIG_COUNT="2",
+            GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0="*",
+            GIT_CONFIG_KEY_1="core.worktree", GIT_CONFIG_VALUE_1=str(self.root),
+            GIT_GRAFT_FILE=str(self.root / "grafts"),
+            GIT_REPLACE_REF_BASE="refs/elsewhere/",
+            GIT_NO_REPLACE_OBJECTS="1",
+            GIT_SHALLOW_FILE=str(self.root / "shallow"))
+        env = dict(os.environ, PATH=f"{stubs}{os.pathsep}{os.environ['PATH']}",
+                   **injected)
+        # Control: the recorder does see the injection when nothing drops it.
+        subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=self.root,
+                       env=env, check=True, stdout=subprocess.PIPE)
+        recorded = log.read_text(encoding="ascii")
+        for name in injected:
+            self.assertIn(f"{name}=", recorded)
+        log.unlink()
+        result = subprocess.run([self.bash, str(PROBE)], cwd=self.root, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        recorded = log.read_text(encoding="ascii")
+        self.assertIn("call: rev-parse --show-toplevel", recorded)
+        for name in injected:
+            self.assertNotIn(f"{name}=", recorded)
+
     def test_non_repository_is_untouched(self):
         self.assertFalse(self.allowed())
 

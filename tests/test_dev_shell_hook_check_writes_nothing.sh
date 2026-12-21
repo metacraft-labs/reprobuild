@@ -16,8 +16,19 @@
 # and X included), the check exits non-zero, and ONE warning names the anchor
 # found (X), the anchor required (P) and the repair command
 # `cd / && env -u REPROBUILD_REPRO <P> hooks ensure --vcs --re-anchor
-# --no-write-report <checkout>`. Control: the hooks are anchored to P, so no
-# warning and exit 0. Every case is run twice, with and without the
+# --no-write-report <checkout>`, with no `nix build` step while P exists.
+# Control: the hooks are anchored to P, so no warning and exit 0.
+#
+#   (4) the pinned engine is not on this host (P absent from the store): the
+#       repair first realises it, `nix build --no-link '<pin installable>'`,
+#       then names the re-anchor command.
+#
+# scripts/anchored-engine-prefix.sh, the cargo shim's reading of the same
+# anchor, is run the same way: it answers P's prefix only for hooks anchored
+# to P, and for a foreign anchor (X, which ships a shim) prints nothing on
+# stdout and one warning naming X, P and the repair command.
+#
+# Every case is run twice, with and without the
 # REPRO_BINARY_CACHE_* variables home-manager injects even into `env -i`
 # login shells, and must give byte-identical results: they never influence
 # which engine is checked against.
@@ -30,6 +41,7 @@
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$REPO/scripts/assert-managed-hooks.sh"
+PREFIX_SCRIPT="$REPO/scripts/anchored-engine-prefix.sh"
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -39,7 +51,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 STUBS="$SCRATCH/stub-bin"
 mkdir -p "$STUBS"
 TOOLDIRS=""
-for tool in bash git grep sed cat; do
+for tool in bash git grep sed cat dirname; do
 	dir="$(dirname "$(command -v "$tool")")"
 	case ":$TOOLDIRS:" in *":$dir:"*) ;; *) TOOLDIRS="${TOOLDIRS:+$TOOLDIRS:}$dir" ;; esac
 done
@@ -51,6 +63,8 @@ HOOKS="$CHECKOUT/.git/hooks"
 RAN="$SCRATCH/ran.log"
 P="$SCRATCH/pin out/bin/reprobuild"
 X="$SCRATCH/build x/bin/reprobuild"
+REQUIRED="$P"
+INST="github:example/reprobuild/0123?narHash=sha256-x#packages.x86_64-linux.default"
 
 # A binary that rewrites every hook it can reach and records that it ran.
 writer() {
@@ -84,7 +98,21 @@ run_check() { # $1: with|without the binary-cache variables
 	fi
 	STATUS=0
 	OUT="$(cd "$CHECKOUT" && env -i HOME="$SCRATCH/home" PATH="$STUBS:$TOOLDIRS" \
-		${cache[@]+"${cache[@]}"} "$BASH_BIN" "$SCRIPT" "$CHECKOUT" "$P" 2>&1)" || STATUS=$?
+		${cache[@]+"${cache[@]}"} "$BASH_BIN" "$SCRIPT" "$CHECKOUT" "$REQUIRED" "$INST" 2>&1)" || STATUS=$?
+}
+
+check_repair() { # $1: label, $2: output -- the warning's anchors and repair
+	local label="$1" out="$2" repair
+	case "$out" in *"required anchor: $REQUIRED"*) ;; *) fail "$label: the required anchor $REQUIRED is not named: $out" ;; esac
+	repair="cd / && env -u REPROBUILD_REPRO $(printf '%q' "$REQUIRED") hooks ensure --vcs --re-anchor --no-write-report $(printf '%q' "$CHECKOUT")"
+	case "$out" in *"$repair"*) ;; *) fail "$label: the repair command is not '$repair': $out" ;; esac
+	case "$out" in *"--workspace-root"*) fail "$label: the repair names --workspace-root: $out" ;; esac
+	if [ -x "$REQUIRED" ]; then
+		case "$out" in *"nix build"*) fail "$label: a realise step for a pinned engine that exists: $out" ;; esac
+	else
+		case "$out" in *"realise it first with: nix build --no-link '$INST'; then run: $repair"*) ;;
+		*) fail "$label: the pinned engine is absent and the repair does not realise it first: $out" ;; esac
+	fi
 }
 
 check_case() { # $1: label, $2: expected status (0|1)
@@ -103,11 +131,7 @@ check_case() { # $1: label, $2: expected status (0|1)
 			[ "$(printf '%s\n' "$OUT" | grep -c '^warning:')" -eq 1 ] ||
 				fail "$label ($mode): expected ONE warning, got: $OUT"
 			case "$OUT" in *"found anchor: $X"*) ;; *) fail "$label ($mode): the found anchor $X is not named: $OUT" ;; esac
-			case "$OUT" in *"required anchor: $P"*) ;; *) fail "$label ($mode): the required anchor $P is not named: $OUT" ;; esac
-			local repair
-			repair="cd / && env -u REPROBUILD_REPRO $(printf '%q' "$P") hooks ensure --vcs --re-anchor --no-write-report $(printf '%q' "$CHECKOUT")"
-			case "$OUT" in *"$repair"*) ;; *) fail "$label ($mode): the repair command is not '$repair': $OUT" ;; esac
-			case "$OUT" in *"--workspace-root"*) fail "$label ($mode): the repair names --workspace-root: $OUT" ;; esac
+			check_repair "$label ($mode)" "$OUT"
 		fi
 		if [ "$mode" = without ]; then
 			first_out="$OUT"
@@ -140,5 +164,35 @@ install_hooks "$X"
 writer build-bin "$CHECKOUT/build/bin/repro"
 rm -rf "$SCRATCH/build x"
 check_case "(3) dangling anchor" 1
+rm -rf "$CHECKOUT/build" "$STUBS/repro"
+
+# ---- (4) the pinned engine is not on this host --------------------------------
+writer x "$X"
+install_hooks "$X"
+REQUIRED="$SCRATCH/absent pin/bin/reprobuild"
+check_case "(4) pinned engine absent" 1
+REQUIRED="$P"
+
+# ---- the cargo shim's reading: anchored-engine-prefix.sh ----------------------
+run_prefix() {
+	STATUS=0
+	PREFIX_OUT="$(cd "$CHECKOUT" && env -i HOME="$SCRATCH/home" PATH="$STUBS:$TOOLDIRS" \
+		"$BASH_BIN" "$PREFIX_SCRIPT" "$CHECKOUT" "$REQUIRED" "$INST" 2>"$SCRATCH/prefix.err")" || STATUS=$?
+	PREFIX_ERR="$(cat "$SCRATCH/prefix.err")"
+}
+install_hooks "$P"
+run_prefix
+[ "$STATUS" -eq 0 ] && [ "$PREFIX_OUT" = "$SCRATCH/pin out" ] && [ -z "$PREFIX_ERR" ] ||
+	fail "prefix, anchored to the pin: exit $STATUS, '$PREFIX_OUT', stderr: $PREFIX_ERR"
+mkdir -p "$SCRATCH/build x/libexec/repro-cargo-shim"
+install_hooks "$X"
+run_prefix
+[ "$STATUS" -ne 0 ] && [ -z "$PREFIX_OUT" ] ||
+	fail "prefix, a foreign anchor: exit $STATUS, '$PREFIX_OUT' (the foreign engine's prefix must not be answered)"
+[ "$(printf '%s\n' "$PREFIX_ERR" | grep -c '^warning: no cargo shim:')" -eq 1 ] ||
+	fail "prefix, a foreign anchor: expected ONE warning, got: $PREFIX_ERR"
+case "$PREFIX_ERR" in *"found anchor: $X"*) ;; *) fail "prefix: the found anchor $X is not named: $PREFIX_ERR" ;; esac
+check_repair "prefix, a foreign anchor" "$PREFIX_ERR"
+[ ! -e "$RAN" ] || fail "prefix: a binary ran: $(cat "$RAN")"
 
 echo OK

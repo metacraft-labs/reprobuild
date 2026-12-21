@@ -2,20 +2,23 @@
 # CHECK the Reprobuild-managed git hooks of a checkout against the pinned
 # engine. Run by the dev shell's shellHook on every entry (flake.nix):
 #
-#   assert-managed-hooks.sh <checkout> <required-anchor>
+#   assert-managed-hooks.sh <checkout> <required-anchor> [<pin installable>]
 #
 # <required-anchor> is the pinned engine the hooks must be anchored to,
 # `<pin out path>/bin/reprobuild`, which the flake derives from the org pin
-# record it locks. Nothing else decides it.
+# record it locks (nix/reprobuild-pin-anchor.nix). Nothing else decides it.
+# <pin installable> is the flake installable that builds that engine; the
+# repair advice names it when the engine is not on this host.
 #
-# It only reads (SEC-1015). It resolves no `repro` -- not from PATH, not from
-# <checkout>/build/bin -- runs none, and writes nothing: which build a
-# repository's hooks run is changed only by an explicit
+# This script only reads (SEC-1015). It resolves no `repro` -- not from
+# PATH, not from <checkout>/build/bin -- runs none, and writes no file: which
+# build a repository's managed hooks run is changed only by an explicit
 # `hooks ensure --vcs --re-anchor`, never by entering a shell. It reads each
 # managed body's recorded anchor (`REPRO_INSTALLING_BUILD=`) and, when a
 # managed stage is missing or displaced, or an anchor is missing, foreign
 # (not the required one) or dangling (gone), prints ONE warning naming the
-# anchor found, the anchor required and the repair command.
+# anchor found, the anchor required and the repair command (preceded by the
+# `nix build` that realises the pinned engine when it is absent).
 #
 # Exit status: 0 when every stage is wired and anchored to the required
 # engine, 1 otherwise. The shellHook ignores the status (the shell still
@@ -24,6 +27,9 @@
 # Tested by tests/test_dev_shell_hook_check_writes_nothing.sh.
 root="${1:-$PWD}"
 required="${2:-}"
+installable="${3:-}"
+# shellcheck source=scripts/lib/hook_anchor.sh
+. "${REPRO_HOOK_ANCHOR_LIB:-$(dirname -- "${BASH_SOURCE[0]}")/lib/hook_anchor.sh}"
 hooks_dir="$(git -C "$root" rev-parse --path-format=absolute --git-path hooks 2>/dev/null)" || hooks_dir=""
 
 problems=()
@@ -45,12 +51,7 @@ if [ -n "$hooks_dir" ]; then
 			problems+=("$hook has no managed body")
 			continue
 		fi
-		line="$(grep -m1 '^REPRO_INSTALLING_BUILD=' "$managed" 2>/dev/null)" || line=""
-		anchor="${line#REPRO_INSTALLING_BUILD=}"
-		# The body writes the value POSIX-quoted when it needs quoting.
-		case "$anchor" in
-		\'*\') anchor="${anchor#\'}"; anchor="${anchor%\'}"; anchor="${anchor//\'\"\'\"\'/\'}" ;;
-		esac
+		anchor="$(hook_anchor_recorded "$managed")" || anchor=""
 		if [ -z "$anchor" ]; then
 			problems+=("$hook records no anchor")
 			continue
@@ -70,7 +71,7 @@ if [ "${#problems[@]}" -eq 0 ]; then
 	exit 0
 fi
 found_text="${found[*]:-<none>}"
-pin_bin="${required:-<pinned engine>}"
-printf 'warning: the managed hooks of %q do not run the pinned engine (%s); found anchor: %s; required anchor: %s; nothing was changed. Repair: cd / && env -u REPROBUILD_REPRO %q hooks ensure --vcs --re-anchor --no-write-report %q\n' \
-	"$root" "$(IFS=';'; printf '%s' "${problems[*]}")" "$found_text" "${required:-<unknown>}" "$pin_bin" "$root" >&2
+printf 'warning: the managed hooks of %q do not run the pinned engine (%s); found anchor: %s; required anchor: %s; nothing was changed. Repair: %s\n' \
+	"$root" "$(IFS=';'; printf '%s' "${problems[*]}")" "$found_text" "${required:-<unknown>}" \
+	"$(hook_anchor_repair "$root" "$required" "$installable")" >&2
 exit 1

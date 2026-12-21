@@ -3556,27 +3556,40 @@
                 ln -s ${pkgs.llvm}/bin/llvm-objcopy $out/bin/llvm-objcopy
               '')
             ];
-            shellHook = siblingCheckoutSourcesHook + ''
+            shellHook =
+              let
+                # The org pin's engine (`anchor`, `<out>/bin/reprobuild`) and
+                # the installable that builds it. The cargo shim and the hook
+                # check below both compare the hooks' recorded anchor with it.
+                pinnedEngine = import ./nix/reprobuild-pin-anchor.nix
+                  metacraft-github-actions.pins pkgs.stdenv.hostPlatform.system;
+                pinnedEngineArgs = "${pkgs.lib.escapeShellArg pinnedEngine.anchor} ${pkgs.lib.escapeShellArg pinnedEngine.installable}";
+                hookAnchorLib = "REPRO_HOOK_ANCHOR_LIB=${./scripts/lib/hook_anchor.sh}";
+              in
+              siblingCheckoutSourcesHook + ''
               # The cargo shim (reprobuild `repro-cargo-shim`, installed as
               # libexec/repro-cargo-shim/cargo beside the `repro` that ships it) records which
               # units of the target directory a build keeps live, so the daily `repro cargo gc`
               # can free the rest; without a recorded live set gc never touches a target
               # directory. reprobuild docs/cargo-gc.md.
               # The shim is taken from the engine this checkout's managed hooks are
-              # anchored to (scripts/anchored-engine-prefix.sh reads the anchor from the
-              # hook file), never from whichever `repro` PATH finds (SEC-1015). Without an
-              # anchored engine that ships it, there is no shim, and the shell says so.
+              # anchored to, and only when that anchor IS the org pin's engine
+              # (scripts/anchored-engine-prefix.sh reads the anchor from the hook file
+              # and compares it with the pinned anchor exactly), never from whichever
+              # `repro` PATH finds and never from a foreign anchor (SEC-1015). Otherwise
+              # there is no shim, and the script says why, with the repair command.
               # Only on Linux until the shim is verified on macOS; REPRO_CARGO_SHIM_DIR
               # names the directory explicitly and opts in on any host.
               # REPRO_CARGO_RECORD=0 switches recording off at run time.
               _cargo_shim_dir="''${REPRO_CARGO_SHIM_DIR:-}"
               if [ -z "$_cargo_shim_dir" ] && [ "$(uname -s)" = Linux ]; then
                 if _cargo_shim_prefix="$(PATH=${pkgs.git}/bin:${pkgs.coreutils}/bin:${pkgs.gnugrep}/bin:$PATH \
-                     ${pkgs.bash}/bin/bash ${./scripts/anchored-engine-prefix.sh} "$PWD")"; then
+                     ${hookAnchorLib} ${pkgs.bash}/bin/bash ${./scripts/anchored-engine-prefix.sh} \
+                     "$PWD" ${pinnedEngineArgs})"; then
                   _cargo_shim_dir="$_cargo_shim_prefix/libexec/repro-cargo-shim"
-                fi
-                if [ ! -x "$_cargo_shim_dir/cargo" ]; then
-                  echo "warning: no cargo shim: the engine this checkout's managed hooks are anchored to ships none (or no anchor is recorded); 'repro cargo gc' will not see this shell's builds. Set REPRO_CARGO_SHIM_DIR to use one explicitly." >&2
+                  if [ ! -x "$_cargo_shim_dir/cargo" ]; then
+                    echo "warning: no cargo shim: the pinned engine $_cargo_shim_prefix ships none; 'repro cargo gc' will not see this shell's builds. Set REPRO_CARGO_SHIM_DIR to use one explicitly." >&2
+                  fi
                 fi
               fi
               if [ -x "$_cargo_shim_dir/cargo" ]; then
@@ -3607,13 +3620,21 @@
               # CHECK the Reprobuild-managed hooks on every entry (SEC-1015)
               # against the org pin's engine: a missing or displaced stage, or
               # an anchor that is missing, foreign or gone, is said in one
-              # warning with the repair command. It runs no repro and writes
-              # nothing, so entering a shell never changes which build the
-              # hooks run; only an explicit `hooks ensure --re-anchor` does.
-              # Its non-zero status never fails the shell.
-              ${pkgs.bash}/bin/bash ${./scripts/assert-managed-hooks.sh} "$PWD" \
-                ${pkgs.lib.escapeShellArg (import ./nix/reprobuild-pin-anchor.nix
-                  metacraft-github-actions.pins pkgs.stdenv.hostPlatform.system)} || :
+              # warning with the repair command. The check runs no repro and
+              # writes no file, so entering a shell never changes the managed
+              # hooks or which build they run; only an explicit
+              # `hooks ensure --re-anchor` does. Shell entry is not write-free:
+              # at the top level of a Reprobuild checkout the installer above
+              # (re)writes the pre-commit framework's hooks, one per
+              # `default_install_hook_types` stage (pre-commit, pre-push), as
+              # `<stage>.repro-local` beside a Reprobuild dispatcher or as
+              # `<stage>` where no dispatcher holds the slot, only over a file
+              # it or pre-commit/prek generated, and it restores a
+              # .pre-commit-config.yaml left as a /nix/store symlink from
+              # HEAD. It never writes a dispatcher, a `.repro-managed` body or
+              # an anchor. The check's non-zero status never fails the shell.
+              ${hookAnchorLib} ${pkgs.bash}/bin/bash ${./scripts/assert-managed-hooks.sh} \
+                "$PWD" ${pinnedEngineArgs} || :
               fi
             ''
             + pkgs.lib.optionalString pkgs.stdenv.isLinux ''
