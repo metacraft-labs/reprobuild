@@ -8,9 +8,11 @@
 # and fail in another.
 #
 # The shell is entered from `scripts/`, not from the top level. Entered from
-# the top level, the shell hook installs the git hooks and runs `repro hooks
-# ensure` (guarded by scripts/is_reprobuild_checkout.sh); a commit must not
-# rewrite the hooks that are running it. Everything else about the shell is
+# the top level, the shell hook installs the pre-commit framework's hook and
+# checks the managed hooks (guarded by scripts/is_reprobuild_checkout.sh); a
+# commit must not rewrite the hooks that are running it. The hook's git
+# environment is removed first (below), or the guard misreads `scripts/` as
+# the top level in a linked worktree. Everything else about the shell is
 # the same from a subdirectory: the sibling-checkout rebinding keys on `git
 # rev-parse --show-toplevel`, which a subdirectory answers identically. `just`
 # runs the recipe in the Justfile's directory, so the lint sees the whole tree.
@@ -113,9 +115,26 @@ regeneration_only() {
 
 # shellcheck source=scripts/lib/rooted_dev_shell.sh
 source "$repo_root/scripts/lib/rooted_dev_shell.sh"
+# shellcheck source=scripts/lib/git_hook_env.sh
+source "$repo_root/scripts/lib/git_hook_env.sh"
 profile="$(rooted_dev_shell_profile "$repo_root")"
+# Decided WITH the hook's environment: `regeneration_only` reads the staged
+# tree (`git diff --cached`, `git write-tree`, `:repro.lock`), and for
+# `git commit -a` or `git commit -- <paths>` that is the index GIT_INDEX_FILE
+# names, not .git/index. It is the only step here that needs the commit's
+# index; the lint below grades the working tree.
+regeneration=0
+if (regeneration_only); then regeneration=1; fi
+# SEC-1015: the dev shell and everything the lint runs in it start without
+# the repository bindings Git exported to this hook
+# (scripts/lib/git_hook_env.sh). Under the GIT_DIR a linked worktree's hook
+# carries, the shell's checkout guard passed in scripts/ and re-anchored the
+# hooks running this commit, and every `git -C <temporary repository>` a test
+# makes answered about this worktree instead (a `git init` there
+# re-initialised it). The repository is named by the working directory alone.
+scrub_git_hook_env
 cd "$repo_root/scripts"
-if (regeneration_only); then
+if [ "$regeneration" = 1 ]; then
 	echo "pre_commit_lint: only generated suite artifacts are authored here; running the gates that grade them, not the full lint"
 	# The generator rewrites repro_tests.nim in place; pre-commit fails the
 	# commit if that changes the tree, which is the check that the committed

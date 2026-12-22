@@ -1954,7 +1954,13 @@ package reprobuild:
         source = source,
         actionId = pyActionId,
         extraInputs = if hookScopeTest:
-          @["scripts/is_reprobuild_checkout.sh", "flake.nix"]
+          # The checkout guard and the git-env scrub it sources; the hook
+          # installer it runs in a linked worktree and the main checkout; the
+          # push-time checks it runs inside a real `git push`, which source
+          # the same scrub; and the flake whose shell hook it reads.
+          @["scripts/is_reprobuild_checkout.sh", "scripts/lib/git_hook_env.sh",
+            "scripts/install-git-hooks.sh", "scripts/pre_push_suite_checks.sh",
+            "flake.nix"]
         elif nixCacheTest:
           # It runs the helper against a fake `nix` it writes itself.
           @["tools/reprobuild-nix-daemon/reprobuild-nix-daemon"]
@@ -2028,9 +2034,16 @@ package reprobuild:
             "recipes/repro-daemon-worker/syscalls",
             "libs/repro_distributed_worker/c/repro_lease_floor_syscalls.h"]
         else: @[])
+      # Real bash and git throughout. The rest are the commands the scripts
+      # under test and the test's stand-ins run: `dirname` (the guard and the
+      # push-time checks locate their lib/), `awk`, `grep`, `mkdir`, `chmod`
+      # and `readlink` (the installer), and `env` and `grep` (the recording
+      # `git` wrapper and the stand-in dev shell).
       when not defined(windows):
         if hookScopeTest:
-          appendRegisteredActionToolIdentityRefs(pyExecute.id, ["bash", "git"])
+          appendRegisteredActionToolIdentityRefs(pyExecute.id,
+            ["bash", "git", "dirname", "env", "grep", "awk", "mkdir", "chmod",
+              "readlink"])
       if bumpVersionTest:
         appendRegisteredActionToolIdentityRefs(pyExecute.id,
           ["bash", "perl", "sed", "grep"])
