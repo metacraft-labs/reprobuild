@@ -40813,6 +40813,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "self-spawn marker isMainModule"),
   TestSpec(
+    source: "tests/integration/test_sam_netdenied_name_service_socket_is_denied_not_reported.nim",
+    binary: "build/test-bin/test_sam_netdenied_name_service_socket_is_denied_not_reported",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker isMainModule"),
+  TestSpec(
     source: "tests/integration/test_sam_netdenied_stale_socket_is_answered_not_reported.nim",
     binary: "build/test-bin/test_sam_netdenied_stale_socket_is_answered_not_reported",
     defines: @[],
