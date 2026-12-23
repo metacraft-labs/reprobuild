@@ -2341,6 +2341,7 @@ tests/integration/t_clone_refuses_option_shaped_lock_and_manifest_urls.nim	nim	3
 tests/integration/t_closed_launch_pins_its_environment.nim	nim	3
 tests/integration/t_cloud_adapter_launches_nothing_in_ci.nim	nim	18
 tests/integration/t_cloud_attestation_launch_manifest_identity.nim	nim	28
+tests/integration/t_cmake_build_report_and_graph_inspection_name_actions_alike.nim	nim	1
 tests/integration/t_cmake_fresh_configure.nim	nim	1
 tests/integration/t_cmake_install_mirror_tools.nim	nim	1
 tests/integration/t_commit_gate_defaults_to_gate_mode.nim	nim	1

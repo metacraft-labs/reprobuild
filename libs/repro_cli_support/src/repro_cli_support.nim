@@ -15330,6 +15330,70 @@ proc profilesPortability[T](profiles: openArray[T]): string =
   elif anyPortable and anyLocal: "mixed"
   else: "local-only"
 
+type
+  CmakeDirectRoute = object
+    ## The Tier 2a / 2c route (Provider-Compile-Tiering.md §"2a" and §"2c"):
+    ## a CMake build directory whose ``trycompile.rbsz`` is graphed by the
+    ## shipped ``repro-cmake-trycompile-provider`` instead of by compiling
+    ## the ``reprobuild.nim`` the generator writes beside it.
+    metadataPath: string
+    providerBinary: string
+
+  CmakeDirectGraph = object
+    ## What the direct provider produced for one project root.
+    metadata: TryCompileMetadata
+    identity: PathOnlyBuildIdentity
+    refresh: ProviderRefreshReport
+
+proc cmakeDirectRoute(projectRoot, publicCliPath: string;
+                      mode: ToolProvisioningMode): Option[CmakeDirectRoute] =
+  ## Whether a build of ``projectRoot`` takes the direct-provider route.
+  ##
+  ## THE ONE PREDICATE, used by ``executeBuildTarget`` and by
+  ## ``prepareBuildGraphInspection``. The two files the generator writes do
+  ## not describe the same graph: ``reprobuild.nim`` names a link-only
+  ## target with a one-action ``target(name, link)``, which renames the edge
+  ## (``DirectTargetAliases``), while the envelope lists the target's compile
+  ## and link actions and so renames nothing. The action id is part of the
+  ## action's key, so an inspection that graphed ``reprobuild.nim`` while the
+  ## build graphed the envelope named every link differently from the build
+  ## report and computed the key of an action the build never ran. Whichever
+  ## file the build reads, the inspection must read it too, and deciding it
+  ## in one place is what keeps that true.
+  ##
+  ## The route needs path-only tool provisioning (the envelope's actions are
+  ## inline-exec with resolved compiler paths), the envelope, and the
+  ## provider binary installed beside this ``repro``.
+  let metadataPath = projectRoot / "trycompile.rbsz"
+  if mode != tpmPathOnly or not fileExists(extendedPath(metadataPath)):
+    return none(CmakeDirectRoute)
+  let providerBinary = siblingTryCompileProviderPath(publicCliPath)
+  if providerBinary.len == 0:
+    return none(CmakeDirectRoute)
+  some(CmakeDirectRoute(metadataPath: metadataPath,
+    providerBinary: providerBinary))
+
+proc refreshCmakeDirectGraph(route: CmakeDirectRoute;
+                             projectRoot, outDir, pathEnv: string):
+    CmakeDirectGraph =
+  ## Run (or reuse) the direct provider's graph for ``projectRoot``, under the
+  ## identity a build of it is lowered against. Shared by the build and the
+  ## graph inspection so both see one snapshot in one provider-graph store.
+  result.metadata = decodeTryCompileMetadata(
+    toBytes(readFile(extendedPath(route.metadataPath))))
+  result.identity = cmakeDirectBuildIdentity(result.metadata, pathEnv)
+  result.refresh = refreshReadableProviderGraph(RefreshConfig(
+    storeRoot: providerGraphStoreRoot(outDir / "provider-graph"),
+    projectId: TryCompileProviderPackageName,
+    providerBinaryPath: route.providerBinary,
+    providerArtifactId: TryCompileProviderArtifactId,
+    rootEntryPointId: TryCompileProviderRootEntryPointId,
+    rootArguments: projectRoot,
+    namespace: TryCompileProviderNamespace,
+    lockSliceId: digestHex(result.identity.interfaceFingerprint),
+    activity: "build",
+    providerWorkingDir: projectRoot))
+
 proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
                         publicCliPath: string;
                         selectDefaultAction = false;
@@ -16462,11 +16526,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   # artifact id is a constant per ``repro`` release so every TryCompile
   # against the same toolchain shares a cache key.
   # Per Provider-Compile-Tiering.md §"2a — repro-cmake-trycompile-provider".
-  let tryCompileMetaPath = result.projectRoot / "trycompile.rbsz"
-  let tryCompileProviderBinary = siblingTryCompileProviderPath(publicCliPath)
-  if mode == tpmPathOnly and
-      fileExists(extendedPath(tryCompileMetaPath)) and
-      tryCompileProviderBinary.len > 0:
+  # The route decision and the graph refresh are ``cmakeDirectRoute`` /
+  # ``refreshCmakeDirectGraph``, which the graph inspection calls too.
+  let directRoute = cmakeDirectRoute(result.projectRoot, publicCliPath, mode)
+  if directRoute.isSome:
+    let tryCompileMetaPath = directRoute.get().metadataPath
+    let tryCompileProviderBinary = directRoute.get().providerBinary
     invocationFastPath =
       if prepareOnly: "tier2c-direct-prepare"
       else: "tier2a-trycompile-direct"
@@ -16476,22 +16541,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     logSummary("providerBinary: " & tryCompileProviderBinary)
     logSummary("providerArtifact: " & TryCompileProviderArtifactId)
     logSummary("runQuotaSocket: " & runQuotaSocketDiagnostic())
-    let metadata = decodeTryCompileMetadata(
-      toBytes(readFile(extendedPath(tryCompileMetaPath))))
-    let synthIdentity = cmakeDirectBuildIdentity(metadata, pathEnv)
     let providerGraphStart = statStart(statsEnabled)
     progressRenderer.renderPhase("refreshing trycompile provider graph")
-    let refresh = refreshReadableProviderGraph(RefreshConfig(
-      storeRoot: providerGraphStoreRoot(outDir / "provider-graph"),
-      projectId: TryCompileProviderPackageName,
-      providerBinaryPath: tryCompileProviderBinary,
-      providerArtifactId: TryCompileProviderArtifactId,
-      rootEntryPointId: TryCompileProviderRootEntryPointId,
-      rootArguments: result.projectRoot,
-      namespace: TryCompileProviderNamespace,
-      lockSliceId: digestHex(synthIdentity.interfaceFingerprint),
-      activity: "build",
-      providerWorkingDir: result.projectRoot))
+    let directGraph = refreshCmakeDirectGraph(directRoute.get(),
+      result.projectRoot, outDir, pathEnv)
+    let synthIdentity = directGraph.identity
+    let refresh = directGraph.refresh
     finishStat(buildStats, statsEnabled, "repro provider graph refresh",
       providerGraphStart)
     logSummary("providerGraphSnapshot: " & refresh.persistedSnapshotPath)
@@ -38931,14 +38986,61 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   var parsedTarget = parseBuildTarget(target)
   parsedTarget.modulePath = absolutePath(parsedTarget.modulePath)
   let modulePath = parsedTarget.modulePath
-  if not fileExists(extendedPath(modulePath)):
-    raise newException(IOError, "build target module not found: " & modulePath)
   let outDir = outputDirForTarget(parsedTarget, workRoot)
   let projectRoot = projectRootForModule(modulePath)
   result.target = target
   result.modulePath = modulePath
   result.projectRoot = projectRoot
   result.outDir = outDir
+
+  # A CMake build directory the build graphs through the direct provider is
+  # inspected through it as well: the generated ``reprobuild.nim`` beside the
+  # envelope names its links differently, and the action id is part of the
+  # key (see ``cmakeDirectRoute``). Like the build, the route needs no
+  # ``reprobuild.nim`` at all, and it merges no project extensions.
+  let directRoute = cmakeDirectRoute(projectRoot, publicCliPath, mode)
+  if directRoute.isSome:
+    let route = directRoute.get()
+    let directGraph = refreshCmakeDirectGraph(route, projectRoot, outDir,
+      getEnv("PATH"))
+    result.interfacePath = route.metadataPath
+    result.toolProvisioning = tpmPathOnly
+    result.toolIdentity = directGraph.identity
+    result.providerBinaryPath = route.providerBinary
+    result.providerArtifactId = TryCompileProviderArtifactId
+    result.snapshot = directGraph.refresh.snapshot
+    result.providerGraphSnapshotPath =
+      directGraph.refresh.persistedSnapshotPath
+    result.providerInvocations = directGraph.refresh.invoked.len
+    result.providerGraphCacheHit = directGraph.refresh.invoked.len == 0
+    result.defaultActionId = defaultBuildActionId(result.snapshot)
+    result.targetExportTable = aggregateTargetExportTable(result.snapshot)
+    for fragment in result.snapshot.fragments:
+      for node in fragment.nodes:
+        if node.kind == gnkMetadata and
+            node.stableName == "reprobuild.build-target.v1":
+          let targetDef = decodeBuildTargetPayload(toBytes(node.payload))
+          if result.explicitTargetNames.find(targetDef.name) < 0:
+            result.explicitTargetNames.add(targetDef.name)
+    if not lowerGraph:
+      return
+    var selectedActionId =
+      if selectedActionOverride.len > 0: selectedActionOverride
+      else: parsedTarget.selectedActionId
+    if selectDefaultAction and selectedActionId.len == 0:
+      selectedActionId = result.defaultActionId
+    result.selectedActionId = selectedActionId
+    # Lowered exactly as the build's direct route lowers it: the same
+    # snapshot, identity and selector, and no lowered-graph cache, which
+    # that route does not consult either.
+    let lowered = lowerProviderSnapshot(result.snapshot, result.toolIdentity,
+      projectRoot, selectedActionId)
+    result.actions = lowered.actions
+    result.pools = lowered.pools
+    return
+
+  if not fileExists(extendedPath(modulePath)):
+    raise newException(IOError, "build target module not found: " & modulePath)
 
   let interfacePath = outDir / "project-interface.rbsz"
   let stubPath = outDir / "project-interface.nim"
