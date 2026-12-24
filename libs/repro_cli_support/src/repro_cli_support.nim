@@ -82,6 +82,7 @@ import repro_core/ambient_execution
 import repro_core/process_exec
 import repro_core/cli_images
 import repro_core/nix_configuration_env
+import repro_core/command_stats_key
 import repro_core/source_root
 import repro_core/variant_assignments
 from ct_test_nim_unittest/tests_fragment import PerTestRequest,
@@ -40795,7 +40796,9 @@ proc toolRankJson(projectRoot, storePath, metric: string; top: int;
     # re-derived from a graph the measurement never saw.
     var toolId = rollup.statsKey
     if toolId.len == 0 and graphById.hasKey(actionId):
-      toolId = graphById[actionId].commandStatsId
+      # Bounded as the lease was requested (``runQuotaStatsKey``), so a
+      # graph-derived id groups with the rows recorded under it.
+      toolId = boundedCommandStatsKey(graphById[actionId].commandStatsId)
     if toolId.len == 0:
       toolId = "unknown-command-shape"
     var item = tools.getOrDefault(toolId)

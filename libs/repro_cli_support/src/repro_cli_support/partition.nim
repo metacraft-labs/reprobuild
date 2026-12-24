@@ -40,6 +40,7 @@
 import std/[json, os, osproc, sequtils, strutils, tables, times]
 
 import runquota_partition
+import repro_core/command_stats_key
 
 const
   PartitionPlanSchemaId* = "reprobuild.partition-plan.v1"
@@ -275,11 +276,15 @@ proc planTestShards*(req: ShardPlanRequest): ShardPlan =
     if not actionById.hasKey(id):
       return
     let action = actionById[id]
+    # The durations table is keyed like RunQuota's history, by the key the
+    # action's lease was requested under: its ``commandStatsId`` bounded by
+    # ``boundedCommandStatsKey``, as ``repro_runquota.runQuotaStatsKey``
+    # sends it.
+    let statsKey = boundedCommandStatsKey(action.commandStatsId)
     let cost =
-      if action.commandStatsId.len > 0 and
-          buildDurations.hasKey(action.commandStatsId):
+      if statsKey.len > 0 and buildDurations.hasKey(statsKey):
         inc knownBuildCount
-        buildDurations[action.commandStatsId]
+        buildDurations[statsKey]
       else:
         inc unknownBuildCount
         max(0'i64, req.fallbackBuildCostNs)

@@ -13,6 +13,7 @@
 import std/[json, math, os, osproc, strutils, tables, times, unittest]
 
 import repro_cli_support/partition
+import repro_core/command_stats_key
 from repro_test_support import testCaseScratchSlug
 
 let TmpDir = "build/test-tmp/m1-partition-planner-reads-runquota" /
@@ -139,3 +140,38 @@ suite "M1 partition planner — RunQuota estimate ingestion":
     for a in plan.partition.assignments:
       check a.shardIndex >= 1
       check a.shardIndex <= 2
+
+  test "an action whose id runs past 64 bytes finds the estimate RunQuota keyed":
+    # RunQuota keeps a key of at most 64 bytes, and reprobuild requests an
+    # action's lease under its ``commandStatsId`` bounded by
+    # ``boundedCommandStatsKey``; the durations table is keyed the same
+    # way, so the planner must look the action up by the bounded key.
+    resetTmp()
+    let dbPath = TmpDir / "learned-estimates.sqlite3"
+    let longId = "consumer-package-with-a-long-name.integration-tests." &
+      "fixtures.generate.first-part"
+    let key = boundedCommandStatsKey(longId)
+    doAssert key != longId
+    let output = execProcess("sqlite3", args = [dbPath, """
+      create table learned_estimate_durations (
+        scope text not null, command_stats_id text not null,
+        wall_time_ns integer not null,
+        sample_count integer not null default 1,
+        updated_unix_millis integer not null default 0,
+        primary key (scope, command_stats_id));
+      insert into learned_estimate_durations
+        (scope, command_stats_id, wall_time_ns)
+        values ('reprobuild', '""" & key & """', 300000000);
+    """], options = {poUsePath, poStdErrToStdOut})
+    doAssert output.len == 0, "sqlite3 fixture setup failed: " & output
+    let plan = planTestShards(ShardPlanRequest(
+      shardCount: 1, policy: sipIndependent, historyDir: "",
+      estimateDbPath: dbPath, estimateScope: "reprobuild",
+      fallbackBuildCostNs: 1_000_000_000'i64, fallbackTestCostNs: 0'i64,
+      buildActions: @[ShardBuildAction(id: nodeId(101),
+        commandStatsId: longId, deps: @[])],
+      testEdges: @[ShardTestEdge(id: nodeId(201), selector: "fixture::a",
+        historyKey: "", buildDeps: @[nodeId(101)])],
+      refinementPasses: DefaultRefinementPasses))
+    check plan.unknownBuildCount == 0
+    check plan.partition.perShardCost[0].inNanoseconds == 300_000_000'i64

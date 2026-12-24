@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3706,
+    "nimTestBinaries": 3707,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 945,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3771
+    "testEntries": 3772
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2135,7 +2135,7 @@
       "integration": 2111,
       "platform/destructive": 233,
       "pure unit": 945,
-      "unclassified": 448
+      "unclassified": 449
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2367,9 +2367,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3706,
+    "nimTestBinaryCount": 3707,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3771
+    "testEntryCount": 3772
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -16736,7 +16736,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_cargo_edge/tests/t_rqe_cg3_cargo_edge.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 22,
+      "staticCaseCount": 23,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -18613,13 +18613,14 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_cli_support",
+        "repro_core",
         "repro_test_support"
       ],
       "owner": "libs/repro_cli_support",
       "requiresReproBinary": false,
       "source": "libs/repro_cli_support/tests/t_partition_planner_reads_runquota_estimates.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35910,6 +35911,24 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_the_resource_vocabulary_round_trips.nim",
       "sourceSuiteCount": 2,
+      "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_action_stats_key_is_bounded",
+      "class": "unclassified",
+      "classificationReason": "imports `runquota_client`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_runquota"
+      ],
+      "owner": "libs/repro_runquota",
+      "requiresReproBinary": false,
+      "source": "libs/repro_runquota/tests/t_action_stats_key_is_bounded.nim",
+      "sourceSuiteCount": 1,
       "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
