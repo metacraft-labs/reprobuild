@@ -49,6 +49,17 @@ type
       ## resolves at link time. Default (empty ``id``) when the SONAME
       ## already is ``lib<base>.so`` or the library is not a shared ELF
       ## object -- there is then no second name to write.
+    staticArchive*: BuildActionDef
+      ## The edge that writes the static archive ``lib/lib<base>.a`` beside
+      ## the shared library, when the ``api:`` block declares
+      ## ``linkKind both``: a second edge over the same compile edges,
+      ## while ``install`` is the shared library, the variant ``-l<base>``
+      ## resolves to when both are present. The archive edge is anonymous:
+      ## the implicit target name ``lib<base>`` stays with ``install``.
+      ## Under a native clang it is not a registered edge yet (its ``id``
+      ## is empty), so no archive is written.
+      ## Default (empty ``id``) for any other ``linkKind``: under
+      ## ``static`` the archive is ``install``.
     installPrefix*: string
       ## Relative path within the install destdir (e.g.
       ## ``"usr/lib"``). Empty when the producing edge is not a
