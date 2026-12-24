@@ -82038,6 +82038,12 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
   ## Forward declaration; defined beside ``unreachedDevelopSiblings``, whose
   ## solve-completeness rule it shares with ``repro lock refresh``.
 
+proc absentUsesSiblingsBeforeDerivation*(repoRoot: string):
+    tuple[refused: bool; evidence, remediation: string]
+  ## Forward declaration; defined beside ``verifyCommittedLockDependencySet``,
+  ## whose refusal for an absent ``uses:`` sibling it decides without
+  ## compiling anything.
+
 proc absentLockedSiblingsOutsideWorkspace(repoRoot: string):
     seq[tuple[name, path: string]] =
   ## Unified-Locking-And-Hooks.md §13.5, "outside a workspace, with siblings
@@ -82841,6 +82847,31 @@ proc executeCheckPrePush(parsed: CheckArgs;
         source: parsed.currentRepo / CommittedLockFileName))
       result.exitCode = 2
 
+  # ---- 0b. the recipe's direct `uses:` siblings are present --------------
+  #
+  # Unified-Locking-And-Hooks.md §13.5, "a `uses:` sibling absent". Stage
+  # 3d's derivation refuses a push whose recipe `uses:` a sibling that is not
+  # checked out, but only after compiling the provider of every recipe its
+  # fold reaches — hours on a large closure.
+  # When the committed lock, the recipe's text and the checkouts present
+  # already decide that refusal, it is made here, and stage 3d is not run.
+  var absentUsesSibling = false
+  if parsed.currentRepo.len > 0 and not needsWorkspace:
+    var early: tuple[refused: bool; evidence, remediation: string]
+    try:
+      early = absentUsesSiblingsBeforeDerivation(parsed.currentRepo)
+    except CatchableError:
+      discard  # undecided: stage 3d derives the set
+    if early.refused:
+      absentUsesSibling = true
+      result.failures.add(CheckFailure(
+        repo: currentRepoPath,
+        property: "committed_lock_dependency_set_unverified",
+        remediation: early.remediation,
+        evidence: early.evidence,
+        source: parsed.currentRepo / CommittedLockFileName))
+      result.exitCode = 2
+
   # ---- 0. HL-11 H1 / H2: the pushed recipe and locks are consistent -------
   #
   # Unified-Locking-And-Hooks.md §16.3. Each lock the pushed revision carries
@@ -83629,13 +83660,32 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # that is current and names only committed, published revisions.
     #
     # Not asked when stage 0a has already refused for an absent sibling
-    # outside a workspace: the derivation could not run truthfully, and its
-    # compile is exactly what that refusal exists to spare.
+    # outside a workspace, or stage 0b for an absent `uses:` sibling: the
+    # derivation could not run truthfully, and its compile is exactly what
+    # those refusals exist to spare. Nor when any earlier stage has already
+    # refused the push (§13.5, "refusals that need no compile come first"):
+    # every one of them is decided without a compile, the push is refused
+    # whatever the derivation finds, and the derivation can take hours. It is
+    # said, so the next push is not a surprise.
     var depSet: tuple[examined, stale, unverified,
                       engineOlderThanEnvelope, engineRecipeSdkMismatch,
                       runQuotaUnavailable: bool;
                       evidence, remediation: string]
-    if not needsWorkspace:
+    if result.exitCode != 0 and not needsWorkspace and
+        not absentUsesSibling:
+      # Said only where there is a set to derive: a committed lock and a
+      # recipe. Without them the derivation examines nothing either.
+      let recipeToDerive =
+        try: resolveProjectFile(absolutePath(parsed.currentRepo)).path
+        except CatchableError: ""
+      if recipeToDerive.len > 0 and fileExists(extendedPath(
+          committedLockPath(absolutePath(parsed.currentRepo)))):
+        result.notices.add("committed_lock_dependency_set: not derived: " &
+          "this push is already refused by the check(s) above, which " &
+          "need no compile; the dependency set " & recipeToDerive &
+          " derives is checked (compiling its recipe providers) on the " &
+          "push after they pass")
+    elif not needsWorkspace and not absentUsesSibling:
       try:
         depSet = verifyCommittedLockDependencySet(parsed.currentRepo,
           parsed.workspaceRoot)
@@ -107840,6 +107890,199 @@ proc recipeDependencySet(projectDir: string): RecipeDependencySet =
     result.ok = true
   except CatchableError as err:
     result.diagnostic = err.msg
+
+proc recipeMayProvisionFromSource(text: string): bool =
+  ## Whether the recipe ``text`` may declare `from-source` tool provisioning,
+  ## under which ``foldProviderSolverInputs`` can resolve a `uses:` miss
+  ## through a source-catalog tool. Read as text, so it answers "may" whenever
+  ## it cannot be sure: any non-comment mention of the mode (the identifier
+  ## `fromSource`, in any of Nim's spellings, or the literal "from-source"),
+  ## and any `defaultToolProvisioning` / `toolProvisioning` statement whose
+  ## argument is not, on its own line, a literal or identifier naming one of
+  ## the other modes (a `when` expression, a constant from another module, an
+  ## argument on the next line). A mention in a comment is not a declaration:
+  ## codetracer's recipe says "from-source" in one.
+  ##
+  ## Literals are delimited as Nim's lexer delimits them
+  ## (https://nim-lang.org/docs/manual.html#lexical-analysis): a character
+  ## literal (`'"'`) opens no string, and a raw or generalized raw string
+  ## (`r"C:\"`, `ident"…"`) has no escapes, so neither hides the code that
+  ## follows it on the line.
+  const otherModes = ["path", "nix", "tarball", "scoop"]
+  proc norm(s: string): string =
+    # Nim identifier equality: case- and underscore-insensitive (the first
+    # character's case is ignored too, which only widens the match).
+    s.toLowerAscii().replace("_", "")
+  for raw in text.splitLines():
+    # The line's tokens outside comments: identifiers, and string literals
+    # (kept with their quotes so they are told apart).
+    var tokens: seq[string]
+    var i = 0
+    while i < raw.len:
+      let c = raw[i]
+      if c == '#':
+        break
+      elif c == '\'' and (i == 0 or raw[i - 1] notin IdentChars):
+        # A character literal (`'"'`, `'\''`). After an identifier
+        # character a `'` is a numeric type suffix (`1'u8`) instead.
+        var j = i + 1
+        if j < raw.len and raw[j] == '\\': inc j
+        inc j
+        while j < raw.len and raw[j] != '\'': inc j
+        i = j + 1
+      elif c == '"':
+        # A raw string when an identifier is written right before the quote
+        # (`r"…"`, `ident"…"`): a backslash escapes nothing there.
+        let rawString = i > 0 and raw[i - 1] in IdentChars
+        var j = i + 1
+        while j < raw.len and raw[j] != '"':
+          if raw[j] == '\\' and not rawString: inc j
+          inc j
+        tokens.add(raw[i ..< min(j + 1, raw.len)])
+        i = j + 1
+      elif c in IdentStartChars:
+        var j = i
+        while j < raw.len and raw[j] in IdentChars: inc j
+        tokens.add(raw[i ..< j])
+        i = j
+      else:
+        inc i
+    for k, t in tokens:
+      if t.startsWith("\""):
+        if "from-source" in t: return true
+        continue
+      let n = norm(t)
+      if n == "fromsource": return true
+      if n in ["defaulttoolprovisioning", "toolprovisioning"]:
+        if k + 1 >= tokens.len: return true
+        let arg = tokens[k + 1]
+        let value =
+          if arg.startsWith("\""): arg.strip(chars = {'"'})
+          else: norm(arg)
+        if value notin otherModes: return true
+  false
+
+proc absentUsesSiblingsBeforeDerivation*(repoRoot: string):
+    tuple[refused: bool; evidence, remediation: string] =
+  ## Unified-Locking-And-Hooks.md §13.5, "a `uses:` sibling absent": the
+  ## part of the dependency-set check that needs no compile. A sibling the
+  ## recipe at ``repoRoot`` names in a literal, unconditional ``uses:`` (or
+  ## ``buildDeps:``) entry, that the committed ``repro.lock`` records as a
+  ## direct dependency of the root (its root entry's ``depends``), and that
+  ## has no checkout ``uses:`` discovery can find from the recipe, is an
+  ## ``unreachedDevelopSiblings`` finding of the derivation whatever the
+  ## compiles produce: the fold never reads its recipe, so
+  ## ``recipeDependencySet`` is not ``ok`` and the gate refuses
+  ## ``committed_lock_dependency_set_unverified``. Deciding it here, from the
+  ## lock, the recipe's text and which directories exist, lets the gate
+  ## refuse before any provider compile. Measured: a codetracer push spent
+  ## 3.9 h compiling providers before the derivation reached the two absent
+  ## siblings that decided its refusal.
+  ##
+  ## Undecided (``refused`` false), so stage 3d derives the set as before:
+  ##
+  ##   * a ``pinned:`` sibling: the lock records it as a direct dependency
+  ##     too, but its pin is carried forward when it is not checked out
+  ##     (§14.2 item 4), so its absence decides nothing. Telling it apart
+  ##     needs only the recipe's text: it is not a ``uses:`` entry;
+  ##   * an entry under a ``when`` / ``if`` / ``case`` arm, whose
+  ##     applicability is the compile's to decide;
+  ##   * a sibling the lock does not record as a direct dependency (one only
+  ##     another sibling's recipe uses, or one the recipe gained since the
+  ##     lock was written): whether the fold reaches it depends on recipes it
+  ##     compiles;
+  ##   * a recipe whose provisioning is `from-source`, where the fold may
+  ##     resolve a miss through a source-catalog tool;
+  ##   * a finding whose directory exists (a checkout with a recipe that
+  ##     discovery does not reach): another recipe of the fold might reach it;
+  ##   * a sibling any other string literal of the recipe names (a
+  ##     `pinned:` entry, a conditional arm, another dependency block, a
+  ##     comment): the lock may record it because of that literal, and the
+  ##     text cannot tell which one the compile keeps;
+  ##   * a recipe with a `#[ … ]#` block comment: the line scan cannot tell
+  ##     where one ends, so an entry inside it would read as code.
+  ##
+  ## Reads files only. Any error answers undecided.
+  let root = absolutePath(repoRoot)
+  let recipePath =
+    try: resolveProjectFile(root).path
+    except CatchableError: ""
+  if recipePath.len == 0: return
+  let lockPath = committedLockPath(root)
+  if not fileExists(extendedPath(lockPath)): return
+  var text = ""
+  try: text = readFile(extendedPath(recipePath))
+  except CatchableError: return
+  if recipeMayProvisionFromSource(text): return
+  if "#[" in text: return
+  var direct: seq[string]
+  try:
+    for d in parseWorkspaceLockedDeps(readFile(extendedPath(lockPath)),
+        lockPath, lockDir = root).deps:
+      if isSelfLockedDep(d):
+        for name in d.depends:
+          if name notin direct: direct.add(name)
+  except CatchableError:
+    return
+  if direct.len == 0: return
+  var declarations: seq[ReproUsesDeclaration]
+  try: declarations = scanReproUsesDeclarations(text, recipePath)
+  except CatchableError: return
+  # A selector is decided only when every string literal in the recipe that
+  # names it is one of its literal, unconditional `uses:` / `buildDeps:`
+  # entries. Any other literal naming it (a `pinned:` entry, which this scan
+  # does not read; a conditional arm; another dependency block; a comment)
+  # may be why the lock records it.
+  proc literalsNaming(selector: string): int =
+    var at = text.find("\"" & selector)
+    while at >= 0:
+      let after = at + 1 + selector.len
+      if after >= text.len or
+          text[after] in {'"', ' ', '\t', '<', '>', '=', '~', '^', '@', ','}:
+        inc result
+      at = text.find("\"" & selector, after)
+  var qualifying = initCountTable[string]()
+  for decl in declarations:
+    if not decl.conditional and decl.blockHead in ["uses", "buildDeps"]:
+      qualifying.inc(decl.constraint.selector)
+  var misses: seq[UnreachedUsesSelector]
+  for decl in declarations:
+    if decl.conditional or decl.blockHead notin ["uses", "buildDeps"]:
+      continue
+    let selector = decl.constraint.selector
+    if selector.len == 0 or decl.constraint.namespace.len > 0 or
+        selector notin direct or
+        literalsNaming(selector) != qualifying[selector]:
+      continue
+    if discoverProducerSourceRoot(selector, root).len > 0: continue
+    let miss = UnreachedUsesSelector(selector: selector, owner: root)
+    if miss notin misses: misses.add(miss)
+  if misses.len == 0: return
+  var findings: seq[UnreachedDevelopSibling]
+  try: findings = unreachedDevelopSiblings(root, lockPath, misses)
+  except CatchableError: return
+  var lines, names, undeclared: seq[string]
+  for f in findings:
+    if f.checkedOut or dirExists(extendedPath(f.expectedAt)): continue
+    lines.add(renderUnreachedDevelopSibling(f))
+    names.add(f.sibling)
+    if f.undeclared: undeclared.add(f.sibling)
+  if names.len == 0: return
+  result.refused = true
+  result.evidence = "the dependency set " & recipePath & " derives cannot " &
+    "be computed in this workspace, so it was not derived and no recipe " &
+    "provider was compiled: " & lines.join("; ") & " [absent=" &
+    names.join(",") & "]"
+  var steps: seq[string]
+  if undeclared.len > 0:
+    steps.add("add a repos/*.toml fragment for " & undeclared.join(", ") &
+      " to the workspace manifests (or sync the workspace root to the " &
+      "branch that carries it)")
+  steps.add("check out " & names.join(", ") & " where the workspace keeps " &
+    (if names.len == 1: "it" else: "them") & " (`repro sync`, or " &
+    "`repro ws enable` the project that declares " &
+    (if names.len == 1: "it" else: "them") & ")")
+  result.remediation = steps.join(", then ") & ", then re-push"
 
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):

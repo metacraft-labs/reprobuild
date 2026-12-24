@@ -58,8 +58,10 @@
 ##      app's lock-edge closure), as §13.5 decides for cycles.
 ##   5. `t_a_dependency_set_that_cannot_be_derived_is_refused_as_unverified` —
 ##      with lib-b's checkout gone, the derivation cannot read lib-b's recipe:
-##      refused `committed_lock_dependency_set_unverified` and nothing else
-##      (the refresh it names exits 5); with the checkout back, it passes.
+##      refused `committed_lock_dependency_set_unverified` and nothing else,
+##      naming lib-b as absent and the fragment + `repro sync` remedy (a
+##      `repro lock refresh` exits 5 the same way); with the checkout back,
+##      it passes.
 ##
 ## Falsifiability (reasoned, against the pre-change gate at reprobuild
 ## `01f362f1`): (1) passes there too but lib-b is outside the manifest
@@ -468,8 +470,15 @@ suite "the pre-push closure and lock currency come from repro.nim":
         "committed_lock_dependency_set_unverified")
       require u.kind == JObject
       check u["evidence"].getStr().contains("lib-b")
-      check u["remediation"].getStr().contains("repro lock refresh")
-      # The refresh the remedy names reports the same condition (exit 5).
+      check u["evidence"].getStr().contains("[absent=lib-b]")
+      # Decided from the lock and the recipe's text (§13.5, "a `uses:`
+      # sibling absent"): the remedy is to bring lib-b back, which no project
+      # declares, so it starts with a fragment. Not `repro lock refresh`,
+      # which reports the same condition (exit 5) and cannot clear it.
+      check u["remediation"].getStr().contains("repos/*.toml fragment " &
+        "for lib-b")
+      check u["remediation"].getStr().contains("repro sync")
+      check not u["remediation"].getStr().contains("repro lock refresh")
       let refresh = refreshCommittedLock(fx.reproBin, fx.ws / "app")
       check refresh.code == 5
 
