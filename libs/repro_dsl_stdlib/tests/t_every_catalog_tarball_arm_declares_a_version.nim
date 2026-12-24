@@ -34,9 +34,6 @@ import repro_tool_profiles
 import repro_dsl_stdlib/catalog_tarball_packages
 
 const UnversionedArmPackages = {
-  "emcc": "the arms realize emsdk's installer scripts (``emsdk.bat`` / " &
-    "``emsdk``), not emcc: emcc arrives later through ``emsdk install``, " &
-    "so the archive carries no emcc to take a version from",
   "rustup": "the arms realize the Rust standalone distribution and expose " &
     "``cargo``; the archive does not contain rustup at all",
   "stylus": "the arms realize Node.js and expose ``node``; stylus itself " &

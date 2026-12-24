@@ -41641,6 +41641,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_unit_c03",
     singleReason: ""),
   TestSpec(
+    source: "tests/unit/t_emcc_realizations_name_emcc.nim",
+    binary: "build/test-bin/t_emcc_realizations_name_emcc",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_unit_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/unit/t_engine_built_actions_key_their_argv.nim",
     binary: "build/test-bin/t_engine_built_actions_key_their_argv",
     defines: @[],
