@@ -57,6 +57,7 @@ import repro_cli_support/producer_gitlink_sources
 import repro_cli_support/cli_program
 # The role processes whose command lines test binaries also serve.
 import repro_cli_support/runquota_helper_cli
+import repro_cli_support/run_attribution
 import repro_cli_support/profile_helper_cli
 import repro_cli_support/cache_cli
 import repro_cli_support/test_counts
@@ -37928,6 +37929,14 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
   let targetWasOmitted = resolved.targetWasOmitted
   if target.len == 0:
     target = "."
+  # THE CHECKOUT THIS BUILD'S RUNQUOTA RUNS ARE ATTRIBUTED TO: the
+  # project's, not the directory `repro` was started in, read from git once
+  # (`run_attribution.gitAttribution`). Set before anything opens a session,
+  # the recipe compile's included, so every run of the build names it.
+  try:
+    setRunQuotaAttribution(gitAttribution(buildLockProjectDir(target)))
+  except CatchableError:
+    discard
 
   # ----------------------------------------------------------------
   # MO-1 — ``--print-solved-graph`` no-build inspection. Prints the solved

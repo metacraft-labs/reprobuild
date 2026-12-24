@@ -28,6 +28,8 @@ import repro_runquota/action_memory_cap
 import repro_runquota/store_status
 import repro_runquota/bridge_width
 import repro_runquota/session_unavailable
+import repro_runquota/attribution
+export attribution
 
 export action_memory_cap
 export bridge_width
@@ -76,6 +78,10 @@ type
       ## resolved once by the build that opened it
       ## (`currentReproMemoryCapPolicy`). The zero value is inactive: a
       ## session nobody gave a policy applies no cap.
+    attribution*: ReproRunAttribution
+      ## What this session's run is attributed to (`gitAttribution`): stated
+      ## when it registered, and the repository each finished execution's
+      ## task belongs to (`finishCompleted`'s ``taskName``).
     parent: Option[ParentLeaseRef]
       ## The lease this build runs under (`RUNQUOTA_PARENT_LEASE` in the
       ## engine's own environment), when the daemon grants sub-leases: every
@@ -204,6 +210,9 @@ type
     afterLeases: seq[uint64]
       ## The leases of the actions this one waited for, declared by the
       ## engine (`declareAfter`) and sent with the finish for sizing replay.
+    attribution: ReproRunAttribution
+      ## The session's, copied at launch: the repository the execution's
+      ## task is declared in when it finishes.
 
   ReproRunQuotaUpgradeRequired* = object of ReproRunQuotaError
     ## This process runs under a parent lease (`RUNQUOTA_PARENT_LEASE`) and
@@ -3771,7 +3780,9 @@ proc connectSessionClient(endpoint: string): RunQuotaClient =
 
 proc openRunQuotaSession*(name = "reprobuild action";
                           version = "0.1.0"; project = "";
-                          entryPoint = ""): ReproRunQuotaSession =
+                          entryPoint = "";
+                          attribution = ReproRunAttribution()):
+    ReproRunQuotaSession =
   ## ``project`` / ``entryPoint`` are the sizing declarations; the client
   ## library prefers `RUNQUOTA_PROJECT` / `RUNQUOTA_ENTRY_POINT` only when
   ## these are empty, so a caller that wants the variables to win reads
@@ -3787,8 +3798,12 @@ proc openRunQuotaSession*(name = "reprobuild action";
   let endpoint = resolvedRunQuotaEndpoint()
   try:
     result.client = connectSessionClient(endpoint)
+    # THE RUN'S ATTRIBUTION is stated when the session registers, which is
+    # the only time a `runs` row is written (`RunAttributionMinor`; an older
+    # daemon is sent none and its run's columns stay NULL).
     result.session = result.client.registerSession(name, version, project,
-      entryPoint)
+      entryPoint, attribution.stated)
+    result.attribution = attribution
     result.nextCandidateId = 1'u64
     result.active = true
     result.parent = parentForSession(result.client)
@@ -4063,6 +4078,22 @@ proc recordRunQuotaExtensionRow*(session: ReproRunQuotaSession;
   except CatchableError:
     discard
 
+proc recordRunQuotaRunExtensionRow*(session: ReproRunQuotaSession;
+                                    rowIndex: uint32; extensionId: string;
+                                    schemaVersion: int64;
+                                    columns: openArray[string];
+                                    values: openArray[ExtensionCellWire]) =
+  ## One row of a RUN-KEYED extension, keyed by this session's run and
+  ## ``rowIndex`` (`RunExtensionMinor`). Silent on every failure, as
+  ## ``recordRunQuotaExtensionRow`` is.
+  if session.isNil or not session.active:
+    return
+  try:
+    session.session.recordRunExtensionRow(rowIndex, extensionId,
+      schemaVersion, columns, values)
+  except CatchableError:
+    discard
+
 proc runQuotaSessionLeases*(session: ReproRunQuotaSession): seq[string]
 
 proc close*(session: ReproRunQuotaSession) =
@@ -4128,7 +4159,8 @@ proc startGrantedWithRunQuota(session: ReproRunQuotaSession;
       child: child,
       memoryCap: cap,
       active: true,
-      completed: false)
+      completed: false,
+      attribution: session.attribution)
     running.execution.memoryCapNote = cap.actionMemoryCapNote(child.info)
     return running
   except CatchableError as err:
@@ -4417,8 +4449,8 @@ proc maxOfferBatchSize*(session: ReproRunQuotaSession): int =
 # rollback below resolves what it owns through these same procs rather than
 # through a second, private copy of the cancel/release logic.
 proc cancelQueued*(queued: var ReproRunQuotaQueuedProcess)
-proc cancelAndWait*(running: var ReproRunQuotaRunningProcess):
-    ReproRunQuotaExecution
+proc cancelAndWait*(running: var ReproRunQuotaRunningProcess;
+                    taskName = ""): ReproRunQuotaExecution
 
 proc rollbackBatchOwnership(offers: var seq[ReproRunQuotaOffer];
                             unstarted: var Table[uint64, OfferedLease]):
@@ -5219,8 +5251,25 @@ proc sizingOf(running: ReproRunQuotaRunningProcess;
   result.afterKnown = running.afterKnown
   result.afterLeases = running.afterLeases
 
-proc finishCompleted*(running: var ReproRunQuotaRunningProcess):
-    ReproRunQuotaExecution =
+proc taskOf(running: var ReproRunQuotaRunningProcess;
+            taskName: string): string =
+  ## The task the execution ran, declared on its session's connection the
+  ## first time it is named (``declareTask``), or "" -- no task -- outside a
+  ## repository, for a daemon below ``IdentityMinor``, or when the
+  ## declaration cannot be made. Never raises: a task is an observation.
+  if taskName.len == 0 or not running.attribution.inRepository or
+      running.lease.session.isNil:
+    return ""
+  try:
+    running.lease.session[].declareTask(running.attribution.canonicalRemote,
+      TaskKindAction, taskNameFor(taskName))
+  except CatchableError:
+    ""
+
+proc finishCompleted*(running: var ReproRunQuotaRunningProcess;
+                      taskName = ""): ReproRunQuotaExecution =
+  ## ``taskName`` is the action's id: its execution is recorded under the
+  ## task of that name in the session's repository (`taskOf`).
   if running.completed:
     return running.execution
   if not running.active:
@@ -5234,6 +5283,7 @@ proc finishCompleted*(running: var ReproRunQuotaRunningProcess):
     running.child.close()
     var leaseFinishedSent = false
     var leaseReleased = false
+    let task = running.taskOf(taskName)
     try:
       running.lease.finish(
         outcome = outcome,
@@ -5243,7 +5293,8 @@ proc finishCompleted*(running: var ReproRunQuotaRunningProcess):
         cpuProfile = completion.cpuProfile,
         askExpectedDuration = pressureReportsEnabled(),
         sizing = running.sizingOf(completion),
-        memoryCap = capBlock)
+        memoryCap = capBlock,
+        taskId = task)
       leaseFinishedSent = true
     finally:
       if running.lease.active:
@@ -5266,8 +5317,8 @@ proc finishCompleted*(running: var ReproRunQuotaRunningProcess):
   except CatchableError as err:
     raise newException(ReproRunQuotaError, err.msg)
 
-proc cancelAndWait*(running: var ReproRunQuotaRunningProcess):
-    ReproRunQuotaExecution =
+proc cancelAndWait*(running: var ReproRunQuotaRunningProcess;
+                    taskName = ""): ReproRunQuotaExecution =
   if running.completed:
     return running.execution
   if not running.active:
@@ -5279,6 +5330,7 @@ proc cancelAndWait*(running: var ReproRunQuotaRunningProcess):
     running.child.close()
     var leaseFinishedSent = false
     var leaseReleased = false
+    let task = running.taskOf(taskName)
     try:
       running.lease.finish(
         outcome = outcome,
@@ -5287,7 +5339,8 @@ proc cancelAndWait*(running: var ReproRunQuotaRunningProcess):
         totals = completion.totals,
         cpuProfile = completion.cpuProfile,
         sizing = running.sizingOf(completion),
-        memoryCap = capBlock)
+        memoryCap = capBlock,
+        taskId = task)
       leaseFinishedSent = true
     finally:
       if running.lease.active:

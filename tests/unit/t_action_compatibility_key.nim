@@ -25,7 +25,7 @@
 ## constructed here is the input digest pair a source edit produces, which
 ## is the fixture and never the answer.
 
-import std/[options, unittest]
+import std/[options, strutils, unittest]
 
 import repro_build_engine
 import repro_hash
@@ -126,7 +126,7 @@ suite "M17 action compatibility key":
     # every row this client sends is dropped at the far end.
     check reproActionMigrations().len == int(ReproActionSchemaVersion)
     check ReproActionExtensionId == "repro_action"
-    check registeredExtensionName() == "reprobuild.action.v1"
+    check registeredExtensionName() == "reprobuild.action.v2"
     # Every column the row writes must be a bare lowercase identifier or
     # RunQuota refuses the row: it interpolates column names into SQL by
     # concatenation and will not quote what a client asked for.
@@ -135,3 +135,26 @@ suite "M17 action compatibility key":
       check name[0] in {'a' .. 'z'}
       for ch in name:
         check ch in {'a' .. 'z', '0' .. '9', '_'}
+
+  test "an action that names no stats key gets one from its tool and role":
+    # BLO-M1: RunQuota pools history and admission estimates by the stats
+    # key, so an action sent with an empty one shared its history with
+    # every other such action. The key derived for it names the action's
+    # kind, its tool (by file name: a store path never enters it) and what
+    # it produces, and is never empty. Falsified by returning "" here.
+    let compile = derivedStatsKey("process",
+      "/nix/store/0000000000000000000000000000000-gcc-13/bin/cc", ["out/a.o"])
+    check compile == "repro process cc object"
+    check derivedStatsKey("process", "ar", ["lib/libx.a"]) ==
+      "repro process ar archive"
+    # Different tools or roles are different keys.
+    check derivedStatsKey("process", "cc", ["bin/app"]) != compile
+    check derivedStatsKey("process", "clang", ["out/a.o"]) != compile
+    # No tool at all is still a key.
+    check derivedStatsKey("builtin", "", []) == "repro builtin builtin none"
+    # Never beyond RunQuota's bound, and two long keys stay apart.
+    let longA = derivedStatsKey("process", "t" & "a".repeat(80), ["o.o"])
+    let longB = derivedStatsKey("process", "t" & "b".repeat(80), ["o.o"])
+    check longA.len == MaxStatsKeyBytes
+    check longB.len == MaxStatsKeyBytes
+    check longA != longB
