@@ -17,7 +17,11 @@
 ##
 ## Thin archives (`!<thin>\n`) keep only headers; their members are listed
 ## with `external = true` and the path their name gives, relative to the
-## archive's directory.
+## archive's directory. `memberData` reads such a member only when its name
+## stays inside that directory: an absolute name, or one whose `..`
+## components climb out of it, is refused (`ArchiveMemberPathError`). A
+## linker follows those names; an analyzer has no reason to, and a crafted
+## thin archive would otherwise make it read any file the user can.
 ##
 ## Every structural defect raises `ValueError`: an archive whose member list
 ## could not be read must never be reported as an archive with no members.
@@ -29,6 +33,9 @@ import std/[os, strutils]
 from repro_core/paths import extendedPath
 
 type
+  ArchiveMemberPathError* = object of ValueError
+    ## A thin archive names a member outside the archive's directory.
+
   ArchiveFormat* = enum
     afGnu = "gnu"
     afBsd = "bsd"
@@ -181,14 +188,32 @@ proc readArchive*(path: string): (Archive, string) =
   let data = readFile(extendedPath(path))
   (parseArchive(data, path), data)
 
+proc thinMemberPath*(archive: Archive; member: ArchiveMember): string =
+  ## The file a thin archive's member names, under the archive's directory.
+  ## Raises `ArchiveMemberPathError` for an absolute name (`/x`, `\\x`,
+  ## `C:x`) and for one whose `..` components leave the directory.
+  let name = member.name
+  if name.len == 0 or isAbsolute(name) or name[0] in {'/', '\\'} or
+      (name.len >= 2 and name[1] == ':'):
+    raise newException(ArchiveMemberPathError, "thin-archive member name '" &
+      name & "' is absolute: " & archive.path)
+  var depth = 0
+  for part in name.split({'/', '\\'}):
+    case part
+    of "", ".": discard
+    of "..":
+      dec depth
+      if depth < 0:
+        raise newException(ArchiveMemberPathError, "thin-archive member " &
+          "name '" & name & "' leaves the archive's directory: " & archive.path)
+    else: inc depth
+  archive.path.parentDir / name
+
 proc memberData*(archive: Archive; data: string; member: ArchiveMember): string =
   ## The member's own bytes. A thin archive's member is read from the file its
-  ## name gives, relative to the archive's directory.
+  ## name gives, under the archive's directory (`thinMemberPath`).
   if member.external:
-    let memberPath =
-      if isAbsolute(member.name): member.name
-      else: archive.path.parentDir / member.name
-    return readFile(extendedPath(memberPath))
+    return readFile(extendedPath(thinMemberPath(archive, member)))
   data[member.dataOffset ..< member.dataOffset + member.size]
 
 proc memberLabel*(archive: Archive; member: ArchiveMember): string =

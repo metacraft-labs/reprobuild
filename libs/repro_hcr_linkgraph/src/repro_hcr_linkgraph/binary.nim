@@ -859,8 +859,13 @@ proc symbolBytes*(facts: BinaryFacts; symbol: BinarySymbol): seq[byte] =
   if section.fileSize == 0'u64 or symbol.address < section.address:
     return @[]
   let rel = symbol.address - section.address
-  if rel + symbol.size > section.fileSize:
+  # Never `rel + symbol.size > fileSize`: an st_size near 2^64 wraps that sum
+  # below the section's size and the check passes.
+  if symbol.size > section.fileSize or rel > section.fileSize - symbol.size:
     return @[]
+  if section.fileOffset > uint64(facts.data.len) or
+      section.fileSize > uint64(facts.data.len) - section.fileOffset:
+    return @[] # facts without the file's bytes (or a section past them)
   let start = int(section.fileOffset + rel)
   result = newSeq[byte](int(symbol.size))
   for i in 0 ..< int(symbol.size):
@@ -871,8 +876,12 @@ proc relocationSitesIn*(facts: BinaryFacts; symbol: BinarySymbol): seq[Relocatio
   if symbol.sectionIndex < 0 or symbol.sectionIndex >= facts.sections.len:
     return @[]
   let section = facts.sections[symbol.sectionIndex]
+  if symbol.address < section.address:
+    return @[]
   let lo = symbol.address - section.address
-  let hi = lo + symbol.size
+  # Saturating: `lo + symbol.size` wraps for an st_size near 2^64.
+  let hi = if symbol.size > high(uint64) - lo: high(uint64)
+           else: lo + symbol.size
   var k = facts.relocations.lowerBound(RelocationSite(sectionIndex: symbol.sectionIndex, offset: lo),
     proc(a, b: RelocationSite): int =
       result = cmp(a.sectionIndex, b.sectionIndex)

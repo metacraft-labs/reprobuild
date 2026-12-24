@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3710,
+    "nimTestBinaries": 3718,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 946,
-    "staticallyDetectedRuntimeCompilerFlowTests": 175,
-    "testEntries": 3775
+    "pureUnitTests": 948,
+    "staticallyDetectedRuntimeCompilerFlowTests": 178,
+    "testEntries": 3783
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2132,10 +2132,10 @@
   ],
   "static": {
     "classificationCounts": {
-      "graph-fixture": 35,
-      "integration": 2113,
+      "graph-fixture": 37,
+      "integration": 2117,
       "platform/destructive": 233,
-      "pure unit": 946,
+      "pure unit": 948,
       "unclassified": 448
     },
     "graphOwnedTestArtifacts": [
@@ -2368,9 +2368,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3710,
+    "nimTestBinaryCount": 3718,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3775
+    "testEntryCount": 3783
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -3160,6 +3160,46 @@
         }
       ],
       "source": "libs/repro_interface_artifacts/tests/t_recipe_configuration_above_the_recipe_must_be_trusted.nim"
+    },
+    {
+      "class": "graph-fixture",
+      "matches": [
+        {
+          "assignedCommandVariable": "cc",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "cc"
+          ],
+          "line": 27,
+          "path": "libs/repro_layout_analysis/tests/t_link_facts_store_round_trip.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "let cc = findExe(\"cc\", followSymlinks = false)"
+        }
+      ],
+      "source": "libs/repro_layout_analysis/tests/t_link_facts_store_round_trip.nim"
+    },
+    {
+      "class": "graph-fixture",
+      "matches": [
+        {
+          "assignedCommandVariable": "clang",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "cmd"
+          ],
+          "line": 68,
+          "path": "libs/repro_layout_analysis/tests/t_section_roles_are_cross_format.nim",
+          "patterns": [
+            "clang"
+          ],
+          "snippet": "let clang = findExe(\"clang\", followSymlinks = false)"
+        }
+      ],
+      "source": "libs/repro_layout_analysis/tests/t_section_roles_are_cross_format.nim"
     },
     {
       "class": "integration",
@@ -7878,6 +7918,26 @@
         }
       ],
       "source": "tests/integration/t_l3_build_block_public_interface_tagged_in_provider_mode.nim"
+    },
+    {
+      "class": "integration",
+      "matches": [
+        {
+          "assignedCommandVariable": "cc",
+          "commandVariableExecuted": true,
+          "directExecutionLine": false,
+          "executedVariables": [
+            "cc"
+          ],
+          "line": 41,
+          "path": "tests/integration/t_layout_views_on_the_command_line.nim",
+          "patterns": [
+            "cc"
+          ],
+          "snippet": "let cc = findExe(\"cc\", followSymlinks = false)"
+        }
+      ],
+      "source": "tests/integration/t_layout_views_on_the_command_line.nim"
     },
     {
       "class": "integration",
@@ -24395,6 +24455,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_linkgraph_archives_and_images",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_hcr_linkgraph",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_hcr_linkgraph",
+      "requiresReproBinary": false,
+      "source": "libs/repro_hcr_linkgraph/tests/t_linkgraph_archives_and_images.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_linkgraph_compiles_from_its_package_manifest_alone",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -26996,6 +27074,44 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_duplication_view_matches_independent_count",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_hcr_linkgraph",
+        "repro_layout_analysis",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_duplication_view_matches_independent_count.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_footprint_buckets",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cargo_gc",
+        "repro_layout_analysis",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_footprint_buckets.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_layout_tools_pure_core",
       "class": "unclassified",
       "classificationReason": "imports `f`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
@@ -27010,6 +27126,61 @@
       "sourceSuiteCount": 5,
       "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_link_facts_store_round_trip",
+      "class": "graph-fixture",
+      "classificationReason": "test body compiles or links a helper/fixture artifact",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_layout_analysis",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_link_facts_store_round_trip.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_malformed_and_thin_artifacts_are_gaps",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_hcr_linkgraph",
+        "repro_layout_analysis"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_malformed_and_thin_artifacts_are_gaps.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_section_roles_are_cross_format",
+      "class": "graph-fixture",
+      "classificationReason": "test body compiles or links a helper/fixture artifact",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_hcr_linkgraph",
+        "repro_layout_analysis",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_layout_analysis",
+      "requiresReproBinary": false,
+      "source": "libs/repro_layout_analysis/tests/t_section_roles_are_cross_format.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": true,
       "targetOs": "soAny"
     },
     {
@@ -59321,6 +59492,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_layout_views_on_the_command_line",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_layout_views_on_the_command_line.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": true,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_leaked_instance_is_reaped",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -74906,6 +75095,24 @@
       "source": "tests/unit/t_layers_shadow_and_project_sets_refuse_disagreement.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_layout_closure_value_is_never_an_option",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_test_support"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_layout_closure_value_is_never_an_option.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24733,
-      "suite": 5826
+      "case": 24763,
+      "suite": 5836
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29517,
+      "nim-unittest": 29557,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30559,
+    "itemsTotal": 30599,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.23,
-    "caseItemsInCatalog": 24733,
-    "casesAddressableThroughTheSurface": 23397,
+    "caseItemsInCatalog": 24763,
+    "casesAddressableThroughTheSurface": 23427,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24697,
+    "distinctCaseIdentities": 24727,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3692,
-      "compared": 3702,
+      "agree": 3700,
+      "compared": 3710,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3702,
+    "sourcesAddressableThroughTheSurface": 3710,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3710,
-    "trackedStaticCaseCount": 23819
+    "trackedNimSuiteSources": 3718,
+    "trackedStaticCaseCount": 23849
   },
   "schemaVersion": 2,
   "surface": {
@@ -1354,6 +1354,7 @@
     "libs/repro_elevation/tests/t_windows_service_recovery_digest.nim",
     "libs/repro_fs_facts/tests/t_fs_facts_conformance.nim",
     "libs/repro_hcr_linkgraph/tests/t_binary_readers_are_bounded.nim",
+    "libs/repro_hcr_linkgraph/tests/t_linkgraph_archives_and_images.nim",
     "libs/repro_hcr_linkgraph/tests/t_linkgraph_compiles_from_its_package_manifest_alone.nim",
     "libs/repro_home_apply/tests/t_adapter_chain.nim",
     "libs/repro_home_apply/tests/t_adopt_carries_the_active_generation_forward.nim",
@@ -1492,7 +1493,12 @@
     "libs/repro_interface_artifacts/tests/test_provisioning_realization_lock_record.nim",
     "libs/repro_interface_artifacts/tests/test_provisioning_selection_from_lock.nim",
     "libs/repro_launch_plan/tests/t_codec_smoke.nim",
+    "libs/repro_layout_analysis/tests/t_duplication_view_matches_independent_count.nim",
+    "libs/repro_layout_analysis/tests/t_footprint_buckets.nim",
     "libs/repro_layout_analysis/tests/t_layout_tools_pure_core.nim",
+    "libs/repro_layout_analysis/tests/t_link_facts_store_round_trip.nim",
+    "libs/repro_layout_analysis/tests/t_malformed_and_thin_artifacts_are_gaps.nim",
+    "libs/repro_layout_analysis/tests/t_section_roles_are_cross_format.nim",
     "libs/repro_layout_analysis/tests/t_test_groups_search_quality.nim",
     "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
     "libs/repro_local_store/tests/t_a_prefix_an_older_build_named_is_found_where_it_lies.nim",
@@ -3261,6 +3267,7 @@
     "tests/integration/t_l3_build_block_public_interface_tagged_in_provider_mode.nim",
     "tests/integration/t_l7_repro_up_converges_on_one_shared_instance.nim",
     "tests/integration/t_later_added_file_breaks_an_old_certificate.nim",
+    "tests/integration/t_layout_views_on_the_command_line.nim",
     "tests/integration/t_leaked_instance_is_reaped.nim",
     "tests/integration/t_lease_reap_destroys_an_unlinked_type_over_a_session.nim",
     "tests/integration/t_lease_reap_session_transport_is_reachable_from_production.nim",
@@ -4114,6 +4121,7 @@
     "tests/unit/t_install_mirror_tool_metadata.nim",
     "tests/unit/t_interrupted_fast_forward_inspection.nim",
     "tests/unit/t_layers_shadow_and_project_sets_refuse_disagreement.nim",
+    "tests/unit/t_layout_closure_value_is_never_an_option.nim",
     "tests/unit/t_lease_records_are_concurrency_safe.nim",
     "tests/unit/t_libclang_package.nim",
     "tests/unit/t_library_stage_alias.nim",
