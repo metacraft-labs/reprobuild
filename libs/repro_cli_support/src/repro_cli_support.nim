@@ -121581,7 +121581,7 @@ proc runThinApp*(programName: string): int =
   ##
   ## Also the single place the running image gets to say what it IS. The
   ## entry point passes ``programName`` as a literal in its own source
-  ## (`apps/repro/repro.nim`: ``quit runThinApp("repro")``), so it is the
+  ## (`apps/repro/repro.nim`: ``runThinApp("repro")``), so it is the
   ## image's own declaration rather than the filename it was invoked under —
   ## see ``runningImageIsReproCli`` for the three defects that distinction
   ## fixes. Set before dispatch, because every verb that reaches the engine

@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24717,
-      "suite": 5820
+      "case": 24728,
+      "suite": 5823
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29495,
+      "nim-unittest": 29509,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30537,
+    "itemsTotal": 30551,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.23,
-    "caseItemsInCatalog": 24717,
-    "casesAddressableThroughTheSurface": 23381,
+    "caseItemsInCatalog": 24728,
+    "casesAddressableThroughTheSurface": 23392,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24681,
+    "distinctCaseIdentities": 24692,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3688,
-      "compared": 3698,
+      "agree": 3690,
+      "compared": 3700,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3698,
+    "sourcesAddressableThroughTheSurface": 3700,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3706,
-    "trackedStaticCaseCount": 23803
+    "trackedNimSuiteSources": 3708,
+    "trackedStaticCaseCount": 23814
   },
   "schemaVersion": 2,
   "surface": {
@@ -1139,6 +1139,7 @@
     "libs/repro_core/tests/t_canonical_work_dir.nim",
     "libs/repro_core/tests/t_deps_refresh_check.nim",
     "libs/repro_core/tests/t_engine_build_info.nim",
+    "libs/repro_core/tests/t_exit_status_is_not_narrowed.nim",
     "libs/repro_core/tests/t_go_dep_scanner.nim",
     "libs/repro_core/tests/t_host_nix_executable_is_its_store_path.nim",
     "libs/repro_core/tests/t_installed_prefix_anchors.nim",
@@ -2759,6 +2760,7 @@
     "tests/integration/t_a_gate_refusal_over_an_unpublished_sibling_names_the_push_first.nim",
     "tests/integration/t_a_grant_behind_a_denial_in_one_batch_is_not_dropped.nim",
     "tests/integration/t_a_hand_run_gate_judges_the_repo_the_hook_judges.nim",
+    "tests/integration/t_a_killed_commands_status_reaches_the_caller.nim",
     "tests/integration/t_a_linked_worktree_sibling_is_reported_and_gated.nim",
     "tests/integration/t_a_lock_pin_named_like_a_tool_is_not_its_producer.nim",
     "tests/integration/t_a_managed_hook_resolves_the_build_that_installed_it.nim",

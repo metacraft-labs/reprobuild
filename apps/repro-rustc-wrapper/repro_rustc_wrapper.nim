@@ -15,12 +15,7 @@
 ## client and nothing of the engine.
 import std/os
 import repro_cargo_edge/rustc_wrapper
-
-proc cExit(status: cint) {.importc: "exit", header: "<stdlib.h>", noreturn.}
+import repro_core/exit_status
 
 when isMainModule:
-  # The C `exit` keeps the low eight bits of a status above 127; Nim's `quit`
-  # narrows it to a signed byte.
-  stdout.flushFile()
-  stderr.flushFile()
-  cExit(cint(runWrapper(commandLineParams())))
+  exitWithStatus(runWrapper(commandLineParams()))

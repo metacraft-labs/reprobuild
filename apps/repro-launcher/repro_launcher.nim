@@ -37,6 +37,7 @@ when not defined(windows):
 
 import std/[os, strutils]
 from repro_core/paths import extendedPath
+import repro_core/exit_status
 
 import repro_launch_plan
 # Note: we deliberately do NOT import `repro_local_store` here. The
@@ -444,7 +445,7 @@ when isMainModule:
     let passthrough =
       if args.len > 1: args[1 .. ^1]
       else: @[]
-    quit(runPlan(plan, passthrough))
+    exitWithStatus(runPlan(plan, passthrough))
   except CatchableError as err:
     stderr.writeLine("repro-launcher: error: " & err.msg)
     quit(1)

@@ -29,6 +29,7 @@ import std/[options, os, strutils]
 when defined(macosx):
   import std/[osproc, posix, times]
   import repro_core/ambient_execution
+  import repro_core/exit_status
   import repro_core/seatbelt_network
 
 import io_mon/blessed_daemon
@@ -284,7 +285,7 @@ when defined(macosx):
       if WIFEXITED(status): WEXITSTATUS(status)
       elif WIFSIGNALED(status): 128 + WTERMSIG(status)
       else: 1
-    quit(code)
+    exitWithStatus(code)
 
 proc enterNetDeniedConfinement*(reportPath: string;
                                 exemptSockets: openArray[string];

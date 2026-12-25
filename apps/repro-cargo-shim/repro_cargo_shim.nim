@@ -10,12 +10,7 @@
 ## or test it); this file only hands it the command line.
 import std/os
 import repro_cargo_gc/shim
-
-proc cExit(status: cint) {.importc: "exit", header: "<stdlib.h>", noreturn.}
+import repro_core/exit_status
 
 when isMainModule:
-  # The C `exit` keeps the low eight bits of a status above 127; Nim's `quit`
-  # narrows it to a signed byte.
-  stdout.flushFile()
-  stderr.flushFile()
-  cExit(cint(runShim(commandLineParams())))
+  exitWithStatus(runShim(commandLineParams()))

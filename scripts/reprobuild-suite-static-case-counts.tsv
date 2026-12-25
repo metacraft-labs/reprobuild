@@ -546,6 +546,7 @@ libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.n
 libs/repro_core/tests/t_canonical_work_dir.nim	nim	26
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
 libs/repro_core/tests/t_engine_build_info.nim	nim	5
+libs/repro_core/tests/t_exit_status_is_not_narrowed.nim	nim	4
 libs/repro_core/tests/t_go_dep_scanner.nim	nim	13
 libs/repro_core/tests/t_host_nix_executable_is_its_store_path.nim	nim	6
 libs/repro_core/tests/t_installed_prefix_anchors.nim	nim	2
@@ -2166,6 +2167,7 @@ tests/integration/t_a_gate_older_than_the_interface_envelope_says_so.nim	nim	1
 tests/integration/t_a_gate_refusal_over_an_unpublished_sibling_names_the_push_first.nim	nim	1
 tests/integration/t_a_grant_behind_a_denial_in_one_batch_is_not_dropped.nim	nim	1
 tests/integration/t_a_hand_run_gate_judges_the_repo_the_hook_judges.nim	nim	1
+tests/integration/t_a_killed_commands_status_reaches_the_caller.nim	nim	6
 tests/integration/t_a_linked_worktree_sibling_is_reported_and_gated.nim	nim	1
 tests/integration/t_a_lock_pin_named_like_a_tool_is_not_its_producer.nim	nim	1
 tests/integration/t_a_managed_hook_resolves_the_build_that_installed_it.nim	nim	2
@@ -3234,7 +3236,7 @@ tests/integration/t_test_execute_edge_declares_repro_binary_reached_via_helper.n
 tests/integration/t_the_bootstrap_hands_over_to_the_pinned_reprobuild.nim	nim	7
 tests/integration/t_the_refresh_finds_the_committed_repo_under_any_spelling.nim	nim	2
 tests/integration/t_the_release_launcher_does_not_make_the_engine_self_spawn_the_loader.nim	nim	3
-tests/integration/t_the_resolving_launcher_execs_the_pinned_image.nim	nim	13
+tests/integration/t_the_resolving_launcher_execs_the_pinned_image.nim	nim	14
 tests/integration/t_the_status_report_does_not_call_an_unpublished_row_recordable.nim	nim	1
 tests/integration/t_the_unpushed_skip_names_the_push_that_would_make_it_lockable.nim	nim	1
 tests/integration/t_thin_client_refuses_to_exec_itself.nim	nim	4

@@ -20,6 +20,7 @@
 ## answer, discovery fails and names the tool's own diagnostic.
 from repro_core/process_streams import drainStream
 import std/[algorithm, json, os, osproc, sets, streams, strtabs, strutils]
+import repro_core/exit_status
 import repro_core/process_env
 import blake3
 from repro_core/paths import extendedPath
@@ -1225,7 +1226,7 @@ proc runOutputDiscoveryCommand*(args: seq[string]): bool =
     # cargo's exit status, which is the action's.
     let code = runEdge(args[1 .. ^1], "repro-standard-provider " & EdgeHelperFlag)
     if code != 0:
-      quit(code)
+      exitWithStatus(code)
     return true
   if args.len > 0 and args[0] in [PlanUnitsFlag, PlanCollectFlag]:
     # A Rust workspace built from cargo's plan: the units edge, which turns
@@ -1236,7 +1237,7 @@ proc runOutputDiscoveryCommand*(args: seq[string]): bool =
       if args[0] == PlanUnitsFlag: runPlanUnitsCommand(args[1 .. ^1])
       else: runPlanCollectCommand(args[1 .. ^1])
     if code != 0:
-      quit(code)
+      exitWithStatus(code)
     return true
   if args.len > 0 and args[0] == "--gradle-dependencies":
     if args.len != 6 or args[3] notin ["wrapper", "gradle"]:

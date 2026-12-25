@@ -9,17 +9,13 @@
 ## Its own binary, a sibling of `repro-rustc-wrapper`, because it is a
 ## declared, content-checked input of every edge it runs. Its image is part
 ## of those edges' keys, so it links the directive-record codec and the
-## plan's types (`cargo_plan`, `record_mode`), but not the engine. A change
-## to any of those modules changes the image and re-keys every fed unit.
+## plan's types (`cargo_plan`, `record_mode`) and `exit_status`, but not the
+## engine. A change to any of those modules changes the image and re-keys every
+## fed unit.
 import std/os
 import repro_cargo_edge/launcher
-
-proc cExit(status: cint) {.importc: "exit", header: "<stdlib.h>", noreturn.}
+import repro_core/exit_status
 
 when isMainModule:
-  # The C `exit` keeps the low eight bits of a status above 127; Nim's `quit`
-  # narrows it to a signed byte.
   let code = runLauncherCommand(commandLineParams())
-  stdout.flushFile()
-  stderr.flushFile()
-  cExit(cint(code))
+  exitWithStatus(code)

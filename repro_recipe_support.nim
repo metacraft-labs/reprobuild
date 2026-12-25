@@ -665,6 +665,14 @@ const
           actionId: "reprobuild.test_helpers.repro_trampoline"),
         TestGraphArtifact(path: "build/test-bin/m5_stub_repro_image",
           actionId: "reprobuild.test_helpers.m5_stub_repro_image")]),
+    TestGraphArtifacts(
+      source: "tests/integration/" &
+        "t_a_killed_commands_status_reaches_the_caller.nim",
+      artifacts: @[
+        TestGraphArtifact(path: "build/bin/repro-standard-provider",
+          actionId: "reprobuild.apps.repro-standard-provider"),
+        TestGraphArtifact(path: "build/bin/reprobuild-helper",
+          actionId: "reprobuild.apps.reprobuild-helper")]),
     # The tests below executed a graph-built helper with no row here, so a
     # run that had not built the whole `test-helpers` / `test-fixtures`
     # collections first failed on the missing file, and a rebuilt helper did
