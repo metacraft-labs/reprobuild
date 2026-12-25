@@ -67953,8 +67953,8 @@
       "owner": "tests/integration",
       "requiresReproBinary": false,
       "source": "tests/integration/t_snp_evidence_reaches_the_verdict.nim",
-      "sourceSuiteCount": 9,
-      "staticCaseCount": 22,
+      "sourceSuiteCount": 10,
+      "staticCaseCount": 29,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

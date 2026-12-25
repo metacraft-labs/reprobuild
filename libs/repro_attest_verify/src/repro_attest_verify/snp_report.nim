@@ -264,8 +264,10 @@ type
     guestSvn*: uint32
     policy*: uint64
       ## The guest policy as the part signed it. This module judges none
-      ## of its bits, and neither does the verdict: a relying party that
-      ## cares about one (debugging is bit 19) reads it here. The
+      ## of its bits. The verdict's `measurement-match` requires the whole
+      ## word to equal the policy the manifest records for the launch; a
+      ## relying party that cares about one bit (debugging is bit 19)
+      ## reads it here. The
       ## revision that defines version 5 names one bit that was reserved
       ## before, 25, which forbids page moves and swaps; it changes the
       ## meaning of none that already had one.

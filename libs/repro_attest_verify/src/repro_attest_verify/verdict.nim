@@ -96,7 +96,8 @@ type
       ## the policy pins by digest.
     vcMeasurementMatch = "measurement-match"
       ## The launch measurement in the evidence is one the manifest says
-      ## that image produces.
+      ## that image produces. For SEV-SNP the report's guest policy must
+      ## also equal the policy the manifest records for that launch.
     vcCertificateChain = "certificate-chain"
       ## The bundled chain is what it claims to be.
     vcTcbFloor = "tcb-floor"

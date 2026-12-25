@@ -146,6 +146,15 @@ type
       ## ``none`` when the reader could not locate them, which is a
       ## reader that cannot support a verdict.
     sevSnpTcb*: Option[SevSnpTcbMinimum]
+    snpGuestPolicy*: Option[uint64]
+      ## The guest policy a security-processor attestation report carries
+      ## (its signed ``POLICY`` field), set by the SEV-SNP reader once the
+      ## signature has verified. The policy is not an input to the launch
+      ## measurement, so `measurement-match` compares it with the policy
+      ## the manifest records for the launch whose measurement matched.
+      ## ``none`` for every other backend, and for a caller's reading that
+      ## did not supply one: that row then fails rather than judging the
+      ## measurement alone.
     tdxTcbStatus*: Option[string]
     attestationKeySubject*: Option[string]
       ## A description of the key whose public half the attestation
@@ -553,16 +562,16 @@ proc readTdxEvidence(r: AttestationReport;
 proc readSnpEvidence(r: AttestationReport;
                      inputs: var AuthoritativeInputs): CheckFinding =
   ## The security-processor reader: one signature, one binding, and the
-  ## three facts a verdict downstream needs.
+  ## four facts a verdict downstream needs.
   ##
   ## ## What it establishes
   ##
-  ## That the report's launch measurement, its trusted-computing-base
-  ## version and its 64 bound bytes were signed by the key of the
-  ## endorsement certificate this report bundles. That is one
-  ## public-key operation over the document's own signed prefix, and it
-  ## is what turns those three fields from things a machine said into
-  ## things a certified key said.
+  ## That the report's launch measurement, its guest policy, its
+  ## trusted-computing-base version and its 64 bound bytes were signed
+  ## by the key of the endorsement certificate this report bundles. That
+  ## is one public-key operation over the document's own signed prefix,
+  ## and it is what turns those four fields from things a machine said
+  ## into things a certified key said.
   ##
   ## ## What it does NOT establish, and why that is a different check
   ##
@@ -633,6 +642,7 @@ proc readSnpEvidence(r: AttestationReport;
       ", the endorsement certificate this report bundles for it")
 
   inputs.launchMeasurement = some(hexOf(report.measurement))
+  inputs.snpGuestPolicy = some(report.policy)
   inputs.reportDataInEvidence = some(hexOf(report.reportData))
   inputs.sevSnpTcb = some(SevSnpTcbMinimum(
     bootloader: report.reportedTcb.bootloader,
@@ -646,10 +656,10 @@ proc readSnpEvidence(r: AttestationReport;
     " security-processor attestation report signed by the " &
     $report.signingKey & " of " &
     describeName(leaf.subjectDn, leaf.subjectCn) &
-    "; so the launch measurement, the platform version and the 64 bound " &
-    "bytes read out of it are values that key speaks for; whether that " &
-    "certificate is one to believe is the certificate-chain check's " &
-    "question and not this one's")
+    "; so the launch measurement, the guest policy, the platform version " &
+    "and the 64 bound bytes read out of it are values that key speaks " &
+    "for; whether that certificate is one to believe is the " &
+    "certificate-chain check's question and not this one's")
 
 proc readAuthoritativeEvidence*(r: AttestationReport;
                                 collateral: TdxCollateralBundle =

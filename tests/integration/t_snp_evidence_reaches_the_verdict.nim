@@ -617,6 +617,166 @@ suite "what hardware is needed for, stated as a failing row":
     check v.failedChecks == @[vcReportDataBinding]
 
 
+suite "the guest policy must be the one the manifest records":
+
+  # The report's POLICY is a signed field and is not an input to the
+  # launch measurement, so a guest launched with a different policy
+  # reports the same measurement. Each manifest entry is one launch
+  # configuration, and the report matches it only when the measurement
+  # AND the policy are equal. The two genuine parts differ here:
+  # virtee/sev's part reports 0x30000, and go-sev-guest's reports
+  # 0xb0000, which is 0x30000 with bit 19 (DEBUG) set.
+
+  proc manifestWith(entries: seq[(string, string)]): string =
+    var m = sampleManifest()
+    m.sevSnp = @[]
+    for (measurement, policy) in entries:
+      m.sevSnp.add SevSnpExpectation(vcpus: 1, vcpuType: "EPYC-v4",
+        ovmf: DigestPrefix & sha256Hex("fixture-ovmf"), policy: policy,
+        measurement: measurement)
+    renderAttestedImageManifest(m)
+
+  proc measurementOf(p: Part): string = hexOfBytes(reportOf(p).measurement)
+
+  proc matchRow(p: Part; manifestText: string): CheckRecord =
+    let f = floorOf(p)
+    verdictFor(p, manifestText, f.bootloader, f.tee, f.snp,
+               f.microcode).checks[vcMeasurementMatch]
+
+  test "the two genuine parts report the policies this suite relies on":
+    check reportOf(partA).policy == 0x30000'u64
+    check reportOf(partB).policy == 0xb0000'u64
+    check (reportOf(partB).policy and (1'u64 shl 19)) != 0
+
+  test "a policy equal to the manifest's passes, and the row names it":
+    let row = matchRow(partA, manifestWith(@[(measurementOf(partA),
+                                               "0x30000")]))
+    checkpoint row.detail
+    check row.outcome == coPassed
+    check measurementOf(partA) in row.detail
+    check "guest policy 0x30000" in row.detail
+
+  test "a debug guest is refused when the manifest records the non-debug policy":
+    # The same measurement as the manifest's, so only the policy differs.
+    let row = matchRow(partB, manifestWith(@[(measurementOf(partB),
+                                               "0x30000")]))
+    checkpoint row.detail
+    check row.outcome == coFailed
+    check row.kind == fkViolated
+    check "guest policy 0xb0000" in row.detail
+    check "records guest policy 0x30000" in row.detail
+    check "must equal" in row.detail
+
+  test "the rule is equality, so the manifest's own policy passes":
+    let row = matchRow(partB, manifestWith(@[(measurementOf(partB),
+                                               "0xb0000")]))
+    checkpoint row.detail
+    check row.outcome == coPassed
+    check "guest policy 0xb0000" in row.detail
+    # And the other part's policy is refused against that entry.
+    let other = matchRow(partA, manifestWith(@[(measurementOf(partA),
+                                                 "0xb0000")]))
+    check other.outcome == coFailed
+    check "guest policy 0x30000" in other.detail
+
+  test "the policy must belong to the launch whose measurement matched":
+    # The right policy recorded for a DIFFERENT measurement does not
+    # count: part B's policy beside part A's measurement, and part A's
+    # policy beside part B's.
+    let crossed = manifestWith(@[(measurementOf(partA), "0xb0000"),
+                                 (measurementOf(partB), "0x30000")])
+    for p in [partA, partB]:
+      let row = matchRow(p, crossed)
+      checkpoint p.name & ": " & row.detail
+      check row.outcome == coFailed
+      check "must equal" in row.detail
+    # Two entries with ONE measurement and two policies: each part is
+    # judged against the entries for its own measurement only.
+    let both = manifestWith(@[(measurementOf(partB), "0x30000"),
+                              (measurementOf(partB), "0xb0000")])
+    check matchRow(partB, both).outcome == coPassed
+    # In either order: neither the first nor the last such entry decides.
+    let reversed = manifestWith(@[(measurementOf(partB), "0xb0000"),
+                                  (measurementOf(partB), "0x30000")])
+    check matchRow(partB, reversed).outcome == coPassed
+    check matchRow(partA, manifestWith(@[(measurementOf(partA), "0xb0000"),
+      (measurementOf(partA), "0x30000")])).outcome == coPassed
+
+  test "the comparison is numeric, and a value past 64 bits is refused":
+    # Twenty digits, fifteen of them leading zeros: still a 64-bit value.
+    let zeros = "0x" & repeat('0', 15) & "30000"
+    check zeros.len == 2 + 20
+    let padded = matchRow(partA, manifestWith(@[(measurementOf(partA),
+                                                  zeros)]))
+    checkpoint padded.detail
+    check padded.outcome == coPassed
+    # Seventeen significant digits: more than a 64-bit field can hold,
+    # even though its low 64 bits are 0x30000.
+    let wide = "0x1" & repeat('0', 11) & "30000"
+    check wide.len == 2 + 17
+    let row = matchRow(partA, manifestWith(@[(measurementOf(partA), wide)]))
+    checkpoint row.detail
+    check row.outcome == coFailed
+    check "at most 64 bits" in row.detail
+    check wide in row.detail
+    # Exactly sixteen significant digits is a 64-bit value: it is
+    # compared, and here it differs, rather than being refused as wide.
+    let sixteen = "0x1" & repeat('0', 10) & "30000"
+    check sixteen.len == 2 + 16
+    let full = matchRow(partA, manifestWith(@[(measurementOf(partA),
+                                                sixteen)]))
+    checkpoint full.detail
+    check full.outcome == coFailed
+    check "must equal" in full.detail
+    check "at most 64 bits" notin full.detail
+    # A value this build cannot compare refuses the row even when another
+    # entry for the same launch records the report's policy, and in
+    # either order, so the answer never depends on which entry is first.
+    for entries in [@[(measurementOf(partA), wide),
+                      (measurementOf(partA), "0x30000")],
+                    @[(measurementOf(partA), "0x30000"),
+                      (measurementOf(partA), wide)]]:
+      let mixed = matchRow(partA, manifestWith(entries))
+      checkpoint mixed.detail
+      check mixed.outcome == coFailed
+      check "at most 64 bits" in mixed.detail
+
+  test "a manifest that records no guest policy is refused by name":
+    let text = manifestWith(@[(measurementOf(partA), "0x30000")])
+    let line = "\"policy\": \"0x30000\","
+    check text.count(line) == 1
+    let without = text.replace(line, "")
+    let row = matchRow(partA, without)
+    checkpoint row.detail
+    check row.outcome == coFailed
+    check "\"policy\"" in row.detail
+    check "missing the required field" in row.detail
+
+    # Through the embedding seam: a reading that supplies no guest
+    # policy fails the row by name, whatever the manifest records.
+    let f = floorOf(partA)
+    let manifest = manifestWith(@[(measurementOf(partA), "0x30000")])
+    let reportText = snpReportTextFor(partA, some(chainOf(partA)))
+    let report = parseAttestationReport(reportText, "<gate>")
+    var req = verificationRequest(reportText,
+      parseAttestationPolicy(snpPolicyText(DigestPrefix &
+        sha256Hex(manifest), f.bootloader, f.tee, f.snp, f.microcode),
+        "<gate policy>"),
+      some(manifest), issuedAtMs = some(Now * 1000), nowMs = Now * 1000)
+    req.vendorRevocationLists.add milanCrl
+    let builtIn = readAuthoritativeEvidence(report)
+    check builtIn.inputs.snpGuestPolicy == some(0x30000'u64)
+    check verifyWithReading(req, report, builtIn).checks[
+      vcMeasurementMatch].outcome == coPassed
+    var blank = builtIn
+    blank.inputs.snpGuestPolicy = none(uint64)
+    let seam = verifyWithReading(req, report, blank).checks[
+      vcMeasurementMatch]
+    checkpoint seam.detail
+    check seam.outcome == coFailed
+    check "supplied no guest policy" in seam.detail
+
+
 suite "the command line can hand the verifier a vendor revocation list":
 
   # ADDED BY REVIEW, because the change that opened this door shipped

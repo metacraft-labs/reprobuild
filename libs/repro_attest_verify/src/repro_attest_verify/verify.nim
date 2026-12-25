@@ -78,7 +78,7 @@
 ## certificate for one; a broker that fetches from the vendor's key
 ## distribution service can read what this build cannot and plug the
 ## result in here. It is not a bypass of anything: the caller supplies
-## only the six facts a reader produces, and the envelope's tier,
+## only the seven facts a reader produces, and the envelope's tier,
 ## backend, challenge and bindings are re-projected from the report here
 ## rather than taken from the reading.
 ## A reading that disagreed with the report about what tier it is cannot
@@ -340,6 +340,82 @@ proc checkManifestPinned(p: AttestationPolicy; manifestDigest: string;
   satisfied("the manifest supplied digests to " & manifestDigest &
     ", which the policy pins")
 
+proc guestPolicyHex(v: uint64): string =
+  ## The shortest lower-case spelling, as the manifest writes it.
+  if v == 0: return "0x0"
+  "0x" & toHex(v).toLowerAscii.strip(leading = true, trailing = false,
+                                       chars = {'0'})
+
+proc parseManifestGuestPolicy(text: string): tuple[ok: bool; value: uint64] =
+  ## A manifest's ``policy``: ``0x`` and lower-case hexadecimal digits,
+  ## at most 64 bits once leading zeros are set aside. Anything else is
+  ## not a policy this build can compare, and is refused by the caller.
+  if text.len <= 2 or not text.startsWith("0x"): return (false, 0'u64)
+  var v = 0'u64
+  var significant = 0
+  for c in text[2 .. ^1]:
+    var d: uint64
+    case c
+    of '0' .. '9': d = uint64(ord(c) - ord('0'))
+    of 'a' .. 'f': d = uint64(ord(c) - ord('a') + 10)
+    else: return (false, 0'u64)
+    if significant > 0 or d != 0: inc significant
+    if significant > 16: return (false, 0'u64)
+    v = (v shl 4) or d
+  (true, v)
+
+proc checkSevSnpLaunch(inputs: AuthoritativeInputs;
+                       manifest: AttestedImageManifest;
+                       observed: string): CheckFinding =
+  ## The SEV-SNP half of `measurement-match`, once the measurement is
+  ## known to be among the manifest's: the report's guest policy must
+  ## EQUAL the policy the manifest records for a launch with that
+  ## measurement.
+  ##
+  ## The policy is a separate signed field of the report, not an input
+  ## to the measurement, so a guest launched with a different policy
+  ## (debugging allowed, for one) reports the same measurement. Each
+  ## manifest entry is one launch configuration; the report matches an
+  ## entry only when both its measurement and its policy do. Equality,
+  ## not a set of allowed bits: the manifest states the one policy the
+  ## image was launched with.
+  ##
+  ## ``POLICY`` is the 64-bit field at offset 0x08 of the attestation
+  ## report, and its bits are those of the guest policy structure, both
+  ## in AMD publication 56860, *SEV Secure Nested Paging Firmware ABI
+  ## Specification* (the ``ATTESTATION_REPORT`` and guest policy tables):
+  ## https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/specifications/56860.pdf
+  if inputs.snpGuestPolicy.isNone:
+    return violated("the evidence attests launch measurement " & observed &
+      " and the reading supplied no guest policy, so it cannot be " &
+      "compared with the policy the manifest records for that launch")
+  let got = inputs.snpGuestPolicy.get
+  # Every entry for this launch is parsed before any is compared, so the
+  # answer does not depend on the order of the entries: one policy this
+  # build cannot read refuses the row whichever entry comes first.
+  var policies: seq[uint64] = @[]
+  for e in manifest.sevSnp:
+    if e.measurement != observed: continue
+    let parsed = parseManifestGuestPolicy(e.policy)
+    if not parsed.ok:
+      return violated("the manifest's " & BackendSevSnp & " entry for " &
+        "launch measurement " & observed & " records the guest policy " &
+        e.policy.escape() & ", which is not a 0x-prefixed lower-case " &
+        "hexadecimal number of at most 64 bits, so the report's guest " &
+        "policy " & guestPolicyHex(got) & " cannot be compared with it")
+    policies.add parsed.value
+  if got in policies:
+    return satisfied("the evidence attests launch measurement " &
+      observed & " with guest policy " & guestPolicyHex(got) &
+      ", and the manifest's " & BackendSevSnp & " expectations " &
+      "contain that launch with that policy")
+  var recorded: seq[string] = @[]
+  for v in policies: recorded.add guestPolicyHex(v)
+  violated("the evidence attests launch measurement " & observed &
+    " with guest policy " & guestPolicyHex(got) & ", and the manifest " &
+    "records guest policy " & recorded.join(", ") & " for that launch; " &
+    "the report's policy must equal the one the manifest records")
+
 proc checkMeasurementMatch(inputs: AuthoritativeInputs;
                            manifest: AttestedImageManifest;
                            haveManifest: bool): CheckFinding =
@@ -370,6 +446,8 @@ proc checkMeasurementMatch(inputs: AuthoritativeInputs;
     return violated("the evidence attests launch measurement " & observed &
       " and the manifest's " & key & " expectations are " &
       expected.join(", "))
+  if key == BackendSevSnp:
+    return checkSevSnpLaunch(inputs, manifest, observed)
   satisfied("the evidence attests launch measurement " & observed &
     ", which the manifest's " & key & " expectations contain")
 
@@ -827,11 +905,11 @@ proc verifyUsing(req: VerificationRequest;
       "an evidence reading must name the reader that produced it; a " &
       "verdict has to be able to say whose reading it rests on")
 
-  # The envelope is re-projected from the report. Only the six facts a
+  # The envelope is re-projected from the report. Only the seven facts a
   # READER produces are taken from the reading, so a caller cannot make
   # the verdict disagree with the document it is about.
   #
-  # Those six are taken on the reading's word, and that is the seam's
+  # Those seven are taken on the reading's word, and that is the seam's
   # contract rather than an oversight: this entry point exists for a
   # caller with its own reader. ``attestationKeySubject`` joins them on
   # the same terms as ``launchMeasurement`` — a caller that supplies one
@@ -844,6 +922,9 @@ proc verifyUsing(req: VerificationRequest;
   inputs.sevSnpTcb = reading.inputs.sevSnpTcb
   inputs.tdxTcbStatus = reading.inputs.tdxTcbStatus
   inputs.attestationKeySubject = reading.inputs.attestationKeySubject
+  # Like the measurement it belongs with, the guest policy is a value
+  # the reader read out of the signed evidence.
+  inputs.snpGuestPolicy = reading.inputs.snpGuestPolicy
 
   let p = req.policy
   result.reportSource = req.reportSource

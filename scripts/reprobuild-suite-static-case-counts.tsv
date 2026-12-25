@@ -3143,7 +3143,7 @@ tests/integration/t_skip_lock_refresh_leaves_the_repro_lock_alone.nim	nim	1
 tests/integration/t_snp_agent_backend.nim	nim	42
 tests/integration/t_snp_chain_requires_amd_root.nim	nim	27
 tests/integration/t_snp_digest_vectors.nim	nim	16
-tests/integration/t_snp_evidence_reaches_the_verdict.nim	nim	22
+tests/integration/t_snp_evidence_reaches_the_verdict.nim	nim	29
 tests/integration/t_snp_expectation_reaches_the_manifest.nim	nim	11
 tests/integration/t_snp_fixture_verify.nim	nim	20
 tests/integration/t_snp_launch_refusals.nim	nim	34
