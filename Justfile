@@ -265,11 +265,12 @@ e2e_arch_testbed_is_pinned:
 # Capture the pinned Omarchy release (its ISO, repository databases and
 # packages) into the Arch test bed's content cache and rewrite its SHA-256
 # list, tests/e2e/addon/fixtures/omarchy/. Run only to change the pin set;
-# commit the list it writes.
-addon-omarchy-capture:
+# commit the list it writes. `--restore` keeps the committed packages and
+# rebuilds only the repository databases from them (the servers are rolling).
+addon-omarchy-capture *ARGS:
     mkdir -p build/test-bin build/nimcache
     nim c --hints:off --warnings:off --nimcache:build/nimcache/capture_omarchy --out:build/test-bin/capture_omarchy tests/e2e/addon/capture_omarchy.nim
-    ./build/test-bin/capture_omarchy
+    ./build/test-bin/capture_omarchy {{ARGS}}
 
 # The ownership-ledger and collision gates (A3). They run on the two
 # supported bases by default; the Debian 12 upgrade source has no row here.

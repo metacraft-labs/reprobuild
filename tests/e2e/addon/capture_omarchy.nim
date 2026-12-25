@@ -17,7 +17,11 @@ import ./addon_testbed
 import ./arch_testbed
 
 when isMainModule:
-  let entries = captureOmarchy(OmarchyCaptureManifest)
+  # --restore: keep the pinned packages and rebuild the databases from them
+  # (arch_testbed.restoreOmarchyCapture), when Omarchy's servers have moved on.
+  let entries = if "--restore" in commandLineParams():
+                  restoreOmarchyCapture(OmarchyCaptureManifest)
+                else: captureOmarchy(OmarchyCaptureManifest)
   echo "captured ", entries.len, " files; list written to ",
     OmarchyCaptureManifest
   discard cacheDir()
