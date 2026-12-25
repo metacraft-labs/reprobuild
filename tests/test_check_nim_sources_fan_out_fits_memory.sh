@@ -9,7 +9,7 @@
 # and the hook printed only `Terminated`. Neither a RunQuota daemon (which
 # admits against the whole host) nor the fixed unleased bound of 4 sees such a
 # cap, so the sweep also admits a check only while the reservations of the
-# running checks (2560 MiB, 7 GiB for the engine checks, or
+# running checks (2688 MiB, 7 GiB for the engine checks, or
 # REPRO_LINT_CHECK_MEM) fit the memory available to it.
 #
 # tests/test_lint_nim_checks_are_admitted.sh covers the leasing itself; this
@@ -32,12 +32,13 @@
 #
 # Cases (no RunQuota daemon is found unless a case starts one):
 #   1. Unleased, under a 3 GiB cap, with no REPRO_LINT_JOBS: one check at a
-#      time (2560 MiB each), where the unleased bound alone allows 4 and the
+#      time (2688 MiB each), where the unleased bound alone allows 4 and the
 #      processor count 32.
 #   1b. With REPRO_LINT_CHECK_MEM=512MiB under the same cap, the reservation
 #      is what bounds it: several run at once again.
 #   1c. Leased from a real `runquotad` whose budget admits every check, under
-#      the same cap: still one at a time, every check leased.
+#      the same cap: still one at a time, the sweep under one lease and every
+#      check under a sub-lease of it. The lease (8064 MiB) would admit three.
 #   2. An explicit REPRO_LINT_JOBS wins over the memory bound.
 #   3. A REPRO_LINT_JOBS that is not a positive integer, or a
 #      REPRO_LINT_CHECK_MEM that is not a size, is refused with status 2.
@@ -104,7 +105,8 @@ trap '[[ -z "${daemon_pid}" ]] || kill "${daemon_pid}" 2>/dev/null || true; rm -
 # own per-user daemon and the host service are never found: every lookup the
 # sweep makes points into this test's scratch directory.
 unset RUNQUOTA_SOCKET RUNQUOTA_ENDPOINT_SCOPE RUNQUOTA_PARENT_LEASE \
-  REPRO_LINT_JOBS REPRO_LINT_CHECK_MEM
+  RUNQUOTA_PARENT_CPU_MILLI RUNQUOTA_PARENT_MEMORY_BYTES RUNQUOTA_MEMORY_CAP \
+  REPRO_LINT_JOBS REPRO_LINT_CHECK_MEM REPRO_LINT_SWEEP_HEADROOM_MB
 export RUNQUOTA_USER_ENDPOINT_DIR="${scratch}/no-user-daemon"
 export REPRO_HOST_RUNQUOTA_SOCKETS="${scratch}/no-host.sock"
 export RUNQUOTA_BIN="${rq_cli}"
@@ -190,7 +192,7 @@ peak="$(cat "${scratch}/capped/max")"
 (( peak >= 1 )) || { show capped; fail "the recorder never ran"; }
 [[ "${peak}" == 1 ]] || {
   show capped
-  fail "under a 3 GiB cap the unleased sweep ran ${peak} checks at once; at 2560 MiB each, one fits"
+  fail "under a 3 GiB cap the unleased sweep ran ${peak} checks at once; at 2688 MiB each, one fits"
 }
 grep -q 'MiB available' "${scratch}/capped.log" ||
   { show capped; fail "the sweep does not say what memory bound its concurrency"; }
@@ -209,10 +211,15 @@ mkdir -p "${scratch}/rq"
 chmod 700 "${scratch}/rq"
 # The private endpoint scope, as a user's own daemon runs: a socket directory
 # the test's user owns is refused under any other scope.
+# It reads calm CPU and I/O pressure, not the host's: under high CPU pressure it
+# would grant the sweep one CPU, and the memory cap would bound nothing here.
+printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n' \
+  >"${scratch}/rq/calm"
 RUNQUOTA_ENDPOINT_SCOPE=private "${rq_daemon}" --socket "${sock}" \
   --host-config "${scratch}/rq/host.toml" --host-identity-file "${scratch}/rq/host-id" \
   --estimate-db "${scratch}/rq/estimates.sqlite" --no-write-stats \
   --ambient-sample-interval-millis 0 --memory-pressure-source unavailable \
+  --cpu-pressure-file "${scratch}/rq/calm" --io-pressure-file "${scratch}/rq/calm" \
   --cpu-milli 64000 --memory-bytes $((512 * 1024 * 1024 * 1024)) \
   >"${scratch}/rq/daemon.log" 2>&1 &
 daemon_pid=$!
@@ -224,8 +231,10 @@ done
 grep -q "runquotad listening" "${scratch}/rq/daemon.log" || fail "runquotad never listened"
 run_sweep leased 3G -- RUNQUOTA_SOCKET="${sock}" RUNQUOTA_ENDPOINT_SCOPE=private FAKE_NIM_SLEEP=0.1
 [[ "$(cat "${scratch}/leased.rc")" == 0 ]] || { show leased; fail "leased sweep failed"; }
-grep -q "leasing each nim check" "${scratch}/leased.log" ||
-  { show leased; fail "fixture: the sweep did not lease from the test's daemon"; }
+for words in "waiting for one lease for the whole sweep" "leasing each nim check"; do
+  grep -q "${words}" "${scratch}/leased.log" ||
+    { show leased; fail "fixture: the sweep did not lease from the test's daemon (no '${words}')"; }
+done
 peak="$(cat "${scratch}/leased/max")"
 [[ "${peak}" == 1 ]] || {
   show leased

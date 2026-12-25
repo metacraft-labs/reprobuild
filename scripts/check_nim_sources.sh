@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# `nim check` of every library and entry point.
+#   check_nim_sources.sh                      run the sweep
+#   check_nim_sources.sh --check-peaks FILE   compare measured peaks with what
+#                                             each check reserves (see
+#                                             scripts/measure_nim_check.sh)
 set -euo pipefail
 
 mkdir -p build/nimcache
@@ -19,15 +24,6 @@ export EXEC_PROTOCOLS_SRC="$(resolve_exec_protocols_src)"
 # repro's own command line goes through confutils (nim-confutils).
 export CONFUTILS_SRC="$(resolve_confutils_src)"
 export BEARSSL_SRC="$(resolve_bearssl_src)"
-
-# `nim check` evaluates config.nims where git cannot run, so it cannot tell a
-# workspace sibling that is behind its pin from one ahead of it, and would
-# compile a stale one that `nim c` replaces with the pinned `$<PKG>_SRC`. The
-# siblings are judged once here, where git runs, and every check below
-# follows that verdict (scripts/lib/sibling_verdicts.sh).
-# shellcheck source=scripts/lib/sibling_verdicts.sh
-source scripts/lib/sibling_verdicts.sh
-judge_config_siblings
 
 # Mirror the compile defines used by the real app build in
 # scripts/build_apps.sh:
@@ -58,10 +54,11 @@ nim_check_flags=(--define:reproProviderMode)
 #   * Where a RunQuota daemon answers (the caller's RUNQUOTA_SOCKET, the host
 #     service, or the user's shared per-user daemon `repro` itself uses; see
 #     scripts/lib/runquota_lease_endpoint.sh), every check runs under its own
-#     `runquota acquire` lease of one CPU slot and REPRO_LINT_CHECK_MEM of
-#     memory. The coordinator admits them against the host's CPU and memory
-#     budget together with every other leased build on it. Up to one check per
-#     processor may be WAITING for a grant; how many RUN is RunQuota's answer.
+#     `runquota run` lease of one CPU slot and REPRO_LINT_CHECK_MEM of
+#     memory, a sub-lease of one lease that holds the whole sweep (below).
+#     The coordinator admits that one against the host's CPU and memory
+#     budget together with every other leased build on it, and the checks
+#     against its CPU.
 #   * Where none answers there is no coordinator to ask, and the sweep runs
 #     at most REPRO_LINT_UNLEASED_JOBS_DEFAULT checks at a time -- a fixed
 #     bound, not the core count, because the host it runs on may be shared
@@ -82,25 +79,26 @@ nim_check_flags=(--define:reproProviderMode)
 # starts, so one larger than the whole budget runs alone rather than never.
 #
 # REPRO_LINT_JOBS, when set, overrides the number started at once in either
-# case (leases are still taken when a daemon answers), and the memory bound
-# is then off: the caller has said how many.
+# case (leases are still taken when a daemon answers), and the bound by
+# available memory is then off: the caller has said how many. The memory of
+# the lease the sweep runs under still bounds it.
 #
-# EACH CHECK RESERVES WHAT IT WAS MEASURED TO USE. Measured 2026-11-26 on
-# nixos-ci-bare-002 against reprobuild `agents` at c618f1c03 (peak resident
-# set, VmHWM, of each `nim check` process): 64 of the 67 checks peaked at
-# 2.36 GiB or less (the largest, repro_addon, 2478160 KiB), and the three
-# that compile the whole engine peaked at 5.6-5.85 GiB -- apps/repro
-# (6129608 KiB), apps/reprobuild-helper (6124108 KiB) and repro_cli_support
-# (5886040 KiB). One reservation for all would either serialise a small host
+# EACH CHECK RESERVES WHAT IT WAS MEASURED TO USE. Measured 2026-12-25 at
+# reprobuild f1c24c415 (peak resident set of each `nim check`): 67 of the 70
+# checks peaked at 2132 MiB or less (the largest is repro_addon), and the
+# three that compile the whole engine at 5523 to 5540 MiB. On another host on
+# 2026-11-26, at c618f1c03, it was 2420 MiB for repro_addon and up to 5986 MiB
+# for the engine. check_mem_default is the newer figure and 25%, which also
+# holds the older one. One reservation for all would either serialise a small host
 # behind 7 GiB per check, or under-reserve the engine checks by about 3.5 GiB
 # each, so the sweep reserves check_mem_default for a check and
-# check_mem_engine for the sources in engine_check_sources. A source added
-# later that grows past check_mem_default is under-reserved until it is
-# listed here; RunQuota enforces memory only at admission, so a check that
+# check_mem_engine for the sources in engine_check_sources. A source that
+# grows past check_mem_default is under-reserved until it is listed here;
+# `--check-peaks` names it when the checks are measured again. RunQuota enforces memory only at admission, so a check that
 # outgrows its reservation is not stopped. REPRO_LINT_CHECK_MEM, when set,
-# is every check's reservation (a `runquota acquire --mem` SIZE).
+# is every check's reservation (a `runquota run --mem` SIZE).
 REPRO_LINT_UNLEASED_JOBS_DEFAULT=4
-check_mem_default=2560MiB
+check_mem_default=2688MiB
 check_mem_engine=7GiB
 engine_check_sources=(
   apps/repro/repro.nim
@@ -124,21 +122,58 @@ check_mem_for() {
   printf '%s\n' "${check_mem_default}"
 }
 
+# ONE LEASE FOR THE WHOLE SWEEP. A lease per check alone made the sweep queue
+# for the host once per check: on a full host, with a queue that never
+# emptied, it lost its place each time and one commit got minutes of CPU in
+# hours. So when a daemon answers and no parent lease is visible
+# (RUNQUOTA_PARENT_LEASE), this script starts itself again, once, under a
+# single `runquota run` lease. It waits for the host once, and every check's
+# `runquota run` is then a sub-lease of that lease and never queues on the
+# host. Under a parent lease the checks are its sub-leases already, and no
+# outer lease is taken.
+#
+# Its size: sweep_mem holds the largest check with 25% to spare (measured,
+# above), or three ordinary ones, and sweep_width_max is that three. It is
+# three times check_mem_default: any less and only two would run at a time.
+# REPRO_LINT_CHECK_MEM, when set, is also the lease's size, so the checks then
+# run one at a time: the way to run the lint on a host whose budget is smaller
+# than sweep_mem. REPRO_LINT_JOBS can lower the width, not raise it.
+#
+# The width is decided once, at the grant: RunQuota gives fewer CPUs when fewer
+# are free, and one while the host's CPU pressure is high, and a `runquota run`
+# lease does not widen later. The sweep says how many it got.
+#
+# A SUB-LEASE WAITS FOR ITS PARENT'S CPU, NEVER FOR ITS MEMORY: RunQuota lowers
+# a sub-lease's memory to what the parent has free and grants it. So the
+# local memory bound also counts the parent's memory
+# (RUNQUOTA_PARENT_MEMORY_BYTES), when somebody declared it for work like
+# this. The environment does not say who chose the figure: a `runquota run`
+# without `--mem` exports 128 MiB, or a little more once RunQuota has learned
+# the command's peak, and one nested in another exports 0. Such a figure must
+# not serialise the checks, so a parent that could not hold one ordinary check
+# bounds nothing. The sweep's own lease always counts.
+sweep_mem=8064MiB
+sweep_width_max=3
+
+# Set by this script for its second start, and read once: the caller's cgroup
+# headroom in MiB, or `none`. Handed over because RunQuota may start the
+# command in a cgroup of its own, where the caller's `memory.max` is not
+# visible. That it is set says the outer lease was asked for: inside a
+# jobserver bridge `runquota run` exports no parent lease, and without this the
+# script would start itself again for ever.
+sweep_restarted=0
+caller_headroom_mb=""
+if [[ -n "${REPRO_LINT_SWEEP_HEADROOM_MB:-}" ]]; then
+  sweep_restarted=1
+  caller_headroom_mb="${REPRO_LINT_SWEEP_HEADROOM_MB}"
+  unset REPRO_LINT_SWEEP_HEADROOM_MB
+fi
+
 # shellcheck source=scripts/lib/runquota_lease_endpoint.sh
 source scripts/lib/runquota_lease_endpoint.sh
 leased=0
 if runquota_lease_endpoint_find; then
   leased=1
-  jobs_max="${REPRO_LINT_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${REPRO_LINT_UNLEASED_JOBS_DEFAULT}")}"
-  if [[ -n "${REPRO_LINT_CHECK_MEM:-}" ]]; then
-    mem_note="${REPRO_LINT_CHECK_MEM} each"
-  else
-    mem_note="${check_mem_default}, or ${check_mem_engine} for the engine"
-  fi
-  echo "check_nim_sources: leasing each nim check (1 CPU, ${mem_note}) from ${RUNQUOTA_LEASE_REASON}" >&2
-else
-  jobs_max="${REPRO_LINT_JOBS:-${REPRO_LINT_UNLEASED_JOBS_DEFAULT}}"
-  echo "check_nim_sources: unleased, at most ${jobs_max} nim checks at a time: ${RUNQUOTA_LEASE_REASON}" >&2
 fi
 lint_refuse() {
   printf 'check_nim_sources: %s\n' "$*" >&2
@@ -147,7 +182,7 @@ lint_refuse() {
 [[ -z "${REPRO_LINT_JOBS:-}" || "${REPRO_LINT_JOBS}" =~ ^[1-9][0-9]{0,8}$ ]] ||
   lint_refuse "REPRO_LINT_JOBS must be a positive integer (checks at a time); got '${REPRO_LINT_JOBS}'"
 
-# size_mib SIZE: a `runquota acquire --mem` SIZE (bytes, or a K/M/G/T unit
+# size_mib SIZE: a `runquota run --mem` SIZE (bytes, or a K/M/G/T unit
 # with or without `iB`) in MiB, rounded up; fails on anything else.
 size_mib() {
   local size=$1 n unit
@@ -162,24 +197,148 @@ size_mib() {
     T|TiB) printf '%s\n' "$(( n * 1024 * 1024 ))" ;;
   esac
 }
+
+# check_peaks FILE: names every check whose measured peak is above what it
+# reserves. A line of FILE is `<peak in KiB> <exit status> <source>`. A check
+# that failed may have stopped early, so its peak proves nothing.
+check_peaks() {
+  local file=$1 kib status source peak limit over=0 seen=0 failed=0
+  [[ -r "${file}" ]] || lint_refuse "--check-peaks: cannot read '${file}'"
+  while read -r kib status source; do
+    [[ "${kib}" =~ ^[0-9]{1,12}$ && "${status}" =~ ^[0-9]+$ && -n "${source}" ]] ||
+      lint_refuse "--check-peaks: not a line of '<KiB> <status> <source>': '${kib} ${status} ${source}'"
+    seen=$((seen + 1))
+    if (( status != 0 )); then
+      failed=$((failed + 1))
+      printf 'check_nim_sources: %s failed (exit %s), so its peak is not known\n' "${source}" "${status}" >&2
+    fi
+    peak="$(size_mib "${kib}KiB")"
+    limit="$(size_mib "$(check_mem_for "${source}")")"
+    if (( peak > limit )); then
+      over=$((over + 1))
+      printf 'check_nim_sources: %s peaked at %s MiB and reserves %s MiB: list it in engine_check_sources, or raise its figure\n' \
+        "${source}" "${peak}" "${limit}" >&2
+    fi
+  done <"${file}"
+  (( seen )) || lint_refuse "--check-peaks: '${file}' holds no check"
+  (( over == 0 && failed == 0 )) || return 1
+  printf 'check_nim_sources: each of the %s measured checks fits what it reserves\n' "${seen}"
+}
+case "${1:-}" in
+  "") ;;
+  --check-peaks)
+    (( $# == 2 )) || lint_refuse "usage: check_nim_sources.sh --check-peaks FILE"
+    unset REPRO_LINT_CHECK_MEM
+    check_peaks "$2"
+    exit
+    ;;
+  *) lint_refuse "unknown argument '$1'" ;;
+esac
 if [[ -n "${REPRO_LINT_CHECK_MEM:-}" ]]; then
   size_mib "${REPRO_LINT_CHECK_MEM}" >/dev/null ||
     lint_refuse "REPRO_LINT_CHECK_MEM must be a size such as 2560MiB or 7GiB; got '${REPRO_LINT_CHECK_MEM}'"
 fi
 
+# use_lease_endpoint: point this process's RunQuota clients at the daemon found.
+use_lease_endpoint() {
+  export RUNQUOTA_SOCKET="${RUNQUOTA_LEASE_SOCKET}"
+  if [[ -n "${RUNQUOTA_LEASE_SCOPE}" ]]; then
+    export RUNQUOTA_ENDPOINT_SCOPE="${RUNQUOTA_LEASE_SCOPE}"
+  else
+    unset RUNQUOTA_ENDPOINT_SCOPE
+  fi
+}
+
+# shellcheck source=scripts/test_parallelism.sh
+source scripts/test_parallelism.sh
+
+if (( leased && ! sweep_restarted )) && [[ -z "${RUNQUOTA_PARENT_LEASE:-}" ]]; then
+  lease_mem="${sweep_mem}"
+  lease_width="${sweep_width_max}"
+  if [[ -n "${REPRO_LINT_CHECK_MEM:-}" ]]; then
+    lease_mem="${REPRO_LINT_CHECK_MEM}"
+    lease_width=1
+  elif [[ -n "${REPRO_LINT_JOBS:-}" ]] && (( REPRO_LINT_JOBS < lease_width )); then
+    lease_width="${REPRO_LINT_JOBS}"
+  fi
+  headroom_mb="$(reprobuild_cgroup_memory_headroom_mb)"
+  [[ "${headroom_mb}" =~ ^[0-9]+$ ]] || headroom_mb=none
+  # Said before the request, because `runquota run` says nothing while it
+  # waits; and with the way out, because a refusal ends this process there.
+  echo "check_nim_sources: waiting for one lease for the whole sweep (1 to ${lease_width} CPUs, ${lease_mem}) from ${RUNQUOTA_LEASE_REASON}. If RunQuota refuses it as larger than the host's budget, set REPRO_LINT_CHECK_MEM to a size that fits: the checks then run one at a time in a lease of that size" >&2
+  use_lease_endpoint
+  # The learned memory cap stays advisory unless the caller chose a mode: the
+  # sweep was never killed for its memory, and its peak follows how many
+  # checks fit beside each other, which differs between runs.
+  export RUNQUOTA_MEMORY_CAP="${RUNQUOTA_MEMORY_CAP:-advisory}"
+  # RUNQUOTA_STRICT, because a daemon that answered a moment ago may be gone:
+  # `run` would then start the sweep without the lease it was to wait for.
+  RUNQUOTA_STRICT=1 REPRO_LINT_SWEEP_HEADROOM_MB="${headroom_mb}" exec "${RUNQUOTA_LEASE_CLI}" run \
+    --width "1:${lease_width}" --mem "${lease_mem}" --expect-mem "${lease_mem}" \
+    --stats-key reprobuild/lint-nim-sources --adapter none \
+    --project reprobuild --entry-point lint \
+    -- "${BASH}" "${BASH_SOURCE[0]}"
+fi
+
+if (( leased )); then
+  jobs_max="${REPRO_LINT_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${REPRO_LINT_UNLEASED_JOBS_DEFAULT}")}"
+  if [[ -n "${REPRO_LINT_CHECK_MEM:-}" ]]; then
+    mem_note="${REPRO_LINT_CHECK_MEM} each"
+  else
+    mem_note="${check_mem_default}, or ${check_mem_engine} for the engine"
+  fi
+  echo "check_nim_sources: leasing each nim check (1 CPU, ${mem_note}) from ${RUNQUOTA_LEASE_REASON}" >&2
+  if [[ -n "${RUNQUOTA_PARENT_LEASE:-}" && "${RUNQUOTA_PARENT_CPU_MILLI:-}" =~ ^[0-9]{1,9}$ ]]; then
+    parent_cpus=$((10#${RUNQUOTA_PARENT_CPU_MILLI} / 1000))
+    width_note=""
+    if (( sweep_restarted && parent_cpus < sweep_width_max )); then
+      width_note=" (up to ${sweep_width_max} when the host has the CPUs free and its CPU pressure is low)"
+    fi
+    echo "check_nim_sources: the lease the sweep runs under has ${parent_cpus} CPU(s), so at most that many checks run at a time${width_note}" >&2
+  fi
+else
+  jobs_max="${REPRO_LINT_JOBS:-${REPRO_LINT_UNLEASED_JOBS_DEFAULT}}"
+  echo "check_nim_sources: unleased, at most ${jobs_max} nim checks at a time: ${RUNQUOTA_LEASE_REASON}" >&2
+fi
+
 # The memory budget of the local bound, in MiB, or empty when it is off.
 budget_mb=""
 if [[ -z "${REPRO_LINT_JOBS:-}" ]]; then
-  # shellcheck source=scripts/test_parallelism.sh
-  source scripts/test_parallelism.sh
   budget_mb="$(reprobuild_available_memory_mb)"
-  if [[ "${budget_mb}" =~ ^[0-9]+$ ]]; then
+  [[ "${budget_mb}" =~ ^[0-9]+$ ]] || budget_mb=""
+  if [[ "${caller_headroom_mb}" =~ ^[0-9]+$ ]] &&
+      { [[ -z "${budget_mb}" ]] || (( caller_headroom_mb < budget_mb )); }; then
+    budget_mb="${caller_headroom_mb}"
+  fi
+  if [[ -n "${budget_mb}" ]]; then
     echo "check_nim_sources: and only as many as fit in ${budget_mb} MiB available (MemAvailable, or the cgroup memory.max headroom if smaller), at each check's reservation" >&2
   else
-    budget_mb=""
     echo "check_nim_sources: available memory is not measurable; no memory bound beyond the above" >&2
   fi
 fi
+# The lease's memory bounds the sweep with REPRO_LINT_JOBS set too: that says
+# how many checks to start, not that they may outgrow what was reserved. And
+# it bounds a restarted sweep that no longer finds the daemon: the memory was
+# reserved for it all the same.
+if (( leased || sweep_restarted )) && [[ -n "${RUNQUOTA_PARENT_LEASE:-}" &&
+    "${RUNQUOTA_PARENT_MEMORY_BYTES:-}" =~ ^[0-9]{1,18}$ ]]; then
+  parent_mb=$((10#${RUNQUOTA_PARENT_MEMORY_BYTES} / 1048576))
+  one_check_mb="$(size_mib "${REPRO_LINT_CHECK_MEM:-${check_mem_default}}")"
+  if (( sweep_restarted || parent_mb >= one_check_mb )) &&
+      { [[ -z "${budget_mb}" ]] || (( parent_mb < budget_mb )); }; then
+    budget_mb="${parent_mb}"
+    echo "check_nim_sources: and only as many as fit in the ${parent_mb} MiB of the lease the sweep runs under" >&2
+  fi
+fi
+
+# `nim check` evaluates config.nims where git cannot run, so it cannot tell a
+# workspace sibling that is behind its pin from one ahead of it, and would
+# compile a stale one that `nim c` replaces with the pinned `$<PKG>_SRC`. The
+# siblings are judged once here, where git runs, and every check below
+# follows that verdict (scripts/lib/sibling_verdicts.sh).
+# shellcheck source=scripts/lib/sibling_verdicts.sh
+source scripts/lib/sibling_verdicts.sh
+judge_config_siblings
 
 # The kernel's count of OOM kills in this process's cgroup subtree, so a
 # failure report can say whether memory is why a check died. Empty where there
@@ -245,6 +404,7 @@ declare -A reserved=()
 # A sweep that is itself stopped -- systemd stops a whole scope with
 # OOMPolicy=stop when any process in it is OOM-killed, and a commit hook used
 # to end on a bare ``Terminated`` -- names the checks it was still running.
+stop_wait_seconds=10
 on_signal() {
   local sig=$1 n running=()
   trap - TERM INT HUP
@@ -273,6 +433,21 @@ on_signal() {
     done
     report_oom_kills
   } || true
+  # The sweep ends after its checks, so that nothing it started runs on
+  # outside its lease. With a limit: a check that ignores TERM is named.
+  local pid left deadline=$((SECONDS + stop_wait_seconds))
+  while :; do
+    left=()
+    for pid in ${pids}; do
+      if kill -0 "${pid}" 2>/dev/null; then left+=("${pid}"); fi
+    done
+    if (( ${#left[@]} == 0 || SECONDS >= deadline )); then break; fi
+    sleep 0.1
+  done
+  if (( ${#left[@]} )); then
+    printf 'check_nim_sources: %d check(s) did not end within %d s of the signal and may still run\n' \
+      "${#left[@]}" "${stop_wait_seconds}" >&2 || true
+  fi
   rm -rf "${out_dir}"
   case "${sig}" in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
 }
@@ -281,7 +456,7 @@ trap 'on_signal INT' INT
 trap 'on_signal HUP' HUP
 
 # The command that runs one check: `nim check ARGS...`, under a lease when
-# there is a daemon to lease from. `runquota acquire` starts the command only
+# there is a daemon to lease from. `runquota run` starts the command only
 # once the grant arrives, forwards signals, and exits with the command's
 # status; when no lease can be granted it exits non-zero and says why on
 # stderr, which lands in that check's log, so the sweep fails visibly rather
@@ -289,20 +464,19 @@ trap 'on_signal HUP' HUP
 #
 # It ``exec``s, so it MUST run in a subshell of its own (run_check starts it
 # with ``&``): the process it leaves behind is then the check itself, or the
-# `runquota acquire` that forwards signals to it, and a TERM sent to that PID
-# stops the check instead of orphaning it.
+# `runquota run` that forwards signals to it, and a TERM sent to that PID
+# stops the check instead of orphaning it. Not `runquota acquire`: it ends on
+# a TERM and leaves its command running. RUNQUOTA_STRICT, because `run` would
+# otherwise start the check without a lease when the daemon does not answer.
+# The stats key names the source in `runquota leases` and keeps its peaks apart.
 check_command() {
   local label=$1
   shift
   if (( leased )); then
-    if [[ -n "${RUNQUOTA_LEASE_SCOPE}" ]]; then
-      export RUNQUOTA_ENDPOINT_SCOPE="${RUNQUOTA_LEASE_SCOPE}"
-    else
-      unset RUNQUOTA_ENDPOINT_SCOPE
-    fi
-    RUNQUOTA_SOCKET="${RUNQUOTA_LEASE_SOCKET}" exec "${RUNQUOTA_LEASE_CLI}" acquire \
-      --cpu 1000 --mem "$(check_mem_for "${label}")" \
-      --label "just lint: nim check ${label}" \
+    use_lease_endpoint
+    RUNQUOTA_STRICT=1 exec "${RUNQUOTA_LEASE_CLI}" run \
+      --width 1 --mem "$(check_mem_for "${label}")" --adapter none \
+      --stats-key "reprobuild/lint-nim-check/${label}" \
       --project reprobuild --entry-point lint \
       -- nim check "$@"
   else
@@ -349,13 +523,16 @@ run_check() {
   reserved[${index}]="${need}"
   (
     # The check runs as this subshell's child, by PID, so a TERM sent to the
-    # subshell by on_signal is passed on to it (`runquota acquire` forwards
-    # it to nim). ``wait`` returns early when a trapped signal arrives, so it
-    # is repeated until the check has exited.
+    # subshell by on_signal is passed on to it (`runquota run` forwards it to
+    # nim). One that arrives before the check has a PID is passed on once it
+    # has. ``wait`` returns early when a trapped signal arrives, so it is
+    # repeated until the check has exited.
     child=""
-    trap '[[ -z "${child}" ]] || kill -TERM "${child}" 2>/dev/null || true' TERM
+    stopping=0
+    trap 'stopping=1; [[ -z "${child}" ]] || kill -TERM "${child}" 2>/dev/null || true' TERM
     check_command "${label}" "$@" >"${out_dir}/${index}.log" 2>&1 &
     child=$!
+    (( ! stopping )) || kill -TERM "${child}" 2>/dev/null || true
     status=0
     wait "${child}" || status=$?
     while kill -0 "${child}" 2>/dev/null; do

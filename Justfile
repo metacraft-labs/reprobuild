@@ -565,9 +565,9 @@ test-run-tests-runquota-endpoint:
 test-runquota-daemon-tests-stop-their-daemon-without-proc:
     bash ./tests/test_runquota_daemon_tests_stop_their_daemon_without_proc.sh
 
-# The `nim check` sweep in `just lint` leases each check from RunQuota, and
-# runs at most four at a time where no daemon answers, instead of one per
-# processor. Needs `runquota` and `runquotad`; see
+# The `nim check` sweep in `just lint` waits for one RunQuota lease and runs its
+# checks as sub-leases of it, and runs at most four at a time where no daemon
+# answers, instead of one per processor. Needs `runquota` and `runquotad`; see
 # tests/test_lint_nim_checks_are_admitted.sh.
 test-lint-nim-checks-are-admitted:
     bash ./tests/test_lint_nim_checks_are_admitted.sh
