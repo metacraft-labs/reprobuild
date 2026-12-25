@@ -94,9 +94,10 @@ nim_check_flags=(--define:reproProviderMode)
 # each, so the sweep reserves check_mem_default for a check and
 # check_mem_engine for the sources in engine_check_sources. A source that
 # grows past check_mem_default is under-reserved until it is listed here;
-# `--check-peaks` names it when the checks are measured again. RunQuota enforces memory only at admission, so a check that
-# outgrows its reservation is not stopped. REPRO_LINT_CHECK_MEM, when set,
-# is every check's reservation (a `runquota run --mem` SIZE).
+# `--check-peaks` names it when the checks are measured again. RunQuota
+# enforces memory only at admission, so a check that outgrows its reservation
+# is not stopped. REPRO_LINT_CHECK_MEM, when set, is every check's reservation
+# (a `runquota run --mem` SIZE).
 REPRO_LINT_UNLEASED_JOBS_DEFAULT=4
 check_mem_default=2688MiB
 check_mem_engine=7GiB
