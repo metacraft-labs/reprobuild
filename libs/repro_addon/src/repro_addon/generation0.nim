@@ -313,9 +313,9 @@ const
     ## The shipping state that was in ``EvidenceStateDir`` before decision
     ## 181 and is in the dynamic user's state directory since: the sink's
     ## last receipt, the shipping and heartbeat times, the backoff count and
-    ## the last broken-credential report. The apt hook harvest's cursor
-    ## (``apt-hook.cursor``) and the sink credential stay in
-    ## ``EvidenceStateDir``, where root keeps reading them.
+    ## the last broken-credential report. The hook log harvest's cursors
+    ## (``apt-hook.cursor``, ``alpm-hook.cursor``) and the sink credential
+    ## stay in ``EvidenceStateDir``, where root keeps reading them.
   EgressDropDir* = EvidenceDirPath & "/egress-drop"
     ## The egress check's sink-form entries (§13 decision 188): a root-owned
     ## directory inside the root-only evidence directory, which the check
@@ -1932,9 +1932,9 @@ proc evidenceShipUnit*(reproExe: string; e: EvidenceUnitsInputs): string =
   ## (``evidenceShipConfinement``; §13 decision 181). It is the only add-on
   ## unit that talks to the sink; the units that write records (apply,
   ## re-assert, the apt hook) have no network and cannot sign as the sink
-  ## credential, and this one cannot sign attestations. The apt hook
-  ## wrapper's events are turned into records first, by a privileged
-  ## ``ExecStartPre=+`` step that reads root's own log and decodes nothing
+  ## credential, and this one cannot sign attestations. The apt and ALPM
+  ## hook wrappers' events are turned into records first, by a privileged
+  ## ``ExecStartPre=+`` step that reads root's own logs and decodes nothing
   ## from the network.
   "[Unit]\n" &
   "Description=Reprobuild add-on: ship evidence records to the Evidence sink\n" &

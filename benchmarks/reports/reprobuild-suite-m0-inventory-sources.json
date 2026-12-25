@@ -2133,9 +2133,9 @@
     "classificationCounts": {
       "graph-fixture": 34,
       "integration": 2114,
-      "platform/destructive": 233,
+      "platform/destructive": 234,
       "pure unit": 945,
-      "unclassified": 448
+      "unclassified": 447
     },
     "graphOwnedTestArtifacts": [
       {
@@ -11462,8 +11462,8 @@
     },
     {
       "binary": "build/test-bin/t_addon_evidence_ships_off_host",
-      "class": "unclassified",
-      "classificationReason": "binds an OS-global endpoint (through `libs/repro_addon/tests/addon_evidence_fixture.nim`)",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -11474,7 +11474,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_evidence_ships_off_host.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

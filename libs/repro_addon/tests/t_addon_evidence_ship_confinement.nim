@@ -203,6 +203,7 @@ suite "a root caller decodes nothing the sink sends (§13 decision 181)":
     site.harvestStateDir = base / "state"
     site.outbox = base / "state" / "outbox"
     site.aptHookLog = base / "apt-hook.log"
+    site.alpmHookLog = base / "alpm-hook.log"
     site.credentialCert = base / "missing.crt"
     site.credentialKey = base / "missing.key"
     check site.confined
@@ -231,6 +232,7 @@ suite "a root caller decodes nothing the sink sends (§13 decision 181)":
     check u.credentialCert == "/run/credentials/x/host-ca.crt"
     check u.stateDir == EvidenceShipUnitStateDir
     check u.aptHookLog == ""
+    check u.alpmHookLog == ""
 
 suite "a root writer follows no link into the outbox (§13 decision 181)":
   test "an entry is written whole, 0600, with no temporary left":

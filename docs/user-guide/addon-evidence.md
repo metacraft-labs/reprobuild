@@ -190,19 +190,26 @@ The shipping unit's own records (`addon-evidence-ship`) and a key
 hand-over (`rekey-handover`) carry no number.
 
 Three kinds of record are not written by a process that can sign: the
-egress check's (it runs without access to the attestation key), the apt
-hook wrapper's `verify-*` events, and records an earlier Reprobuild left
-in the outbox it used before. Root numbers them as it moves them into the
-outbox, and marks each with `evidenceSeqSource` (`egress-check`,
-`apt-hook-wrapper`, `legacy-outbox`). It numbers only what that source's
+egress check's (it runs without access to the attestation key), the
+`verify-*` events of the apt hook's and the ALPM hook's wrappers, and
+records an earlier Reprobuild left in the outbox it used before. Root
+numbers them as it moves them into the outbox, and marks each with
+`evidenceSeqSource` (`egress-check`, `apt-hook-wrapper`,
+`alpm-hook-wrapper`, `legacy-outbox`). It numbers only what that source's
 writer writes: from the egress check, its own `addon-egress` detections
-and heartbeats; from the wrapper, its `verify-*` events; from the earlier
-outbox, records of the add-on's own detectors. Anything else, and any
+and heartbeats; from each hook wrapper, its `verify-*` events (the ALPM
+hook's are of kind `alpm-hook-verify-*`); from the earlier outbox, records
+of the add-on's own detectors. Anything else, and any
 record that already carries an `evidenceSeq*` field, is not numbered or
 shipped: it is moved aside, beside the directory it was found in (for
 example `/var/lib/repro/system/addon/evidence/egress-drop-rejected`), and
 named in the shipping unit's journal. Look at what is there: on a healthy
 host it stays empty.
+
+Each hook's log is read from a cursor of its own (`apt-hook.cursor`,
+`alpm-hook.cursor`). A host that has no cursor yet, such as an Arch host on
+its first run after an upgrade, reads the log from its start: whatever the
+hook recorded before is reported once, by design, rather than skipped.
 
 **Enrol each host with `numbered@`.** From the sink's side, a host whose
 records carry no number at all looks the same whether it was set up before
