@@ -3,9 +3,9 @@
 ##
 ## ## The short version, because this is the thing a reader has to know
 ##
-## **Everything positive here is genuine.** Two attestation reports
-## produced by two different AMD EPYC parts, the endorsement certificate
-## of each, a third endorsement certificate from a third part of a later
+## **Everything positive here is genuine.** Three attestation reports
+## produced by three different AMD EPYC parts, the endorsement certificate
+## of each, a further endorsement certificate from a part of a later
 ## generation, and AMD's own signing and root certificates for all three
 ## platform generations — fetched from AMD's key distribution service by
 ## this repository, and cross-checked against two unrelated open-source
@@ -68,6 +68,7 @@
 ## |----------+--------------+------------|
 ## | `VirteeMilanReportHex` / `VirteeMilanVcekDerHex` | virtee/sev `tests/certs_data/{report_milan.hex,vcek_milan.der}` @ `a966d06d` | one Milan part |
 ## | `GsgMilanReportHex` / `GsgMilanVcekDerHex` | google/go-sev-guest `verify/testdata/{attestation.bin,vcek.testcer}` @ `260cf497` | a different Milan part |
+## | `GcpMilanV5ReportHex` / `GcpMilanV5VcekDerHex` | nobody else; see below | a third Milan part, reporting in structure version 5 |
 ## | `VirteeTurinVcekDerHex` | virtee/sev `tests/certs_data/vcek_turin.der` @ `a966d06d` | a third part, a later generation |
 ## | `GsgMilanVlekChainPem` | google/go-sev-guest `verify/testdata/milanvlek.testcer` @ `260cf497` | the vendor's *other* signing key |
 ##
@@ -89,6 +90,38 @@
 ## projects, describing two different machines, agree on five independent
 ## values apiece across a certificate and a binary blob. Nothing
 ##  fabricates that by accident.
+##
+## ## The version-5 report, and exactly what is in it
+##
+## The `GcpMilanV5*` pair was read on 2026-11-12 from the kernel's
+## attestation-report interface inside a rented confidential machine on a
+## public cloud (Google Compute Engine, SEV-SNP), and the machine was then
+## destroyed. The report is the interface's `outblob`; the certificate is
+## the endorsement entry of the certificate table in its `auxblob`. The
+## table's other two entries are the vendor's signing key and root, byte
+## for byte the two certificates `KdsMilanChainPem` carries, so they are
+## not pinned twice.
+##
+## What a reader of this public file learns from the 1,184 bytes:
+##
+##   * the platform's firmware and security-patch levels, its feature
+##     bits, its processor family and its mitigation vectors;
+##   * `CHIP_ID`, which identifies the cloud provider's processor and is
+##     repeated in the certificate, a document the vendor's service hands
+##     to anybody who asks for that part;
+##   * `MEASUREMENT`, the launch digest of the provider's own firmware;
+##   * `REPORT_DATA`, the digest of a single-use challenge, and
+##     `REPORT_ID`, which the firmware mints per guest. Both died with the
+##     machine.
+##
+## `HOST_DATA`, `FAMILY_ID`, `IMAGE_ID` and both key digests are zero, and
+## there is no account, project, machine name, address or key in either
+## document.
+##
+## Its provenance is weaker than the other two pairs' in one respect: no
+## second project publishes these bytes. What stands in for that is the
+## vendor's own signature, over the certificate and through it over the
+## report, which nobody but the vendor can produce.
 ##
 ## `GsgMilanVlekChainPem`'s root is byte-identical to the Milan root from
 ## the service, so the vendor's second signing key is anchored at the
@@ -142,9 +175,12 @@
 ##
 ## ## What is missing, so the next agent does not assume otherwise
 ##
-##   * No report was produced on this host or by this organisation. No
-##     part in reach supports this technology; these reports were made by
-##     somebody else's machines and published.
+##   * No report was produced on this host: no part in reach supports
+##     this technology. Two were made by somebody else's machines and
+##     published, and the version-5 one by a rented machine.
+##   * No report in structure version 3 or 4. The cases about version 3
+##     restate the version number of a genuine report, so they exercise
+##     the layout rules and never a signature.
 ##   * No VLEK endorsement certificate and no VLEK-signed report.
 ##   * No Genoa report and no Genoa endorsement certificate — the Genoa
 ##     root and signing key are pinned, and nothing descends from them
@@ -773,6 +809,86 @@ AFZEAwoKCQ==
       "a232999cc821000000000000000000000000000000000000000000000000e689246b" &
       "a09566b6b6f91c3004a15f8f34bd65020b7e16f447f876428bd7e90adb2c157fc931" &
       "1becf6119498555d10e0000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000"
+
+  # GcpMilanV5 VCEK  sha256 8acdf81ec49149d0047ed152e21a1ece9bb8e52d6b422e7eac9af73e9b9f72d0  (1351 bytes)
+  GcpMilanV5VcekDerHex* =
+      "30820543308202f7a003020102020100304106092a864886f70d01010a3034a00f30" &
+      "0d06096086480165030402020500a11c301a06092a864886f70d010108300d060960" &
+      "86480165030402020500a203020130307b31143012060355040b0c0b456e67696e65" &
+      "6572696e67310b30090603550406130255533114301206035504070c0b53616e7461" &
+      "20436c617261310b300906035504080c024341311f301d060355040a0c1641647661" &
+      "6e636564204d6963726f20446576696365733112301006035504030c095345562d4d" &
+      "696c616e301e170d3236313130313230353530315a170d3333313130313230353530" &
+      "315a307a31143012060355040b0c0b456e67696e656572696e67310b300906035504" &
+      "06130255533114301206035504070c0b53616e746120436c617261310b3009060355" &
+      "04080c024341311f301d060355040a0c16416476616e636564204d6963726f204465" &
+      "76696365733111300f06035504030c085345562d5643454b3076301006072a8648ce" &
+      "3d020106052b810400220362000472a91de660e240ca1a22aa868043c6e1ce876b46" &
+      "797150522f0986a02cf213dfec71ae691bb55ae946824472291837658f10702c909b" &
+      "50aca992fd054c1183c9ee06b6d1ad54bc62048a8c10fd7cc2b46f2e1f109c997d54" &
+      "fa3a8842231e4bb0a382011730820113301006092b060104019c7801010403020100" &
+      "301706092b060104019c780102040a16084d696c616e2d42303011060a2b06010401" &
+      "9c7801030104030201043011060a2b060104019c7801030204030201003011060a2b" &
+      "060104019c7801030404030201003011060a2b060104019c78010305040302010030" &
+      "11060a2b060104019c7801030604030201003011060a2b060104019c780103070403" &
+      "0201003011060a2b060104019c78010303040302011f3012060a2b060104019c7801" &
+      "03080404020200e1304d06092b060104019c7801040440e9a7ef07ea03bd097408f6" &
+      "013609643dc0c9adc3ef5ef60a12dffb6ac6d794916abd40bcb7ac69010b12abbfbd" &
+      "35906f09911fa5ca50a00fc175a781ab11dc1f304106092a864886f70d01010a3034" &
+      "a00f300d06096086480165030402020500a11c301a06092a864886f70d010108300d" &
+      "06096086480165030402020500a20302013003820201002272b55fd81fcd87299990" &
+      "3aefc8fdaf3beb7ec16b2437897676de715e9eee969cd00e3869731f9a546d269114" &
+      "dc3a7812bc29886b22b3b8786f9f8d9d0e6c6e272a159c5ef7dd279fa0b9b51677d0" &
+      "c85363e625efe918c7d1334a4ad45fec8349b86f960225f80030a58035f682f23ac8" &
+      "c2ea496bf5c3230bc8ffc471e51c4d5dd72a593548c6c48f89229960519dfaa240ab" &
+      "fbaded5d5bae1dbf29cd9b2816a0ecabc796941712bb9cf7f10055b19aad6497b917" &
+      "2b1f5687358bfa90034f9c2224f003b7d1d478ec526c6b05ba59d5abfe77acd38b38" &
+      "c07abccbffccc9f726d7d24a2dff3f455b056611ffab10aa2a5dc559853876aab951" &
+      "e99318dba34575f400d040165a3b540bd069f5d212f8db118cb24938d89bf5e4b20f" &
+      "e8d13fd7ee9aed9b7e0284fd69f724cf06745a5a5e845fff0a0f1bff50b58947d9a2" &
+      "5eb3d41d84ea2b86075af9723b1efe342d78ee56fc2ca18604b7c4b432b37c0cff68" &
+      "4557fa7875f3d0a065cda1d71937da6592a1bfdec19fd9f9606ed9ee9e9d3a996a4f" &
+      "09ae627ccf54e5766a51901c7d8813127163ab2137e3e19ef0eb3ecde25a313e2acc" &
+      "2aa5ad303af64c93f24b47f91429382824b3903a926c1ca051d682f6394ef2d6e7ce" &
+      "6de0bfef1b6a70873d8e124d1be0c5b951d3e5b89c3a4946279334edfb5310cf0725" &
+      "5d17b84209013e5db4231bcbad2b6fc2832260991ebd474800"
+  # GcpMilanV5 report  sha256 8a5d4cb27f8bfc07dac23dd3d0690e70a7d99eddca52b4378f94fc053fe20cc7  (1184 bytes)
+  GcpMilanV5ReportHex* =
+      "05000000000000000000030000000000000000000000000000000000000000000000" &
+      "000000000000000000000000000000000000010000000400000000001fe125000000" &
+      "000000000000000000000000edaf6e34fb0684591445d5ec737763d3d6cfa037b0cc" &
+      "f572bc3f5cfd271bb549f3ac9f04c97305b56f21429544c3be88a76590cdeec1cfe8" &
+      "efb9cf7a8b401ead2279d213af547f03377a189d6e0c949eef1c2d1796eb276f2f75" &
+      "d3cbd97979a97d3884e01d9596b1c9303528c0de9f3b000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000008a0ffb713995cd4ae620a1d8cd317f7c31083395" &
+      "5084ce38fd06edcbfc20e600ffffffffffffffffffffffffffffffffffffffffffff" &
+      "ffffffffffffffffffff0400000000001fe119010100000000000000000000000000" &
+      "0000000000000000e9a7ef07ea03bd097408f6013609643dc0c9adc3ef5ef60a12df" &
+      "fb6ac6d794916abd40bcb7ac69010b12abbfbd35906f09911fa5ca50a00fc175a781" &
+      "ab11dc1f0400000000001fe1033a0100033a01000400000000001fe1eb0f00000000" &
+      "0000eb0f000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "00000000000000000000000000000000000000000000000000000000000000000000" &
+      "0000000000000000000000000000000000000000000000000000abaa4f8a0d38ee77" &
+      "571999295d84f7e0498f717ecbfcb1b269503d51ce69de26bfc38c71574957d5cb37" &
+      "b97d772a9999000000000000000000000000000000000000000000000000920589d3" &
+      "f2f5fbecb3631d9bed3d62a69fb403d220d53483117ae316492753ec004388f77d26" &
+      "4ce07bccdb77a21705cf000000000000000000000000000000000000000000000000" &
       "00000000000000000000000000000000000000000000000000000000000000000000" &
       "00000000000000000000000000000000000000000000000000000000000000000000" &
       "00000000000000000000000000000000000000000000000000000000000000000000" &

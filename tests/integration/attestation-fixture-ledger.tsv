@@ -33,6 +33,8 @@ VirteeMilanVcekDerHex	snp_vectors.nim	genuine-capture	virtee-sev	-	1360	3bbfb6ee
 VirteeMilanReportHex	snp_vectors.nim	genuine-capture	virtee-sev	-	1184	120d77b213c8868dd42f160ccb0114f05336ec715f6d51070f534b33c7e03f3b	none	-	-
 GsgMilanVcekDerHex	snp_vectors.nim	genuine-capture	go-sev-guest	-	1360	0d057f9b6e29a69eda9c0154b259567d291c1c08d73a11e9d31ace07c435b6d8	amd-certificate	2022-09-24T00:55:28Z	2029-09-24T00:55:28Z
 GsgMilanReportHex	snp_vectors.nim	genuine-capture	go-sev-guest	-	1184	377e6241d3b373ab1df80c0f96978594e7e21f4797dd6ea95e2957e1c1e26060	none	-	-
+GcpMilanV5VcekDerHex	snp_vectors.nim	genuine-capture	cloud-guest	2026-11-12	1351	8acdf81ec49149d0047ed152e21a1ece9bb8e52d6b422e7eac9af73e9b9f72d0	amd-certificate	2026-11-01T20:55:01Z	2033-11-01T20:55:01Z
+GcpMilanV5ReportHex	snp_vectors.nim	genuine-capture	cloud-guest	2026-11-12	1184	8a5d4cb27f8bfc07dac23dd3d0690e70a7d99eddca52b4378f94fc053fe20cc7	none	-	-
 VirteeTurinVcekDerHex	snp_vectors.nim	genuine-capture	virtee-sev	-	1289	a4a6abff1c435f214cfbc35e4dadae55e467454d53dc417251b3ff1a169fd7fb	amd-certificate	2024-11-06T21:14:00Z	2031-11-06T21:14:00Z
 ImpostorArkHex	snp_vectors.nim	minted-negative	this-repository	-	1639	5f4bec10a70cdeb137b599db0e459af24ad4adb5b2e1a6bc1134ad5b8ddff542	amd-certificate	2020-10-22T17:23:05Z	2045-10-22T17:23:05Z
 ImpostorAskHex	snp_vectors.nim	minted-negative	this-repository	-	1677	86c38916ed31d869f7d109adc35a728e1fc22de671be531ffa2866ef62bda9bb	amd-certificate	2020-10-22T18:24:20Z	2045-10-22T18:24:20Z

@@ -20,7 +20,7 @@
 ## Two readers need the same facts and only one of them is Nim. The
 ## scheduled collateral monitor is a script that re-fetches from the
 ## publishers and compares digests; it cannot link this library, and a
-## second hand-kept copy of sixty-seven digests in another language is
+## second hand-kept copy of sixty-nine digests in another language is
 ## a guarantee that the two will disagree. One file, two readers, and a
 ## gate that checks the file against the bytes.
 ##
@@ -201,6 +201,8 @@ proc bytesOf*(name: string): string =
   of "VirteeMilanReportHex"                      : unhexOf(VirteeMilanReportHex)
   of "GsgMilanVcekDerHex"                        : unhexOf(GsgMilanVcekDerHex)
   of "GsgMilanReportHex"                         : unhexOf(GsgMilanReportHex)
+  of "GcpMilanV5VcekDerHex"                      : unhexOf(GcpMilanV5VcekDerHex)
+  of "GcpMilanV5ReportHex"                       : unhexOf(GcpMilanV5ReportHex)
   of "VirteeTurinVcekDerHex"                     : unhexOf(VirteeTurinVcekDerHex)
   of "ImpostorArkHex"                            : unhexOf(ImpostorArkHex)
   of "ImpostorAskHex"                            : unhexOf(ImpostorAskHex)

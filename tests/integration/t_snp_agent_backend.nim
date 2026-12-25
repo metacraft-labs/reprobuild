@@ -497,10 +497,11 @@ suite "a document this build cannot identify is not read at its offsets":
   test "a structure revision this build has no layout for is refused":
     driveAStructureRevisionThisBuildHasNoLayoutForIsRefused()
 
-  test "both revisions this build DOES have a layout for are read":
-    # The other side of that bound. Revision 3 differs from 2 only in
-    # three bytes well past the field being read, so the same document
-    # under either revision must yield the same bound bytes.
+  test "every revision this build DOES have a layout for is read":
+    # The other side of that bound. The revisions differ only in bytes
+    # well past the field being read, so the same document under any of
+    # them must yield the same bound bytes.
+    check AgentSnpVersions == [2'u32, 3'u32, 5'u32]
     let g = genuineParts[0]
     for revision in AgentSnpVersions:
       var doc = stringOfHex(g.reportHex)

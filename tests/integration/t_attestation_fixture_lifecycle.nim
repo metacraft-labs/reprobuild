@@ -3,7 +3,7 @@
 ##
 ## ## What this is for
 ##
-## Sixty-seven pinned artifacts underpin every attestation gate in this
+## Sixty-nine pinned artifacts underpin every attestation gate in this
 ## repository. Roughly a third of them are dated documents a vendor
 ## reissues on its own schedule — revocation lists and
 ## trusted-computing-base documents — and they go stale whether or not
@@ -26,7 +26,7 @@
 ##    against a directory scan and against the constants the corpus
 ##    modules declare. This is the check that stops a corpus growing a
 ##    member nothing tracks.
-## 4. **Pinned clocks agree with the material they judge.** Six gates
+## 4. **Pinned clocks agree with the material they judge.** Seven gates
 ##    state their own `Now`, and each one is DERIVED rather than chosen:
 ##    it is the first UTC midnight at which every artifact that gate
 ##    judges is in force, recomputed here from the artifacts' own dates
@@ -75,8 +75,8 @@ import repro_attest_verify/x509
 include ./attestation_fixture_ledger
 
 const
-  ExpectedLedgerRows = 67
-  ExpectedPublisherRows = 18
+  ExpectedLedgerRows = 69
+  ExpectedPublisherRows = 19
   ExpectedCensusRows = 28
 
   UnledgeredCorpus = "tcg_event_log_vectors.nim"
@@ -131,7 +131,7 @@ type
       ## recomputed clock.
 
 const
-  PinnedClockGates: array[6, PinnedClockGate] = [
+  PinnedClockGates: array[7, PinnedClockGate] = [
     PinnedClockGate(
       source: "t_snp_fixture_verify.nim", now: 1_793_145_600'i64,
       mustBeCurrent: @["GsgMilanVcekDerHex", "KdsMilanCrlDerHex",
@@ -186,6 +186,14 @@ const
       source: "t_snp_evidence_reaches_the_verdict.nim",
       now: 1_793_145_600'i64,
       mustBeCurrent: @["GsgMilanVcekDerHex", "KdsMilanCrlDerHex",
+                       "VirteeMilanVcekDerHex"],
+      notRequiredCurrent: @[]),
+    PinnedClockGate(
+      # Later than the other AMD gates because the certificate of the
+      # part whose report it judges was issued after their clock.
+      source: "t_snp_version_five_report_verifies.nim",
+      now: 1_793_577_600'i64,
+      mustBeCurrent: @["GcpMilanV5VcekDerHex", "KdsMilanCrlDerHex",
                        "VirteeMilanVcekDerHex"],
       notRequiredCurrent: @[])]
 
@@ -455,7 +463,7 @@ suite "the ledger describes the bytes":
     check rows == ExpectedLedgerRows
 
   test "the rows are distinct artifacts, not one artifact many times":
-    # Without this a table of sixty-seven rows over one constant would
+    # Without this a table of sixty-nine rows over one constant would
     # satisfy every check above.
     var digests: seq[string] = @[]
     for row in ledgerRows(): digests.add row.sha256
@@ -467,7 +475,7 @@ suite "the ledger describes the bytes":
   test "a digest is the artifact's, not this gate's idea of an empty one":
     # `sha256Hex("")` is a fixed 64-character string, so a `bytesOf`
     # that returned nothing for every row would produce a table of
-    # sixty-seven identical digests and the case above would already
+    # sixty-nine identical digests and the case above would already
     # catch it. This is the same statement made directly, because the
     # indirect version is one refactor away from not holding.
     let ofNothing = sha256Hex("")
@@ -490,17 +498,17 @@ suite "every date is read out of the artifact, not out of the table":
       else:
         check row.notAfter == "-"
       inc checked
-    check checked == 35
+    check checked == 36
 
   test "the windowed rows span all five readers, and each is used":
     var byReader = initCountTable[string]()
     for row in ledgerRows(): byReader.inc row.window
-    check byReader["amd-certificate"] == 6
+    check byReader["amd-certificate"] == 7
     check byReader["amd-revocation-list"] == 3
     check byReader["x509-certificate"] == 14
     check byReader["x509-revocation-list"] == 4
     check byReader["tcb-document"] == 8
-    check byReader["none"] == 31
+    check byReader["none"] == 32
     check byReader["unreadable"] == 1
     check byReader.len == 7
 
@@ -591,7 +599,7 @@ suite "the ledger and the census are complete":
         checkpoint(module & " declares " & name)
         check name in ledgerNames
         inc declared
-    check declared == 62
+    check declared == 64
     # And the other direction: no row invents a constant.
     var fromModules = 0
     for row in ledgerRows():
@@ -599,7 +607,7 @@ suite "the ledger and the census are complete":
       checkpoint(row.name)
       check row.name in constantsDeclaredBy(row.module)
       inc fromModules
-    check fromModules == 62
+    check fromModules == 64
 
   test "the source scan really reads the modules, and is not a constant":
     # Three per-module counts are necessary and — MEASURED, not assumed
@@ -611,7 +619,7 @@ suite "the ledger and the census are complete":
     let snp = constantsDeclaredBy("snp_vectors.nim")
     let tdx = constantsDeclaredBy("tdx_vectors.nim")
     let nitro = constantsDeclaredBy("nitro_vectors.nim")
-    check snp.len == 16
+    check snp.len == 18
     check tdx.len == 31
     check nitro.len == 15
     check "KdsMilanChainPem" in snp
@@ -665,12 +673,12 @@ suite "the ledger and the census are complete":
         check row.observed.len == 10
         check row.observed.startsWith("202")
         inc live
-    check live == 22
+    check live == 24
 
 suite "pinned clocks agree with the material they judge":
 
   test "every gate that states its own clock has a row here":
-    # The defeating mutation this guards against is a sixth gate
+    # The defeating mutation this guards against is another gate
     # pinning a clock that nothing relates to the corpus. The scan is
     # over the sources, so adding one without a row is red.
     var found: seq[string] = @[]
@@ -692,7 +700,7 @@ suite "pinned clocks agree with the material they judge":
     for g in PinnedClockGates: recorded.add g.source
     recorded.sort()
     check found == recorded
-    check found.len == 6
+    check found.len == 7
 
   test "each pinned clock falls inside the window of what it judges":
     var pairs = 0
@@ -708,7 +716,7 @@ suite "pinned clocks agree with the material they judge":
         check g.now >= w.notBefore
         check g.now < w.notAfter
         inc pairs
-    check pairs == 26
+    check pairs == 29
 
   test "the two lists are exactly what the gate's own source references":
     # THE MECHANICAL TIE, and the residual this closes. `mustBeCurrent`
@@ -739,12 +747,12 @@ suite "pinned clocks agree with the material they judge":
     # The scan is not vacuous and the two lists are not one list: both
     # have members, and the counts are pinned so a scan that returned
     # nothing — or everything — could not satisfy the loop.
-    check referenced == 51
+    check referenced == 54
     var mustTotal, excusedTotal = 0
     for g in PinnedClockGates:
       mustTotal += g.mustBeCurrent.len
       excusedTotal += g.notRequiredCurrent.len
-    check mustTotal == 26
+    check mustTotal == 29
     check excusedTotal == 25
     check mustTotal + excusedTotal == referenced
 
@@ -828,7 +836,7 @@ suite "pinned clocks agree with the material they judge":
         if n notin required: required.add n
       for n in g.notRequiredCurrent:
         if n notin excused: excused.add n
-    check required.len == 16
+    check required.len == 17
     check excused.len == 19
     for n in excused:
       checkpoint(n)
@@ -872,10 +880,10 @@ suite "pinned clocks agree with the material they judge":
     for g in PinnedClockGates:
       for n in g.mustBeCurrent:
         if n notin required: required.add n
-    check required.len == 16
+    check required.len == 17
     for n in required:
       if rowNamed(n).observed != "-": inc refused
-    check refused == 13
+    check refused == 14
     # And the fetch table, which is the weaker statement of the same
     # thing and is kept because it is the one the scheduled tool acts on:
     # nothing excused has an unattended refresh route, and the table is
@@ -904,15 +912,18 @@ suite "pinned clocks agree with the material they judge":
       check g.now == openingMidnight(g)
     # And the rule is not a constant function: the gates' material came into
     # force on different days, so the gates carry DISTINCT clocks and not one.
-    # After the 2026-11 Intel refresh there are three: the AMD gates
-    # (2026-10-28), the TDX chain gate, whose judged material is all issued by
-    # 2026-11-11 (2026-11-12), and the TDX collateral gate (2026-11-13).
+    # After the 2026-11 Intel refresh there are four: the AMD gates
+    # (2026-10-28), the version-5 report's gate, whose part's certificate was
+    # issued on 2026-11-01 (2026-11-02), the TDX chain gate, whose judged
+    # material is all issued by 2026-11-11 (2026-11-12), and the TDX
+    # collateral gate (2026-11-13).
     # Without this a derivation that returned the same midnight for every
     # input would satisfy the loop.
     var clocks = initCountTable[int64]()
     for g in PinnedClockGates: clocks.inc g.now
-    check clocks.len == 3
+    check clocks.len == 4
     check iso(1_793_145_600'i64) == "2026-10-28T00:00:00Z"
+    check iso(1_793_577_600'i64) == "2026-11-02T00:00:00Z"
     check iso(1_794_441_600'i64) == "2026-11-12T00:00:00Z"
     check iso(1_794_528_000'i64) == "2026-11-13T00:00:00Z"
 
@@ -938,7 +949,7 @@ suite "pinned clocks agree with the material they judge":
     # be narrowed back to the indented form and the case above would
     # still be green, because the table would have been narrowed in the
     # same edit. Here the TREE is the authority: both forms occur in
-    # it, so a scan that handles one of them cannot find six gates.
+    # it, so a scan that handles one of them cannot find every gate.
     var oneLine, inBlock = 0
     for g in PinnedClockGates:
       for raw in readFile(integrationDir() / g.source).splitLines():
@@ -946,7 +957,7 @@ suite "pinned clocks agree with the material they judge":
         if line.startsWith("const Now = "): inc oneLine
         elif line.startsWith("Now = "): inc inBlock
     check oneLine == 1
-    check inBlock == 5
+    check inBlock == 6
     check oneLine + inBlock == PinnedClockGates.len
 
   test "the pinned clocks really are the ones the sources state":
@@ -996,7 +1007,7 @@ suite "the corpus as it stands, at a pinned instant":
       if row.observed == "-": continue
       inc observed
       if row.observed > latest: latest = row.observed
-    check observed == 22
+    check observed == 24
     check latest == "2026-11-12"
     check LedgerReferenceInstant ==
       parseIsoInstant(latest & "T00:00:00Z", "the latest observation") + Day
@@ -1025,7 +1036,7 @@ suite "the corpus as it stands, at a pinned instant":
       inc reachedAtClose
       if classify(w, LedgerReferenceInstant - Day) == lsNotYetInForce:
         inc notReachedAtOpen
-    check reachedAtClose == 13
+    check reachedAtClose == 14
     # And the opening midnight is NOT equivalent, which is what makes this
     # a repair. A corpus in which no observation started late would leave
     # this at zero and the case would be a tautology.
@@ -1046,7 +1057,7 @@ suite "the corpus as it stands, at a pinned instant":
       check dayStart + Day - 1 >= w.notBefore
       if w.hasNotAfter: check dayStart < w.notAfter
       inc checked
-    check checked == 13
+    check checked == 14
 
   test "the three vendor revocation lists are current, and say until when":
     # They were two days from unusable and were refreshed; this is the
@@ -1213,12 +1224,12 @@ suite "the corpus as it stands, at a pinned instant":
       byStatus.inc classify(windowOfRow(row), LedgerReferenceInstant)
     check byStatus[lsExpired] == 3
     check byStatus[lsDueForRefresh] == 0
-    check byStatus[lsCurrent] == 31
+    check byStatus[lsCurrent] == 32
     check byStatus[lsNoStatedEnd] == 1
     check byStatus[lsNotYetInForce] == 0
     var total = 0
     for _, n in byStatus: total += n
-    check total == 35
+    check total == 36
     # Needing attention is the complement of being current, and the two
     # are asserted as a partition rather than as two counts that happen
     # to add up.
@@ -1226,7 +1237,7 @@ suite "the corpus as it stands, at a pinned instant":
     for status, n in byStatus:
       if needsAttention(status): attention += n
       else: check status == lsCurrent
-    check attention == 35 - byStatus[lsCurrent]
+    check attention == 36 - byStatus[lsCurrent]
     # A freshly refreshed corpus has nothing due, which is the point of
     # refreshing it — and it means `lsDueForRefresh` has no input HERE.
     # Said out loud rather than left to be inferred from a zero: the
@@ -1252,7 +1263,7 @@ suite "the corpus as it stands, at a pinned instant":
       check isUsable(classify(w, w.notAfter - 1))
       check classify(w, w.notBefore) != lsDueForRefresh
       inc projected
-    check projected == 34
+    check projected == 35
 
   test "no stable-protocol or minted artifact is in the expiring set":
     # The separation, asserted rather than described: the material that

@@ -176,7 +176,7 @@ const
     ## project's, because the bytes it reads are Intel's and no envelope
     ## of ours wraps them.
 
-  SnpReaderName* = "amd.sev-snp-attestation-report.v2-v3 reader"
+  SnpReaderName* = "amd.sev-snp-attestation-report.v2-v3-v5 reader"
     ## Named for the wire format for the same reason the line above is:
     ## the bytes are the vendor's, the document is the vendor's, and no
     ## envelope of this project's wraps them.

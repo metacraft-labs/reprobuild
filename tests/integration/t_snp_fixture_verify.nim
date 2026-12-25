@@ -483,8 +483,9 @@ proc driveSnpAnUnknownStructureRevisionIsRefused() =
       mutated[OffVersion] = v
       expectReportRefusal(sreUnsupportedVersion):
         discard parseSnpReport(mutated)
-  # …and the two it does read are read.
-  check SnpSupportedVersions.len == 2
+  # …and the three it does read are the ones named. A genuine version-5
+  # report is read by `t_snp_version_five_report_verifies`.
+  check SnpSupportedVersions == [2'u32, 3'u32, 5'u32]
   for s in specimens:
     var v3 = s.report
     v3[OffVersion] = 3'u8

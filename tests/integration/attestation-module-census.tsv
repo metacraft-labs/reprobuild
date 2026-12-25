@@ -181,6 +181,7 @@ tests/integration/t_snp_expectation_reaches_the_manifest.nim	gate	-	The computed
 tests/integration/t_snp_fixture_verify.nim	gate	-	Genuine confidential-computing attestation reports verify, and every
 tests/integration/t_snp_launch_refusals.nim	gate	-	Every rule the launch-digest calculator has, on its own input.
 tests/integration/t_snp_tcb_policy.nim	gate	-	A platform version below the verifier's floor is refused, a grace
+tests/integration/t_snp_version_five_report_verifies.nim	gate	-	A genuine version-5 security-processor report is read, verified and
 tests/integration/t_tampered_uki_detected.nim	gate	-	One character of kernel command line, and the verifier says no.
 tests/integration/t_tampered_uki_fails_unseal.nim	gate	-	One character of kernel command line, and the disk does not open.
 tests/integration/t_tdx_agent_backend.nim	gate	-	The trust-domain agent backend: the quote it hands over, the bytes it

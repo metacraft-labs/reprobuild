@@ -10,6 +10,13 @@
 ## every offset in it is asserted against real reports by the gate rather
 ## than trusted from the transcription.
 ##
+## The document states its own structure revision, and `SnpReportLayouts`
+## is the closed list of the ones read here. Each revision is listed with
+## the spans IT reserves, because a later revision defines bytes an
+## earlier one requires to be zero: revision 1.58 of the specification
+## (https://www.amd.com/content/dam/amd/en/documents/developer/56860.pdf,
+## Table 23) is the source for version 5.
+##
 ## ## Why the reader is this strict
 ##
 ## A report arrives from the machine being judged. Four rules here exist
@@ -53,7 +60,7 @@
 ##
 ## None. Real reports from real chips, real P-384 verification.
 
-import std/[strutils]
+import std/[options, strutils]
 
 import repro_attest/cose
 
@@ -117,6 +124,18 @@ proc snpFail*(kind: SnpReportErrorKind; detail: string) {.noreturn.} =
 # The layout
 # ---------------------------------------------------------------------
 
+type
+  SnpSpan* = tuple[start, stop: int]
+    ## A half-open `[start, stop)` range of byte offsets.
+
+  SnpReportLayout* = object
+    ## What differs between one structure revision and the next. Every
+    ## field not mentioned here sits at the same offset in all of them.
+    version*: uint32
+    reserved*: array[3, SnpSpan]
+      ## Every span of the signed prefix this revision requires zero.
+    hasMitigationVectors*: bool
+
 const
   SnpReportLen* = 0x4A0          ## 1,184 bytes.
   SnpSignedPrefixLen* = 0x2A0    ## What the chip signs: bytes 0 .. 0x29F.
@@ -155,6 +174,11 @@ const
   OffCommittedBuild* = 0x1EC
   OffLaunchTcb* = 0x1F0
   OffReserved1F8* = 0x1F8
+    ## Reserved up to the signature in versions 2 and 3. Version 5 puts
+    ## the two mitigation vectors at its head.
+  OffLaunchMitigationVector* = 0x1F8
+  OffCurrentMitigationVector* = 0x200
+  OffReserved208* = 0x208
 
   LenFamilyId* = 16
   LenReportData* = 64
@@ -163,25 +187,57 @@ const
   LenKeyDigest* = 48
   LenReportId* = 32
   LenChipId* = 64
-
-  SnpSupportedVersions* = [2'u32, 3'u32]
-    ## Version 2 is the Milan/Genoa report; version 3 adds three CPUID
-    ## bytes at `0x188` and is otherwise identical. Both are read; the
-    ## difference is confined to which bytes of the `0x188` span are
-    ## required to be zero.
+  LenCpuid* = 3
+    ## Family, model and stepping, one byte each, at the head of the
+    ## `0x188` span from version 3 on.
 
   SnpSignatureAlgoEcdsaP384Sha384* = 1'u32
     ## The only `SIGNATURE_ALGO` this build verifies.
 
-  SnpReservedSpans*: array[3, tuple[start, stop: int]] = [
+  SnpReservedSpans*: array[3, SnpSpan] = [
     (OffReserved04C, OffReportData),
     (OffReserved188, OffChipId),
     (OffReserved1F8, SnpSignatureOffset)]
-    ## Every reserved span inside the SIGNED prefix, as half-open
-    ## `[start, stop)` ranges. Declared as data rather than as three
-    ## hand-written `if`s so the gate can walk the same list the checker
-    ## walks; a span added here is a span checked, and a gate case counts
-    ## them so a span cannot be quietly dropped.
+    ## Every reserved span inside the SIGNED prefix of a version-2
+    ## report, as half-open `[start, stop)` ranges. Declared as data
+    ## rather than as three hand-written `if`s so the gate can walk the
+    ## same list the checker walks; a span added here is a span checked,
+    ## and a gate case counts them so a span cannot be quietly dropped.
+
+  SnpReportLayouts*: array[3, SnpReportLayout] = [
+    SnpReportLayout(version: 2'u32,
+      reserved: SnpReservedSpans,
+      hasMitigationVectors: false),
+    SnpReportLayout(version: 3'u32,
+      reserved: [(OffReserved04C, OffReportData),
+                 (OffReserved188 + LenCpuid, OffChipId),
+                 (OffReserved1F8, SnpSignatureOffset)],
+      hasMitigationVectors: false),
+    SnpReportLayout(version: 5'u32,
+      reserved: [(OffReserved04C, OffReportData),
+                 (OffReserved188 + LenCpuid, OffChipId),
+                 (OffReserved208, SnpSignatureOffset)],
+      hasMitigationVectors: true)]
+    ## The structure revisions this build reads, and the ONLY ones.
+    ##
+    ## Version 2 is the original Milan/Genoa report; version 3 adds three
+    ## CPUID bytes at `0x188`; version 5 adds the two mitigation vectors
+    ## at `0x1F8` and `0x200`.
+    ##
+    ## A closed list and never a lower bound. Later revisions go on
+    ## defining bytes version 5 reserves (revision 1.60 of the
+    ## specification places three extended platform versions between
+    ## `0x220` and `0x280`), so "5 or later" would read a document whose
+    ## fields it does not know. Version 4 is absent because no published
+    ## revision of the specification was found to state its layout:
+    ## revision 1.55 states version 2, 1.57 states 3 and 1.58 states 5.
+
+  SnpSupportedVersions* = block:
+    ## The version numbers of `SnpReportLayouts`, derived so that a
+    ## version cannot be accepted without a layout to read it by.
+    var versions: array[SnpReportLayouts.len, uint32]
+    for i, layout in SnpReportLayouts: versions[i] = layout.version
+    versions
 
 type
   SnpTcbVersion* = object
@@ -207,11 +263,23 @@ type
     version*: uint32
     guestSvn*: uint32
     policy*: uint64
+      ## The guest policy as the part signed it. This module judges none
+      ## of its bits, and neither does the verdict: a relying party that
+      ## cares about one (debugging is bit 19) reads it here. The
+      ## revision that defines version 5 names one bit that was reserved
+      ## before, 25, which forbids page moves and swaps; it changes the
+      ## meaning of none that already had one.
     familyId*, imageId*: seq[byte]
     vmpl*: uint32
     signatureAlgo*: uint32
     currentTcb*, reportedTcb*, committedTcb*, launchTcb*: SnpTcbVersion
     platformInfo*: uint64
+      ## The platform-information word, verbatim and unjudged for the
+      ## same reason. The word gains bits over time without the version
+      ## number necessarily moving: trusted device I/O is bit 7 in the
+      ## revision that defines version 5, and bit 6, reserved there, is
+      ## defined later. So a bit this build has no name for is carried
+      ## and not refused.
     signingKey*: SnpSigningKeyKind
     authorKeyEnabled*: bool
     maskChipKey*: bool
@@ -222,6 +290,14 @@ type
     reportId*, reportIdMa*: seq[byte]
     chipId*: seq[byte]
     currentFirmware*, committedFirmware*: tuple[major, minor, build: int]
+    launchMitigationVector*, currentMitigationVector*: Option[uint64]
+      ## Which vulnerability mitigations the firmware had VERIFIED when
+      ## the guest launched, and when the report was made: one bit per
+      ## mitigation, assigned by the vendor's security bulletins.
+      ##
+      ## `none` for a revision that has no such field. That is not zero:
+      ## zero is a part saying it verified nothing, and a caller must be
+      ## able to tell it from a part that was never asked.
     signatureR*, signatureS*: seq[byte]
       ## 48 bytes each, BIG-endian — i.e. `I2OSP(R, 48)`, the form
       ## RFC 9053 §2.1 wants — reversed out of the report's
@@ -274,9 +350,12 @@ proc parseSnpReport*(raw: openArray[byte]): SnpReport =
   result.signedBytes = bytesAt(raw, 0, SnpSignedPrefixLen)
 
   result.version = le32(raw, OffVersion)
+  var layout: SnpReportLayout
   var versionKnown = false
-  for v in SnpSupportedVersions:
-    if result.version == v: versionKnown = true
+  for candidate in SnpReportLayouts:
+    if result.version == candidate.version:
+      layout = candidate
+      versionKnown = true
   if not versionKnown:
     snpFail(sreUnsupportedVersion, "version " & $result.version)
 
@@ -286,17 +365,12 @@ proc parseSnpReport*(raw: openArray[byte]): SnpReport =
       "SIGNATURE_ALGO " & $result.signatureAlgo & "; this build verifies " &
       $SnpSignatureAlgoEcdsaP384Sha384 & " (ECDSA P-384 with SHA-384)")
 
-  # Reserved spans, inside the signed prefix. A version-3 report puts
-  # three CPUID bytes at the head of the 0x188 span, so that span starts
-  # three bytes later for it; nothing else moves.
-  for span in SnpReservedSpans:
-    var start = span.start
-    if result.version >= 3'u32 and span.start == OffReserved188:
-      start = OffReserved188 + 3
-    for i in start ..< span.stop:
+  # Reserved spans, inside the signed prefix: this revision's own.
+  for span in layout.reserved:
+    for i in span.start ..< span.stop:
       if raw[i] != 0'u8:
         snpFail(sreReservedFieldNotZero,
-          "byte 0x" & toHex(i, 3) & " of the span 0x" & toHex(start, 3) &
+          "byte 0x" & toHex(i, 3) & " of the span 0x" & toHex(span.start, 3) &
           "-0x" & toHex(span.stop, 3) & " is 0x" & toHex(int(raw[i]), 2))
 
   result.guestSvn = le32(raw, OffGuestSvn)
@@ -342,6 +416,11 @@ proc parseSnpReport*(raw: openArray[byte]): SnpReport =
   result.committedFirmware = (major: int(raw[OffCommittedBuild + 2]),
                               minor: int(raw[OffCommittedBuild + 1]),
                               build: int(raw[OffCommittedBuild]))
+
+  if layout.hasMitigationVectors:
+    result.launchMitigationVector = some(le64(raw, OffLaunchMitigationVector))
+    result.currentMitigationVector =
+      some(le64(raw, OffCurrentMitigationVector))
 
   # The signature. Two rules, and they refuse different things.
   for half in 0 .. 1:

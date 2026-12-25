@@ -92,11 +92,17 @@ const
     ## the published layout; see the module header for how it is held to
     ## the verifier's.
 
-  AgentSnpVersions* = [2'u32, 3'u32]
+  AgentSnpVersions* = [2'u32, 3'u32, 5'u32]
     ## The structure revisions this build hands on. A revision it has no
     ## layout for is refused here rather than read at these offsets,
     ## because reading a document whose shape you guessed is how a field
     ## comes to be lifted out of the middle of a different one.
+    ##
+    ## The two fields this module reads sit at the same offsets in all
+    ## of them. The list is this module's own, like the offsets, and a
+    ## gate requires it to equal the verifier's: a revision only one half
+    ## read would be a machine that cannot attest, or a report nobody
+    ## can judge.
 
   DefaultSnpPrivilegeLevel* = 0
     ## The privilege level a guest's own agent runs a report at when it
