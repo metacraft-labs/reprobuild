@@ -28033,6 +28033,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let securityProcessorFirmware = bytesOfHexString(UpstreamOvm..."),
   TestSpec(
+    source: "tests/integration/t_cmake_build_report_and_graph_inspection_name_actions_alike.nim",
+    binary: "build/test-bin/t_cmake_build_report_and_graph_inspection_name_actions_alike",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g03",
+    singleReason: ""),
+  TestSpec(
     source: "tests/integration/t_cmake_fresh_configure.nim",
     binary: "build/test-bin/t_cmake_fresh_configure",
     defines: @[],
@@ -28042,7 +28054,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g03",
+    group: "t_group_tests_integration_g04",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_cmake_install_mirror_tools.nim",
@@ -28774,7 +28786,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g04",
+    group: "t_group_tests_integration_g05",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_dangling_symlink_in_observed_directory_does_not_abort.nim",
