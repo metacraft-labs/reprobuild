@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24896,
-      "suite": 5858
+      "case": 24899,
+      "suite": 5859
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29712,
+      "nim-unittest": 29716,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30754,
+    "itemsTotal": 30758,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.24,
-    "caseItemsInCatalog": 24896,
-    "casesAddressableThroughTheSurface": 23560,
+    "caseItemsInCatalog": 24899,
+    "casesAddressableThroughTheSurface": 23563,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24860,
+    "distinctCaseIdentities": 24863,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3711,
-      "compared": 3721,
+      "agree": 3712,
+      "compared": 3722,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3721,
+    "sourcesAddressableThroughTheSurface": 3722,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3729,
-    "trackedStaticCaseCount": 23982
+    "trackedNimSuiteSources": 3730,
+    "trackedStaticCaseCount": 23985
   },
   "schemaVersion": 2,
   "surface": {
@@ -2487,6 +2487,7 @@
     "tests/e2e/dev-env/t_e2e_dev_env_runquota_queue_is_loud_and_bounded.nim",
     "tests/e2e/dev-env/t_e2e_develop_overrides_activity.nim",
     "tests/e2e/dev-env/t_e2e_hooks_shell_direnv.nim",
+    "tests/e2e/dev-env/t_e2e_native_shell_hook_asks_before_activating.nim",
     "tests/e2e/dev-env/t_e2e_native_shell_hooks.nim",
     "tests/e2e/dev-env/t_e2e_nf4_flake_dev_shell.nim",
     "tests/e2e/dev-env/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted.nim",

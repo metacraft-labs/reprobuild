@@ -31090,6 +31090,13 @@ proc nativeShellActivationRequestOf[T](c: T): NativeShellActivationRequest =
   result.previousProjectRoot = c.previousProjectRoot
   result.statsPath = c.devEnvStats
 
+proc exportShellKind(shell: NativeShellKind): ShellKind =
+  case shell
+  of nskBash: skBash
+  of nskZsh: skZsh
+  of nskFish: skFish
+  of nskPowerShell: skPwsh
+
 proc runReproNativeShellActivationHelper(
     request: NativeShellActivationRequest; publicCliPath: string): int =
   let format = nativeShellFormat(request.shell)
@@ -31116,6 +31123,16 @@ proc runReproNativeShellActivationHelper(
     stdout.write(renderNativeShellTransition(request.previousArtifact,
       none(DevEnvArtifact), "", format))
     return 0
+  if not implicitActivationAllowed(projectRoot):
+    # The user changed directory and typed no repro command, so the project
+    # is asked about first, as `dev-env export` does: leave the previous
+    # environment, say so once, and read nothing of the project.
+    stdout.write(renderNativeShellTransition(request.previousArtifact,
+      none(DevEnvArtifact), "", format))
+    if getEnv("__REPRO_WARNED") != projectRoot:
+      stdout.write(formatDirectoryNotAllowed(exportShellKind(request.shell),
+        projectRoot))
+    return 0
   var selection = DevEnvCliSelection(
     selector: projectRoot,
     activity: "default",
@@ -31129,6 +31146,9 @@ proc runReproNativeShellActivationHelper(
     return 1
   stdout.write(renderNativeShellTransition(request.previousArtifact,
     some(artifact), edge.artifactPath, format))
+  if getEnv("__REPRO_WARNED").len > 0:
+    # Activated, so a later refusal of this project is news again.
+    stdout.write(emitWarnedResetScript(exportShellKind(request.shell)))
   return 0
 
 proc direnvActivationSelectionOf[T](c: T): DevEnvCliSelection =
