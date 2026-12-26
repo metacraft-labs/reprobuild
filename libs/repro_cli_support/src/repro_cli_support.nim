@@ -21840,13 +21840,7 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
     parsed.projectRoot = os.normalizedPath(absolutePath(parsed.projectRoot))
 
   # Check if directory is allowed/trusted
-  let trust = directoryTrustState(parsed.projectRoot)
-  var isAllowed = trust == dtTrusted
-
-  if getEnv("REPRO_DEV_ENV_AUTO_ALLOW") == "1":
-    isAllowed = true
-
-  if not isAllowed:
+  if not implicitActivationAllowed(parsed.projectRoot):
     proc samePath(a, b: string): bool =
       if a == b: return true
       if a.len == 0 or b.len == 0: return false

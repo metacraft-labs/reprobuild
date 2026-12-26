@@ -27,7 +27,8 @@
 ##     source where that archive is the source one) and held by a pin root;
 ##   * a hand-over execs the pinned prefix's ``bin/repro`` with the caller's
 ##     argv unchanged and the environment edits ``handOverEnvironment``
-##     documents (the compiler among them);
+##     documents (the compiler among them); an unasked ``dev-env export`` is
+##     the exception, see below;
 ##   * when this image runs the project itself and the provider Nim is
 ##     pinned, ``REPRO_NIM_COMPILER`` is published so the provider compile
 ##     uses it.
@@ -36,6 +37,25 @@
 ## launcher decides it. A ``repro build <path>`` naming a project elsewhere
 ## is decided by the working directory's lock too; resolving the target path
 ## here would mean duplicating ``parseBuildTarget`` ahead of dispatch.
+##
+## COMMANDS NOBODY TYPED. Shell start-up files, hooks and prompts run some
+## commands wherever the user goes (``unaskedCommandProject`` lists them).
+## These take pins from a project the user has allowed, and from no other:
+## applying a pin provisions what the lock names. The project is the one the
+## command concerns, which for ``dev-env export`` is its ``--project-root``.
+##
+## The project is decided HERE, once, and a hand-over does not reopen the
+## question:
+##
+##   * a command that reads no recipe (``shell hook``, ``dev-env deactivate``,
+##     ``prompt``, ``completion``) is handed over only to a release known to
+##     decide the project in the same way (``releaseDecidesByProject``).
+##     Otherwise it goes on in this engine;
+##   * ``dev-env export`` is always handed over, with the decided project as
+##     its working directory. The paths it was given keep their meaning. When
+##     that directory cannot be entered it stops with an error.
+##
+## Commands the user types are handed over unchanged.
 
 import std/[os, osproc, strutils]
 when not defined(windows):
@@ -51,13 +71,47 @@ import repro_selfhost
 import repro_selfhost/handover
 import repro_selfhost/install as selfinstall
 import repro_tool_profiles
+import repro_dev_env_engine/directory_trust
 import ./cli_program
+import ./dev_env_fast_path
 
 export handover
 
 const
   SelfHostDebugEnvVar = "REPRO_SELFHOST_DEBUG"
   ExitExecFailed = 127
+  LastReleaseDecidingByDirectory* = "0.2.38"
+    ## A release with a higher number decides the project of an unasked
+    ## command as this engine does. The number is all a lock says about the
+    ## reprobuild it pins.
+  PathVariables = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+    "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "TMPDIR",
+    "REPRO_STORE_ROOT", "REPROBUILD_STORE_ROOT", "REPRO_WORKSPACE_CONFIG",
+    "REPROBUILD_USER_CONFIG", "REPROBUILD_SYSTEM_CONFIG",
+    "REPROBUILD_PACKAGES_ROOT", "REPROBUILD_SOURCE_ROOT",
+    "REPROBUILD_REPO_ROOT", "REPROBUILD_LIBS_DIR", "REPROBUILD_WORK_ROOT",
+    "REPROBUILD_ACTION_CACHE_ROOT", "REPRO_STATS_DIR",
+    "__REPRO_ACTIVE_MANIFEST"]
+    ## Variables that name one file or directory and that an activation reads.
+
+proc releaseNumbers(version: string): tuple[known: bool;
+    numbers: (int, int, int)] =
+  ## The numbers of a version written exactly as ``X.Y.Z``.
+  let parts = version.split('.')
+  if parts.len != 3:
+    return
+  for part in parts:
+    if part.len notin 1 .. 9 or not part.allCharsInSet(Digits):
+      return
+  (true, (parseInt(parts[0]), parseInt(parts[1]), parseInt(parts[2])))
+
+proc releaseDecidesByProject*(version: string): bool =
+  ## Whether the release ``version`` is known to decide the project of an
+  ## unasked command as this engine does. A version that is not three plain
+  ## numbers is not known to.
+  let release = releaseNumbers(version)
+  release.known and
+    releaseNumbers(LastReleaseDecidingByDirectory).numbers < release.numbers
 
 proc selfHostDebug(): bool =
   let v = getEnv(SelfHostDebugEnvVar)
@@ -249,11 +303,13 @@ proc exemptFromPins(args: openArray[string]): bool =
   ##     ``REPRO_NIM_COMPILER``) and may run in any directory.
   ##   * the privileged broker is spawned by an elevation request, not by a
   ##     user in a project.
+  ##   * ``allow`` and ``deny`` record whether the project may choose tools
+  ##     at all, so none of its tools takes part.
   if args.len == 0:
     return false
   let verb = args[0]
   verb == "self" or verb == "internal" or verb.startsWith("__") or
-    verb == BrokerModeFlag
+    verb == BrokerModeFlag or verb in ["allow", "deny"]
 
 proc needsProviderToolchain(args: openArray[string]): bool =
   ## Whether the invocation may compile a provider, so a non-resident pinned
@@ -323,12 +379,38 @@ proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
   let cwd =
     try: getCurrentDir()
     except OSError: ""
-  let projectRoot = findProjectRoot(cwd)
+  let unasked = unaskedCommandProject(args, cwd)
+  template allowed(root: string): bool =
+    try: implicitActivationAllowed(root)
+    except CatchableError as err:
+      return refuse(HandOverExitResolutionFailed, "cannot check whether " &
+        root & " is allowed: " & err.msg)
+  if unasked.unasked and (unasked.projectRoot.len == 0 or
+      not allowed(unasked.projectRoot)):
+    note("no pins for this command: it concerns no allowed project")
+    return
+  # The directory the lock is looked up from. Of a project that was named
+  # through a symlink, the directory itself: that is what a process working
+  # in it sees.
+  let startDir =
+    if not unasked.unasked: cwd
+    else:
+      try: expandFilename(unasked.projectRoot)
+      except OSError: unasked.projectRoot
+  let projectRoot = findProjectRoot(startDir)
   if projectRoot.len == 0:
     return
   let pins = projectPinsFor(projectRoot)
   if pins.reprobuild.state notin {spsPinned, spsTampered} and
       pins.providerNim.state notin {spsPinned, spsTampered}:
+    return
+  if unasked.unasked and projectRoot != startDir and
+      not allowed(projectRoot):
+    # The lock lies above the allowed project, in a directory the user was
+    # never asked about. Said aloud: the project runs without its pins.
+    stderr.writeLine("repro: the versions pinned in " & pins.lockPath &
+      " are not used, because " & projectRoot & " is not allowed. Run " &
+      "`repro allow` there to use them.")
     return
   note("project=" & projectRoot & " reprobuild=" & $pins.reprobuild.state &
     " " & pins.reprobuild.version & " nim=" & $pins.providerNim.state & " " &
@@ -336,18 +418,24 @@ proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
   if pins.providerNim.state == spsTampered:
     return refuse(HandOverExitResolutionFailed, pins.providerNim.detail)
   let storeRoot =
-    try: resolveStoreRoot()
+    try:
+      let root = resolveStoreRoot()
+      if root.isAbsolute: root else: absolutePath(root)
     except CatchableError as err:
       return refuse(HandOverExitResolutionFailed,
         "cannot resolve the store the project's pins live in: " & err.msg)
 
-  let decision = decideHandOver(pins.reprobuild, storeRoot,
+  var decision = decideHandOver(pins.reprobuild, storeRoot,
     getAppFilename(), versionString(), getEnv(ResolvedEnvVar))
   note(decision.reason)
   if decision.action == hoaRefuse:
     return refuse(decision.exitCode, decision.reason)
 
   let pin = pins.reprobuild
+  if decision.action == hoaHandOver and unasked.unasked and
+      not unasked.readsRecipe and not releaseDecidesByProject(pin.version):
+    decision.action = hoaRunHere
+    note("this command reads no recipe; it stays with this engine")
   if decision.action == hoaHandOver and not decision.resident:
     # The bootstrap's provisioning surface, run in-process. Its only local
     # route is an image tree someone offers; there is no remote substituter
@@ -385,11 +473,26 @@ proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
     return
 
   # hoaHandOver.
+  var handedArgs = args
+  if unasked.readsRecipe:
+    # From inside the decided project, so that the pinned engine cannot
+    # decide on another one. ``PWD`` keeps naming the shell's directory: an
+    # activation does not read it, and a rollback may restore it.
+    try:
+      handedArgs = exportArgsFrom(args, cwd)
+      for name in PathVariables:
+        let value = getEnv(name)
+        if value.len > 0 and not value.isAbsolute:
+          putEnv(name, absolutePath(value, cwd))
+      setCurrentDir(unasked.projectRoot)
+    except CatchableError as err:
+      return refuse(HandOverExitResolutionFailed, "cannot enter " &
+        unasked.projectRoot & " to activate it: " & err.msg)
   holdPin(reprobuildPin(), storeRoot, pin)
   applyEnvEdits(handOverEnvironment(decision, nimExe))
   note("exec " & decision.entryPoint & " (engine " & decision.engine & ")")
   PinEntryOutcome(handled: true,
-    exitCode: execHandOver(decision.entryPoint, args))
+    exitCode: execHandOver(decision.entryPoint, handedArgs))
 
 type DaemonPinVerdict* = object
   decline*: bool

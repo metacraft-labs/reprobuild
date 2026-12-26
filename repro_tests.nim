@@ -5701,6 +5701,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_unasked_commands_take_pins_only_from_an_allowed_project.nim",
+    binary: "build/test-bin/t_unasked_commands_take_pins_only_from_an_allowed_project",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
     binary: "build/test-bin/t_version_verb_realizes_no_pinned_toolchain",
     defines: @[],

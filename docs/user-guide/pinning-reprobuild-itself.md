@@ -108,13 +108,19 @@ never evaluates a recipe it is not pinned to. The rules:
   than looping or running the recipe with the wrong reprobuild.
 - A pinned version that is not in the store is refused with exit 70 and the
   `repro self install` command that would put it there.
+- The commands your shell runs for you (`shell hook`, `dev-env export`,
+  `dev-env deactivate`, `prompt`, `completion`) use the pins of a project you
+  allowed with `repro allow`. `dev-env export` is handed over with that project
+  as its working directory and its path arguments made absolute. The others
+  read no recipe: the running `repro` answers them itself, unless the pinned
+  release is known to decide the project in the same way.
 - `repro self …` is always answered by the reprobuild you ran: it is how a
   missing version gets installed.
 - A daemon-hosted build of a project pinned to another reprobuild is
   declined by the daemon, and the client's engine hands over.
 
-The project is the one enclosing the working directory, as for the
-launcher.
+For a command you type, the project is the one enclosing the working
+directory, as for the launcher.
 
 ## Pinning the compiler that builds the provider
 

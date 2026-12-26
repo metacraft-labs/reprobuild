@@ -482,6 +482,7 @@ libs/repro_cli_support/tests/t_system_rollback_accept_booting.nim	nim	3
 libs/repro_cli_support/tests/t_test_counts_line.nim	nim	5
 libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim	nim	5
 libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim	nim	3
+libs/repro_cli_support/tests/t_unasked_commands_take_pins_only_from_an_allowed_project.nim	nim	21
 libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim	nim	2
 libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim	nim	5
 libs/repro_cli_support/tests/t_w2_dev_env_producer_pin_binding.nim	nim	9
