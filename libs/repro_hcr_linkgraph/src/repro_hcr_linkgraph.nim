@@ -11,6 +11,9 @@ import repro_hcr_linkgraph/planner
 import repro_hcr_linkgraph/json_view
 import repro_hcr_linkgraph/cmake_metadata
 import repro_hcr_linkgraph/type_layout
+import repro_hcr_linkgraph/section_roles
+import repro_hcr_linkgraph/archive
+import repro_hcr_linkgraph/binary
 
 export types
 export macho
@@ -25,3 +28,6 @@ export planner
 export json_view
 export cmake_metadata
 export type_layout
+export section_roles
+export archive
+export binary

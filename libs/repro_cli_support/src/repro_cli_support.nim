@@ -44,6 +44,8 @@ import repro_cli_support/progress_heartbeat
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
+import repro_cli_support/layout_views
+from repro_layout_analysis/footprint import FootprintRequest
 import repro_cli_support/shell_invocation
 import repro_cli_support/stdin_terminal
 # The contract tokens earlier releases generated (CLI/hooks.md §"Re-anchoring
@@ -57,6 +59,7 @@ import repro_cli_support/producer_gitlink_sources
 import repro_cli_support/cli_program
 # The role processes whose command lines test binaries also serve.
 import repro_cli_support/runquota_helper_cli
+import repro_cli_support/run_attribution
 import repro_cli_support/profile_helper_cli
 import repro_cli_support/cache_cli
 import repro_cli_support/test_counts
@@ -37984,6 +37987,14 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
   let targetWasOmitted = resolved.targetWasOmitted
   if target.len == 0:
     target = "."
+  # THE CHECKOUT THIS BUILD'S RUNQUOTA RUNS ARE ATTRIBUTED TO: the
+  # project's, not the directory `repro` was started in, read from git once
+  # (`run_attribution.gitAttribution`). Set before anything opens a session,
+  # the recipe compile's included, so every run of the build names it.
+  try:
+    setRunQuotaAttribution(gitAttribution(buildLockProjectDir(target)))
+  except CatchableError:
+    discard
 
   # ----------------------------------------------------------------
   # MO-1 — ``--print-solved-graph`` no-build inspection. Prints the solved
@@ -41486,6 +41497,58 @@ proc layoutReplayActions(info: BuildGraphInspection;
     r.cost = readCost(gitRoot, reads)
     result.add r
 
+proc runStatsFootprint(conf: ReproCommandLineStats; projectRoot: string;
+                       mode: ToolProvisioningMode; publicCliPath: string;
+                       json: bool): int =
+  ## ``repro stats footprint`` (T1 of Build-Layout-Analysis-And-Search):
+  ## the buckets of the project's storage. The graph, when the project has
+  ## one, says which build outputs are declared; without it the build
+  ## directory's files are counted but not judged.
+  var req = FootprintRequest()
+  var gaps: seq[string] = @[]
+  req.cargoTargets = cargoTargetsOf(projectRoot, conf.cargoTarget)
+  for b in conf.bundle:
+    req.bundles.add absolutePath(b)
+  for c in conf.closure:
+    for p in nixClosurePaths(c, gaps):
+      req.devEnvClosure.add p
+  let actionCacheRoot = currentActionCacheRoot()
+  if actionCacheRoot.len > 0 and dirExists(actionCacheRoot):
+    req.actionCacheRoots.add actionCacheRoot
+  if fileExists(projectRoot / "repro.nim"):
+    var autoRunQuota = startAutoRunQuotaIfNeeded(runQuotaBypassedByEnv())
+    try:
+      let info = prepareBuildGraphInspection(projectRoot, mode, publicCliPath,
+        selectDefaultAction = true, workRoot = conf.workRoot)
+      req.graphKnown = true
+      # The cache portability `repro build` reports for the same graph: from
+      # the provisioning mode, and for nix and scoop from the resolved tool
+      # profiles. `path` tools are local-only, so is the cache built with them.
+      req.actionPortability =
+        case info.toolProvisioning
+        of tpmNix, tpmScoop: profilesPortability(info.toolIdentity.profiles)
+        of tpmTarball:
+          if info.toolIdentity.profiles.anyIt(it.cachePortability != cpPortable): "mixed"
+          else: "portable"
+        of tpmUnspecified: ""
+        else: "local-only"
+      for action in info.actions:
+        for output in action.outputs:
+          req.declaredOutputs.add(
+            if isAbsolute(output): output else: info.projectRoot / output)
+      if info.outDir.len > 0 and dirExists(info.outDir):
+        req.buildDirs.add info.outDir
+    except CatchableError as e:
+      gaps.add "the build graph could not be read, so build outputs are " &
+        "not told apart from stale files: " & e.msg
+    finally:
+      releaseAutoRunQuotaProcess(autoRunQuota)
+  if req.actionPortability.len == 0:
+    gaps.add "the project's tool provisioning, and so its cache portability, " &
+      "is not known: outputs, intermediates and the action cache report " &
+      "portability unknown"
+  runFootprint(req, projectRoot, json, gaps)
+
 proc runStatsCommand(conf: ReproCommandLineStats; publicCliPath: string): int =
   ## ``repro stats [view]``. The command line is parsed from repro's
   ## description (``repro_cli_support/cli_description``): ``view`` is one of
@@ -41546,6 +41609,10 @@ proc runStatsCommand(conf: ReproCommandLineStats; publicCliPath: string): int =
     return runStatsReplayGraph(projectRoot, conf.commits, actions,
       format == sofJson, graphInfo.isSome)
   else: discard
+  if view == "footprint":
+    # Present-state storage: no RunQuota rows are read.
+    return runStatsFootprint(conf, projectRoot, mode, publicCliPath,
+      format == sofJson)
   let storePath = derivedStatsStorePath(projectRoot)
   # ONE QUERY PER INVOCATION, AND EVERY VIEW BELOW RENDERS FROM IT.
   # ``runquotad`` is the only sanctioned reader of the observation store,
@@ -42274,6 +42341,18 @@ proc runGraphCommand(conf: ReproCommandLineGraph; publicCliPath: string): int =
     setActionCacheRootOverride(conf.actionCacheRoot)
   let format = inspectionFormat(conf.format, conf.json, allowDot = true,
     dot = conf.dot)
+  if view in ["sections", "duplication"]:
+    if format == gofDot:
+      raise newException(ValueError, "dot format is not supported for --view=" & view)
+    if conf.artifact.len > 0:
+      # Named artifacts need no graph: the view reads the files only.
+      var roots: seq[string] = @[]
+      for a in conf.artifact: roots.add absolutePath(a)
+      return runLayoutGraphView(view, roots, getCurrentDir(), conf.unit,
+        conf.closure, format == gofJson, rootsFromGraph = false)
+  elif conf.unit.len > 0 or conf.closure.len > 0 or conf.artifact.len > 0:
+    raise newException(ValueError,
+      "--artifact, --unit and --closure belong to --view=sections and --view=duplication")
   let targetWasOmitted = target.len == 0
   # Named-Targets M5: if the first positional is a bare or
   # qualified name (not a path/fragment selector), route it through
@@ -42478,6 +42557,15 @@ proc runGraphCommand(conf: ReproCommandLineGraph; publicCliPath: string): int =
         layoutReplayActions(info, info.projectRoot),
         (if kind.len == 0: "tests" else: kind), filter, conf.threshold,
         format == gofJson)
+    elif view in ["sections", "duplication"]:
+      # The artifacts are the outputs the target's graph declares.
+      var outputs: seq[string] = @[]
+      for action in info.actions:
+        for output in action.outputs:
+          outputs.add output
+      return runLayoutGraphView(view, graphOutputArtifacts(outputs,
+        info.projectRoot), info.projectRoot, conf.unit, conf.closure,
+        format == gofJson, rootsFromGraph = true)
     elif view == "partition-candidates":
       if kind.len == 0:
         kind = "dylib"

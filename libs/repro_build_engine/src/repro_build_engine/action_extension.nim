@@ -39,7 +39,23 @@ const
     ## ``ext_repro_action`` from it; this constant is the only place
     ## reprobuild spells it.
   ReproActionExtensionOwner* = "reprobuild"
-  ReproActionSchemaVersion* = 1'i64
+  ReproActionSchemaVersion* = 2'i64
+    ## Version 2 (BLO-M1) adds the output role and the output's bytes by
+    ## section role (`reproActionMigrations` step 1).
+
+  ReproRunCacheExtensionId* = "repro_run_cache"
+    ## The RUN-KEYED extension (RunQuota `createRunTable`): per run, one row
+    ## per compatibility key that had cache hits, with their count and the
+    ## bytes they restored. A hit executes nothing and so has no execution
+    ## for an `ext_repro_action` row to join (Observation Store § Reprobuild
+    ## action extension).
+  ReproRunCacheSchemaVersion* = 1'i64
+
+  OutputRoles* = ["object", "archive", "shared", "executable", "test-binary",
+    "other"]
+    ## `ext_repro_action.output_role` (version 2): the spec's vocabulary,
+    ## which is not the compatibility key's ``outputRole`` (that one is part
+    ## of a persisted key and keeps its spelling).
 
   CompatibilityKeyDomainTag = "reprobuild.action-compatibility.v1\0"
     ## Domain separation for the compatibility key, carried INSIDE the
@@ -95,6 +111,16 @@ type
     monitorWrites*: int64
     monitorProbes*: int64
 
+  SectionBytes* = object
+    ## An output's bytes by section role (version 2). ``known`` is false for
+    ## an output the classifier cannot read (not an object file or image),
+    ## whose three columns are then NULL, never 0.
+    known*: bool
+    code*: int64
+    data*: int64
+      ## Read-only data and data together.
+    debug*: int64
+
 proc registeredExtensionName*(): string =
   ## The dotted name the specification uses in prose, rendered from the
   ## three registry columns that actually store it.
@@ -140,14 +166,41 @@ proc reproActionMigrations*(): seq[LadderStep] =
     ladderColumn("depfile_inputs", lctInteger, required = true),
     ladderColumn("monitor_reads", lctInteger, required = true),
     ladderColumn("monitor_writes", lctInteger, required = true),
-    ladderColumn("monitor_probes", lctInteger, required = true)])]]
+    ladderColumn("monitor_probes", lctInteger, required = true)])],
+  # VERSION 2 (BLO-M1): the output role, and the output's bytes by section
+  # role from the T2 classifier. Nullable, and NULL rather than 0 for an
+  # output that is not an object file or image: zero debug bytes is a
+  # measurement ("built without -g"), NULL is "not classifiable".
+  @[addColumn(ladderColumn("output_role", lctText).withAllowed([
+      ladderText("object"), ladderText("archive"), ladderText("shared"),
+      ladderText("executable"), ladderText("test-binary"),
+      ladderText("other")])),
+    addColumn(ladderColumn("output_code_bytes", lctInteger)),
+    addColumn(ladderColumn("output_data_bytes", lctInteger)),
+    addColumn(ladderColumn("output_debug_bytes", lctInteger))]]
+
+proc reproRunCacheMigrations*(): seq[LadderStep] =
+  ## The run-keyed table's ladder: keyed by RunQuota on (``host_id``,
+  ## ``run_id``, ``row_index``), one row per compatibility key that had
+  ## hits in the run.
+  @[@[createRunTable([
+    ladderColumn("compatibility_key", lctText, required = true),
+    ladderColumn("action_kind", lctText, required = true),
+    ladderColumn("output_role", lctText),
+    ladderColumn("hits", lctInteger, required = true),
+    ladderColumn("restored_bytes", lctInteger, required = true)])]]
+
+proc reproRunCacheColumns*(): seq[string] =
+  @["compatibility_key", "action_kind", "output_role", "hits",
+    "restored_bytes"]
 
 proc reproActionColumns*(): seq[string] =
   @["action_id", "action_kind", "compatibility_key", "cache_outcome",
     "cache_miss_reason", "weak_fingerprint", "strong_fingerprint", "pool",
     "pool_units", "output_bytes", "substituted", "tool_kind", "tool_identity",
     "declared_inputs", "declared_outputs", "depfile_inputs", "monitor_reads",
-    "monitor_writes", "monitor_probes"]
+    "monitor_writes", "monitor_probes", "output_role", "output_code_bytes",
+    "output_data_bytes", "output_debug_bytes"]
 
 # ---------------------------------------------------------------------------
 # The compatibility key
@@ -196,6 +249,30 @@ proc outputRole*(outputs: openArray[string]): string =
       roles.add(role)
   roles.sort()
   roles.join("+")
+
+const MaxStatsKeyBytes* = 64
+  ## RunQuota's bound on a command stats id (``MaxCommandStatsIdBytes``).
+
+proc derivedStatsKey*(actionKind, tool: string;
+                      outputs: openArray[string]): string =
+  ## The stats key of an action that names none: ``repro <kind> <tool>
+  ## <role>``, never empty (Build-Layout-Analysis-And-Search § Telemetry
+  ## changes). ``tool`` is reduced to its file name, so a store path or a
+  ## checkout path never enters the key; an action with no tool is
+  ## ``builtin``. A key beyond RunQuota's bound keeps its first bytes and
+  ## ends in a digest of the whole, so two long keys stay apart.
+  var toolName = tool.extractFilename
+  if toolName.len == 0:
+    toolName = "builtin"
+  result = "repro " & (if actionKind.len > 0: actionKind else: "action") &
+    " " & toolName & " " & outputRole(outputs)
+  if result.len > MaxStatsKeyBytes:
+    var bytes = newSeq[byte](result.len)
+    for i, ch in result:
+      bytes[i] = byte(ord(ch))
+    let digest = toHex(blake3DomainDigest(bytes, hdMetadataEnvelope).bytes)
+    result = result[0 ..< MaxStatsKeyBytes - 17] & "~" &
+      digest[0 ..< 16].toLowerAscii
 
 proc normalizedArgvShape*(argv: openArray[string]): string =
   ## §"Observation Model"'s "normalized argv shape".

@@ -144,25 +144,30 @@ type
     ladder: seq[LadderStep]
     rowColumns: seq[string]
     sqlTable: string
+    sqlVersion: int64
+      ## The version the SQL ladder's table is: the last one declared as SQL.
+      ## A later version adds steps after it, so the ladder up to this
+      ## version must compose that table.
 
 proc declaredExtensions(): seq[Declared] =
   @[
     Declared(extensionId: ReproActionExtensionId,
       schemaVersion: ReproActionSchemaVersion,
       ladder: reproActionMigrations(), rowColumns: reproActionColumns(),
-      sqlTable: SqlReproAction),
+      sqlTable: SqlReproAction, sqlVersion: 1),
     Declared(extensionId: TestExecutionExtensionId,
       schemaVersion: TestExecutionSchemaVersion,
       ladder: testExecutionMigrations(), rowColumns: testExecutionColumns(),
-      sqlTable: SqlTestExecution),
+      sqlTable: SqlTestExecution, sqlVersion: TestExecutionSchemaVersion),
     Declared(extensionId: CodetracerTestExtensionId,
       schemaVersion: CodetracerTestSchemaVersion,
       ladder: codetracerTestMigrations(), rowColumns: codetracerTestColumns(),
-      sqlTable: SqlCodetracerTest),
+      sqlTable: SqlCodetracerTest, sqlVersion: CodetracerTestSchemaVersion),
     Declared(extensionId: TestRunContextExtensionId,
       schemaVersion: TestRunContextSchemaVersion,
       ladder: testRunContextMigrations(),
-      rowColumns: testRunContextColumns(), sqlTable: SqlTestRunContext)]
+      rowColumns: testRunContextColumns(), sqlTable: SqlTestRunContext,
+      sqlVersion: TestRunContextSchemaVersion)]
 
 suite "Reprobuild's extension ladders":
 
@@ -198,7 +203,7 @@ suite "Reprobuild's extension ladders":
   test "each ladder composes the table the SQL ladder created":
     for d in declaredExtensions():
       checkpoint("extension " & d.extensionId)
-      let composed = composedDdl(d.extensionId, d.ladder, d.schemaVersion)
+      let composed = composedDdl(d.extensionId, d.ladder, d.sqlVersion)
       checkpoint("composed: " & composed)
       # The same table name, so a store's existing table is the one the
       # ladder describes.

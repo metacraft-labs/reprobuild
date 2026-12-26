@@ -37,8 +37,33 @@ admitted gets one `ext_repro_action` row on RunQuota's execution spine,
 carrying what RunQuota cannot see: the stable action id, the action
 compatibility key, the cache decision and why it missed, tool identity,
 output size, and the dependency-evidence counts. The extension is registered
-as owner `reprobuild`, extension id `repro_action`, schema version 1 — the
-three registry columns that together spell `reprobuild.action.v1`.
+as owner `reprobuild`, extension id `repro_action`, schema version 2 — the
+three registry columns that together spell `reprobuild.action.v2`.
+
+Version 2 adds what the action produced: `output_role` (`object`, `archive`,
+`shared`, `executable`, `other`), read from its first output's header, and
+`output_code_bytes`, `output_data_bytes` (read-only data and data) and
+`output_debug_bytes`, its sections' sizes by role. The three byte columns are
+NULL for an output that is not an object file or image, for an archive, and
+for a file whose headers cannot be read; `output_debug_bytes` 0 means "built
+without debug information". Only the output's section table is read (its
+header, section headers and section names, by positional reads capped at
+64 MiB), never its contents, so a gigabyte debug executable costs the same
+as a small object.
+
+Every execution is attributed. Its run carries the commit, branch and
+workspace (the repository's id) of the checkout the build was started for,
+and the execution names a task of kind `action`, named by the action's id, in
+that repository. No action is admitted under the empty stats key: a recipe
+action that names none is keyed by its action id, and an action that
+reaches the engine with none is given one derived from its kind, tool and
+output role (`repro process cc object`).
+
+The repository's id comes from its `origin` remote. A checkout without one is
+identified by its root commit; finding it walks the history once, and later
+builds answer from a per-repository cache under the user cache directory
+(`reprobuild/attribution/local-roots`, keyed by the git common directory),
+walking only the commits added since.
 
 Reprobuild does not define a database for these rows, does not choose their
 location, and does not manage their retention. Read them back through
@@ -54,6 +79,10 @@ Two things a reader must know before counting anything:
   executed, so there is no execution for a row to be joined to. The
   `cache_outcome` column therefore records the decision that led to a
   *launch*; counting hits from this table alone will undercount them.
+  Hits are in `ext_repro_run_cache`, a table RunQuota keys on the build's
+  *run*: one row per compatibility key that had hits, with `hits` and the
+  `restored_bytes` of their outputs. A build that launched nothing still
+  writes them.
 - **`strong_fingerprint` is often NULL, and that is honest.** The
   action-cache lookup clears the strong fingerprint on its metadata-only
   fast path and returns no record at all on most miss arms, so on those
