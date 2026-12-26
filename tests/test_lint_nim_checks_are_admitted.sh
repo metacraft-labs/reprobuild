@@ -86,8 +86,8 @@
 #      the marker of the second start is not passed on to the checks.
 #  17. REPRO_LINT_JOBS lowers the width of the sweep's lease, and does not lift
 #      the bound by a declared parent's memory. A size in bytes is rounded up.
-#  18. A sweep ended by a hangup or an interrupt says so in its status, and one
-#      whose check ignores the TERM ends all the same, naming it.
+#  18. A sweep ended by a hangup or an interrupt says so in its status. A check
+#      that ignores the TERM is killed after 10 s, with or without a lease.
 #
 # Falsifying mutations. Without the outer lease, cases 2, 8 and 11 fail. Without
 # the bound by the parent's memory, cases 2, 7 and 10 fail: the engine check
@@ -102,7 +102,7 @@
 # caller's headroom or the memory cap mode, or with the marker left in the
 # environment, case 16 fails; with a wider lease than REPRO_LINT_JOBS says, or
 # that setting lifting the parent's bound, case 17; without the limit on the
-# wait for the checks, case 18.
+# wait for the checks, or killing `runquota run` and not its check, case 18.
 # And restoring `jobs_max="${REPRO_LINT_JOBS:-$(nproc)}"` with
 # no leases fails case 1 (16 at once) and cases 2 and 3 (no lease seen).
 #
@@ -169,6 +169,12 @@ unset RUNQUOTA_SOCKET RUNQUOTA_ENDPOINT_SCOPE RUNQUOTA_USER_ENDPOINT_DIR \
 RUNQUOTA_ENDPOINT_OWNER_UID="$(id -u)"
 RUNQUOTA_ENDPOINT_GROUP="$(id -g)"
 export RUNQUOTA_ENDPOINT_OWNER_UID RUNQUOTA_ENDPOINT_GROUP
+
+# Nothing under the caller's home is read or written: the clients and daemons
+# started below have a home of their own.
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" \
+	XDG_DATA_HOME="$work/home/data" XDG_CACHE_HOME="$work/home/cache"
+mkdir -p "$HOME"
 
 # ---------------------------------------------------------------------------
 # The scratch tree.
@@ -242,6 +248,14 @@ if [ -n "${RUNQUOTA_PARENT_LEASE:-}" ]; then
 	parent="$(field parent_lease_id)"
 	echo "$src ${mem:-unknown}" >>"$state/mem"
 	echo "${parent:-unknown}" >>"$state/parents"
+fi
+if [ -n "${NIM_STUB_KILL:-}" ] && [ "$src" = "$NIM_STUB_KILL" ]; then
+	{
+		flock 9
+		echo $(($(cat "$state/running") - 1)) >"$state/running"
+	} 9>"$state/lock"
+	echo "stub nim: last words" >&2
+	kill -KILL "$$"
 fi
 if [ "${NIM_STUB_HANG:-}" = ignore ]; then
 	# Ends with the test's directory too, should the test itself be killed.
@@ -386,21 +400,37 @@ peaks() { # peaks <name> <line...>: --check-peaks on these lines, in the scratch
 	echo "$status" >"$work/$name.status"
 }
 engine_kib=$((5540 * 1024))
-peaks fits "$((2688 * 1024)) 0 libs/repro_addon/src/repro_addon.nim" \
-	"$engine_kib 0 apps/repro/repro.nim" \
+all_but_engine=()
+for i in $(seq 1 12); do all_but_engine+=("$((2688 * 1024)) 0 libs/lib$i/src/lib$i.nim"); done
+for i in $(seq 1 4); do all_but_engine+=("08 0 apps/app$i/app$i.nim"); done # eight, not an octal number
+# Every source, so that a case below fails for its own reason and not for a
+# source that was not measured.
+every_source=("${all_but_engine[@]}" "$engine_kib 0 apps/repro/repro.nim" \
 	"$engine_kib 0 apps/reprobuild-helper/reprobuild_helper.nim" \
-	"$engine_kib 0 libs/repro_cli_support/src/repro_cli_support.nim"
+	"$engine_kib 0 libs/repro_cli_support/src/repro_cli_support.nim")
+peaks fits "${every_source[@]}"
 passed fits "peaks within the reservations were refused"
-peaks grown "$engine_kib 0 apps/repro/repro.nim" "$((2688 * 1024 + 1)) 0 libs/lib1/src/lib1.nim"
+peaks unmeasured "${all_but_engine[@]}"
+[ "$(cat "$work/unmeasured.status")" = 1 ] && grep -q 'not measured: apps/repro/repro.nim' "$work/unmeasured.out" ||
+	{ show unmeasured; fail "a source that was not measured is not named"; }
+# The one line that is above its reservation is the last, without a newline.
+printf '%s\n' "${every_source[@]}" >"$work/cut.peaks"
+printf '%s' "$((2688 * 1024 + 1)) 0 libs/lib1/src/lib1.nim" >>"$work/cut.peaks"
+cut=0
+(cd "$tree" && bash scripts/check_nim_sources.sh --check-peaks "$work/cut.peaks") >"$work/cut.out" 2>&1 || cut=$?
+[ "$cut" = 1 ] || { show cut; fail "a last line without a newline was not read"; }
+peaks octal "${every_source[@]}" "1024 08 libs/lib1/src/lib1.nim"
+grep -q 'lib1.nim failed (exit 08)' "$work/octal.out" || { show octal; fail "the status 08 was not read as a failure"; }
+peaks grown "${every_source[@]}" "$((2688 * 1024 + 1)) 0 libs/lib1/src/lib1.nim"
 [ "$(cat "$work/grown.status")" = 1 ] ||
 	{ show grown; fail "a check above its reservation and not listed was not found"; }
 grep -q 'libs/lib1/src/lib1.nim peaked at 2689 MiB and reserves 2688 MiB' "$work/grown.out" ||
 	{ show grown; fail "the check above its reservation is not named with both figures"; }
-peaks broken "1024 1 libs/lib1/src/lib1.nim"
+peaks broken "${every_source[@]}" "1024 1 libs/lib1/src/lib1.nim"
 [ "$(cat "$work/broken.status")" = 1 ] || { show broken; fail "the peak of a failed check was accepted"; }
 peaks blank ""
 [ "$(cat "$work/blank.status")" = 2 ] || { show blank; fail "a blank line was accepted as a check"; }
-REPRO_LINT_CHECK_MEM=9GiB peaks overridden "$((2688 * 1024 + 1)) 0 libs/lib1/src/lib1.nim"
+REPRO_LINT_CHECK_MEM=9GiB peaks overridden "${every_source[@]}" "$((2688 * 1024 + 1)) 0 libs/lib1/src/lib1.nim"
 [ "$(cat "$work/overridden.status")" = 1 ] ||
 	{ show overridden; fail "peaks were compared with REPRO_LINT_CHECK_MEM, not with the table"; }
 for arguments in "--check-peaks /dev/null" "--check-peak $work/fits.peaks"; do
@@ -438,6 +468,10 @@ sweep unleased "$no_user" "$no_host"
 [ "$(leased_count unleased)" = 0 ] || fail "no daemon, yet a check ran under a lease"
 grep -q "unleased, at most 4 nim checks at a time: no RunQuota daemon answers" "$work/unleased.out" ||
 	{ show unleased; fail "the unleased sweep does not say that it is unleased, and why"; }
+# The list `--check-peaks` compares with is the sweep's own.
+sed 's/^none /1024 0 /' "$work/unleased.state/leases" >"$work/swept.peaks"
+(cd "$tree" && bash scripts/check_nim_sources.sh --check-peaks "$work/swept.peaks") >"$work/swept.out" 2>&1 ||
+	{ show swept; fail "--check-peaks expects a source the sweep does not check"; }
 echo "PASS: no daemon -> unleased, at most $(max_of unleased) of $total_checks at once (32 processors)"
 
 # REPRO_LINT_JOBS still overrides the bound.
@@ -513,7 +547,14 @@ echo "PASS: a caller's RUNQUOTA_SOCKET that does not answer is not replaced by a
 sweep failing "RUNQUOTA_USER_ENDPOINT_DIR=$user_dir" "$no_host" NIM_STUB_FAIL=libs/lib7/src/lib7.nim
 [ "$(cat "$work/failing.status")" != 0 ] || { show failing; fail "a failing check under a lease did not fail the sweep"; }
 grep -q "libs/lib7/src/lib7.nim (exit 1)" "$work/failing.out" || { show failing; fail "the failing source is not named"; }
-echo "PASS: a failing leased check fails the sweep and is named"
+sweep killed "$no_user" "REPRO_HOST_RUNQUOTA_SOCKETS=$host_sock" REPRO_LINT_CHECK_MEM=1GiB NIM_STUB_KILL=libs/lib7/src/lib7.nim
+[ "$(cat "$work/killed.status")" = 1 ] || { show killed; fail "a leased sweep with a killed check ended with status $(cat "$work/killed.status"), expected 1"; }
+[ "$(leased_count killed)" = "$total_checks" ] || { show killed; fail "after a killed check the others did not run leased"; }
+grep -q 'libs/lib7/src/lib7.nim (killed by SIGKILL, exit 137)' "$work/killed.out" ||
+	{ show killed; fail "a leased check that was killed is not named with its signal"; }
+grep -A 3 'lib7.nim (killed' "$work/killed.out" | grep -q 'stub nim: last words' ||
+	{ show killed; fail "the last lines of a killed leased check are not shown"; }
+echo "PASS: a leased check that fails or is killed fails the sweep and is named"
 
 # ---------------------------------------------------------------------------
 # 6. The per-user directory rule.
@@ -670,6 +711,9 @@ passed bridge "the sweep inside a jobserver bridge failed"
 [ "$(said_outer bridge)" = 1 ] ||
 	{ show bridge; fail "inside a bridge the sweep started itself again $(said_outer bridge) times, expected once"; }
 [ "$(wc -l <"$work/bridge.state/leases")" -eq "$total_checks" ] || { show bridge; fail "inside a bridge not every check ran"; }
+# The fixture: a bridge gives its command no parent lease. With one, this case
+# would say nothing about the marker.
+[ "$(leased_count bridge)" = 0 ] || { show bridge; fail "fixture: the sweep inside a bridge had a parent lease"; }
 echo "PASS: inside a jobserver bridge the sweep starts itself again once"
 
 # ---------------------------------------------------------------------------
@@ -745,7 +789,9 @@ echo "PASS: a sweep stopped while it waits, or while checks run, leaves no check
 # and starts the sweep again (gone-after).
 cat >"$work/bin/stop-daemon-then" <<'EOF'
 #!/usr/bin/env bash
-kill "$GONE_PID"
+# As the test's own cleanup: only while the PID still names a daemon under $work.
+. "$GONE_OWNED/owned_process.sh"
+owned_process_stop "$GONE_PID" "$GONE_WORK/"
 for _ in $(seq 1 200); do
 	RUNQUOTA_STRICT=1 "$GONE_CLI" status >/dev/null 2>&1 || exec "$@"
 	sleep 0.05
@@ -776,7 +822,7 @@ for gone in before after under-parent; do
 	fi
 	sweep "gone-$gone" "$no_user" "$no_host" "$found_by=$work/gone-$gone/runquotad.sock" \
 		"GONE_PID=${daemon_pids[${#daemon_pids[@]} - 1]}" "GONE_CLI=$rq_cli" "GONE_WHEN=$gone" \
-		"GONE_MARK=$work/gone-$gone.mark" REPRO_LINT_CHECK_MEM=3GiB
+		"GONE_MARK=$work/gone-$gone.mark" "GONE_OWNED=$repo/scripts/lib" "GONE_WORK=$work" REPRO_LINT_CHECK_MEM=3GiB
 	unset sweep_cli
 	wrap=()
 	if [ ! -e "$work/gone-$gone.mark" ] || grep -q '^fixture: ' "$work/gone-$gone.out"; then
@@ -822,6 +868,13 @@ only_env headroom "cap=advisory marker=unset"
 sweep cap-mode "RUNQUOTA_SOCKET=$big_sock" "$no_user" "$no_host" RUNQUOTA_MEMORY_CAP=off
 passed cap-mode "the sweep of a caller that chose a memory cap mode failed"
 only_env cap-mode "cap=off marker=unset"
+# The marker set by the caller, by mistake: the sweep then takes no lease of its
+# own, but every check still takes one, and the figure still bounds them.
+sweep outside "RUNQUOTA_SOCKET=$big_sock" "$no_user" "$no_host" REPRO_LINT_SWEEP_HEADROOM_MB=3000
+passed outside "the sweep with the marker set from outside failed"
+[ "$(said_outer outside)" = 0 ] && [ "$(leased_count outside)" = "$total_checks" ] && [ "$(max_of outside)" = 1 ] ||
+	{ show outside; fail "with the marker set from outside $(leased_count outside) of $total_checks checks ran leased, $(max_of outside) at once"; }
+only_env outside "cap=unset marker=unset"
 echo "PASS: the second start keeps the caller's headroom and memory cap mode, and hides its marker"
 
 # ---------------------------------------------------------------------------
@@ -850,11 +903,12 @@ echo "PASS: REPRO_LINT_JOBS lowers the lease's width and does not lift its memor
 reset_signals='import os, signal, sys
 for s in (signal.SIGINT, signal.SIGHUP): signal.signal(s, signal.SIG_DFL)
 os.execvp(sys.argv[1], sys.argv[1:])'
-start_unleased() { # start_unleased <name> <hang>: leaves the sweep's pid in $pid
+# start_sweep <name> <hang> [env]: one check at a time; its pid is in $pid.
+start_sweep() {
 	new_state "$1"
 	(
 		wrap=(python3 -I -c "$reset_signals")
-		exec_sweep "$1" "$no_user" "$no_host" REPRO_LINT_JOBS=1 "NIM_STUB_HANG=$2"
+		exec_sweep "$1" "$no_user" "$no_host" REPRO_LINT_JOBS=1 "NIM_STUB_HANG=$2" "${@:3}"
 	) >"$work/$1.out" 2>&1 &
 	pid=$!
 	client_pids=("$pid")
@@ -869,25 +923,30 @@ ended_with() { # ended_with <name> <status>
 }
 for signal in "INT 130" "HUP 129"; do
 	name="stopped-${signal% *}"
-	start_unleased "$name" 1
+	start_sweep "$name" 1
 	kill -s "${signal% *}" "$pid"
 	ended_with "$name" "${signal#* }"
 	grep -q "terminated by SIG${signal% *} with 1 check(s) running" "$work/$name.out" ||
 		{ show "$name"; fail "$name: the sweep does not say which signal ended it"; }
 done
-start_unleased stubborn ignore
-kill -TERM "$pid"
-ended=1
-wait_until not_running "$pid" || ended=0
-# Released before the verdict, so that no failure leaves the check running.
-: >"$work/stubborn.state/release"
-[ "$ended" = 1 ] || { show stubborn; fail "a sweep whose check ignores the TERM did not end"; }
-ended_with stubborn 143
-grep -q '1 check(s) did not end within 10 s of the signal' "$work/stubborn.out" ||
-	{ show stubborn; fail "a check that ignored the TERM is not reported"; }
-while read -r check; do
-	wait_until not_running "$check" || fail "fixture: the released check $check did not end"
-done <"$work/stubborn.state/pids"
-echo "PASS: a stopped sweep ends with its signal's status, and not later than 10 s after a check that ignores it"
+for how in unleased leased; do
+	name="stubborn-$how"
+	if [ "$how" = leased ]; then start_sweep "$name" ignore "RUNQUOTA_SOCKET=$stop_sock"; else start_sweep "$name" ignore; fi
+	[ "$(leased_count "$name")" = "$([ "$how" = leased ] && echo 1 || echo 0)" ] || fail "fixture: the check of $name did not run $how"
+	kill -TERM "$pid"
+	ended=1
+	wait_until not_running "$pid" || ended=0
+	left=0
+	while read -r check; do not_running "$check" || left=$((left + 1)); done <"$work/$name.state/pids"
+	# Released before the verdict, so that no failure leaves the check running.
+	: >"$work/$name.state/release"
+	[ "$ended" = 1 ] || { show "$name"; fail "a sweep whose check ignores the TERM did not end ($how)"; }
+	ended_with "$name" 143
+	grep -q '1 check(s) did not end within 10 s of the signal and are killed' "$work/$name.out" ||
+		{ show "$name"; fail "a check that ignored the TERM is not reported ($how)"; }
+	[ "$left" = 0 ] || { show "$name"; fail "a check that ignored the TERM ran on after the sweep ($how)"; }
+	wait_until leases_are 0 || fail "a killed check left $(leases_now) lease(s)"
+done
+echo "PASS: a stopped sweep ends with its signal's status, and a check that ignores it is killed after 10 s"
 
 echo "ALL PASS: the lint's nim checks are admitted by RunQuota, or bounded where none answers"

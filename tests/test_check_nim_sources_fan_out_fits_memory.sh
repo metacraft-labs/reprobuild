@@ -110,6 +110,10 @@ unset RUNQUOTA_SOCKET RUNQUOTA_ENDPOINT_SCOPE RUNQUOTA_PARENT_LEASE \
 export RUNQUOTA_USER_ENDPOINT_DIR="${scratch}/no-user-daemon"
 export REPRO_HOST_RUNQUOTA_SOCKETS="${scratch}/no-host.sock"
 export RUNQUOTA_BIN="${rq_cli}"
+# Nothing under the caller's home is read or written.
+export HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/config" XDG_STATE_HOME="${scratch}/home/state" \
+  XDG_DATA_HOME="${scratch}/home/data" XDG_CACHE_HOME="${scratch}/home/cache"
+mkdir -p "${HOME}"
 
 # The recorder that stands in for `nim` (see MOCK JUSTIFICATION above).
 mkdir -p "${scratch}/bin"

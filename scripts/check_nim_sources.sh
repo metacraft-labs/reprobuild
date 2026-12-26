@@ -78,10 +78,14 @@ nim_check_flags=(--define:reproProviderMode)
 # `memory.max`, whichever is smaller. With nothing running a check always
 # starts, so one larger than the whole budget runs alone rather than never.
 #
-# REPRO_LINT_JOBS, when set, overrides the number started at once in either
-# case (leases are still taken when a daemon answers), and the bound by
-# available memory is then off: the caller has said how many. The memory of
-# the lease the sweep runs under still bounds it.
+# The bound holds for what the checks reserve, not for what they use, and the
+# available memory is read once.
+#
+# REPRO_LINT_JOBS, when set, is the number started at once, and the bound by
+# available memory is then off: the caller has said how many. Where a daemon
+# answers the checks still take their leases, so it cannot make more run than
+# the lease the sweep runs under has CPUs. That lease's memory bounds them too,
+# unless nobody declared it (ONE LEASE, below).
 #
 # EACH CHECK RESERVES WHAT IT WAS MEASURED TO USE. Measured 2026-12-25 at
 # reprobuild f1c24c415 (peak resident set of each `nim check`): 67 of the 70
@@ -188,8 +192,8 @@ lint_refuse() {
 size_mib() {
   local size=$1 n unit
   [[ "${size}" =~ ^([0-9]{1,12})(B|K|KiB|M|MiB|G|GiB|T|TiB)?$ ]] || return 1
-  n="${BASH_REMATCH[1]}"
   unit="${BASH_REMATCH[2]}"
+  n=$((10#${BASH_REMATCH[1]})) # `08` is eight, not a malformed octal
   case "${unit}" in
     ""|B) printf '%s\n' "$(( (n + 1048575) / 1048576 ))" ;;
     K|KiB) printf '%s\n' "$(( (n + 1023) / 1024 ))" ;;
@@ -199,17 +203,25 @@ size_mib() {
   esac
 }
 
+# sweep_sources: every source the sweep checks, one per line, in its order.
+sweep_sources() {
+  awk '$1 != "" && $1 !~ /^#/ { sub(/\r$/, "", $1); print "libs/" $1 "/src/" $1 ".nim" }' libs/libraries.txt
+  awk '$1 != "" && $1 !~ /^#/ { sub(/\r$/, "", $2); print $2 }' apps/entrypoints.txt
+}
+
 # check_peaks FILE: names every check whose measured peak is above what it
-# reserves. A line of FILE is `<peak in KiB> <exit status> <source>`. A check
-# that failed may have stopped early, so its peak proves nothing.
+# reserves, and every source of the sweep that FILE does not hold. A line of
+# FILE is `<peak in KiB> <exit status> <source>`. A check that failed may have
+# stopped early, so its peak proves nothing.
 check_peaks() {
-  local file=$1 kib status source peak limit over=0 seen=0 failed=0
+  local file=$1 kib status source peak limit over=0 seen=0 failed=0 missing
   [[ -r "${file}" ]] || lint_refuse "--check-peaks: cannot read '${file}'"
-  while read -r kib status source; do
+  # The last line may lack its newline: `read` then fails, but has read it.
+  while read -r kib status source || [[ -n "${kib}" ]]; do
     [[ "${kib}" =~ ^[0-9]{1,12}$ && "${status}" =~ ^[0-9]+$ && -n "${source}" ]] ||
       lint_refuse "--check-peaks: not a line of '<KiB> <status> <source>': '${kib} ${status} ${source}'"
     seen=$((seen + 1))
-    if (( status != 0 )); then
+    if (( 10#${status} != 0 )); then
       failed=$((failed + 1))
       printf 'check_nim_sources: %s failed (exit %s), so its peak is not known\n' "${source}" "${status}" >&2
     fi
@@ -222,6 +234,11 @@ check_peaks() {
     fi
   done <"${file}"
   (( seen )) || lint_refuse "--check-peaks: '${file}' holds no check"
+  missing="$(sweep_sources | grep -vxF -f <(awk '{ print $3 }' "${file}") || true)"
+  if [[ -n "${missing}" ]]; then
+    printf 'check_nim_sources: not measured: %s\n' ${missing} >&2
+    return 1
+  fi
   (( over == 0 && failed == 0 )) || return 1
   printf 'check_nim_sources: each of the %s measured checks fits what it reserves\n' "${seen}"
 }
@@ -406,6 +423,21 @@ declare -A reserved=()
 # OOMPolicy=stop when any process in it is OOM-killed, and a commit hook used
 # to end on a bare ``Terminated`` -- names the checks it was still running.
 stop_wait_seconds=10
+kill_wait_seconds=5
+# await_checks SECONDS PID...: waits that long at most for the per-check
+# subshells PID to end; those that did not are in the caller's `left`.
+await_checks() {
+  local pid deadline=$((SECONDS + $1))
+  shift
+  while :; do
+    left=()
+    for pid in "$@"; do
+      if kill -0 "${pid}" 2>/dev/null; then left+=("${pid}"); fi
+    done
+    if (( ${#left[@]} == 0 || SECONDS >= deadline )); then return; fi
+    sleep 0.1
+  done
+}
 on_signal() {
   local sig=$1 n running=()
   trap - TERM INT HUP
@@ -435,19 +467,18 @@ on_signal() {
     report_oom_kills
   } || true
   # The sweep ends after its checks, so that nothing it started runs on
-  # outside its lease. With a limit: a check that ignores TERM is named.
-  local pid left deadline=$((SECONDS + stop_wait_seconds))
-  while :; do
-    left=()
-    for pid in ${pids}; do
-      if kill -0 "${pid}" 2>/dev/null; then left+=("${pid}"); fi
-    done
-    if (( ${#left[@]} == 0 || SECONDS >= deadline )); then break; fi
-    sleep 0.1
-  done
+  # outside its lease. With a limit: a check that ignores TERM is killed.
+  local left=()
+  # shellcheck disable=SC2086 # one pid per word
+  await_checks "${stop_wait_seconds}" ${pids}
   if (( ${#left[@]} )); then
-    printf 'check_nim_sources: %d check(s) did not end within %d s of the signal and may still run\n' \
+    printf 'check_nim_sources: %d check(s) did not end within %d s of the signal and are killed\n' \
       "${#left[@]}" "${stop_wait_seconds}" >&2 || true
+    kill -USR1 "${left[@]}" 2>/dev/null || true
+    await_checks "${kill_wait_seconds}" "${left[@]}"
+  fi
+  if (( ${#left[@]} )); then
+    printf 'check_nim_sources: %d killed check(s) did not end and may still run\n' "${#left[@]}" >&2 || true
   fi
   rm -rf "${out_dir}"
   case "${sig}" in INT) exit 130 ;; HUP) exit 129 ;; *) exit 143 ;; esac
@@ -483,6 +514,19 @@ check_command() {
   else
     exec nim check "$@"
   fi
+}
+
+# kill_check PID: ends, with SIGKILL, the check that check_command left at PID.
+# Under a lease PID is `runquota run`, and killing that would leave the check
+# running: its child is killed, and it then ends by itself and gives the lease
+# back. Without a child it still waits for its lease, and is killed itself.
+kill_check() {
+  local pid=$1 below=""
+  if (( leased )); then
+    below="$(ps -A -o pid= -o ppid= | awk -v parent="${pid}" '$2 == parent { print $1 }' || true)"
+  fi
+  # shellcheck disable=SC2086 # one pid per word
+  kill -KILL ${below:-${pid}} 2>/dev/null || true
 }
 
 # Starts check $1 (an index into ``labels``) once it fits: fewer than
@@ -531,6 +575,7 @@ run_check() {
     child=""
     stopping=0
     trap 'stopping=1; [[ -z "${child}" ]] || kill -TERM "${child}" 2>/dev/null || true' TERM
+    trap '[[ -z "${child}" ]] || kill_check "${child}"' USR1
     check_command "${label}" "$@" >"${out_dir}/${index}.log" 2>&1 &
     child=$!
     (( ! stopping )) || kill -TERM "${child}" 2>/dev/null || true
