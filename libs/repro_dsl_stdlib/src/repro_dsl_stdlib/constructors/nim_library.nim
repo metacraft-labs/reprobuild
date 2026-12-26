@@ -20,7 +20,7 @@
 ## refused: nim archives a clang build with ``llvm-ar`` from ``PATH``, a
 ## tool the ``cross_zig`` wrappers do not provide, so the edge would depend
 ## on whatever the host has. ``linkKind both`` builds the shared library
-## only, exactly as ``c_library`` does, so the two constructors agree on it.
+## only; ``c_library`` writes the static archive beside it.
 
 {.experimental: "callOperator".}
 

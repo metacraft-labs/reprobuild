@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24724,
-      "suite": 5822
+      "case": 24734,
+      "suite": 5824
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29504,
+      "nim-unittest": 29516,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30546,
+    "itemsTotal": 30558,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.23,
-    "caseItemsInCatalog": 24724,
-    "casesAddressableThroughTheSurface": 23388,
+    "caseItemsInCatalog": 24734,
+    "casesAddressableThroughTheSurface": 23398,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24688,
+    "distinctCaseIdentities": 24698,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3690,
-      "compared": 3700,
+      "agree": 3692,
+      "compared": 3702,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3700,
+    "sourcesAddressableThroughTheSurface": 3702,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3708,
-    "trackedStaticCaseCount": 23810
+    "trackedNimSuiteSources": 3710,
+    "trackedStaticCaseCount": 23820
   },
   "schemaVersion": 2,
   "surface": {
@@ -1255,11 +1255,13 @@
     "libs/repro_dsl_stdlib/tests/t_entropy_image_blessings.nim",
     "libs/repro_dsl_stdlib/tests/t_every_catalog_tarball_arm_declares_a_version.nim",
     "libs/repro_dsl_stdlib/tests/t_every_catalog_tarball_arm_is_enrolled_for_conformance.nim",
+    "libs/repro_dsl_stdlib/tests/t_executable_variant_beside_its_namesake.nim",
     "libs/repro_dsl_stdlib/tests/t_expand_archive_zip_extraction_cost.nim",
     "libs/repro_dsl_stdlib/tests/t_go_nix_toolchain_embeds_no_store_paths.nim",
     "libs/repro_dsl_stdlib/tests/t_go_package_extra_binaries_and_static_cgo.nim",
     "libs/repro_dsl_stdlib/tests/t_installed_prefix.nim",
     "libs/repro_dsl_stdlib/tests/t_isonim_ssg_render_edge.nim",
+    "libs/repro_dsl_stdlib/tests/t_link_kind_both_produces_shared_and_static.nim",
     "libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim",
     "libs/repro_dsl_stdlib/tests/t_lock_conflict_names_a_cross_repo_producer_and_the_targeted_repin.nim",
     "libs/repro_dsl_stdlib/tests/t_lock_conflict_names_a_producer_checkout_behind_its_pin.nim",

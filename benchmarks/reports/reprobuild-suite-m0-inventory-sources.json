@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3708,
+    "nimTestBinaries": 3710,
     "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 946,
+    "pureUnitTests": 947,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3773
+    "testEntries": 3775
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -341,7 +341,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 36,
+      "count": 37,
       "defines": [],
       "dependencyShape": [
         "repro_dsl_stdlib",
@@ -352,6 +352,7 @@
         "libs/repro_dsl_stdlib/tests/t_cargo_package_bin_selectors.nim",
         "libs/repro_dsl_stdlib/tests/t_cargo_test_no_default_features.nim",
         "libs/repro_dsl_stdlib/tests/t_create_dmg_removes_its_image_before_running.nim",
+        "libs/repro_dsl_stdlib/tests/t_executable_variant_beside_its_namesake.nim",
         "libs/repro_dsl_stdlib/tests/t_go_package_extra_binaries_and_static_cgo.nim",
         "libs/repro_dsl_stdlib/tests/t_isonim_ssg_render_edge.nim",
         "libs/repro_dsl_stdlib/tests/t_nde0a_apt_jammy.nim",
@@ -2135,8 +2136,8 @@
       "graph-fixture": 34,
       "integration": 2112,
       "platform/destructive": 233,
-      "pure unit": 946,
-      "unclassified": 448
+      "pure unit": 947,
+      "unclassified": 449
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2368,9 +2369,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3708,
+    "nimTestBinaryCount": 3710,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3773
+    "testEntryCount": 3775
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -22508,6 +22509,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_executable_variant_beside_its_namesake",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_executable_variant_beside_its_namesake.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_expand_archive_zip_extraction_cost",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -22594,6 +22613,28 @@
       "owner": "libs/repro_dsl_stdlib",
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_isonim_ssg_render_edge.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_link_kind_both_produces_shared_and_static",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_link_kind_both_produces_shared_and_static.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,

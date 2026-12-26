@@ -1,8 +1,14 @@
 ## DSL-port M9.R.2b — Layer-1 ``c_library`` constructor.
 ##
 ## High-level constructor for a C / C++ library. Drives Layer-2
-## ``compile`` (one per source) + ``link(kind = lkShared)`` and
-## returns a typed ``Library`` value.
+## ``compile`` (one per source) + ``link`` and returns a typed
+## ``Library`` value. ``linkKind both`` gets two edges over the same
+## compile edges: the shared library (``install``), which carries the
+## implicit target name ``lib<n>``, and the anonymous static archive
+## ``lib/lib<n>.a`` (``staticArchive``). The archive edge runs the ``ar``
+## tool, so a recipe with a ``both`` library declares ``ar`` beside its
+## compiler (under a zig target the archiver is ``zig ar``). Under a native
+## clang the archive edge is not registered yet, so no archive is written.
 ##
 ## Auto-lift: the constructor takes an explicit ``into = "<n>"``
 ## parameter naming the surrounding ``library <name>:`` declaration so
@@ -38,6 +44,7 @@ import ../types/library
 import ../types/options
 import ../operations/compile
 import ../operations/link
+import ../operations/archive
 import ./shared_library_layout
 
 proc activePackageName(): string {.inline.} =
@@ -63,7 +70,9 @@ proc c_library*(into: string;
   ##      input library APIs from ``deps`` through ``inputs`` so each
   ##      compile sees the right ``-I`` / ``-D`` contributions.
   ##   3. Emits one ``link(...)`` call combining the resulting object
-  ##      list with the link-time deps + auto-lifted ``soname``.
+  ##      list with the link-time deps + auto-lifted ``soname``; for
+  ##      ``linkKind both``, an ``archive(...)`` over the same objects
+  ##      writes ``lib/lib<n>.a``.
   ##
   ## The ``into`` parameter is the artifact name the surrounding
   ## ``library`` declaration uses; the v1 explicit form is documented
@@ -126,6 +135,16 @@ proc c_library*(into: string;
   # ``installPrefix``: no edge of the build writes ``usr/lib``.
   if linkEdge.outputs.len > 0:
     result.linkDir = linkEdge.outputs[0].parentDir
+
+  # ``both``: the static archive is a second edge over the same compile
+  # edges, so both variants are produced. It is anonymous: the basename
+  # rule names ``lib<n>.a`` and the shared library both ``lib<n>``, and
+  # the shared library keeps that name.
+  if api.linkKind == llkBoth:
+    withoutImplicitTargetNames:
+      result.staticArchive = archive(ArchiveOptions(
+        objects: objects,
+        target: "lib" / ("lib" & baseName & ".a")))
 
   # A versioned SONAME is not the name ``-l<base>`` looks for, so write
   # ``lib<base>.so`` beside it as a symlink to it, as the link-time name
