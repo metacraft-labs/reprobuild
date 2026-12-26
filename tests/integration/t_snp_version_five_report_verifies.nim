@@ -304,6 +304,42 @@ suite "what version 5 still reserves":
       check ("byte 0x" & toHex(at, 3) & " of the span 0x04C-0x050") in
         refusalOf(withByte(genuine, at, 0x5A'u8), sreReservedFieldNotZero)
 
+  test "the key-information word reserves its bits above the signing key":
+    # Bits 31:5 of the word at 0x048, one at a time, under the reserved-
+    # field rule; then the five reserved SIGNING_KEY codes, under their
+    # own rule. The genuine report's own code reads (see above).
+    var bits = 0
+    for bit in 5 .. 31:
+      let msg = refusalOf(flipped(genuine, OffKeyInfo + bit div 8, bit mod 8),
+                          sreReservedFieldNotZero)
+      check ("the word at 0x048 carries 0x" & toHex(1 shl bit, 8) &
+        " in its bits 31:5") in msg
+      inc bits
+    check bits == 27
+    var codes = 0
+    for code in 2 .. 6:
+      let doc = withByte(genuine, OffKeyInfo,
+        (genuine[OffKeyInfo] and 0xe3'u8) or byte(code shl 2))
+      check ("SIGNING_KEY " & $code & ";") in
+        refusalOf(doc, sreReservedSigningKey)
+      inc codes
+    check codes == 5
+
+  test "the byte after each firmware version is reserved":
+    # CURRENT_BUILD, _MINOR, _MAJOR at 0x1E8..0x1EA and the committed
+    # three at 0x1EC..0x1EE are each followed by one reserved byte.
+    for (at, span) in [(0x1EB, "0x1EB-0x1EC"), (0x1EF, "0x1EF-0x1F0")]:
+      check genuine[at] == 0'u8
+      check ("byte 0x" & toHex(at, 3) & " of the span " & span & " is 0x5A") in
+        refusalOf(withByte(genuine, at, 0x5A'u8), sreReservedFieldNotZero)
+    # The firmware bytes beside them are read, not refused.
+    for at in [0x1EA, 0x1EC]:
+      discard parseSnpReport(withByte(genuine, at, 0x5A'u8))
+    check parseSnpReport(withByte(genuine, 0x1EA, 0x5A'u8))
+      .currentFirmware.major == 0x5A
+    check parseSnpReport(withByte(genuine, 0x1EC, 0x5A'u8))
+      .committedFirmware.build == 0x5A
+
 suite "the version number decides, and only three are read":
 
   test "restated as version 3, the same bytes are refused at the vectors":

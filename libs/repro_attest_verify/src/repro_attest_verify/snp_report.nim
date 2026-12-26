@@ -39,6 +39,11 @@
 ##     not an attacker's channel — but a report whose reserved bytes are
 ##     not zero is a report this build does not understand, and
 ##     understanding it later is not something a verifier gets to defer.
+##     The table reserves in three shapes, and each is held to it: whole
+##     byte spans (`SnpReportLayout.reserved`), the bits of a word that
+##     also carries fields (`SnpKeyInfoReservedMask`), and the values of a
+##     field that names one of a list (`SIGNING_KEY` 2 to 6,
+##     `sreReservedSigningKey`).
 ##   * **the signature algorithm.** `SIGNATURE_ALGO` is a number the
 ##     report chooses. This build implements one algorithm, so it refuses
 ##     every other value by name instead of verifying under whatever it
@@ -76,6 +81,7 @@ type
     sreUnsupportedVersion
     sreUnsupportedSignatureAlgorithm
     sreReservedFieldNotZero
+    sreReservedSigningKey
     sreSignatureScalarTooWide
     sreSignatureTailNotZero
     sreUnsupportedTcbLayout
@@ -96,6 +102,9 @@ const
     sreReservedFieldNotZero:
       "a span the specification reserves carries something, so this " &
       "document is not the one whose fields are being read",
+    sreReservedSigningKey:
+      "the report names the key that signed it by a code the " &
+      "specification holds back, so which key that is cannot be known",
     sreSignatureScalarTooWide:
       "a signature scalar occupies more bytes than its curve has room for",
     sreSignatureTailNotZero:
@@ -132,8 +141,9 @@ type
     ## What differs between one structure revision and the next. Every
     ## field not mentioned here sits at the same offset in all of them.
     version*: uint32
-    reserved*: array[3, SnpSpan]
-      ## Every span of the signed prefix this revision requires zero.
+    reserved*: array[5, SnpSpan]
+      ## Every span of the signed prefix this revision requires zero, in
+      ## ascending order of offset.
     hasMitigationVectors*: bool
 
 const
@@ -171,7 +181,12 @@ const
   OffChipId* = 0x1A0
   OffCommittedTcb* = 0x1E0
   OffCurrentBuild* = 0x1E8
+  OffReserved1EB* = 0x1EB
+    ## The fourth byte after `CURRENT_BUILD`, `CURRENT_MINOR` and
+    ## `CURRENT_MAJOR`: reserved in every revision read here.
   OffCommittedBuild* = 0x1EC
+  OffReserved1EF* = 0x1EF
+    ## The same byte after the committed firmware version.
   OffLaunchTcb* = 0x1F0
   OffReserved1F8* = 0x1F8
     ## Reserved up to the signature in versions 2 and 3. Version 5 puts
@@ -194,9 +209,23 @@ const
   SnpSignatureAlgoEcdsaP384Sha384* = 1'u32
     ## The only `SIGNATURE_ALGO` this build verifies.
 
-  SnpReservedSpans*: array[3, SnpSpan] = [
+  SnpKeyInfoReservedMask* = 0xFFFF_FFE0'u32
+    ## Bits 31:5 of the 32-bit word at `0x048`, which the table marks
+    ## "Reserved. Must be zero." in every revision read here (1.55, 1.57
+    ## and 1.58). The five bits below them are `AUTHOR_KEY_EN` (bit 0),
+    ## `MASK_CHIP_KEY` (bit 1) and `SIGNING_KEY` (bits 4:2). A word that
+    ## carries fields cannot be a byte span, so it is a mask of its own.
+  SnpSigningKeyShift* = 2
+  SnpSigningKeyMask* = 0x7'u32
+    ## `SIGNING_KEY`: `(word shr 2) and 7`. Values 0 (VCEK), 1 (VLEK) and
+    ## 7 (none) are defined; 2 to 6 are reserved, and refused as
+    ## `sreReservedSigningKey` rather than read as one of the three.
+
+  SnpReservedSpans*: array[5, SnpSpan] = [
     (OffReserved04C, OffReportData),
     (OffReserved188, OffChipId),
+    (OffReserved1EB, OffCommittedBuild),
+    (OffReserved1EF, OffLaunchTcb),
     (OffReserved1F8, SnpSignatureOffset)]
     ## Every reserved span inside the SIGNED prefix of a version-2
     ## report, as half-open `[start, stop)` ranges. Declared as data
@@ -211,11 +240,15 @@ const
     SnpReportLayout(version: 3'u32,
       reserved: [(OffReserved04C, OffReportData),
                  (OffReserved188 + LenCpuid, OffChipId),
+                 (OffReserved1EB, OffCommittedBuild),
+                 (OffReserved1EF, OffLaunchTcb),
                  (OffReserved1F8, SnpSignatureOffset)],
       hasMitigationVectors: false),
     SnpReportLayout(version: 5'u32,
       reserved: [(OffReserved04C, OffReportData),
                  (OffReserved188 + LenCpuid, OffChipId),
+                 (OffReserved1EB, OffCommittedBuild),
+                 (OffReserved1EF, OffLaunchTcb),
                  (OffReserved208, SnpSignatureOffset)],
       hasMitigationVectors: true)]
     ## The structure revisions this build reads, and the ONLY ones.
@@ -383,13 +416,24 @@ proc parseSnpReport*(raw: openArray[byte]): SnpReport =
   result.platformInfo = le64(raw, OffPlatformInfo)
 
   let keyInfo = le32(raw, OffKeyInfo)
+  if (keyInfo and SnpKeyInfoReservedMask) != 0'u32:
+    snpFail(sreReservedFieldNotZero,
+      "the word at 0x" & toHex(OffKeyInfo, 3) & " carries 0x" &
+      toHex(int(keyInfo and SnpKeyInfoReservedMask), 8) &
+      " in its bits 31:5")
   result.authorKeyEnabled = (keyInfo and 1'u32) != 0
   result.maskChipKey = (keyInfo and 2'u32) != 0
+  let signingKeyCode =
+    int((keyInfo shr SnpSigningKeyShift) and SnpSigningKeyMask)
   result.signingKey =
-    case int((keyInfo shr 2) and 0x7'u32)
+    case signingKeyCode
     of 0: skkVcek
     of 1: skkVlek
-    else: skkNone
+    of 7: skkNone
+    else:
+      snpFail(sreReservedSigningKey,
+        "SIGNING_KEY " & $signingKeyCode & "; the defined codes are " &
+        "0 (VCEK), 1 (VLEK) and 7 (none)")
 
   result.reportData = bytesAt(raw, OffReportData, LenReportData)
   result.measurement = bytesAt(raw, OffMeasurement, LenMeasurement)

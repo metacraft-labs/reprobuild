@@ -267,13 +267,22 @@ suite "snp report structure":
     check SnpSignedPrefixLen == 672
     check SnpSignatureOffset + SnpSignatureLen == SnpReportLen
     check SnpScalarFieldLen - SnpP384ScalarLen == 24
-    check SnpReservedSpans.len == 3
+    check SnpReservedSpans.len == 5
     var reservedBytes = 0
+    var previousStop = 0
     for span in SnpReservedSpans:
       check span.start < span.stop
+      check span.start >= previousStop     # ascending, never overlapping
       check span.stop <= SnpSignedPrefixLen
+      previousStop = span.stop
       reservedBytes += span.stop - span.start
-    check reservedBytes == 4 + 24 + 168
+    # 0x04C-0x050, 0x188-0x1A0, the byte after each firmware version
+    # (0x1EB, 0x1EF), and 0x1F8 up to the signature.
+    check reservedBytes == 4 + 24 + 1 + 1 + 168
+    check OffReserved1EB == OffCurrentBuild + 3
+    check OffReserved1EF == OffCommittedBuild + 3
+    # The word at 0x048: five bits of fields below 27 reserved ones.
+    check SnpKeyInfoReservedMask == not 0x1F'u32
 
     for s in specimens:
       checkpoint s.label
@@ -529,6 +538,37 @@ proc driveSnpTheLaterRevisionFreesExactlyThreeBytesAndNoMore() =
     expectReportRefusal(sreReservedFieldNotZero):
       discard parseSnpReport(v2)
 
+proc driveSnpAReservedSigningKeyCodeIsRefused() =
+  ## The body of test
+  ##   "t_snp_a_reserved_signing_key_code_is_refused"
+  ## — a proc so the coverage case can drive the same inputs
+  ## again in its own process (see that case).
+  ##
+  ## `SIGNING_KEY` (bits 4:2 of the word at 0x048) defines 0, 1 and 7.
+  ## Each of the five codes between is refused by name, and is NOT read
+  ## as "none": a part that signed with a key this build has no name for
+  ## has not said that it signed with no key.
+  let before = refusalsObserved
+  var codes: seq[int] = @[]
+  for s in specimens:
+    checkpoint s.label
+    for code in 2 .. 6:
+      var m = s.report
+      m[OffKeyInfo] = (m[OffKeyInfo] and 0xe3'u8) or byte(code shl 2)
+      check bitsDiffering(s.report, m) > 0
+      var raised = false
+      try:
+        discard parseSnpReport(m)
+      except SnpReportError as err:
+        raised = true
+        check err.kind == sreReservedSigningKey
+        assertOnlyRefusal(err.msg, sreReservedSigningKey)
+        check ("SIGNING_KEY " & $code & ";") in err.msg
+      check raised
+      if s.label == specimens[0].label: codes.add code
+  check codes == @[2, 3, 4, 5, 6]
+  check refusalsObserved - before == 5 * specimens.len
+
 proc driveSnpAnUnknownSigningAlgorithmIsRefused() =
   ## The body of test
   ##   "t_snp_an_unknown_signing_algorithm_is_refused"
@@ -585,8 +625,9 @@ suite "snp structural refusals":
       seen.incl parseSnpReport(s.report).signingKey
     check seen == {skkVcek}
     let base = specimens[0].report
-    for (bits, want) in {0'u8: skkVcek, 1'u8: skkVlek, 2'u8: skkNone,
-                         3'u8: skkNone, 7'u8: skkNone}:
+    # The three defined codes. The five between 1 and 7 are reserved
+    # and refused: see t_snp_a_reserved_signing_key_code_is_refused.
+    for (bits, want) in {0'u8: skkVcek, 1'u8: skkVlek, 7'u8: skkNone}:
       var m = base
       m[OffKeyInfo] = (m[OffKeyInfo] and 0xe3'u8) or (bits shl 2)
       let r = parseSnpReport(m)
@@ -605,6 +646,43 @@ suite "snp structural refusals":
     b[OffKeyInfo] = b[OffKeyInfo] or 2'u8
     check parseSnpReport(b).maskChipKey
     check not parseSnpReport(b).authorKeyEnabled
+
+  test "t_snp_a_reserved_signing_key_code_is_refused":
+    driveSnpAReservedSigningKeyCodeIsRefused()
+
+  test "t_snp_a_bit_above_the_key_information_fields_is_refused":
+    # Bits 31:5 of the word at 0x048 are reserved. Each one alone is
+    # refused, under the reserved-field rule, naming the word; and the
+    # five field bits below them are not caught by the same mask.
+    var refusedBits: seq[int] = @[]
+    for s in specimens:
+      checkpoint s.label
+      let word = uint32(s.report[OffKeyInfo]) or
+        (uint32(s.report[OffKeyInfo + 1]) shl 8) or
+        (uint32(s.report[OffKeyInfo + 2]) shl 16) or
+        (uint32(s.report[OffKeyInfo + 3]) shl 24)
+      check (word and SnpKeyInfoReservedMask) == 0'u32
+      for bit in 5 .. 31:
+        let mutated = flipBit(s.report, OffKeyInfo + bit div 8, bit mod 8)
+        check bitsDiffering(s.report, mutated) == 1
+        var raised = false
+        try:
+          discard parseSnpReport(mutated)
+        except SnpReportError as err:
+          raised = true
+          check err.kind == sreReservedFieldNotZero
+          assertOnlyRefusal(err.msg, sreReservedFieldNotZero)
+          check ("the word at 0x048 carries 0x" &
+            toHex(1 shl bit, 8) & " in its bits 31:5") in err.msg
+        check raised
+        if s.label == specimens[0].label: refusedBits.add bit
+      # Bits 0 and 1 are flags and read; bits 2 to 4 are the signing-key
+      # code, judged by its own rule and not by this one.
+      for bit in 0 .. 1:
+        discard parseSnpReport(flipBit(s.report, OffKeyInfo, bit))
+    check refusedBits.len == 27
+    check refusedBits[0] == 5
+    check refusedBits[^1] == 31
 
   test "t_snp_an_unknown_signing_algorithm_is_refused":
     driveSnpAnUnknownSigningAlgorithmIsRefused()
@@ -712,6 +790,8 @@ const ReportRefusalDrivers: seq[(string, proc () {.nimcall.})] = @[
     driveSnpTheLaterRevisionFreesExactlyThreeBytesAndNoMore),
   ("t_snp_an_unknown_signing_algorithm_is_refused",
     driveSnpAnUnknownSigningAlgorithmIsRefused),
+  ("t_snp_a_reserved_signing_key_code_is_refused",
+    driveSnpAReservedSigningKeyCodeIsRefused),
   ("t_snp_a_foreign_version_packing_is_refused_rather_than_misread",
     driveSnpAForeignVersionPackingIsRefusedRatherThanMisread)]
 
@@ -731,8 +811,8 @@ suite "snp refusal coverage":
     for k in SnpReportErrorKind:
       inc count
       if k notin reachedReportKinds: unreached.add $k
-    check count == 7
+    check count == 8
     if unreached.len > 0:
       checkpoint("never reached: " & unreached.join(", "))
     check unreached.len == 0
-    check card(reachedReportKinds) == 7
+    check card(reachedReportKinds) == 8

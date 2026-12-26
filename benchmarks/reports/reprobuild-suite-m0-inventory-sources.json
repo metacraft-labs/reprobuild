@@ -67991,7 +67991,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_snp_fixture_verify.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 20,
+      "staticCaseCount": 22,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68044,7 +68044,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_snp_version_five_report_verifies.nim",
       "sourceSuiteCount": 5,
-      "staticCaseCount": 17,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
