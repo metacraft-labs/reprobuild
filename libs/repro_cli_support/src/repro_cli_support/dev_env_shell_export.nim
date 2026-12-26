@@ -20,7 +20,7 @@
 ##   pick double-quoted form if the value contains a literal `'`).
 ## * pwsh — single-quoting with literal-`'` doubled (`''`).
 
-import std/[os, strutils]
+import std/[base64, os, strutils, unicode]
 
 import repro_dev_env_artifacts
 import repro_provider_runtime
@@ -161,8 +161,29 @@ proc fishQuote(value: string): string =
     else: result.add(ch)
   result.add("'")
 
+proc fishText(value: string): string =
+  ## A fish word for ``value`` that is ASCII whatever the value holds. Fish
+  ## decodes a script in the user's locale, and in some (Shift_JIS, GBK, Big5)
+  ## the byte of a backslash can be the second half of a character, so a
+  ## quoted literal is only safe for text in the locale's own encoding.
+  ## ``\XHH`` is one byte of the word, whatever it is, and needs no quotes.
+  if value.len == 0:
+    return "''"
+  for ch in value:
+    if ch in {'A' .. 'Z', 'a' .. 'z', '0' .. '9', '.', '/', '_', '-'}:
+      result.add(ch)
+    else:
+      result.add("\\X" & toHex(ord(ch), 2))
+
 proc pwshQuote(value: string): string =
   "'" & value.replace("'", "''") & "'"
+
+proc pwshText(value: string): string =
+  ## A PowerShell expression for ``value`` that is ASCII whatever the value
+  ## holds: PowerShell decodes a program's output with the console's code
+  ## page, so other characters may not arrive as they were written.
+  "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" &
+    base64.encode(value) & "'))"
 
 proc nuQuote(value: string): string =
   ## Nushell single quotes are literal — no escapes. If the value
@@ -276,6 +297,40 @@ proc nuonList*(records: seq[string]): string =
   for record in records:
     result.add("  " & record & "\n")
   result.add("]\n")
+
+proc formatDirectoryNotAllowed*(shell: ShellKind; path: string): string =
+  ## What ``dev-env export`` prints for a directory nobody has allowed: a
+  ## notice on stderr, and the marker that keeps the hook from repeating it.
+  ## The hook evaluates this text and ``path`` can hold any character, so it
+  ## is always written as a literal.
+  var shown = ""
+  for rune in path.runes:
+    # Control and text-direction characters change what the terminal shows.
+    let code = int(rune)
+    if code < 0x20 or code in 0x7F .. 0x9F or code == 0x061C or
+        code in 0x200E .. 0x200F or code in 0x2028 .. 0x202E or
+        code in 0x2066 .. 0x2069:
+      shown.add('?')
+    else:
+      shown.add(rune)
+  let notice = "repro: dev-env directory " & shown &
+    " is not allowed/trusted.\n" &
+    "Run 'repro allow' to trust it and activate the environment."
+  case shell
+  of skBash, skZsh:
+    "printf '%s\\n' " & bashQuote(notice) & " >&2\n" &
+      "export __REPRO_WARNED=" & bashQuote(path) & "\n"
+  of skFish:
+    "printf '%s\\n' " & fishText(notice) & " >&2\n" &
+      "set -gx __REPRO_WARNED " & fishText(path) & "\n"
+  of skNushell:
+    # NUON operation list, like every nushell activation; see formatNushell.
+    nuonList(@[
+      nuonRecord({"op": "warn", "message": notice}),
+      nuonRecord({"op": "set", "name": "__REPRO_WARNED", "value": path})])
+  of skPwsh:
+    "[Console]::Error.WriteLine(" & pwshText(notice) & ")\n" &
+      "$env:__REPRO_WARNED = " & pwshText(path) & "\n"
 
 proc formatNushell(plan: ExportPlan): string =
   ## Nushell cannot evaluate a string as code at run time (``source`` and

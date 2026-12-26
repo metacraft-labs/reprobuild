@@ -21767,25 +21767,6 @@ proc artifactIdFingerprint(artifact: DevEnvArtifact): string =
   for b in artifact.artifactId:
     result.add(toHex(int(b), 2).toLowerAscii())
 
-proc emitDirectoryNotAllowedScript(shell: ShellKind; path: string): string =
-  let msg = "repro: dev-env directory " & path & " is not allowed/trusted.\n" &
-            "Run 'repro allow' to trust it and activate the environment."
-  case shell
-  of skBash, skZsh:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("export __REPRO_WARNED=\"" & path.replace("\"", "\\\"") & "\"\n")
-  of skFish:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("set -gx __REPRO_WARNED \"" & path.replace("\"", "\\\"") & "\"\n")
-  of skNushell:
-    # NUON operation list, like every nushell activation; see formatNushell.
-    result = nuonList(@[
-      nuonRecord({"op": "warn", "message": msg}),
-      nuonRecord({"op": "set", "name": "__REPRO_WARNED", "value": path})])
-  of skPwsh:
-    result = "[Console]::Error.WriteLine(\"" & msg.replace("\"", "\\\"") & "\")\n"
-    result.add("$env:__REPRO_WARNED = '" & path.replace("'", "''") & "'\n")
-
 proc emitWarnedResetScript(shell: ShellKind): string =
   case shell
   of skBash, skZsh: "unset __REPRO_WARNED\n"
@@ -21879,7 +21860,7 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
 
     if samePath(getEnv("__REPRO_WARNED"), parsed.projectRoot):
       return 0
-    stdout.write(emitDirectoryNotAllowedScript(parsed.shell, parsed.projectRoot))
+    stdout.write(formatDirectoryNotAllowed(parsed.shell, parsed.projectRoot))
     return 0
 
   # M77 — cache-key fast path. BEFORE the project file is even
