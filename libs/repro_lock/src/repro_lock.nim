@@ -907,6 +907,23 @@ proc solvedPackageStoreHash*(name, version, platform: string): string =
     (path: "platform", content: platform),
     (path: "version", content: version)])).digest
 
+proc pinnedImageStoreHash*(name, version, platform: string;
+                           archive: LockedArchive): string =
+  ## The store address of the IMAGE realized for a store-sourced package: its
+  ## solved identity, and the digest and kind of the archive the lock pins it
+  ## to (both empty when it pins none). Two locks that name one version but
+  ## different archives therefore never share an image. The address the lock
+  ## itself records, ``solvedPackageStoreHash``, names the version only.
+  ## An archive entry that is not a complete pin counts as none, as it does
+  ## where the image is realized.
+  let pinned = if archive.isPinned: archive else: LockedArchive()
+  parseMultihash(narStyleTreeMultihash(@[
+    (path: "archive-build", content: pinned.build),
+    (path: "archive-sha256", content: pinned.sha256.toLowerAscii()),
+    (path: "package", content: name),
+    (path: "platform", content: platform),
+    (path: "version", content: version)])).digest
+
 proc solvedPackageStoreIntegrity*(name, version, platform: string): string =
   ## The self-describing integrity of a store-realized solved package: the
   ## store hash re-tagged as ``blake3:<hex>``. Address == integrity for a

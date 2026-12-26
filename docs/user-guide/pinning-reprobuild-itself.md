@@ -170,6 +170,12 @@ give an arbitrary Nim version. A version upstream never released (`nim
 ==2.2.9`) fails `repro lock refresh`, naming it.
 
 A pinned compiler lives in the store at `prefixes/nim/<version>-<hash>/`. The
+hash covers the version, the platform and the digest of the archive the lock
+pins, so two projects that pin one version to different archives each get
+their own compiler. The first command in a project provisions its compiler,
+from the archive already in the tool store when it is there. A compiler at
+another address is not used, and `repro store gc` removes it once no project
+holds it. The
 first command that needs it (any `repro` verb in the project except `self`,
 `--version` and help) provisions it there: the archive is downloaded into the
 tool store, checked against the lock's digest, unpacked (and, for a source
@@ -186,6 +192,10 @@ no archive for), install a Nim distribution directory (it must contain
 ```sh
 repro self install --package=nim --from=<nim-dir> --version=2.2.14
 ```
+
+Run it inside the project. When the project's lock pins an archive for that
+version, the directory is installed as what that archive holds, and the
+command prints the digest; make sure it is the same distribution.
 
 A lock written before archive pins existed carries no archive; re-run
 `repro lock refresh` to add one. `repro self which --package=nim`, `repro self

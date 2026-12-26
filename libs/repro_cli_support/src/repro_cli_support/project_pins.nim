@@ -154,7 +154,8 @@ proc realizePinnedProviderNim*(storeRoot: string; pin: SelfPin): string =
   ##      still realizable when it names the bootstrap's own Nim
   ##      (``bootstrapNimToolUse``), whose digest this reprobuild carries.
   ##
-  ## The realized distribution is then installed at the pin's own prefix
+  ## The realized distribution is then installed at the pin's own prefix,
+  ## whose address covers the archive's digest
   ## (hardlinked, so no second copy of the bytes), which is what makes the
   ## next resolution arithmetic again and lets ``repro store gc`` see it.
   ##
@@ -181,7 +182,9 @@ proc realizePinnedProviderNim*(storeRoot: string; pin: SelfPin): string =
     return exe
   let installCmd = "repro self install --package=" & pkg.name &
     " --from=<nim-distribution-dir> --version=" & pin.version &
-    " --platform=" & pin.platform & " --store-root=" & storeRoot
+    " --platform=" & pin.platform & " --store-root=" & storeRoot &
+    (if pin.archive.isPinned and pin.projectRoot.len > 0:
+      " (run in " & pin.projectRoot & ")" else: "")
   let host = currentPlatformId()
   if pin.platform != host:
     raise newException(ProviderNimPinError,
@@ -241,7 +244,7 @@ proc realizePinnedProviderNim*(storeRoot: string; pin: SelfPin): string =
   let installed =
     try:
       selfinstall.installPinnedImage(pkg, storeRoot, pin.version,
-        pin.platform, tree)
+        pin.platform, tree, pin.archive)
     except CatchableError as err:
       raise newException(ProviderNimPinError,
         "the provider compiler " & pkg.name & " " & pin.version &
