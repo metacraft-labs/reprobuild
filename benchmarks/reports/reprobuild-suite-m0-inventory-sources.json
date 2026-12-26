@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3724,
+    "nimTestBinaries": 3727,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 950,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3789
+    "testEntries": 3792
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2135,10 +2135,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2119,
-      "platform/destructive": 233,
+      "integration": 2122,
+      "platform/destructive": 234,
       "pure unit": 950,
-      "unclassified": 450
+      "unclassified": 449
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2370,9 +2370,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3724,
+    "nimTestBinaryCount": 3727,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3789
+    "testEntryCount": 3792
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -11587,8 +11587,8 @@
     },
     {
       "binary": "build/test-bin/t_addon_evidence_ships_off_host",
-      "class": "unclassified",
-      "classificationReason": "binds an OS-global endpoint (through `libs/repro_addon/tests/addon_evidence_fixture.nim`)",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -11599,7 +11599,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_evidence_ships_off_host.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -20524,6 +20524,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_exit_status_is_not_narrowed",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_exit_status_is_not_narrowed.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_go_dep_scanner",
       "class": "unclassified",
       "classificationReason": "imports `fmt`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
@@ -28985,6 +29002,25 @@
       "source": "libs/repro_lock_gen/tests/t_variant_conditioned_uses_over_approximated.nim",
       "sourceSuiteCount": 3,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_trust_verifies_commits_on_read",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [
+        "reproStoreTrustTestSeam"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_lock_store"
+      ],
+      "owner": "libs/repro_lock_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_lock_store/tests/t_store_trust_verifies_commits_on_read.nim",
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 48,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -50457,6 +50493,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_killed_commands_status_reaches_the_caller",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_daemon_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_a_killed_commands_status_reaches_the_caller.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_linked_worktree_sibling_is_reported_and_gated",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -69992,13 +70046,14 @@
       "localDependencyShape": [
         "repro_core",
         "repro_lock",
-        "repro_selfhost"
+        "repro_selfhost",
+        "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
       "source": "tests/integration/t_the_resolving_launcher_execs_the_pinned_image.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 13,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

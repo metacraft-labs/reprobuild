@@ -27,6 +27,7 @@
 ## its own image, never a fallback to running the helpers in the engine.
 
 import repro_cli_support
+import repro_core/exit_status
 
 when isMainModule:
-  quit runGraphHelperApp()
+  exitWithStatus runGraphHelperApp()

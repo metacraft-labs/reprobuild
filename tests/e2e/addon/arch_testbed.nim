@@ -1371,6 +1371,125 @@ proc captureOmarchy*(manifestOut: string): seq[CaptureEntry] =
     $now().utc & " from " & OmarchyIso.url & " and the servers in " &
     "arch_testbed.OmarchyRepoServers. Changed only by a commit.\n"))
 
+const
+  OmarchyRestoreEpoch* = 1794614703
+    ## ``SOURCE_DATE_EPOCH`` of a restored capture's databases: the time the
+    ## pinned capture was taken (2026-11-14T00:05:03Z).
+  OmarchyRepoDbTool = currentSourcePath().parentDir / "omarchy_repo_db.py"
+  OmarchyRestoreTools = ["nixpkgs#pacman", "nixpkgs#gnupg", "nixpkgs#zstd",
+                         "nixpkgs#libarchive"]
+    ## Where the restore's tools come from: this tree's pinned nixpkgs
+    ## (``nix shell --inputs-from``), so the rebuilt databases are a
+    ## function of the pinned packages and the pinned tools alone.
+
+proc restoreUrl*(repo, file: string): string =
+  ## Where a pinned package file of the capture can still be fetched: the
+  ## Arch Linux Archive keeps every package Arch has published (by name and
+  ## file), and Omarchy's own repository keeps its packages; Omarchy's
+  ## snapshot of Arch (``stable-mirror.omarchy.org``) is rolling and does not.
+  if repo == "omarchy":
+    return "https://pkgs.omarchy.org/stable/x86_64/" & file
+  var base = file
+  if base.endsWith(".sig"): base = base[0 ..< base.len - 4]
+  var name = base
+  for ext in [".pkg.tar.zst", ".pkg.tar.xz"]:
+    if name.endsWith(ext): name = name[0 ..< name.len - ext.len]
+  let parts = name.rsplit('-', maxsplit = 3)
+  if parts.len != 4:
+    raise newException(TestBedError, "not a package file name: " & file)
+  name = parts[0]
+  "https://archive.archlinux.org/packages/" & name[0] & "/" & name & "/" & file
+
+proc repoDbTool(args: openArray[string]): string =
+  var cmd = "nix shell --inputs-from " & quoteShell(reproRoot())
+  for t in OmarchyRestoreTools: cmd.add(" " & t)
+  cmd.add(" -c python3 -I " & quoteShell(OmarchyRepoDbTool))
+  for a in args: cmd.add(" " & quoteShell(a))
+  let (o, rc) = execCmdEx(cmd)
+  if rc != 0:
+    raise newException(TestBedError, "omarchy_repo_db " & args[0] &
+      " failed (" & $rc & "):\n" & o)
+  o
+
+proc restoreOmarchyCapture*(manifestOut: string): seq[CaptureEntry] =
+  ## Restore the pinned capture without re-capturing (spec §12.1, §13
+  ## decision 132's pin kept): fetch every pinned package and signature of
+  ## the committed list by file name (``restoreUrl``), each checked against
+  ## its committed SHA-256 before it enters the cache; check every package
+  ## against its detached signature with the keyrings of the pinned
+  ## ``archlinux-keyring`` and ``omarchy-keyring`` packages; and rebuild each
+  ## repository's database from exactly the pinned packages, deterministically
+  ## (``omarchy_repo_db.py build``, ``OmarchyRestoreEpoch``). The list is
+  ## rewritten with only the databases' lines changed.
+  let pinned = omarchyCapture()
+  discard omarchyIsoPath()
+  let work = cacheDir() / ("restore-" & $getCurrentProcessId())
+  removeDir(work)
+  var repos: seq[string]
+  var pkgs: seq[string]
+  var keyrings: seq[string]
+  try:
+    for e in pinned:
+      if not e.path.startsWith("repo/"): continue
+      let parts = e.path.split('/')
+      if parts.len != 3:
+        raise newException(TestBedError, "bad capture path: " & e.path)
+      let (repo, file) = (parts[1], parts[2])
+      if repo notin repos:
+        repos.add(repo)
+        # Every repository gets a directory, the empty ones too (multilib:
+        # its database is pinned, no package of it is).
+        createDir(work / repo)
+      if file == repo & ".db": continue
+      if fileExists(casPath(e.sha256)):
+        discard casVerified(e.sha256)
+      else:
+        let tmp = casDir() / (".restore-" & $getCurrentProcessId())
+        download(restoreUrl(repo, file), tmp)
+        let hex = casPut(tmp)
+        if hex != e.sha256:
+          raise newException(TestBedError, restoreUrl(repo, file) &
+            " hashes to " & hex & ", not the pinned " & e.sha256)
+      let dst = work / repo / file
+      createDir(parentDir(dst))
+      try: createHardlink(casPath(e.sha256), dst)
+      except OSError: copyFile(casPath(e.sha256), dst)
+      if not file.endsWith(".sig"):
+        pkgs.add(dst)
+        if file.startsWith("archlinux-keyring-") or
+            file.startsWith("omarchy-keyring-"):
+          keyrings.add(dst)
+    if keyrings.len != 2:
+      raise newException(TestBedError, "the capture pins " & $keyrings.len &
+        " of the two keyring packages (archlinux-keyring, omarchy-keyring)")
+    echo repoDbTool(["selftest"]).strip()
+    echo repoDbTool(@["verify"] & keyrings & @["--"] & pkgs).strip()
+    var dbs: Table[string, CaptureEntry]
+    for repo in repos:
+      let db = work / (repo & ".db")
+      echo repoDbTool(["build", repo, work / repo, db, $OmarchyRestoreEpoch]).strip()
+      let size = getFileSize(db)
+      dbs[repo] = CaptureEntry(sha256: casPut(db), size: size,
+                               path: "repo/" & repo & "/" & repo & ".db")
+    for e in pinned:
+      let parts = e.path.split('/')
+      if parts.len == 3 and parts[0] == "repo" and parts[2] == parts[1] & ".db":
+        result.add(dbs[parts[1]])
+      else:
+        result.add(e)
+  finally:
+    removeDir(work)
+  createDir(parentDir(manifestOut))
+  writeFile(manifestOut, renderCaptureManifest(result,
+    "# Omarchy " & OmarchyVersion & " capture (spec ReproOS-Add-On-Mode " &
+    "§12.1). SHA-256, size, path in the capture. Captured " &
+    "2026-11-14T00:05:03Z from " & OmarchyIso.url & " and the servers in " &
+    "arch_testbed.OmarchyRepoServers; restored " & $now().utc & ": every " &
+    "package and signature fetched again by name (arch_testbed.restoreUrl) " &
+    "and checked against this list and its signature, the repository " &
+    "databases rebuilt from them by omarchy_repo_db.py (SOURCE_DATE_EPOCH " &
+    $OmarchyRestoreEpoch & "). Changed only by a commit.\n"))
+
 proc newArchGuest*(b: BaseImage; diskGiB = ArchImageGiB; cpus = 0;
                    memoryMB = 0): Guest =
   ## Claim a run and prepare (not boot) a guest of the Arch base ``b``

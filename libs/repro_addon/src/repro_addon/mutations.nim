@@ -282,6 +282,11 @@
 ##                                            not report a ``.pacnew`` or
 ##                                            ``.pacsave`` beside a ledger
 ##                                            path
+## ``harvest-apt-hook-only``                  the deploy agent's event-log
+##                                            cursor and the evidence
+##                                            harvest read only the apt
+##                                            hook's log, never the ALPM
+##                                            hook's (spec §7.8; AR7)
 ## ``omarchy-hook-without-timeout``           the Omarchy hook's root side
 ##                                            runs the verification with no
 ##                                            deadline
@@ -322,6 +327,9 @@
 ## ``debian-objects-link-form``              Debian and Ubuntu get
 ##                                            link-form objects (§13
 ##                                            decision 206)
+## ``arch-objects-copy-form``                plain Arch gets copy-form
+##                                            objects (the link form is
+##                                            plain Arch's, §7.2)
 ## ``recovery-skips-stubborn-instance``      a replay or revert plans no
 ##                                            transition for an unchanged
 ##                                            exclusive unit it starts
@@ -3369,6 +3377,11 @@ const
                           "alpm-hook-without-timeout",
                           "alpm-hook-without-exit0",
                           "alpm-hook-ignores-pacnew",
+                          # The ALPM hook's log as an evidence input (spec
+                          # §7.8; AR7): the deploy agent's cursor and the
+                          # evidence harvest read only the apt hook's
+                          # (t_addon_evidence_ships_off_host).
+                          "harvest-apt-hook-only",
                           "omarchy-hook-without-timeout",
                           "omarchy-hook-no-unprivileged-record",
                           "omarchy-hook-writer-follows-links",
@@ -3377,6 +3390,7 @@ const
                           "omarchy-objects-link-form",
                           "guard-events-unlogged",
                           "debian-objects-link-form",
+                          "arch-objects-copy-form",
                           # §13 decisions 50 and 206: an EnvironmentFile=
                           # the generation installs as a copy is refused,
                           # or accepted whatever its bytes

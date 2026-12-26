@@ -131,12 +131,12 @@ const
   EvidenceSeqSourceField* = "evidenceSeqSource"
     ## On a record the privileged harvest numbered (``evidence_ship``), the
     ## source it took the record from (``egress-check``, ``apt-hook-wrapper``,
-    ## ``legacy-outbox``), inside the signed digest. Absent on a record a
-    ## root writer numbered itself. The number of a harvested record says
-    ## only that root saw it in that source, whose writer is less trusted
-    ## than a root writer (the egress check holds no attestation key by
-    ## design), so such a record never carries the sequence floor
-    ## (``floor_record.floorCarrierRefusal``).
+    ## ``alpm-hook-wrapper``, ``legacy-outbox``), inside the signed digest.
+    ## Absent on a record a root writer numbered itself. The number of a
+    ## harvested record says only that root saw it in that source, whose
+    ## writer is less trusted than a root writer (the egress check holds no
+    ## attestation key by design), so such a record never carries the
+    ## sequence floor (``floor_record.floorCarrierRefusal``).
   EvidenceSeqCounterName* = "last"
   EvidenceSeqLockName* = "lock"
   EvidenceSeqLockWaitMs* = 30_000

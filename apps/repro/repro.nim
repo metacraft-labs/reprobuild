@@ -57,6 +57,8 @@
 ## before changing either side.
 
 import repro_cli_support
+import repro_core/exit_status
 
 when isMainModule:
-  quit runThinApp("repro")
+  # Not `quit`: the monitor, `repro run` and others return a child's status.
+  exitWithStatus runThinApp("repro")

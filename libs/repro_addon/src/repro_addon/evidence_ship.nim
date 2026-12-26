@@ -6,9 +6,11 @@
 ##       moment a record lands in the outbox and by its timer.) Appends every
 ##       outbox entry to the Evidence sink, oldest first, then this unit's
 ##       own heartbeat; deletes each entry the sink acknowledged. Turns the
-##       apt hook WRAPPER's own events (``verify-missing``, ``verify-failed``,
-##       ``verify-timeout``: the shell around the verification, which cannot
-##       write a record itself) into DET-AO-6 records first.
+##       apt and ALPM hook WRAPPERs' own events (``verify-missing``,
+##       ``verify-failed``, ``verify-timeout``: the shell around the
+##       verification, which cannot write a record itself) into DET-AO-6
+##       records first (spec §7.8: both hooks' logs, each from its own
+##       cursor).
 ##   repro system addon evidence-credential-check
 ##       The host's own test of its sink credential (G34): an append must be
 ##       acknowledged, and a list, a read, an overwrite and a delete must each
@@ -69,9 +71,13 @@ type
     stateDir*: string         ## cursor, receipt, last heartbeat
     outbox*: string
     aptHookLog*: string
+    alpmHookLog*: string
+      ## The ALPM hook's event log (spec §7.8), harvested as the apt hook's
+      ## is, from a cursor of its own; "" where nothing may read it.
     dpkgLog*: string
     bootIdPath*: string
-    harvestStateDir*: string  ## the apt hook cursor's directory ("": stateDir)
+    harvestStateDir*: string
+      ## the hook log cursors' directory ("": stateDir)
     legacyOutbox*: string
       ## Where the outbox was before §13 decision 181 (``LegacyOutboxPath``),
       ## emptied into ``outbox`` by the privileged harvest; "" where nothing
@@ -90,11 +96,11 @@ type
       ## calling root process. Test sites are run in process.
     numbering*: EvidenceNumbering
       ## The host's evidence counter, with which the privileged harvest
-      ## numbers what it puts into the outbox (the apt hook wrapper's
-      ## events, the egress check's drop entries, the earlier outbox's
-      ## entries; spec §10.4 "The host's evidence sequence"). Its ``dir``
-      ## is "" in the shipping unit's own view: the dynamic user cannot
-      ## reach the counter, and its own records carry no number.
+      ## numbers what it puts into the outbox (the apt and ALPM hook
+      ## wrappers' events, the egress check's drop entries, the earlier
+      ## outbox's entries; spec §10.4 "The host's evidence sequence"). Its
+      ## ``dir`` is "" in the shipping unit's own view: the dynamic user
+      ## cannot reach the counter, and its own records carry no number.
 
   ShipResult* = object
     shipped*: int             ## outbox entries the sink acknowledged
@@ -129,6 +135,7 @@ proc defaultShipSite*(): ShipSite =
     credentialKey: EvidenceCredentialKeyPath, stateDir: EvidenceShipStateDir,
     harvestStateDir: EvidenceStateDir, confined: true,
     outbox: EvidenceOutboxPath, aptHookLog: AptHookLogPath,
+    alpmHookLog: AlpmHookLogPath,
     dpkgLog: "/var/log/dpkg.log", dropDir: EgressDropDir,
     legacyOutbox: LegacyOutboxPath, legacyStateDir: EvidenceStateDir,
     bootIdPath: "/proc/sys/kernel/random/boot_id",
@@ -137,8 +144,8 @@ proc defaultShipSite*(): ShipSite =
 proc unitShipSite*(): ShipSite =
   ## The host's site as the shipping unit and its transient runs see it:
   ## the credential from ``$CREDENTIALS_DIRECTORY`` (``LoadCredential=``),
-  ## the dynamic user's state directory, and no apt hook log (its
-  ## privileged ``ExecStartPre=+`` step, or the root caller, harvests it).
+  ## the dynamic user's state directory, and no hook log, apt or ALPM (its
+  ## privileged ``ExecStartPre=+`` step, or the root caller, harvests them).
   let creds = getEnv("CREDENTIALS_DIRECTORY")
   result = defaultShipSite()
   result.confined = false
@@ -147,6 +154,7 @@ proc unitShipSite*(): ShipSite =
   result.stateDir = EvidenceShipUnitStateDir
   result.outbox = EvidenceShipUnitStateDir / "outbox"
   result.aptHookLog = ""
+  result.alpmHookLog = ""
   result.harvestStateDir = ""
   result.dropDir = ""
   result.legacyOutbox = ""
@@ -243,6 +251,21 @@ type
       ## harvest itself (``harvestHookWrapperEvents``).
     hsLegacyOutbox = "legacy-outbox"
       ## The outbox from before §13 decision 181 (``LegacyOutboxPath``).
+    hsAlpmHookWrapper = "alpm-hook-wrapper"
+      ## The ALPM hook wrapper's ``verify-*`` lines (spec §7.8), made into
+      ## records by the harvest itself as the apt hook wrapper's are; each
+      ## record's ``kind`` is ``alpm-hook-<trigger>``, as the ALPM
+      ## verification's own detections are ``alpm-hook-<status>``.
+
+proc alpmWrapperKind*(trigger: string): string =
+  ## The ``kind`` of a record the harvest builds from an ALPM hook wrapper
+  ## line whose event is ``trigger``: ``alpm-hook-<trigger>``, beside the
+  ## ALPM verification's own ``alpm-hook-<status>`` detections
+  ## (``apt_hook.runHookCli``). The apt hook wrapper's keep A10's ``kind``,
+  ## the bare trigger. A ``kind``, not a field of its own: the record's
+  ## fields are redacted to ``EvidenceFieldAllowList``, on the host and at
+  ## the sink.
+  $hkAlpm & "-hook-" & trigger
 
 proc harvestRefusal*(source: HarvestSource; r: EvidenceRecord): string =
   ## Why the harvest must not number ``r`` taken from ``source``, or "".
@@ -261,6 +284,9 @@ proc harvestRefusal*(source: HarvestSource; r: EvidenceRecord): string =
   ## * the apt hook wrapper's events: ``addon-apt-hook`` detections with
   ##   one of ``HookWrapperKinds`` as their trigger (the harvest builds
   ##   them itself, so this only restates what it builds);
+  ## * the ALPM hook wrapper's events: the same, with ``kind``
+  ##   ``alpm-hook-<trigger>`` (DET-AO-6 is the report-only hooks'
+  ##   detector, the ALPM hook's included);
   ## * the earlier outbox: a record of any of the add-on's detectors. It is
   ##   inside the records directory the egress check may write, so its
   ##   content is no more trusted than the drop directory's; but the engine
@@ -290,12 +316,18 @@ proc harvestRefusal*(source: HarvestSource; r: EvidenceRecord): string =
     if r.detector != $edEgress or r.category notin {ecDetection, ecHeartbeat}:
       return "a " & r.detector & " " & $r.category & " record; the egress " &
         "check writes " & $edEgress & " detections and heartbeats only"
-  of hsAptHookWrapper:
+  of hsAptHookWrapper, hsAlpmHookWrapper:
+    let hook = if source == hsAptHookWrapper: "apt" else: "ALPM"
     if r.detector != $edAptHook or r.category != ecDetection or
         r.trigger notin HookWrapperKinds:
       return "a " & r.detector & " " & $r.category & " " & r.trigger &
-        " record; the apt hook wrapper's events are " & $edAptHook &
+        " record; the " & hook & " hook wrapper's events are " & $edAptHook &
         " detections " & HookWrapperKinds.join(", ")
+    if source == hsAlpmHookWrapper and
+        r.field("kind") != alpmWrapperKind(r.trigger):
+      return "a record of kind '" & r.field("kind") & "'; the ALPM hook " &
+        "wrapper's " & r.trigger & " events are of kind " &
+        alpmWrapperKind(r.trigger)
   of hsLegacyOutbox:
     var known = false
     for d in AddonDetector:
@@ -354,33 +386,43 @@ proc takeNumbered(outbox: string; e: DropEntry; numbering: EvidenceNumbering;
     writeNumberedEntry(outbox, harvestKind(r), redact(r), numbering)
 
 proc harvestHookWrapperEvents*(site: ShipSite; host: string): int =
-  ## The apt hook wrapper's ``verify-*`` lines since the last run, each as a
-  ## DET-AO-6 record in the outbox (persisted before the cursor moves on,
-  ## so a run that cannot reach the sink loses none of them).
-  if site.aptHookLog.len == 0: return
+  ## The report-only hooks' wrapper ``verify-*`` lines since the last run,
+  ## each as a DET-AO-6 record in the outbox: the apt hook's
+  ## (``site.aptHookLog``) and the ALPM hook's (``site.alpmHookLog``; spec
+  ## §7.8), each read from its own cursor in the harvest's state directory
+  ## (``apt_hook.hookEventLogs``). A record from the ALPM hook's log is of
+  ## kind ``alpm-hook-<trigger>`` (``alpmWrapperKind``) and is numbered from
+  ## ``alpm-hook-wrapper``; the apt hook's are A10's, unchanged.
+  let logs = hookEventLogs(site.aptHookLog, site.alpmHookLog)
+  if logs.len == 0: return
   let cursorDir = if site.harvestStateDir.len > 0: site.harvestStateDir
                   else: site.stateDir
   createDir(cursorDir)
-  for line in hookEventsSince(cursorDir / "apt-hook.cursor",
-                              site.aptHookLog):
-    let parts = line.splitWhitespace()
-    if parts.len < 2 or parts[1] notin HookWrapperKinds: continue
-    var r = newEvidenceRecord(ecDetection, $edAptHook, parts[1],
-      [("kind", parts[1]), ("message", line), ("host", host)],
-      nowMs = int64(epochTime() * 1000))
-    r.senderPid = int32(getCurrentProcessId())
-    # Built here from the wrapper's line, so only the trigger came from it
-    # (and is one of ``HookWrapperKinds``); held to the same rule as the
-    # other sources all the same, and marked as harvested.
-    let why = harvestRefusal(hsAptHookWrapper, r)
-    if why.len > 0:
-      stderr.write("repro-addon evidence: apt hook wrapper event not " &
-        "numbered or shipped: " & escapeControl(why) & "\n")
-      continue
-    if numbers(site.numbering):
-      r.fields.add((EvidenceSeqSourceField, $hsAptHookWrapper))
-    writeOutboxRecord(site.outbox, r, parts[1], site.numbering)
-    inc result
+  for log in logs:
+    let source = if log.kind == hkApt: hsAptHookWrapper
+                 else: hsAlpmHookWrapper
+    for line in hookEventsSince(cursorDir / log.cursorName, log.logPath):
+      let parts = line.splitWhitespace()
+      if parts.len < 2 or parts[1] notin HookWrapperKinds: continue
+      let kind = if log.kind == hkApt: parts[1]
+                 else: alpmWrapperKind(parts[1])
+      var r = newEvidenceRecord(ecDetection, $edAptHook, parts[1],
+        [("kind", kind), ("message", line), ("host", host)],
+        nowMs = int64(epochTime() * 1000))
+      r.senderPid = int32(getCurrentProcessId())
+      # Built here from the wrapper's line, so only the trigger came from it
+      # (and is one of ``HookWrapperKinds``); held to the same rule as the
+      # other sources all the same, and marked as harvested.
+      let why = harvestRefusal(source, r)
+      if why.len > 0:
+        stderr.write("repro-addon evidence: " & $log.kind & " hook " &
+          "wrapper event not numbered or shipped: " & escapeControl(why) &
+          "\n")
+        continue
+      if numbers(site.numbering):
+        r.fields.add((EvidenceSeqSourceField, $source))
+      writeOutboxRecord(site.outbox, r, kind, site.numbering)
+      inc result
 
 const DropLeftName* = "drop-left"
   ## Under ``<shipping state>/harvest``: how many of the egress check's drop
@@ -1161,7 +1203,7 @@ proc runConfined*(conf: EvidenceConf; command: openArray[string]):
 proc shipFor*(site: ShipSite; conf: EvidenceConf; host: string;
               forceHeartbeat = false): ShipResult =
   ## A shipping run for ``site``: in process for a test's site; for the
-  ## host's (``site.confined``) the apt hook harvest here, as root, and
+  ## host's (``site.confined``) the hook log harvest here, as root, and
   ## the shipping itself in a confined run. ``pending`` is then the count
   ## of entry names left in the outbox, and ``error`` says why any are.
   if not site.confined or mutated("ship-decoded-as-root"):
@@ -1220,10 +1262,10 @@ proc runHarvest*(site: ShipSite; host: string): int
 
 proc runEvidenceHarvestCommand*(): int =
   ## ``repro system addon evidence-harvest``: the shipping unit's
-  ## privileged ``ExecStartPre=+`` step. Turns the apt hook wrapper's
-  ## events in root's log into outbox entries, and moves the egress check's
-  ## entries from its root drop directory into the outbox (§13 decision
-  ## 188); reads nothing from the network.
+  ## privileged ``ExecStartPre=+`` step. Turns the apt and ALPM hook
+  ## wrappers' events in root's logs into outbox entries, and moves the
+  ## egress check's entries from its root drop directory into the outbox
+  ## (§13 decision 188); reads nothing from the network.
   runHarvest(defaultShipSite(), readHost())
 
 proc runHarvest*(site: ShipSite; host: string): int =
@@ -1252,11 +1294,11 @@ proc runHarvest*(site: ShipSite; host: string): int =
       "\n")
   try:
     let n = harvestHookWrapperEvents(site, host)
-    if n > 0: stdout.write("evidence: " & $n & " apt hook event(s)\n")
+    if n > 0: stdout.write("evidence: " & $n & " hook wrapper event(s)\n")
   except CatchableError as e:
     failed = true
-    stderr.write("repro system addon evidence-harvest: the apt hook's " &
-      "events: " & escapeControl(e.msg) & "\n")
+    stderr.write("repro system addon evidence-harvest: the apt and ALPM " &
+      "hooks' events: " & escapeControl(e.msg) & "\n")
   try:
     # The egress check's entries (§13 decision 188).
     let h = harvestDropEntries(site.dropDir, site.outbox, site.stateDir,
@@ -1301,7 +1343,7 @@ proc runEvidenceShipCommand*(heartbeat, noBackoff: bool): int =
     let r = runEvidenceShip(site, conf, readHost(), force)
     stdout.write("evidence: shipped " & $r.shipped & ", queued " & $r.pending &
       (if r.heartbeat: ", heartbeat sent" else: "") &
-      (if r.hookEvents > 0: ", " & $r.hookEvents & " apt hook event(s)" else: "") &
+      (if r.hookEvents > 0: ", " & $r.hookEvents & " hook wrapper event(s)" else: "") &
       "\n")
     if r.error.len > 0:
       stderr.write("repro-addon evidence: the sink at " & conf.sinkEndpoint &

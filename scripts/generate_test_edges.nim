@@ -1048,6 +1048,11 @@ proc definesFor(edge: TestEdge): seq[string] =
   if edge.source in ["tests/unit/t_source_fetch_tool_metadata.nim",
                      "tests/unit/t_install_mirror_tool_metadata.nim"]:
     result.add("reproInterfaceMode")
+  # The record-store trust seam: lets an unprivileged test own the pinned
+  # trust and signers files a product build requires to be root's.
+  if edge.source ==
+      "libs/repro_lock_store/tests/t_store_trust_verifies_commits_on_read.nim":
+    result.add("reproStoreTrustTestSeam")
   # RunQuota's client-library test knobs (`RUNQUOTA_TEST_DAEMON_MINOR`), which
   # a shipped binary never reads: this case makes the client meet a daemon
   # older than sub-leases the way RunQuota's own tests do.

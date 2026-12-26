@@ -1,9 +1,9 @@
-# Omarchy 4.5.0-3 capture (spec ReproOS-Add-On-Mode §12.1). SHA-256, size, path in the capture. Captured 2026-11-14T00:05:03Z from https://iso.omarchy.org/omarchy-4.5.0-x86.iso and the servers in arch_testbed.OmarchyRepoServers. Changed only by a commit.
+# Omarchy 4.5.0-3 capture (spec ReproOS-Add-On-Mode §12.1). SHA-256, size, path in the capture. Captured 2026-11-14T00:05:03Z from https://iso.omarchy.org/omarchy-4.5.0-x86.iso and the servers in arch_testbed.OmarchyRepoServers; restored 2026-12-25T01:13:34Z: every package and signature fetched again by name (arch_testbed.restoreUrl) and checked against this list and its signature, the repository databases rebuilt from them by omarchy_repo_db.py (SOURCE_DATE_EPOCH 1794614703). Changed only by a commit.
 5d6288bc57f96f6231719830457582c846a2291985201c36a9a7d1216978b00f 6540910592 iso/omarchy-4.5.0-x86.iso
-7bc3fab3f0b1dd765f32d99690e5512c7702a09d67a92ae7c945c20c4a67e835 56327 repo/omarchy/omarchy.db
-7015ab8595669a6c1e4e2fb6de64e0043c8eb99bb41be368417254078dabcd1e 131604 repo/core/core.db
-6fe33bbb22b7e0eaef48ccc35b5896ee6612675b462373880b27cf58311b0a53 8846663 repo/extra/extra.db
-51ad7d4b67c146fb5865f9e95f91cd64dfa8b0710ec3cf67bd4ba730e1f5a162 86053 repo/multilib/multilib.db
+3bd9134a6573b1d4b2e918f6e880028091cde67bcfa25421f3c175c97b49a8a2 13351 repo/omarchy/omarchy.db
+0086c1bc31418ad80a944e43402819d9aa62ec019d11e70b7c972072a2a60527 78744 repo/core/core.db
+9add5e49ed28511b6b4b4fc2dd1c3f7422309c1a5fcc547208d2a8ae4baef1dd 320466 repo/extra/extra.db
+29aaa8c93ff5e7673deec3d64f982756e7c5e170c8730ecd031b161a424e4c0e 21 repo/multilib/multilib.db
 a5a6f5fc8922ef454c54e65e321906183e6606acaadaf416896dcbc44f2194ed 1599600 repo/core/linux-api-headers-7.3-1-x86_64.pkg.tar.zst
 4b9722becfb636ad2ca2e0f69181dfb314fd53ed63c1435a8160f81f8ae9906c 215 repo/core/linux-api-headers-7.3-1-x86_64.pkg.tar.zst.sig
 921d75b3bdb810be4a917013fd2569912d0cc23dc718c591764f64ed83de26ea 312965 repo/core/tzdata-2026e-1-x86_64.pkg.tar.zst

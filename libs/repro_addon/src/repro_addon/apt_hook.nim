@@ -38,11 +38,14 @@
 ##
 ## Each finding goes to stdout (apt prints it), to the journal (``logger``,
 ## identifier ``repro-addon-apt-hook``) and to the hook's event log
-## (``generation0.AptHookLogPath``), which the next plan and the deploy
-## agent's tick see as drift. A clean run records nothing but one journal
-## line. Nothing here may raise past ``runAfterDpkgCli``: the hook's
-## wrapper exits 0 anyway, but a verification that fails is recorded as
-## ``verify-failed`` rather than as what it found.
+## (``generation0.AptHookLogPath``; the ALPM hook's is
+## ``generation0.AlpmHookLogPath``), which the next plan and the deploy
+## agent's tick see as drift, and whose wrapper events the evidence harvest
+## ships (``hookEventLogs``: both logs, spec §7.8). A clean run records
+## nothing but one journal line. Nothing here may raise past
+## ``runAfterDpkgCli``: the hook's wrapper exits 0 anyway, but a
+## verification that fails is recorded as ``verify-failed`` rather than as
+## what it found.
 
 import std/[os, posix, strutils, tables, times]
 
@@ -508,6 +511,54 @@ proc hookEventsSince*(cursorPath: string; logPath = AptHookLogPath): seq[string]
     moveFile(cursorPath & ".tmp", cursorPath)
   except CatchableError:
     discard
+
+const AlpmHookCursorName* = "alpm-hook.cursor"
+  ## Beside ``AptHookCursorName``: how far the reader has read the ALPM
+  ## hook's event log. One cursor per log, so each log's rotation and offset
+  ## are its own. Absent, as on the first run after an upgrade, it reads
+  ## the log from offset 0 exactly as an absent apt hook cursor does (spec
+  ## §7.8: the same cursor persistence): what the hook recorded before is
+  ## reported once, deliberately, rather than skipped.
+
+type
+  HookEventLog* = object
+    ## One report-only hook's event log, as the deploy agent's cursor and
+    ## the evidence harvest read it (spec §7.8).
+    kind*: HookKind           ## ``hkApt`` | ``hkAlpm``
+    logPath*: string
+    cursorName*: string       ## the cursor's name in the reader's directory
+
+proc hookEventLogs*(aptLog = AptHookLogPath;
+                    alpmLog = AlpmHookLogPath): seq[HookEventLog] =
+  ## The event logs the deploy agent's cursor and the evidence harvest read:
+  ## the apt hook's and the ALPM hook's (spec §7.8: the ALPM hook's log "is
+  ## an evidence input exactly as the apt hook's is", read with the same
+  ## cursor persistence, record numbering and acknowledgement). A host has
+  ## one of the two hooks; the other's log never exists there, and reading it
+  ## finds nothing. A "" path is a log this reader may not read, and is left
+  ## out.
+  if aptLog.len > 0:
+    result.add(HookEventLog(kind: hkApt, logPath: aptLog,
+                            cursorName: AptHookCursorName))
+  when mutated("harvest-apt-hook-only"):
+    # FALSIFYING BUILD: only the apt hook's log is read, so on an Arch host
+    # neither the deploy agent nor the harvest sees what the ALPM hook's
+    # wrapper recorded.
+    discard alpmLog
+  else:
+    if alpmLog.len > 0:
+      result.add(HookEventLog(kind: hkAlpm, logPath: alpmLog,
+                              cursorName: AlpmHookCursorName))
+
+proc hookEventsSinceAll*(cursorDir: string; aptLog = AptHookLogPath;
+                         alpmLog = AlpmHookLogPath): seq[string] =
+  ## ``hookEventsSince`` over every log of ``hookEventLogs``, each from its
+  ## own cursor in ``cursorDir``: the apt hook's lines as they are (A10's
+  ## form), then the ALPM hook's, each prefixed ``alpm-hook: `` so the report
+  ## says which hook recorded it. Never raises.
+  for log in hookEventLogs(aptLog, alpmLog):
+    for l in hookEventsSince(cursorDir / log.cursorName, log.logPath):
+      result.add(if log.kind == hkApt: l else: $log.kind & "-hook: " & l)
 
 const AgentDriftLogPath* = "/var/lib/repro/system/addon/agent-drift.log"
   ## The deploy agent's evidence record of drift (spec §7.8, §9.2): one line

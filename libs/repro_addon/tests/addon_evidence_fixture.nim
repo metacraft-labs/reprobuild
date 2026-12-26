@@ -97,6 +97,7 @@ proc newHost*(root, name: string; sink: SinkFixture;
     credentialCert: st / "host-ca.crt", credentialKey: st / "host-ca.key",
     stateDir: st, outbox: result.root / "evidence" / "outbox",
     aptHookLog: result.root / "apt-hook.log",
+    alpmHookLog: result.root / "alpm-hook.log",
     dpkgLog: result.root / "dpkg.log",
     bootIdPath: result.root / "boot_id")
   let cred = loadOrCreateHostIdentity(result.site.credentialCert,

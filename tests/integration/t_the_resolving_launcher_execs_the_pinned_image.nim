@@ -41,6 +41,7 @@ import repro_lock
 import repro_core/cli_images
 import repro_selfhost
 import repro_selfhost/install as selfinstall
+import repro_test_support/reasoned_skip
 
 # Ambient-execution hatch. This test EXISTS to run a binary that the
 # committed lock — not a typed execution profile — decided on, so the
@@ -322,6 +323,40 @@ suite "the resolving launcher execs the version the lock pins":
     checkpoint("stdout lines: " & $lines)
     check lines.len == 1
     check not r.stdoutText.contains("self hold")
+
+suite "the launcher passes the image's exit status on":
+
+  test "a killed image is 128 + the signal, from a pin and from the bootstrap":
+    ## The launcher runs the image as a child and ends with its status. Nim's
+    ## `quit` would make 137 and 143 a 127, "command not found". Controls: 0, 1
+    ## and 127. Mutation: `quit` at either of the launcher's two ends; the
+    ## rows of that directory fail.
+    when defined(windows):
+      skip("[platform N/A] a signal death is a POSIX status")
+    else:
+      let s = newScenario()
+      defer: removeDir(s.root)
+      let ending = s.root / "ending-image"
+      writeFile(ending, """#!/bin/sh
+[ "$1" = self ] && exit 0
+case "$1" in KILL|TERM) kill -"$1" $$ ;; esac
+exit "$1"
+""")
+      const Version = "0.1.7"
+      let pinned = s.root / "projEnding"
+      createDir(pinned)
+      writeFile(pinned / "repro.lock", lockPinning(Version, s.platform))
+      discard selfinstall.installSelfImage(s.store, Version, s.platform,
+        makeImageTree(s.root / "img-ending", Version, ending))
+      let bootstrap = makeImageTree(s.root / "boot-ending", BootstrapLabel,
+        ending) / "bin" / selfExecutableName()
+      for cwd in [pinned, s.nopin]:
+        for (arg, expected) in [("KILL", 137), ("TERM", 143), ("0", 0),
+            ("1", 1), ("127", 127)]:
+          let r = launch(s.launcher, cwd, s.store, bootstrap, @[arg])
+          checkpoint(cwd & " " & arg & ": rc=" & $r.code & " err=" &
+            r.stderrText.line)
+          check r.code == expected
 
 suite "the launcher reads the lock and no other file":
 

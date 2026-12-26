@@ -39,7 +39,7 @@ proc markRunningImageAsReproCli() =
   ##
   ## Called from ``runThinApp`` when the entry point declares itself `repro`,
   ## which `apps/repro/repro.nim` does as a LITERAL in its own source
-  ## (``quit runThinApp("repro")``). That literal is the CLI's own statement
+  ## (``runThinApp("repro")``). That literal is the CLI's own statement
   ## about what it is; the filename it happens to be invoked under is not.
   ##
   ## NOT EXPORTED, and that is the point. This is the DANGEROUS direction:

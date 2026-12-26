@@ -79,6 +79,7 @@ import std/[os, osproc, streams, strutils]
 # uncontrolled` is the audit surface.
 import repro_core/ambient_execution
 import repro_core/cli_images
+import repro_core/exit_status
 
 import repro_selfhost
 
@@ -267,7 +268,7 @@ when isMainModule:
         (parentDir(parentDir(getAppFilename())) / "libexec" /
          BootstrapSiblingDir / addFileExt("repro", ExeExt)))
     note("unpinned; delegating to bootstrap " & bootstrap)
-    quit(runChild(bootstrap, passthrough))
+    exitWithStatus(runChild(bootstrap, passthrough))
 
   let root = storeRoot()
   let prefix = selfPrefixAbsolutePath(root, pin)
@@ -394,4 +395,4 @@ when isMainModule:
   putEnv("REPRO_PUBLIC_CLI_PATH", prefixEngine)
   note("engine " & prefixEngine)
   note("exec " & exe)
-  quit(runChild(exe, passthrough))
+  exitWithStatus(runChild(exe, passthrough))

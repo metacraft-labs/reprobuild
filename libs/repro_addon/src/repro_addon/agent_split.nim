@@ -1100,7 +1100,9 @@ proc runAddonAgentTick*(cfg: AgentConfig; ctx: var AgentApplyContext;
   let ctxp = addr ctx
   deps.driftProbe = proc(): seq[string] {.gcsafe.} =
     {.cast(gcsafe).}:
-      result = hookEventsSince(AgentStateDir / AptHookCursorName)
+      # Both report-only hooks' logs, each from its own cursor (spec
+      # §7.8): the apt hook's on Debian, the ALPM hook's on Arch.
+      result = hookEventsSinceAll(AgentStateDir)
       result.add(ctxp.drift)
   var hostLock = acquireHostApplyLock(what)
   defer: hostLock.release()

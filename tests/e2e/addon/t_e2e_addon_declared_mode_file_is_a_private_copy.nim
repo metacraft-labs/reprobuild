@@ -33,8 +33,10 @@
 ## 3. Generation 2 is the same profile, except that ``toggled.conf``
 ##    declares ``form = "copy"``.
 ##    - ``secret.conf`` is back to ``640 root:adm``.
-##    - ``toggled.conf`` is a regular file with the same bytes, and the
-##      static tree no longer carries it.
+##    - ``toggled.conf`` is a regular file with the same bytes. On a
+##      link-form base the apply converts it by the link-to-copy exchange,
+##      which keeps it in this generation's static tree (§7.2 step 1); on a
+##      copy-form base the static tree holds none of the add-on's objects.
 ## 4. Generation 3 is generation 1 again. ``toggled.conf``'s bytes did not
 ##    change, so it stays a copy: an object keeps its form until its content
 ##    changes, so nothing is written (§7.2 step 5).
@@ -44,14 +46,20 @@
 ##
 ## Opt-in: ``REPRO_ADDON_VM_GATES=1``
 ## (``just e2e_addon_declared_mode_file_is_a_private_copy``). Bases:
-## ``REPRO_ADDON_BASES`` (default here: debian-13-amd64,ubuntu-24.04-amd64).
+## ``REPRO_ADDON_BASES`` (default here: debian-13-amd64,ubuntu-24.04-amd64),
+## Debian and Arch-family names alike (``gate_bases``): the guest of an
+## ``arch-*`` base is the Arch test bed's. Selecting bases through the
+## Debian test bed alone refused every ``arch-*`` name ("unknown test-bed
+## base"), so the toggle below could not run anywhere.
 ## On those copy-form bases (spec §13 decision 206) an undeclared file is a
 ## copy too, so the link-to-copy toggle is exercised on a link-form base
 ## (plain Arch) only. There the static tree holds nothing, so "its bytes are
 ## not in the static tree" would hold for any bytes; the gate asserts instead
 ## that the tree exists and holds no file beyond the store prefix's
 ## ``.repro-receipt``. Under the falsifying
-## mutation ``debian-objects-link-form`` that assertion is red.
+## mutation ``debian-objects-link-form`` that assertion is red; under
+## ``arch-objects-copy-form`` (plain Arch a copy-form base) the toggle's
+## link steps are red on an ``arch-*`` base.
 ##
 ## *Mocking.* None: a real guest as root, the real static add-on binary,
 ## the real switch.
@@ -61,6 +69,7 @@ import std/[json, os, strutils, times, unittest]
 import repro_test_support/reasoned_skip
 
 import ./addon_testbed
+import ./gate_bases
 
 const
   Secret = "repro-private-0640-marker"
@@ -84,9 +93,9 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
     steps.add(%*{"step": name, "ok": ok, "detail": detail})
     if not ok: fails.add(b.name & ": " & name & ": " & detail)
   try:
-    g = newGuest(b)
+    g = newGateGuest(b)
     g.boot()
-    g.prepareBase()
+    g.prepareGateBase()
     let (repro, sha) = g.installArtefact()
     record["artefactSha256"] = %sha
     if not g.bootstrapAddon(repro, step): return fails
@@ -177,9 +186,21 @@ proc runBase(b: BaseImage; record: JsonNode): seq[string] =
          kindOf("/etc/repro-fixture/toggled.conf") == "file" and
          g.run("cat /etc/repro-fixture/toggled.conf") == "toggled\n",
          kindOf("/etc/repro-fixture/toggled.conf"))
-    step("... and the new static tree does not carry it",
-         not staticHolds("toggled") and (linkBase or staticTreeEmpty()),
-         g.run("ls -laR \"$(readlink -f /etc/repro/static)\" || true"))
+    if linkBase:
+      # A link this generation converts to a copy stays in its static tree,
+      # with the copy's bytes: the conversion runs right after the flip, and
+      # a reset in between must find the link resolving (spec §7.2 step 1,
+      # the link-to-copy exchange).
+      step("... converted by this generation's link-to-copy exchange, " &
+           "which keeps it in this generation's static tree",
+           "link-to-copy\t/etc/repro-fixture/toggled.conf" in
+             a2.stdout & a2.stderr and staticHolds("toggled"),
+           a2.stdout & "\n" &
+           g.run("ls -laR \"$(readlink -f /etc/repro/static)\" || true"))
+    else:
+      step("... and the new static tree does not carry it",
+           not staticHolds("toggled") and staticTreeEmpty(),
+           g.run("ls -laR \"$(readlink -f /etc/repro/static)\" || true"))
     step("the undeclared file is still a " & undeclared,
          kindOf("/etc/repro-fixture/plain.conf") == undeclared,
          kindOf("/etc/repro-fixture/plain.conf"))
@@ -224,7 +245,7 @@ suite "e2e_addon_declared_mode_file_is_a_private_copy":
       skip("add-on VM gate: set REPRO_ADDON_VM_GATES=1 (just e2e_addon_declared_mode_file_is_a_private_copy)")
     else:
       var failures: seq[string]
-      for b in selectedBases():
+      for b in selectedGateBases():
         let record = %*{"gate": "e2e_addon_declared_mode_file_is_a_private_copy",
           "base": b.name, "arch": b.debArch,
           "backend": (if useIncus(): "incus" else: "qemu"),

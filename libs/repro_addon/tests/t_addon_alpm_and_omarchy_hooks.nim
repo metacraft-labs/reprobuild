@@ -758,6 +758,8 @@ suite "objects on an Omarchy base are copies":
       check readFile(x) == "edited\n" and not fileExists(p)
 
   test "every link-form kind is a copy on Omarchy, a link on Arch":
+    # ``arch-objects-copy-form`` turns this red (and the next test's last
+    # check): plain Arch keeps the link form.
     for k in LinkFormKinds:
       check linkFormOnBase(k, "arch")
       check not linkFormOnBase(k, "omarchy")

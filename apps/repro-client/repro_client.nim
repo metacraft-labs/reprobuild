@@ -174,7 +174,7 @@
 ##      NO LONGER TRUE, and the fix predates this rename: N36 replaced the
 ##      filename test with the image's own DECLARATION. The engine passes
 ##      ``"repro"`` as a LITERAL in its own source (`apps/repro/repro.nim`:
-##      ``quit runThinApp("repro")``), ``runThinApp`` sets the mark, and
+##      ``runThinApp("repro")``), ``runThinApp`` sets the mark, and
 ##      ``runningImageIsReproCli`` reads the mark — so
 ##      ``internalReproHelperCliPath`` returns ``getAppFilename()`` whatever
 ##      the file is called. `libs/repro_cli_support/tests/
@@ -264,6 +264,7 @@ else:
 
 import repro_core/ambient_execution
 import repro_core/cli_images
+import repro_core/exit_status
 import repro_daemon_core
 import repro_cli_support/dev_env_fast_path
 # repro's command-line description, read at COMPILE TIME only: the flag
@@ -459,7 +460,7 @@ proc handOver(fullCli: string; args: seq[string]) {.noreturn.} =
     except CatchableError as err:
       stderr.writeLine("repro: cannot spawn " & fullCli & ": " & err.msg)
       quit(ExitExecFailed)
-    quit(code)
+    exitWithStatus(code)
   else:
     var argv = @[fullCli]
     argv.add(args)
@@ -667,4 +668,4 @@ proc main(): int =
     handOver(fullCli, args)
 
 when isMainModule:
-  quit main()
+  exitWithStatus main()
