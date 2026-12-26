@@ -41,6 +41,7 @@ import repro_cli_support/repository_identities
 import repro_cli_support/first_party
 import repro_cli_support/health_progress
 import repro_cli_support/progress_heartbeat
+import repro_cli_support/prompt_text
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
@@ -110665,7 +110666,7 @@ proc segmentFields(state: PromptState): seq[(string, string)] =
   ## ``[ws:feat-x ●3 dev:2]``. The branch comes from workspace metadata and is
   ## therefore always current; only the cache-sourced drift count can be stale.
   if state.branch.len > 0:
-    result.add(("ws", "ws:" & state.branch))
+    result.add(("ws", "ws:" & promptText(state.branch)))
   if state.driftRepos > 0:
     result.add(("drift", "●" & $state.driftRepos & promptStaleMark(state)))
   if state.developCount > 0:
@@ -110709,14 +110710,15 @@ proc renderPromptJson(state: PromptState): string =
 proc renderPromptTemplate(state: PromptState; tmpl: string): string =
   ## Substitute documented ``{placeholder}`` tokens in a user format
   ## string. Unknown tokens are left verbatim. Documented placeholders:
-  ##   {branch}  active workspace branch ("" if unknown)
+  ##   {branch}  active workspace branch ("" if unknown), as ``promptText``
+  ##             shows it
   ##   {repos}   participating repo count from the prompt cache
   ##   {drift}   repos whose cached branch differs from the workspace branch
   ##   {develop} registered develop-mode (writable) dependency count
   ##   {stale}   "?" when the cache may no longer describe the workspace, else ""
   ##   {segment} the default plain segment string
   result = tmpl
-  result = result.replace("{branch}", state.branch)
+  result = result.replace("{branch}", promptText(state.branch))
   result = result.replace("{repos}", $state.repoCount)
   result = result.replace("{drift}", $state.driftRepos)
   result = result.replace("{develop}", $state.developCount)
