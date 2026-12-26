@@ -4,6 +4,7 @@ when defined(posix):
   # but does not interpret on its deadline branch. See the note there.
   import std/posix
 from repro_core/paths import extendedPath
+import repro_core/command_stats_key
 when defined(posix):
   from repro_core/owned_directory import namespaceMapsOwnerAway,
     OverflowUidFile, UidMapFile
@@ -297,6 +298,22 @@ proc widthRange(request: ReproResourceRequest): tuple[min, pref: uint32] =
     else: request.cpuMinMilli
   (minimum, max(minimum, request.cpuPreferredMilli))
 
+proc runQuotaStatsKey*(request: ReproResourceRequest): string =
+  ## The command stats key RunQuota records ``request`` under: its
+  ## ``commandStatsId`` bounded by ``boundedCommandStatsKey``.
+  ##
+  ## Every key reprobuild hands RunQuota goes through here, whoever chose
+  ## it. When a recipe declares no ``commandStatsId`` the action's id is the
+  ## key, and an id is a dotted path of any length; a recipe's own key is
+  ## not checked either. RunQuota's protocol cuts a key past 64 bytes
+  ## without an error, so without this bound two actions whose keys share
+  ## their first 64 bytes would pool one history: durations, peak memory
+  ## and the learned lease size. Bounding here, rather than where each key
+  ## is chosen, covers every default and every recipe alike. The
+  ## ``commandStatsId`` field itself is left as written, because the action
+  ## cache's compatibility key is derived from it.
+  boundedCommandStatsKey(request.commandStatsId)
+
 proc effectiveMemory(request: ReproResourceRequest): uint64 =
   if request.memoryBytes == 0'u64: 128'u64 * 1024'u64 * 1024'u64
   else: request.memoryBytes
@@ -311,7 +328,7 @@ proc toRunQuotaRequest*(request: ReproResourceRequest): ResourceRequest =
     resources = resources.withNamedPool(request.namedPool, request.namedPoolUnits)
   result = ResourceRequest(
     label: request.label,
-    commandStatsId: request.commandStatsId,
+    commandStatsId: request.runQuotaStatsKey(),
     resources: resources,
     deadline: noDeadline(),
     priority: (if request.interactive: priorityInteractive else: priorityNormal),
@@ -837,7 +854,7 @@ proc leaseWaiting(session: var RunQuotaSession;
     let range = request.subLeaseRange()
     try:
       return session.requestSubLeaseWaiting(parent.get(), request.label,
-        request.commandStatsId, milliCpu(range.min), milliCpu(range.pref),
+        request.runQuotaStatsKey, milliCpu(range.min), milliCpu(range.pref),
         bytes(0'u64))
     except RunQuotaClientError as refusal:
       if session.client[].lastDiagnostic.code != diagInvalidArgument:
@@ -1402,7 +1419,7 @@ proc helperCliArgs*(request: ReproResourceRequest;
   result = @RunQuotaHelperCommandWords & @[
     HelperFlags.resultPath & "=" & resultPath,
     HelperFlags.label & "=" & request.label,
-    HelperFlags.stats & "=" & request.commandStatsId,
+    HelperFlags.stats & "=" & request.runQuotaStatsKey,
     HelperFlags.cpu & "=" & $request.effectiveCpu(),
     HelperFlags.mem & "=" & $request.effectiveMemory(),
     HelperFlags.pool & "=" & request.namedPool,
@@ -2594,7 +2611,7 @@ proc runWithRunQuota*(request: ReproResourceRequest;
         memoryCapExceeded: outcome.kind == lfCapExceeded,
         memoryCapNote: capNote,
         memoryCapReport: actionMemoryCapReport(request.label,
-          request.commandStatsId, lease.memoryCap, capBlock,
+          request.runQuotaStatsKey, lease.memoryCap, capBlock,
           killed = outcome.kind == lfCapExceeded))
     except CatchableError:
       if lease.active and lease.state == leaseClientStarting:
@@ -2701,7 +2718,7 @@ proc beginReport*(reporter: ReproBridgeReporter;
     return
   try:
     result.lease = reporter.session.requestReportingSubLease(reporter.bridge,
-      label, commandStatsId)
+      label, boundedCommandStatsKey(commandStatsId))
     result.reporter = reporter
     result.active = true
   except CatchableError:
@@ -4257,7 +4274,7 @@ proc offerDecisions(session: ReproRunQuotaSession; candidateId: uint64;
     let range = request.subLeaseRange()
     try:
       return (session.session.offerSubLease(parent, candidateId,
-        request.label, request.commandStatsId, milliCpu(range.min),
+        request.label, request.runQuotaStatsKey, milliCpu(range.min),
         milliCpu(range.pref), bytes(0'u64)), true)
     except RunQuotaClientError as refusal:
       if session.client.lastDiagnostic.code != diagInvalidArgument:
@@ -4638,7 +4655,7 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
           var firstDeniedMs = -1
           let deniedMessage = decision.diagnostic.diagnosticText()
           waitAfterDenial(requests[inputIndex].label,
-            requests[inputIndex].commandStatsId, deniedMessage,
+            requests[inputIndex].runQuotaStatsKey, deniedMessage,
             deniedRetryAttempts, firstDeniedMs, deniedRetryBackoff)
           startingIndex = inputIndex
           result[inputIndex] = session.offerWithRunQuotaRetry(

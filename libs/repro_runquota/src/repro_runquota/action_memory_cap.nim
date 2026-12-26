@@ -50,6 +50,7 @@ import runquota_daemon/host_config
 import runquota_exec/memory_cap_launch
 import runquota_process
 import runquota_process/memory_cap_unit
+import repro_core/command_stats_key
 
 # The cap's vocabulary (modes, bases, the grant and the finish block) and
 # RunQuota's launch rules, for the engine and the command line, which name
@@ -338,6 +339,12 @@ proc actionMemoryCapReport*(action, commandStatsId: string;
   ## regression" body and still ends with whom to tell if it recurs, since
   ## the report always ends with that suggestion. "" when there was no
   ## breach.
+  ##
+  ## The command id is the key the lease was requested under, so it is
+  ## bounded the same way (``boundedCommandStatsKey``): the
+  ## ``runquota expect-growth <id>`` remedy must name the key RunQuota
+  ## holds, not an action id longer than RunQuota keeps.
+  let commandStatsId = boundedCommandStatsKey(commandStatsId)
   let text = memoryCapReport(action, commandStatsId, grant, finishBlock,
     killed)
   if text.len == 0:

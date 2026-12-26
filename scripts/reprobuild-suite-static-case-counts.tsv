@@ -356,7 +356,7 @@ libs/repro_cargo_edge/tests/t_launcher.nim	nim	9
 libs/repro_cargo_edge/tests/t_plan_run_spawn_environment.nim	nim	4
 libs/repro_cargo_edge/tests/t_plan_units.nim	nim	10
 libs/repro_cargo_edge/tests/t_record_mode.nim	nim	24
-libs/repro_cargo_edge/tests/t_rqe_cg3_cargo_edge.nim	nim	22
+libs/repro_cargo_edge/tests/t_rqe_cg3_cargo_edge.nim	nim	23
 libs/repro_cargo_edge/tests/test_rqe_cg5_plan_unit_key_equals_created_key.nim	nim	4
 libs/repro_cargo_fetch/tests/test_registry_crate_unit_edge.nim	nim	2
 libs/repro_cargo_fetch/tests/test_rqe_cg4a_compile_edges_offline.nim	nim	1
@@ -454,7 +454,7 @@ libs/repro_cli_support/tests/t_nimble_index_catalog_import.nim	nim	5
 libs/repro_cli_support/tests/t_nimble_index_git_source_sizes_before_reading.nim	nim	3
 libs/repro_cli_support/tests/t_partition_plan_json_round_trip.nim	nim	4
 libs/repro_cli_support/tests/t_partition_planner_degrades_gracefully_on_cold_cache.nim	nim	1
-libs/repro_cli_support/tests/t_partition_planner_reads_runquota_estimates.nim	nim	1
+libs/repro_cli_support/tests/t_partition_planner_reads_runquota_estimates.nim	nim	2
 libs/repro_cli_support/tests/t_path_mode_dev_env_provides_realized_tools.nim	nim	6
 libs/repro_cli_support/tests/t_peer_cache_tls_wiring_round_trip.nim	nim	2
 libs/repro_cli_support/tests/t_phase_g_cli_wiring.nim	nim	6
@@ -1387,6 +1387,7 @@ libs/repro_resources/tests/t_service_registry_writes_are_concurrency_safe.nim	ni
 libs/repro_resources/tests/t_the_reap_gate_is_due_at_the_deadline.nim	nim	5
 libs/repro_resources/tests/t_the_resource_graph_payload_is_versioned_by_content.nim	nim	4
 libs/repro_resources/tests/t_the_resource_vocabulary_round_trips.nim	nim	7
+libs/repro_runquota/tests/t_action_stats_key_is_bounded.nim	nim	7
 libs/repro_runquota/tests/t_carried_daemon_settings.nim	nim	9
 libs/repro_runquota/tests/t_runquota_session_unavailable_record.nim	nim	6
 libs/repro_selfhost/tests/t_a_pin_root_and_prefix_are_named_by_arithmetic.nim	nim	7
