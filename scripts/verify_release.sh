@@ -168,6 +168,7 @@ required_bins=(
   repro-standard-provider repro-install-mirror-publish repro-agent-conformance
   repro-binary-cache repro-binary-cache-crosshost repro-harvest-apt
   attestation-agent
+  repro-rustc-wrapper repro-rustc-launcher repro-cargo-shim
   runquotad runquota
 )
 echo "=== Checking the release application and RunQuota inventory in $pkg_dir/bin ==="
