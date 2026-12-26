@@ -375,9 +375,22 @@ class SignedInstallerWiringTests(unittest.TestCase):
             self.assertIsNotNone(m, name)
             self.assertIn(guard, m.group(1), name)
 
-    def test_cs_m8e_the_installer_steps_mark_a_tag_as_publishing(self):
+    def test_cs_m8e_the_publishing_steps_mark_a_tag_as_publishing(self):
+        # Each step whose script refuses a test-only override in a publishing
+        # run: the two installer steps, and the POSIX packaging step, whose
+        # darwin relocation re-signs every image with /usr/bin/codesign. A
+        # step added to or dropped from this set is named here, so the count
+        # below cannot drift from the workflow unnoticed.
         line = "          REPRO_RELEASE_PUBLISHING: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}\n"
-        self.assertEqual(self.text.count(line), 2)
+        steps = ("Package release assets (POSIX)",
+                 "Build, sign and notarize the macOS installer package",
+                 "Build and sign the Windows installer (MSI)")
+        for name in steps:
+            start = self.text.index(f"      - name: {name}\n")
+            end = self.text.find("\n      - name: ", start + 1)
+            step = self.text[start:] if end < 0 else self.text[start:end]
+            self.assertEqual(step.count(line), 1, name)
+        self.assertEqual(self.text.count(line), len(steps))
 
     def test_cs_m8e_the_publish_job_refuses_stand_in_assets_before_uploading(self):
         job = self.text[self.text.index("\n  publish-release:"):]
