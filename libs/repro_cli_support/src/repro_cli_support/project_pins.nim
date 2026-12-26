@@ -56,6 +56,16 @@
 ##     that directory cannot be entered it stops with an error.
 ##
 ## Commands the user types are handed over unchanged.
+##
+## GIT HOOKS. Git runs ``repro hooks ...`` on a checkout, a merge, a commit and
+## a push, with the lock of the branch that is checked out at that moment. A
+## hook therefore uses a pinned compiler only when the store already holds it,
+## in an allowed project too.
+## Without it, a hook that can refuse refuses, the others do nothing, and the
+## contract probe, which reads no recipe, answers from this image. Before a
+## hook is handed over to a release that applies pins by itself and looks for
+## the compiler elsewhere (``releaseLooksAtLockAddress``), the compiler must
+## be there too.
 
 import std/[os, osproc, strutils]
 when not defined(windows):
@@ -64,6 +74,8 @@ when not defined(windows):
 import repro_core
 import repro_core/ambient_execution
 import repro_core/recipe_compiler_requirement
+import repro_core/remedy_words
+import repro_core/source_root
 import repro_elevation/broker
 import repro_local_store
 import repro_lock
@@ -74,6 +86,7 @@ import repro_tool_profiles
 import repro_dev_env_engine/directory_trust
 import ./cli_program
 import ./dev_env_fast_path
+import ./prompt_text
 
 export handover
 
@@ -84,6 +97,8 @@ const
     ## A release with a higher number decides the project of an unasked
     ## command as this engine does. The number is all a lock says about the
     ## reprobuild it pins.
+  FirstReleaseApplyingPins = "0.2.7"
+    ## The first release that applies a project's pins by itself.
   PathVariables = ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
     "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "TMPDIR",
     "REPRO_STORE_ROOT", "REPROBUILD_STORE_ROOT", "REPRO_WORKSPACE_CONFIG",
@@ -112,6 +127,17 @@ proc releaseDecidesByProject*(version: string): bool =
   let release = releaseNumbers(version)
   release.known and
     releaseNumbers(LastReleaseDecidingByDirectory).numbers < release.numbers
+
+proc releaseLooksAtLockAddress(version: string): bool =
+  ## Whether the release ``version`` applies the compiler pin by itself and
+  ## looks for the compiler at the address the lock records, not at the one
+  ## that covers the archive. Releases before ``FirstReleaseApplyingPins``
+  ## take the compiler they are handed. A version that is not three plain
+  ## numbers counts as one that looks there.
+  let release = releaseNumbers(version)
+  not release.known or
+    (release.numbers >= releaseNumbers(FirstReleaseApplyingPins).numbers and
+      not releaseDecidesByProject(version))
 
 proc selfHostDebug(): bool =
   let v = getEnv(SelfHostDebugEnvVar)
@@ -375,6 +401,68 @@ proc refuse(code: int; msg: string): PinEntryOutcome =
   stderr.writeLine("repro: " & msg)
   PinEntryOutcome(handled: true, exitCode: code)
 
+proc compilerResident(storeRoot: string; nim: SelfPin;
+                      handOverTo: string): bool =
+  ## Whether the store holds the compiler ``nim`` names, for this engine and,
+  ## when ``handOverTo`` is a version, for the reprobuild that is handed the
+  ## command.
+  let pkg = providerNimPin()
+  if not fileExists(pinnedExecutableIn(pkg,
+      selfPrefixAbsolutePath(storeRoot, nim))):
+    return false
+  handOverTo.len == 0 or not releaseLooksAtLockAddress(handOverTo) or
+    fileExists(pinnedExecutableIn(pkg, storeRoot / prefixRelativePathFor(
+      storeRoot, pkg, nim.version, nim.storeHash)))
+
+type GitHookCommand = enum
+  ghcNone
+    ## Not a command that git hooks run.
+  ghcProbe
+    ## The contract probe. It reads no recipe.
+  ghcRefusing
+    ## A hook whose failure stops git: ``pre-commit``, ``pre-push``.
+  ghcBestEffort
+    ## A hook that never stops git, or the push it starts in the background.
+
+proc gitHookCommand(args: openArray[string]): GitHookCommand =
+  ## What the managed git hooks run, in the forms their bodies have.
+  if args.len < 2 or args[0] != "hooks":
+    return ghcNone
+  case args[1]
+  of "protocol": ghcProbe
+  of "cache-push": ghcBestEffort
+  of "dispatch":
+    # Any other name counts as refusing; the dispatch refuses unknown ones.
+    if args.len > 2 and args[2] in ["post-commit", "post-merge",
+        "post-checkout"]: ghcBestEffort
+    else: ghcRefusing
+  else: ghcNone
+
+proc hookWithoutCompiler(hook: GitHookCommand; pin: SelfPin): PinEntryOutcome =
+  ## The outcome of a git hook whose pinned compiler is not in the store.
+  if hook == ghcProbe:
+    return
+  # The branch chose the version, the archive and, below the checkout, the
+  # paths. The command holds none of them. It is one that only reads, and as
+  # a typed command it applies the project's pins as every other one does: it
+  # installs the compiler, also for an older pinned reprobuild, or says why it
+  # cannot. It names this engine, because `repro` on PATH may be another one.
+  proc shown(path: string): string = promptText(remedyProsePath(path))
+  let source =
+    if not pin.archive.isPinned: ""
+    elif pin.archive.build == LockedArchiveSource:
+      ", to be built from " & promptText(pin.archive.url)
+    else: ", from " & promptText(pin.archive.url)
+  let message = shown(pin.lockPath) & " pins the compiler " &
+    providerNimPin().name & " " & promptText(pin.version) & source &
+    ". It is not installed, and a git hook does not install it. If you " &
+    "trust this lock, run `" & remedyPathWord(publicCliImagePath()) &
+    " store list` in " & shown(pin.projectRoot) & "; that installs it first."
+  if hook == ghcRefusing:
+    return refuse(HandOverExitResolutionFailed, message)
+  stderr.writeLine("repro hooks: nothing was done: " & message)
+  PinEntryOutcome(handled: true, exitCode: 0)
+
 proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
   ## Rules 1 and 3 at the engine's entry. See the module header.
   if exemptFromPins(args):
@@ -435,6 +523,13 @@ proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
     return refuse(decision.exitCode, decision.reason)
 
   let pin = pins.reprobuild
+  let hook = gitHookCommand(args)
+  if hook != ghcNone and pins.providerNim.state == spsPinned and
+      not compilerResident(storeRoot, pins.providerNim,
+        if decision.action == hoaHandOver: pin.version else: ""):
+    # Before the hand-over: an older pinned reprobuild would install it.
+    note("a git hook does not install the pinned compiler")
+    return hookWithoutCompiler(hook, pins.providerNim)
   if decision.action == hoaHandOver and unasked.unasked and
       not unasked.readsRecipe and not releaseDecidesByProject(pin.version):
     decision.action = hoaRunHere

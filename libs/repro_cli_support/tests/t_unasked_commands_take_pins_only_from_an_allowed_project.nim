@@ -145,7 +145,7 @@ proc provisioned(root: string): bool =
   ## Whether anything of the archive reached the store.
   for path in walkDirRec(root / "store", {pcFile}):
     if path.extractFilename in [addFileExt("nim", ExeExt), "system.nim"] or
-        path.endsWith(".tar.gz"):
+        path.endsWith(".tar.gz") or path.endsWith(".tar.xz"):
       return true
 
 type ChildRun = object

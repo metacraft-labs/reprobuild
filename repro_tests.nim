@@ -4957,6 +4957,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_cli_support_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_cli_support/tests/t_git_hooks_install_no_pinned_compiler.nim",
+    binary: "build/test-bin/t_git_hooks_install_no_pinned_compiler",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim",
     binary: "build/test-bin/t_h2_reads_every_committed_solve_file",
     defines: @[],

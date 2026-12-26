@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3731,
+    "nimTestBinaries": 3732,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 950,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3796
+    "testEntries": 3797
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2135,7 +2135,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2126,
+      "integration": 2127,
       "platform/destructive": 234,
       "pure unit": 950,
       "unclassified": 449
@@ -2370,9 +2370,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3731,
+    "nimTestBinaryCount": 3732,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3796
+    "testEntryCount": 3797
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -18052,6 +18052,29 @@
       "source": "libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_git_hooks_install_no_pinned_compiler",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_dev_env_engine",
+        "repro_lock",
+        "repro_selfhost",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/t_git_hooks_install_no_pinned_compiler.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

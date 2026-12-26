@@ -114,6 +114,10 @@ never evaluates a recipe it is not pinned to. The rules:
   as its working directory and its path arguments made absolute. The others
   read no recipe: the running `repro` answers them itself, unless the pinned
   release is known to decide the project in the same way.
+- The git hooks `repro hooks ensure --vcs` installs use a pinned compiler that
+  is installed, and never install one, in an allowed project too. Without it a
+  commit or a push stops and names a command that installs the compiler; after
+  a commit, a checkout or a merge the hook does nothing.
 - `repro self …` is always answered by the reprobuild you ran: it is how a
   missing version gets installed.
 - A daemon-hosted build of a project pinned to another reprobuild is
