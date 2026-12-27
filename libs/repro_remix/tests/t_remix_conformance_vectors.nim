@@ -215,6 +215,16 @@ proc generate(): seq[Vector] =
   let bundle = writeBundle([(bekManifestEnvelope, good), (bekBlob, patch)])
   v("export bundle", "bundle", hexOf(bundle))
   v("export bundle missing its blob", "bundle", hexOf(writeBundle([(bekManifestEnvelope, good)])))
+  let earlierRelease = migrating(@[oneWay])
+  let earlierId = Digest32(decodeAndVerify(earlierRelease).id)
+  var updated = oneWay
+  updated.replaces = @[ReplacedMigration(release: earlierId,
+    migration: migrationId(earlierId, oneWay.store))]
+  v("export bundle with a referenced manifest", "bundle", hexOf(writeBundle([
+    (bekManifestEnvelope, migrating(@[updated])), (bekReferencedManifest, earlierRelease),
+    (bekBlob, patch)])))
+  v("referenced manifest nothing names", "bundle", hexOf(writeBundle([
+    (bekManifestEnvelope, good), (bekReferencedManifest, earlierRelease), (bekBlob, patch)])))
   vs
 
 proc render(vs: seq[Vector]): string =

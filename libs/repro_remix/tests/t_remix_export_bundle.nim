@@ -122,3 +122,74 @@ suite "Remix M1 — export bundles":
       if refusal(proc () = discard readBundle(bad)) != "accepted":
         inc refused
     check refused == good.len
+
+suite "Remix M1 — referenced manifests in a bundle":
+
+  proc migrating(version: string; replaces: seq[Digest32]): seq[byte] =
+    ## A release of the same remix that migrates one store and names the
+    ## same step in earlier releases.
+    var m = decodeAndVerify(manifestBytes()).manifest
+    m.version = version
+    var d = DataMigration(store: "profile", kind: mkOneWay, edge: "v1-v2")
+    for r in replaces:
+      d.replaces.add ReplacedMigration(release: r, migration: migrationId(r, "profile"))
+    m.dataMigrations = @[d]
+    var env = newManifestEnvelope(m)
+    env.signEnvelope(alice)
+    encodeEnvelope(env)
+
+  proc idOf(envelope: seq[byte]): Digest32 = Digest32(decodeAndVerify(envelope).id)
+  const referenced = BundleEntryKind(8)
+
+  # The earlier release has a patch of its own, which the bundle lacks.
+  let otherPatch = bytesOf("--- a/old.css\n+++ b/old.css\n@@ -1 +1 @@\n-a\n+b\n")
+  let earlier = block:
+    var m = decodeAndVerify(migrating("0.9.0", @[])).manifest
+    m.patches[0].blob = BlobRef(id: blobId(otherPatch), mediaType: "text/x-diff",
+                                size: uint64(otherPatch.len))
+    var env = newManifestEnvelope(m)
+    env.signEnvelope(alice)
+    encodeEnvelope(env)
+  let current = migrating("1.0.0", @[idOf(earlier)])
+
+  test "a referenced manifest is read without its blobs and is not a release":
+    let b = readBundle(writeBundle([(bekManifestEnvelope, current), (referenced, earlier),
+      (bekBlob, patchBytes), (bekBlob, configBytes)]))
+    check b.manifests.len == 1 and Digest32(b.manifests[0].id) == idOf(current)
+    check b.referenced.len == 1 and Digest32(b.referenced[0].id) == idOf(earlier)
+    # The same manifest as a release still needs its blobs.
+    check refusal(proc () = discard readBundle(writeBundle([
+      (bekManifestEnvelope, current), (bekManifestEnvelope, earlier),
+      (bekBlob, patchBytes), (bekBlob, configBytes)]))) == $rrMissingBlob
+
+  test "a bundle without the referenced manifest is still valid":
+    check readBundle(writeBundle([(bekManifestEnvelope, current),
+      (bekBlob, patchBytes), (bekBlob, configBytes)])).referenced.len == 0
+
+  proc withReferenced(envelope: seq[byte]): seq[byte] =
+    writeBundle([(bekManifestEnvelope, current), (referenced, envelope),
+                 (bekBlob, patchBytes), (bekBlob, configBytes)])
+
+  test "a referenced manifest is identified, not authenticated":
+    # Its identity is what the list names; a bundle must not fail over the
+    # signatures of a release nobody installs.
+    var unsigned = decodeEnvelope(earlier)
+    unsigned.signatures = @[]
+    let b = readBundle(withReferenced(encodeEnvelope(unsigned)))
+    check Digest32(b.referenced[0].id) == idOf(earlier)
+    check b.referenced[0].manifest.version == "0.9.0"
+
+  test "a referenced entry nothing names, or that is no manifest, is refused":
+    check refusal(proc () = discard readBundle(withReferenced(
+      migrating("0.8.0", @[])))) == $rrForbiddenContent
+    var other = newStatementEnvelope(Statement(kind: skReview, subjectKind: sbRelease,
+      subject: idOf(earlier)))
+    other.signEnvelope(alice)
+    check refusal(proc () = discard readBundle(withReferenced(
+      encodeEnvelope(other)))) == $rrUnknownRecordKind
+    var broken = decodeEnvelope(earlier)
+    broken.body.add 0'u8
+    let why = refusal(proc () = discard decodeManifest(broken.body))
+    check why notin ["accepted", $rrForbiddenContent]
+    check refusal(proc () = discard readBundle(withReferenced(
+      encodeEnvelope(broken)))) == why

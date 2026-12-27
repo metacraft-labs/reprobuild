@@ -16,6 +16,8 @@
 ## is the offline path of Invariant I-10, so a partial one is refused
 ## rather than half-trusted.
 
+import std/sets
+
 import ssz_serialization
 
 import ./types
@@ -45,6 +47,10 @@ type
       ## The `policy`, `keys` and `owners` lists of the bundled checkpoint
       ## (`encodeCommittedLists`); carried and digest-checked here, verified
       ## against the checkpoint by `verifySecurityState`.
+    bekReferencedManifest = 8
+      ## The envelope of a manifest a `replaces` list names. Evidence about
+      ## earlier data migrations only: its blobs are not required, and
+      ## nothing is installed from it.
 
   BundleEntryW = object
     kind: uint8
@@ -61,10 +67,19 @@ type
       ## BLAKE3-256 of the entry bytes (for a blob, its CAS id).
     bytes*: seq[byte]
 
+  ReferencedManifest* = object
+    ## What an earlier release declared. Its signatures are not checked, so
+    ## this is deliberately not a `VerifiedManifest`.
+    id*: ReleaseId
+    manifest*: Manifest
+
   Bundle* = object
     entries*: seq[BundleEntry]
     manifests*: seq[VerifiedManifest]
       ## Every bundled manifest, verified, in index order.
+    referenced*: seq[ReferencedManifest]
+      ## Every referenced manifest (kind 8), in index order; never part of
+      ## `manifests`.
 
 proc entryKey(kind: BundleEntryKind; digest: Digest32): seq[byte] =
   result = @[byte(ord(kind))]
@@ -116,6 +131,16 @@ proc writeBundle*(entries: openArray[(BundleEntryKind, seq[byte])]): seq[byte] =
     requiredFeatures: 0, recordKind: rkBundleIndex, body: body))
   for e in items:
     result.add e.bytes
+
+proc readReferenced(bytes: seq[byte]): ReferencedManifest =
+  ## Decode a referenced manifest and compute its identity. Nothing else
+  ## about the release is checked, its signatures included: the identity is
+  ## what a `replaces` list names (spec §"Install planning (M6)",
+  ## "Migrations run once").
+  let env = decodeEnvelope(bytes)
+  if env.recordKind != rkManifest:
+    refuse(rrUnknownRecordKind, "a referenced manifest is another kind of record")
+  ReferencedManifest(id: releaseId(env), manifest: decodeManifest(env.body))
 
 proc readBundle*(bytes: openArray[byte]): Bundle =
   ## Parse, digest-check, and verify a bundle. Refuses on any defect.
@@ -174,6 +199,19 @@ proc readBundle*(bytes: openArray[byte]): Bundle =
   for e in result.entries:
     if e.kind == bekManifestEnvelope:
       result.manifests.add decodeAndVerify(e.bytes)
+    elif e.kind == bekReferencedManifest:
+      result.referenced.add readReferenced(e.bytes)
+  # A referenced manifest is one a `replaces` list in the bundle names;
+  # any other would be a release carried without its blobs.
+  var named: HashSet[Digest32]
+  template nameReplaced(m: Manifest) =
+    for d in m.dataMigrations:
+      for r in d.replaces: named.incl r.release
+  for v in result.manifests: nameReplaced(v.manifest)
+  for v in result.referenced: nameReplaced(v.manifest)
+  for v in result.referenced:
+    if Digest32(v.id) notin named:
+      refuse(rrForbiddenContent, "no replaces list names the referenced manifest " & $v.id)
   for v in result.manifests:
     var refs: seq[BlobRef]
     for p in v.manifest.patches: refs.add p.blob

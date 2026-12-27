@@ -35101,8 +35101,8 @@
       "owner": "libs/repro_remix",
       "requiresReproBinary": false,
       "source": "libs/repro_remix/tests/t_remix_export_bundle.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
