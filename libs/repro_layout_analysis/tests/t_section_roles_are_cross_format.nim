@@ -68,6 +68,10 @@ suite "section roles across ELF, Mach-O and COFF":
     let clang = findExe("clang", followSymlinks = false)
     if clang.len == 0:
       skip("needs clang for its cross-format targets")
+    # A Nix compiler wrapper adds its hardening flags for every target, and
+    # clang refuses `-fPIC` for x86_64-pc-windows-msvc. The sizes compared
+    # here are those of the flags in `compile` alone.
+    putEnv("NIX_HARDENING_ENABLE", "")
     let dir = createTempDir("section_roles_", "")
     writeFile(dir / "x.c", source)
 

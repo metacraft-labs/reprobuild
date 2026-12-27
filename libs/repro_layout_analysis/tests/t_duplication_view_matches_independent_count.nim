@@ -58,9 +58,12 @@ proc libSource(prefix: string; count: int): string =
       prefix & "_text[x & 7]; }\n"
 
 proc mainSource(n: int): string =
-  ## A `static helper` whose size differs per executable.
+  ## A `static helper` whose size differs per executable. `r` is volatile, so
+  ## every step stays in the code: a compiler that folds the steps into one
+  ## multiply and add gives every executable a `helper` of the same size, and
+  ## the (name, size) count takes different functions for one.
   result = "extern int dup_a_fn0(int); extern int dup_b_fn3(int);\n"
-  result.add "__attribute__((noinline)) static int helper(int x) { int r = x;"
+  result.add "__attribute__((noinline)) static int helper(int x) { volatile int r = x;"
   for i in 0 .. n * 3:
     result.add " r = r * " & $(i + 3) & " + " & $(n * 11 + i) & ";"
   result.add " return r; }\n"
@@ -177,6 +180,12 @@ template checkStaticConsumers(nm, dir: string; libKeys: HashSet[NmKey];
   ## its `check`s fail the enclosing test.
   let images = [dir / variant / "exe1", dir / variant / "exe2", dir / variant / "exe3"]
   check libKeys.len >= 26 # 26 library functions, plus data
+  # The count below tells the helpers apart only while their sizes differ.
+  var helperSizes = initHashSet[uint64]()
+  for img in images:
+    for k in nmKeys(nm, img, dir):
+      if k[0] == "helper": helperSizes.incl k[1]
+  check helperSizes.len == images.len
   let expected = nmCount(nm, dir, images, libKeys)
   checkpoint("nm: " & $expected)
   check expected.libDuplicated > 0'u64
