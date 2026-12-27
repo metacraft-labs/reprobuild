@@ -120,6 +120,7 @@ proc toIpcEndpoint*(endpoint: SubstituteEndpoint): DaemonSubstituteIpcEndpoint =
   ## depend on ``repro_peer_cache``; the conversion happens here.
   result.baseUrl = endpoint.baseUrl
   result.priority = endpoint.priority
+  result.enforceTrust = endpoint.enforceTrust
   result.trustedSignerHex = newSeqOfCap[string](endpoint.trustedSigners.len)
   for signer in endpoint.trustedSigners:
     result.trustedSignerHex.add(pubKeyToHex(signer))
@@ -128,6 +129,7 @@ proc fromIpcEndpoint*(ipcEndpoint: DaemonSubstituteIpcEndpoint):
     SubstituteEndpoint =
   result.baseUrl = ipcEndpoint.baseUrl
   result.priority = ipcEndpoint.priority
+  result.enforceTrust = ipcEndpoint.enforceTrust
   result.trustedSigners = newSeqOfCap[peerAuth.PublicKeyBytes](
     ipcEndpoint.trustedSignerHex.len)
   for hex in ipcEndpoint.trustedSignerHex:
