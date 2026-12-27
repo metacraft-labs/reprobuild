@@ -150,15 +150,12 @@ proc draftManifest*(rec: OwnershipRecord; identity: InterfaceIdentity;
   ## The declarative overlay of one accepted change: the original package
   ## by its interface identity, the change as one patch, the checks that
   ## decide whether the activated generation is healthy, no permission
-  ## change, and the local author. A Remix of original software has no
+  ## change, and the local author. The checks keep the order given: it is
+  ## the order they run in. A Remix of original software has no
   ## parents; a composition staged as a release names its members
   ## (`Remix-Protocol.md` §"Lineage").
   let blob = BlobRef(id: blobId(bytesOf(patch)), mediaType: PatchMediaType,
                      size: uint64(patch.len))
-  var checks = healthChecks
-  checks.sort(proc (a, b: HealthCheck): int =
-    result = cmp(ord(a.kind), ord(b.kind))
-    if result == 0: result = cmp(a.target, b.target))
   Manifest(
     remixName: OverlayNamespace & "/" & slug(rec.recipeName),
     version: "0.0.0-local." & hexOf(blob.id)[0 ..< 12],
@@ -174,7 +171,7 @@ proc draftManifest*(rec: OwnershipRecord; identity: InterfaceIdentity;
     platforms: @[platform],
     patches: @[Patch(appliesToKind: ptTarget, appliesToIndex: 0, blob: blob,
                      strip: 1, order: 0)],
-    healthChecks: checks,
+    healthChecks: healthChecks,
     parents: sortedParents(parents),
     authors: @[Digest32(author)])
 

@@ -16,12 +16,13 @@
 ## valid UTF-8 without control characters other than newline and tab; it
 ## is hashed as the author wrote it.
 
-import std/[algorithm, strutils, unicode]
+import std/[algorithm, sets, strutils, unicode]
 
 import ssz_serialization
 
 import ./types
 import ./wire
+import ./identity
 
 const
   FrameMagic = [byte(ord('R')), byte(ord('B')), byte(ord('S')), byte(ord('Z'))]
@@ -80,6 +81,14 @@ proc requireStrictlyAscending[T](items: seq[T]; key: proc (x: T): seq[byte];
       refuse(rrDuplicate, field & " entry " & $i & " duplicates its predecessor")
     if c > 0:
       refuse(rrUnsorted, field & " entry " & $i & " is out of canonical order")
+
+proc requireDistinct[T](items: seq[T]; key: proc (x: T): seq[byte]; field: string) =
+  ## Shared check for every list whose order is the author's: any order,
+  ## no repeated key.
+  var seen: HashSet[seq[byte]]
+  for i, x in items:
+    if seen.containsOrIncl(key(x)):
+      refuse(rrDuplicate, field & " entry " & $i & " repeats an earlier one")
 
 # ---------------------------------------------------------------------------
 # Text validation.
@@ -253,7 +262,11 @@ proc toWire*(m: Manifest): ManifestW =
     List[PermissionW, MaxSmallLists], "permissions")
   result.dataMigrations = toL(mapW(m.dataMigrations, proc (d: DataMigration): DataMigrationW =
     DataMigrationW(store: textL(d.store, SszName, "store"), kind: uint8(ord(d.kind)),
-                   edge: textL(d.edge, SszName, "edge"))),
+                   edge: textL(d.edge, SszName, "edge"),
+                   reverseEdge: textL(d.reverseEdge, SszName, "reverseEdge"),
+                   replaces: toL(mapW(d.replaces, proc (r: ReplacedMigration): ReplacedMigrationW =
+                     ReplacedMigrationW(release: r.release, migration: r.migration)),
+                     List[ReplacedMigrationW, MaxReplacedMigrations], "replaces"))),
     List[DataMigrationW, MaxDataMigrations], "dataMigrations")
   result.dependenciesAdded = toL(mapW(m.dependenciesAdded, toW),
     List[OriginalRefW, MaxEntries], "dependenciesAdded")
@@ -310,9 +323,12 @@ proc fromWire*(w: ManifestW): Manifest =
       kind: enumFrom(p.kind, PermissionKind, "permission kind"),
       scope: toStr(asSeq(p.scope)))
   for d in asSeq(w.dataMigrations):
-    result.dataMigrations.add DataMigration(store: toStr(asSeq(d.store)),
+    var migration = DataMigration(store: toStr(asSeq(d.store)),
       kind: enumFrom(d.kind, MigrationKind, "dataMigration kind"),
-      edge: toStr(asSeq(d.edge)))
+      edge: toStr(asSeq(d.edge)), reverseEdge: toStr(asSeq(d.reverseEdge)))
+    for r in asSeq(d.replaces):
+      migration.replaces.add ReplacedMigration(release: r.release, migration: r.migration)
+    result.dataMigrations.add migration
   for o in asSeq(w.dependenciesAdded):
     result.dependenciesAdded.add fromW(o)
   result.authors = asSeq(w.authors)
@@ -422,7 +438,8 @@ proc validateManifest*(m: Manifest) =
     if h.timeoutSeconds == 0 or h.timeoutSeconds > MaxHealthTimeoutSeconds:
       refuse(rrBound, "healthChecks[" & $i & "] timeout outside 1.." &
                       $MaxHealthTimeoutSeconds)
-  requireStrictlyAscending(m.healthChecks, proc (h: HealthCheck): seq[byte] =
+  # Checks run in the order written.
+  requireDistinct(m.healthChecks, proc (h: HealthCheck): seq[byte] =
     @[byte(ord(h.kind))] & toBytes(h.target), "healthChecks")
 
   for i, b in m.assets:
@@ -440,7 +457,17 @@ proc validateManifest*(m: Manifest) =
   for i, d in m.dataMigrations:
     checkIdent(d.store, "dataMigrations[" & $i & "].store")
     checkIdent(d.edge, "dataMigrations[" & $i & "].edge")
-  requireStrictlyAscending(m.dataMigrations, proc (d: DataMigration): seq[byte] =
+    let at = "dataMigrations[" & $i & "]"
+    if (d.reverseEdge.len != 0) != (d.kind == mkReversible):
+      refuse(rrMalformed, at & " must declare a reverseEdge exactly when it is reversible")
+    checkIdent(d.reverseEdge, at & ".reverseEdge", allowEmpty = true)
+    requireStrictlyAscending(d.replaces, proc (r: ReplacedMigration): seq[byte] =
+      @(r.release), at & ".replaces")
+    for r in d.replaces:
+      if r.migration != migrationId(r.release, d.store):
+        refuse(rrMalformed, at & ".replaces names a migration that is not its release's")
+  # One release's migrations run in the order written.
+  requireDistinct(m.dataMigrations, proc (d: DataMigration): seq[byte] =
     toBytes(d.store), "dataMigrations")
 
   for i, o in m.dependenciesAdded:

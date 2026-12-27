@@ -79,7 +79,10 @@ proc fixture(authors: seq[Digest32]; parents: seq[Digest32] = @[]): Manifest =
     assets: assets,
     permissions: @[Permission(kind: pkFilesystemRead, scope: "user-config")],
     dataMigrations: @[DataMigration(store: "firefox-profile",
-                                    kind: mkReversible, edge: "migrate-tabs")],
+                                    kind: mkReversible, edge: "migrate-tabs",
+                                    reverseEdge: "restore-tabs",
+                                    replaces: @[ReplacedMigration(release: d32(61),
+                                      migration: migrationId(d32(61), "firefox-profile"))])],
     dependenciesAdded: @[original("libtabs", 21)],
     authors: authors,
     extensions: @[Extension(id: "x-example.note", critical: false,
@@ -157,7 +160,11 @@ suite "Remix M1 — canonical roundtrip and identity":
     variant("asset blob"): it.assets = @[blob("PNG3", "image/png")]
     variant("asset media type"): it.assets[0].mediaType = "image/webp"
     variant("permission"): it.permissions[0].scope = "user-cache"
-    variant("data migration kind"): it.dataMigrations[0].kind = mkOneWay
+    variant("data migration kind"):
+      it.dataMigrations[0].kind = mkOneWay
+      it.dataMigrations[0].reverseEdge = ""
+    variant("reverse edge"): it.dataMigrations[0].reverseEdge = "restore-tabs-2"
+    variant("replaced migrations"): it.dataMigrations[0].replaces = @[]
     variant("dependency added"): it.dependenciesAdded = @[]
     variant("authors"): it.authors = @[bobId]
     variant("extension payload"): it.extensions[0].payload = bytesOf("ho")
@@ -208,3 +215,84 @@ suite "Remix M1 — canonical roundtrip and identity":
     check partial.missing == @[ReleaseId(a)]
     expect RemixError:
       partial.requireComplete()
+
+suite "Remix M1 — data migrations and ordered lists":
+
+  proc refusal(m: Manifest): string =
+    try:
+      discard encodeManifest(m)
+      "accepted"
+    except RemixError as e:
+      $e.reason
+
+  proc replacing(rs: varargs[Digest32]): seq[ReplacedMigration] =
+    for r in rs:
+      result.add ReplacedMigration(release: r, migration: migrationId(r, "profile"))
+
+  proc migrating(kind = mkOneWay; reverse = "";
+                 replaces: seq[ReplacedMigration] = @[]): Manifest =
+    result = fixture(@[aliceId])
+    result.dataMigrations = @[DataMigration(store: "profile", kind: kind,
+      edge: "v1-v2", reverseEdge: reverse, replaces: replaces)]
+
+  proc roundTrips(m: Manifest): bool =
+    decodeAndVerify(signed(m, @[alice])).manifest == m
+
+  test "a migration's identity is its release and store under its own context":
+    var store: seq[byte] = bytesOf("profile")
+    check migrationId(d32(1), "profile") ==
+      domainDigest("reproos.remix.migration.v1", @(d32(1)), store)
+    check migrationId(d32(1), "profile") != migrationId(d32(2), "profile")
+    check migrationId(d32(1), "profile") != migrationId(d32(1), "profile2")
+
+  test "a list of replaced migrations round-trips empty and sorted":
+    check roundTrips(migrating())
+    let ids = sortedIds(d32(3), d32(4))
+    check roundTrips(migrating(replaces = replacing(ids[0], ids[1])))
+    check refusal(migrating(replaces = replacing(ids[1], ids[0]))) == $rrUnsorted
+    check refusal(migrating(replaces = replacing(ids[0], ids[0]))) == $rrDuplicate
+
+  test "a replaced migration must be its release's migration of this store":
+    var m = migrating(replaces = replacing(d32(3)))
+    m.dataMigrations[0].replaces[0].migration = migrationId(d32(3), "other-store")
+    check refusal(m) == $rrMalformed
+    m.dataMigrations[0].replaces[0].migration = migrationId(d32(4), "profile")
+    check refusal(m) == $rrMalformed
+
+  test "at most 1024 replaced migrations":
+    var many: seq[Digest32]
+    for i in 0 .. MaxReplacedMigrations:
+      var d: Digest32
+      d[0] = byte(i shr 8)
+      d[1] = byte(i and 0xff)
+      many.add d
+    check roundTrips(migrating(replaces = replacing(many[0 ..< MaxReplacedMigrations])))
+    check refusal(migrating(replaces = replacing(many))) == $rrBound
+
+  test "a reverse edge is present exactly when the migration is reversible":
+    check roundTrips(migrating(mkReversible, "v2-v1"))
+    check refusal(migrating(mkReversible)) == $rrMalformed
+    check refusal(migrating(mkOneWay, "v2-v1")) == $rrMalformed
+    check refusal(migrating(mkBackupRestore, "v2-v1")) == $rrMalformed
+    check refusal(migrating(mkReversible, "v2 v1")) == $rrInvalidText
+
+  test "migrations and health checks keep the author's order, without repeats":
+    var m = migrating()
+    m.dataMigrations = @[DataMigration(store: "z", kind: mkOneWay, edge: "e"),
+                         DataMigration(store: "a", kind: mkOneWay, edge: "e")]
+    m.healthChecks = @[
+      HealthCheck(kind: hcSocketListening, target: "z", timeoutSeconds: 1),
+      HealthCheck(kind: hcUnitActive, target: "b", timeoutSeconds: 1),
+      HealthCheck(kind: hcUnitActive, target: "a", timeoutSeconds: 1)]
+    check roundTrips(m)
+    var swapped = m
+    swap(swapped.dataMigrations[0], swapped.dataMigrations[1])
+    check releaseId(newManifestEnvelope(swapped)) != releaseId(newManifestEnvelope(m))
+    # Repeats refuse wherever they stand, not only side by side.
+    var twice = m
+    twice.dataMigrations.add DataMigration(store: "z", kind: mkOneWay, edge: "f")
+    check refusal(twice) == $rrDuplicate
+    twice = m
+    twice.healthChecks.add HealthCheck(kind: hcSocketListening, target: "z",
+                                       timeoutSeconds: 9)
+    check refusal(twice) == $rrDuplicate

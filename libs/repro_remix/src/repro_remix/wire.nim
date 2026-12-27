@@ -75,10 +75,16 @@ type
     kind*: uint8
     scope*: SszName
 
+  ReplacedMigrationW* = object
+    release*: Digest32
+    migration*: Digest32
+
   DataMigrationW* = object
     store*: SszName
     kind*: uint8
     edge*: SszName
+    reverseEdge*: SszName
+    replaces*: List[ReplacedMigrationW, MaxReplacedMigrations]
 
   ExtensionW* = object
     id*: SszName

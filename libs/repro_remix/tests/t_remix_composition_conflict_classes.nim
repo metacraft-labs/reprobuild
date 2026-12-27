@@ -72,7 +72,8 @@ proc release(name: string; key: PeerKeypair; patches: seq[(string, int)] = @[];
         schemaFingerprint: d32(8))
   for s in migrations:
     m.dataMigrations.add DataMigration(store: s, kind: mkReversible,
-        edge: "migrate")
+        edge: "migrate",
+                                       reverseEdge: "restore")
   var env = newManifestEnvelope(m)
   env.signEnvelope(key)
   decodeAndVerify(encodeEnvelope(env))

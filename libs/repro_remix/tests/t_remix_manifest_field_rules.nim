@@ -147,7 +147,7 @@ suite "Remix manifest field rules — text":
   test "a data migration names both its store and its edge":
     var m = baseManifest()
     m.dataMigrations = @[DataMigration(store: "profile", kind: mkReversible,
-        edge: "v1-v2")]
+        edge: "v1-v2", reverseEdge: "v2-v1")]
     check roundTrips(m)
     m.dataMigrations[0].edge = ""
     refusesWith(rrInvalidText): discard encodeManifest(m)

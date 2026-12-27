@@ -15,6 +15,7 @@
 import std/[os, strutils, unittest]
 
 from blake3 as b3 import nil
+import ssz_serialization
 import repro_remix
 import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 
@@ -67,6 +68,13 @@ proc compute(op, input: string): string =
     if r == "accepted": id else: "refuse:" & r
   of "key-id":
     toHex(Digest32(keyId(saEcdsaP256, bytes)))
+  of "migration-id":
+    # Input: the release identity (32 bytes), then the store name.
+    var release: Digest32
+    var store = ""
+    for i, b in bytes:
+      if i < 32: release[i] = b else: store.add char(b)
+    toHex(migrationId(release, store))
   of "blob-id":
     toHex(blobId(bytes))
   of "merkle-root":
@@ -179,6 +187,31 @@ proc generate(): seq[Vector] =
   v("empty ownership map", "owners-commitment", "")
   v("ownership map of two keys", "owners-commitment",
     hexOf(@(d32(6)) & @(d32(1)) & @(d32(2)) & @(d32(1))))
+  # Data migrations: written order, a reverse edge exactly when reversible,
+  # and replaced migrations as (release, migration) pairs.
+  v("migration id", "migration-id", hexOf(@(d32(61)) & bytesOf("firefox-profile")))
+  proc migrating(ds: seq[DataMigration]): seq[byte] =
+    # Encoded without the validator, so that a refusal is the reader's.
+    var changed = m
+    changed.dataMigrations = ds
+    var env = newManifestEnvelope(m)
+    env.body = SSZ.encode(changed.toWire)
+    env.signEnvelope(alice)
+    encodeEnvelope(env)
+  let earlier = ReplacedMigration(release: d32(61),
+    migration: migrationId(d32(61), "firefox-profile"))
+  let reversible = DataMigration(store: "firefox-profile", kind: mkReversible,
+    edge: "v1-v2", reverseEdge: "v2-v1", replaces: @[earlier])
+  let oneWay = DataMigration(store: "bookmarks", kind: mkOneWay, edge: "v1-v2")
+  v("two data migrations in written order", "manifest-envelope",
+    hexOf(migrating(@[reversible, oneWay])))
+  var broken = reversible; broken.reverseEdge = ""
+  v("reversible migration without its reverse edge", "manifest-envelope",
+    hexOf(migrating(@[broken])))
+  broken = oneWay; broken.replaces = @[earlier]
+  v("replaced migration of another store", "manifest-envelope", hexOf(migrating(@[broken])))
+  v("one store migrated twice", "manifest-envelope",
+    hexOf(migrating(@[reversible, oneWay, reversible])))
   let bundle = writeBundle([(bekManifestEnvelope, good), (bekBlob, patch)])
   v("export bundle", "bundle", hexOf(bundle))
   v("export bundle missing its blob", "bundle", hexOf(writeBundle([(bekManifestEnvelope, good)])))
@@ -215,6 +248,9 @@ suite "Remix v1 conformance vectors":
     for x in vectors:
       checkpoint x.name
       check compute(x.op, x.input) == x.expect
+
+  test "the committed corpus is the one this implementation generates":
+    check readFile(VectorFile) == render(generate())
 
   test "the corpus covers acceptance and refusal":
     let vectors = parse(readFile(VectorFile))

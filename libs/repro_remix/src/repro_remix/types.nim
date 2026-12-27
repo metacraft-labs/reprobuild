@@ -30,6 +30,8 @@ const
     ## Exposed configurables, health checks, assets, permissions.
   MaxPlatforms* = 64
   MaxDataMigrations* = 64
+  MaxReplacedMigrations* = 1024
+    ## Per data migration.
   MaxExtensions* = 32
   MaxExtensionBytes* = 64 * 1024
   MaxTextBytes* = 64 * 1024
@@ -230,10 +232,20 @@ type
     scope*: string
       ## Empty unless the kind takes a scope.
 
+  ReplacedMigration* = object
+    ## An earlier migration, and the release whose manifest declares it.
+    release*: Digest32
+    migration*: Digest32
+
   DataMigration* = object
     store*: string
     kind*: MigrationKind
     edge*: string
+    reverseEdge*: string
+      ## The declared reverse step; empty unless `kind` is reversible.
+    replaces*: seq[ReplacedMigration]
+      ## Earlier migrations of this store that leave the data in exactly
+      ## the same format, ascending by release.
 
   Extension* = object
     id*: string

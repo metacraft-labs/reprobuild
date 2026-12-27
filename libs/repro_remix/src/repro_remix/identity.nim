@@ -19,6 +19,7 @@ const
   StatementContext* = "reproos.remix.statement.v1"
   InstallLockContext* = "reproos.remix.install-lock.v1"
   KeyLogContext* = "reproos.remix.key-log.v1"
+  MigrationContext* = "reproos.remix.migration.v1"
   BundleIndexContext* = "reproos.remix.bundle-index.v1"
 
 proc contextFor*(kind: RecordKind): string =
@@ -92,6 +93,13 @@ proc releaseId*(env: Envelope): ReleaseId =
 proc keyId*(algorithm: SignatureAlgorithm; publicKey: openArray[byte]): KeyId =
   ## `KeyId = BLAKE3(ctx, algorithm tag ‖ canonical public-key bytes)`.
   KeyId(domainDigest(KeyContext, @[byte(ord(algorithm))], @publicKey))
+
+proc migrationId*(release: Digest32; store: string): Digest32 =
+  ## `MigrationId` of the migration `release` declares for `store`. A
+  ## manifest migrates a store at most once, so this names one entry.
+  var name: seq[byte]
+  for c in store: name.add byte(ord(c))
+  domainDigest(MigrationContext, @release, name)
 
 proc signingMessage*(identity: Digest32): seq[byte] =
   ## What a signature covers: the record identity under its own context,

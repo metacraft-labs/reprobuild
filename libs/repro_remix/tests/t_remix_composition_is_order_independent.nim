@@ -69,7 +69,8 @@ proc release(name: string; key: PeerKeypair; patches: seq[(string, int)] = @[];
       value: put(value, "text/plain"))
   m.configuration.sort(proc (a, b: ConfigContribution): int = cmp(a.configurable, b.configurable))
   for s in migrations:
-    m.dataMigrations.add DataMigration(store: s, kind: mkReversible, edge: "migrate")
+    m.dataMigrations.add DataMigration(store: s, kind: mkReversible, edge: "migrate",
+                                       reverseEdge: "restore")
   var env = newManifestEnvelope(m)
   env.signEnvelope(key)
   decodeAndVerify(encodeEnvelope(env))
