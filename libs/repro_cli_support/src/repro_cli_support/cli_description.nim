@@ -2598,7 +2598,7 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       flag view is string, default = "actions",
         values = ["actions", "env", "neighborhood", "inputs", "dependents",
           "blast-radius", "critical-path", "partition-candidates",
-          "closure-overlap"],
+          "closure-overlap", "sections", "duplication"],
         help = "The view of the graph to render"
       flag focus is string,
         help = "The action the neighborhood and inputs views are about " &
@@ -2635,6 +2635,16 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       flag threshold is string,
         help = "closure-overlap: the similarity at which entries cluster " &
           "(default: 0.5)"
+      flag artifact is seq[string], valueName = "PATH",
+        help = "An artifact file or directory the sections and duplication " &
+          "views read, instead of the outputs of the target's graph " &
+          "(repeatable)"
+      flag unit is string, values = ["symbol", "object", "crate", "package"],
+        help = "What the duplication view attributes duplicated bytes to " &
+          "(default: `package`)"
+      flag closure is seq[string], valueName = "STORE-PATH",
+        help = "A Nix store path whose closure the duplication view searches " &
+          "for one package at several store paths (repeatable)"
       flag target is string,
         help = "The target whose graph to render, as an alternative to the " &
           "positional"
@@ -2833,6 +2843,15 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       flag label is string, help = "The name `snapshot` records"
       flag baseline is string, help = "The snapshot `compare` starts from"
       flag candidate is string, help = "The snapshot `compare` compares"
+      flag cargoTarget is seq[string], valueName = "DIR",
+        help = "A Cargo target directory `footprint` measures (repeatable; " &
+          "default: the project's `target` and `$CARGO_TARGET_DIR`)"
+      flag bundle is seq[string], valueName = "DIR",
+        help = "A workspace bundle directory whose halves `footprint` " &
+          "measures (repeatable)"
+      flag closure is seq[string], valueName = "STORE-PATH",
+        help = "The dev environment whose Nix closure `footprint` measures " &
+          "(repeatable)"
       flag top is int, default = 10,
         help = "How many rows `rank` prints, and rows per level `churn` prints"
       flag commits is int, default = 400,
@@ -2857,10 +2876,11 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
       `graphInspection`
       pos view is string, default = "overview",
         values = ["status", "overview", "rank", "show", "snapshot", "compare",
-          "churn", "replay"],
+          "churn", "replay", "footprint"],
         help = "What to show: status, overview, rank, show, snapshot, " &
-          "compare, churn (what changes often, and with what) or replay " &
-          "(what recent commits made the build redo)"
+          "compare, churn (what changes often, and with what), replay " &
+          "(what recent commits made the build redo) or footprint (where " &
+          "the repository's storage goes)"
     subcmd "show-conventions",
         help = "Print the resolved convention stack of a workspace":
       flag project is string,

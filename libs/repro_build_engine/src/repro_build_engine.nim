@@ -163,6 +163,8 @@ import repro_cargo_edge/wrapper_env
 # library — so the engine can build a row without the row's definition
 # reaching back into the engine.
 import repro_build_engine/action_extension
+import repro_build_engine/output_anatomy
+from runquota_protocol import ExtensionCellWire
 
 # In-Process-Monitor-Hosting HM-5 — the asynchronous, atomic depfile
 # publication. A leaf module by construction: it takes two paths and an action
@@ -21941,6 +21943,24 @@ proc bypassWidthMilli*(hostCores, heldCores, contenders: int): uint32 =
   let share = free div max(1, contenders)
   uint32(max(1, share)) * 1000'u32
 
+proc actionStatsKey*(action: BuildAction): string =
+  ## The RunQuota stats key an action is admitted and recorded under: the
+  ## one it names, else one derived from its kind, tool and output role
+  ## (``action_extension.derivedStatsKey``), so no action is ever sent with
+  ## an empty key. The tool is the action's first tool identity, else the
+  ## name of the image it executes.
+  if action.commandStatsId.len > 0:
+    return action.commandStatsId
+  var tool =
+    if action.toolIdentityRefs.len > 0: action.toolIdentityRefs[0]
+    else: ""
+  if tool.len == 0:
+    let image = executedImageArgvIndex(action.argv)
+    if image >= 0 and image < action.argv.len:
+      tool = action.argv[image]
+  derivedStatsKey(($action.kind).replace("bak", "").toLowerAscii(), tool,
+    action.outputs)
+
 proc startBypassRunQuotaProcess(action: BuildAction;
                                 config: BuildEngineConfig;
                                 widthMilli: uint32;
@@ -21974,7 +21994,7 @@ proc startBypassRunQuotaProcess(action: BuildAction;
       discard
   # Each arm keeps its own spawn; the report wraps both, and is given back
   # when the action never starts.
-  var report = reporter.beginReport(action.id, action.commandStatsId)
+  var report = reporter.beginReport(action.id, actionStatsKey(action))
   try:
     if action.widthFlag.len == 0:
       return startDirect(preparedRunQuotaCommand(action, config))
@@ -22017,7 +22037,7 @@ proc startRunQuotaProcess(action: BuildAction; config: BuildEngineConfig;
   ## (``runWithRunQuota``), as the inline path does for the whole build.
   let rq = ReproResourceRequest(
     label: action.id,
-    commandStatsId: action.commandStatsId,
+    commandStatsId: actionStatsKey(action),
     cpuMilli: action.cpuMilli,
     cpuMinMilli: action.cpuMinMilli,
     cpuPreferredMilli: action.cpuPreferredMilli,
@@ -22038,7 +22058,7 @@ proc runQuotaRequest*(action: BuildAction): ReproResourceRequest =
   ## the same request in ``startRunQuotaProcess``).
   ReproResourceRequest(
     label: action.id,
-    commandStatsId: action.commandStatsId,
+    commandStatsId: actionStatsKey(action),
     cpuMilli: action.cpuMilli,
     cpuMinMilli: action.cpuMinMilli,
     cpuPreferredMilli: action.cpuPreferredMilli,
@@ -22309,7 +22329,8 @@ proc finishInlineRunQuotaProcess(id, commandStatsId: string;
     ActionResult =
   result = ActionResult(id: id, launched: true)
   try:
-    let execution = process.finishCompleted()
+    # The execution is recorded under the action's task (`taskOf`).
+    let execution = process.finishCompleted(taskName = id)
     result.leaseId = execution.leaseId
     result.exitCode = execution.exitCode
     if execution.signaled:
@@ -24258,6 +24279,81 @@ proc measuredOutputBytes(action: BuildAction): int64 =
     except CatchableError:
       discard
 
+proc primaryOutputPath(action: BuildAction): string =
+  ## The action's first declared output, as a path; "" when it has none.
+  if action.outputs.len == 0:
+    return ""
+  let output = action.outputs[0]
+  if output.isAbsolute or action.cwd.len == 0: output
+  else: joinUnderCwd(action.cwd, output)
+
+proc anatomyCells(action: BuildAction): seq[ExtensionCellWire] =
+  ## ``output_role`` and the three section-role byte counts of version 2.
+  let path = primaryOutputPath(action)
+  let anatomy =
+    if path.len > 0: outputAnatomy(extendedPath(path))
+    else: OutputAnatomy(role: "other")
+  @[extText(anatomy.role),
+    (if anatomy.bytes.known: extInt(anatomy.bytes.code) else: extNull()),
+    (if anatomy.bytes.known: extInt(anatomy.bytes.data) else: extNull()),
+    (if anatomy.bytes.known: extInt(anatomy.bytes.debug) else: extNull())]
+
+proc emitRunCacheRows(session: ReproRunQuotaSession;
+                      runResult: BuildRunResult;
+                      actionsById: Table[string, BuildAction]) =
+  ## ``ext_repro_run_cache``: per compatibility key, how many of this run's
+  ## actions were cache HITS and the bytes they restored. A hit executes
+  ## nothing, so no ``ext_repro_action`` row can say it happened; this
+  ## run-keyed table does, keyed by RunQuota on the session's run.
+  ##
+  ## One row per key, numbered in key order, so the rows of a run are the
+  ## same whatever order the actions settled in. Best effort, like the
+  ## action rows: a refused declaration writes nothing and fails nothing.
+  if session.isNil or not session.active:
+    return
+  var byKey = initOrderedTable[string, tuple[kind, role: string;
+    hits, bytes: int64]]()
+  for item in runResult.results:
+    if item.launched or item.cacheDecision != cdHit:
+      continue
+    if item.id notin actionsById:
+      continue
+    let action = actionsById[item.id]
+    let toolIdentity = action.toolIdentityRefs.join(",")
+    let toolKind =
+      if action.toolIdentityRefs.len > 0: action.toolIdentityRefs[0]
+      else: ""
+    let key = compatibilityKey(actionKindName(action.kind),
+      action.commandStatsId, toolKind, toolIdentity, action.argv,
+      action.outputs)
+    var entry = byKey.getOrDefault(key, (kind: actionKindName(action.kind),
+      role: "", hits: 0'i64, bytes: 0'i64))
+    if entry.role.len == 0:
+      let path = primaryOutputPath(action)
+      entry.role =
+        if path.len > 0: outputAnatomy(extendedPath(path)).role
+        else: "other"
+    inc entry.hits
+    entry.bytes += measuredOutputBytes(action)
+    byKey[key] = entry
+  if byKey.len == 0:
+    return
+  if session.declareRunQuotaExtension(ReproRunCacheExtensionId,
+      ReproActionExtensionOwner, ReproRunCacheSchemaVersion,
+      reproRunCacheMigrations()).len > 0:
+    return
+  var keys: seq[string] = @[]
+  for key in byKey.keys:
+    keys.add(key)
+  keys.sort()
+  for index, key in keys:
+    let entry = byKey[key]
+    session.recordRunQuotaRunExtensionRow(uint32(index),
+      ReproRunCacheExtensionId, ReproRunCacheSchemaVersion,
+      reproRunCacheColumns(),
+      @[extText(key), extText(entry.kind), extText(entry.role),
+        extInt(entry.hits), extInt(entry.bytes)])
+
 proc emitActionExtensionRows(session: ReproRunQuotaSession;
                              runResult: BuildRunResult;
                              actionsById: Table[string, BuildAction]) =
@@ -24340,8 +24436,12 @@ proc emitActionExtensionRows(session: ReproRunQuotaSession;
         extInt(int64(item.evidence.depfileInputs.len)),
         extInt(int64(item.evidence.monitorReads.len)),
         extInt(int64(item.evidence.monitorWrites.len)),
-        extInt(int64(item.evidence.monitorProbes.len))
-      ])
+        extInt(int64(item.evidence.monitorProbes.len)),
+        # VERSION 2: the role of what the action produced and its bytes by
+        # section role, read from the output after the action settled
+        # (`output_anatomy`). NULL, never 0, where the output is not an
+        # object file or image the classifier reads.
+      ] & anatomyCells(action))
 
 # ---------------------------------------------------------------------------
 # The portable identity's static description of one action.
@@ -24695,6 +24795,49 @@ proc crossCheckoutSharingRefusal*(action: BuildAction;
     return "it declares no output, so another checkout has nothing to " &
       "put in place"
   ""
+
+proc recordFastNoopRunCache(config: BuildEngineConfig;
+                            runResult: BuildRunResult;
+                            actions: openArray[BuildAction];
+                            bypassedByEnvironment: bool) =
+  ## ``ext_repro_run_cache`` for a build the fast no-op path settled whole:
+  ## every action a hit, nothing launched, no session opened. The scheduler's
+  ## teardown writes these rows for every other build; this path returns
+  ## before it, so it opens a session of its own for them.
+  ##
+  ## NEVER AT THE BUILD'S COST, AND NEVER STARTING A DAEMON: only for a build
+  ## that would lease inline, only when the endpoint already answers its
+  ## Hello (a no-op build must not adopt or start one), and every failure is
+  ## swallowed.
+  if not config.inlineRunQuota or config.bypassRunQuota or
+      bypassedByEnvironment or getEnv("RUNQUOTA_BRIDGE_LEASE").len > 0:
+    return
+  var anyHit = false
+  for item in runResult.results:
+    if item.cacheDecision == cdHit and not item.launched:
+      anyHit = true
+      break
+  if not anyHit:
+    return
+  var session: ReproRunQuotaSession = nil
+  try:
+    if probeRunQuotaEndpoint().kind != refNone:
+      return
+    session = openRunQuotaSession(project = runQuotaSizingProject(),
+      entryPoint = runQuotaSizingEntryPoint(),
+      attribution = runQuotaAttribution())
+    var actionsById = initTable[string, BuildAction]()
+    for action in actions:
+      actionsById[action.id] = action
+    emitRunCacheRows(session, runResult, actionsById)
+  except CatchableError:
+    discard
+  finally:
+    if not session.isNil:
+      try:
+        session.close()
+      except CatchableError:
+        discard
 
 proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # A terminating signal (SIGINT, SIGTERM, SIGHUP) that arrives while this
@@ -27363,6 +27506,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     finishChildCpuStat()
     runResult.stats = stats
     noteRunQuotaBypassPolicy()
+    # Its hits, which no execution records (`recordFastNoopRunCache`).
+    recordFastNoopRunCache(config, runResult, buildGraph.actions,
+      runQuotaBypassedByEnvironment())
     return runResult
 
   # THE FALL-THROUGH. Everything below is the scheduler, and reaching it means
@@ -27995,7 +28141,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     try:
       inlineRunQuotaSession = openRunQuotaSession(
         project = runQuotaSizingProject(),
-        entryPoint = runQuotaSizingEntryPoint())
+        entryPoint = runQuotaSizingEntryPoint(),
+        # WHAT THE RUN WAS BUILT FROM, read from git once by the build
+        # command (`setRunQuotaAttribution`); empty -- NULL -- otherwise.
+        attribution = runQuotaAttribution())
       inlineRunQuotaSessionOpen = true
       # The memory cap of every action this session launches, resolved once
       # for the build (`buildMemoryCapPolicy`).
@@ -32145,7 +32294,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             item.queuedRunQuotaProcess.cancelQueued()
         of rpkInlineRunQuota:
           if item.runQuotaProcess.active and not item.runQuotaProcess.completed:
-            discard item.runQuotaProcess.cancelAndWait()
+            discard item.runQuotaProcess.cancelAndWait(taskName = item.id)
         of rpkInlineRunQuotaFailed:
           discard
         of rpkMonitorHost:
@@ -32167,6 +32316,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # it could not establish as completed or released -- not only why.
         teardownFailures.add("stopping action " & item.id & identities &
           ": " & err.msg)
+    # A BUILD THAT LAUNCHED NOTHING still has a run to record when its
+    # actions were cache hits (`emitRunCacheRows`): the session is opened
+    # for it now, on the terms an action's launch would have opened it, and
+    # never at the cost of the build (a failure here records nothing).
+    if not inlineRunQuotaSessionOpen and config.inlineRunQuota and
+        not effectiveBypassRunQuota and
+        runResult.results.anyIt(it.cacheDecision == cdHit and not it.launched):
+      try:
+        discard tryEnsureInlineRunQuotaSession()
+      except CatchableError:
+        discard
     if inlineRunQuotaSessionOpen:
       # The last build-wait pressure report, before the session closes:
       # whatever is still in flight ends here.
@@ -32177,6 +32337,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       except CatchableError:
         discard
       emitActionExtensionRows(inlineRunQuotaSession, runResult, actionsById)
+      emitRunCacheRows(inlineRunQuotaSession, runResult, actionsById)
       # The daemon refuses to close a session that still owns leases, and
       # that refusal is correct: it is kept verbatim in the collected text,
       # never swallowed, so the build stays failed and says why.

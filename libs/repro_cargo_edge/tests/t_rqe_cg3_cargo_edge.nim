@@ -31,6 +31,19 @@ suite "a rustc command line names a unit":
       "--error-format=json", "--crate-type", "bin", "build.rs"])
     check statsKeyOf(script.unit) == "rustc/build_script_build/bin/o0"
 
+  test "a long crate name keeps its own key within RunQuota's 64 bytes":
+    # RunQuota cuts a key past 64 bytes without an error, so two crates
+    # whose keys share their first 64 bytes would pool one history.
+    let shared = "a_crate_with_a_very_long_name_that_runs_past_the_limit_"
+    let first = rustcUnitOf(@["--crate-name", shared & "first",
+      "--error-format=json", "--crate-type", "lib"]).unit
+    let second = rustcUnitOf(@["--crate-name", shared & "second",
+      "--error-format=json", "--crate-type", "lib"]).unit
+    check statsKeyOf(first) != statsKeyOf(second)
+    check statsKeyOf(first).len == 64
+    check statsKeyOf(second).len == 64
+    check statsKeyOf(first).startsWith("rustc/" & shared[0 .. 20])
+
   test "no crate type is a binary, several are joined, -O is opt level 2":
     let json = "--error-format=json"
     check rustcUnitOf(@["--crate-name", "a", json, "-O"]).unit.kind == "bin"

@@ -47,7 +47,7 @@ const CatalogTarballModules* = [
     "clippy", "cmake", "composer", "coreutils_install", "crystal", "curl",
     "dotnet_sdk", "electron_builder_nsis",
     "electron_builder_nsis_resources", "electron_builder_win_code_sign",
-    "elixir", "emcc", "ergo", "erl", "erlang", "erlc", "escript", "forc",
+    "elixir", "ergo", "erl", "erlang", "erlc", "escript", "forc",
     "foundry", "fpc", "gcc",
     "gcc_winlibs", "gh", "ghc", "git", "go", "gradle", "gzip",
     "host_system_tools", "iex", "innounp", "jdk", "jq", "just", "lessmsi",

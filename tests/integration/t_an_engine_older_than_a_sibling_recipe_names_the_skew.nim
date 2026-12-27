@@ -20,8 +20,11 @@
 ##
 ##   <scratch>/ws/consumer     a git checkout with a bare origin; repro.nim
 ##                             says `uses: "newer-dsl"`; for the gate case it
-##                             also commits a repro.lock pinning newer-dsl,
-##                             refreshed while newer-dsl was a plain library
+##                             also commits a repro.lock pinning newer-dsl at
+##                             its current HEAD (refreshed while newer-dsl was
+##                             a plain library, then moved to the revision a
+##                             newer reprobuild would have locked), so the
+##                             skew is the only refusal the gate can give
 ##   <scratch>/ws/newer-dsl    a reprobuild-SHAPED tree (the DSL marker
 ##                             module, `repro_core.nim` and `reprobuild.nimble`
 ##                             stating its version) whose recipe calls the DSL
@@ -120,7 +123,8 @@ proc buildFixture(siblingVersion: string; committedLock = false): Fixture =
   ## refreshed while the sibling is still a plain library recipe -- the
   ## state before the sibling moved to a newer reprobuild -- and the sibling
   ## then moves, exactly as a workspace checkout does when it is synced
-  ## ahead of the `repro` that runs the hooks.
+  ## ahead of the `repro` that runs the hooks. The lock's pin follows it
+  ## there, as a lock refreshed by that newer reprobuild records it.
   result.gitBin = findExe("git")
   result.reproBin = reproBinary()
   result.scratch = createTempDir("repro-engine-recipe-skew-", "")
@@ -151,14 +155,17 @@ proc buildFixture(siblingVersion: string; committedLock = false): Fixture =
   discard result.git(result.consumer, "symbolic-ref", "HEAD",
     "refs/heads/main")
   writeDependencyRecipe(result.consumer, [SiblingName], library = false)
+  discard result.git(result.consumer, "add", "-A")
+  discard result.git(result.consumer, "commit", "-q", "-m", "seed consumer")
+  # Refreshed after the recipe is committed, so the lock's self entry names
+  # a commit the push publishes.
+  let plainLibraryRevision =
+    if committedLock: result.git(result.sibling, "rev-parse", "HEAD") else: ""
   if committedLock:
     let refresh = refreshCommittedLock(result.reproBin, result.consumer)
     if refresh.code != 0:
       raise newException(OSError, "repro lock refresh in " &
         result.consumer & " exited " & $refresh.code & ":\n" & refresh.output)
-  discard result.git(result.consumer, "add", "-A")
-  discard result.git(result.consumer, "commit", "-q", "-m", "seed consumer")
-  discard result.git(result.consumer, "push", "-q", "origin", "HEAD:main")
   # The sibling becomes a reprobuild tree at `siblingVersion`.
   writeReprobuildShapedSibling(result.sibling, siblingVersion)
   discard result.git(result.sibling, "add", "-A")
@@ -166,6 +173,23 @@ proc buildFixture(siblingVersion: string; committedLock = false): Fixture =
     "reprobuild " & siblingVersion)
   discard result.git(result.sibling, "push", "-q", "origin", "HEAD:main")
   result.siblingRevision = result.git(result.sibling, "rev-parse", "HEAD")
+  if committedLock:
+    # The lock pins the sibling at the revision it moved to, as a lock
+    # refreshed by the newer reprobuild that sibling needs would. The skew
+    # is then the push's only defect: the gate refuses a lock whose pins
+    # need no compile to fault (a stale or malformed pin) before it compiles
+    # anything (Unified-Locking-And-Hooks.md §13.5, "refusals that need no
+    # compile come first"), and only a compile meets the skew.
+    let lockPath = result.consumer / "repro.lock"
+    let lock = readFile(lockPath)
+    if plainLibraryRevision notin lock:
+      raise newException(OSError, "the refreshed lock does not pin " &
+        SiblingName & " at " & plainLibraryRevision & ":\n" & lock)
+    writeFile(lockPath, lock.replace(plainLibraryRevision,
+      result.siblingRevision))
+    discard result.git(result.consumer, "add", "repro.lock")
+    discard result.git(result.consumer, "commit", "-q", "-m", "lock")
+  discard result.git(result.consumer, "push", "-q", "origin", "HEAD:main")
 
 proc runGate(fx: Fixture): tuple[code: int; report: JsonNode; output: string] =
   let head = fx.git(fx.consumer, "rev-parse", "HEAD")

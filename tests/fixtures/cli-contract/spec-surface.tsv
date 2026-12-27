@@ -108,7 +108,9 @@ env	repro tasks	REPROBUILD_WORK_ROOT
 command	repro graph
 flag	repro graph	--action-cache-root
 flag	repro graph	--all
+flag	repro graph	--artifact
 flag	repro graph	--build
+flag	repro graph	--closure
 flag	repro graph	--dot
 flag	repro graph	--focus
 flag	repro graph	--format
@@ -121,6 +123,7 @@ flag	repro graph	--run
 flag	repro graph	--target
 flag	repro graph	--tool-provisioning
 flag	repro graph	--tool-provisioning-for
+flag	repro graph	--unit
 flag	repro graph	--view
 flag	repro graph	--work-root
 env	repro graph	REPROBUILD_ACTION_CACHE_ROOT
@@ -143,8 +146,11 @@ flag	repro deps refresh	--project
 command	repro stats
 flag	repro stats	--action-cache-root
 flag	repro stats	--baseline
+flag	repro stats	--bundle
 flag	repro stats	--by
 flag	repro stats	--candidate
+flag	repro stats	--cargo-target
+flag	repro stats	--closure
 flag	repro stats	--db
 flag	repro stats	--format
 flag	repro stats	--id

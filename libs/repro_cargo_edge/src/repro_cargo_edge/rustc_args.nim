@@ -11,6 +11,8 @@
 
 import std/strutils
 
+import repro_core/command_stats_key
+
 type
   RustcUnit* = object
     crateName*: string
@@ -107,4 +109,11 @@ func statsKeyOf*(unit: RustcUnit): string =
   ## a library, as a test harness or as a build script is a different unit
   ## with a different cost, and a dev and a release compile of it differ again,
   ## so the key carries the crate type and the optimisation level.
-  "rustc/" & unit.crateName & "/" & unit.kind & "/o" & unit.optLevel
+  ##
+  ## A crate name may be long (and a crate type list such as
+  ## ``lib+rlib+cdylib`` adds to it), and RunQuota cuts a key past 64 bytes
+  ## without an error, which would pool two units' histories. The key goes
+  ## through ``boundedCommandStatsKey`` (``repro_core/command_stats_key``),
+  ## the rule every reprobuild key builder shares.
+  boundedCommandStatsKey(
+    "rustc/" & unit.crateName & "/" & unit.kind & "/o" & unit.optLevel)
