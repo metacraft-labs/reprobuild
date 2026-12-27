@@ -86,12 +86,10 @@ proc checkDeclaredAsMeasured(declaration: JsonNode; first, again,
                              second: BuildRun) =
   ## The comparison every fixture makes; see the module comment.
   ##
-  ## Actions are matched by id. A CMake build directory's build report names
-  ## a link `link-<target>` where the graph inspection the declaration comes
-  ## from names it `<target>` (a known mismatch between the two routes: the
-  ## inspection applies the build file's target aliases to the action ids),
-  ## so every action the build ran must also be accounted for by count: the
-  ## build ran as many actions as the declaration lists.
+  ## Actions are matched by id: the declaration lists exactly the actions the
+  ## second checkout's build report lists, under the same ids (the graph
+  ## inspection lowers the graph the build lowers; see
+  ## `t_cmake_build_report_and_graph_inspection_name_actions_alike`).
   checkpoint("declaration:\n" & pretty(declaration))
   checkpoint("second checkout:\n" & second.allEngineReasons())
   require first.code == 0
@@ -100,7 +98,10 @@ proc checkDeclaredAsMeasured(declaration: JsonNode; first, again,
   let shareable = declaredShareable(declaration)
   let ids = declaredIds(declaration)
   require ids.len > 0
-  check second.edges.len == ids.len
+  var reportIds = initHashSet[string]()
+  for id in second.edges.keys:
+    reportIds.incl(id)
+  check reportIds == toHashSet(ids)
   var cachedHere = 0
   for id, edge in again.edges:
     if edge.cacheDecision == "cdHit":
@@ -115,7 +116,7 @@ proc checkDeclaredAsMeasured(declaration: JsonNode; first, again,
       check second.launched(id)
   if declaration["sharing"].getStr() == "none":
     # Nothing is declared shareable, so the second checkout executed every
-    # action, whatever the report calls it.
+    # action.
     for id, edge in second.edges:
       check edge.launched
   # Vacuity guard: the first checkout's own repeat build was served.

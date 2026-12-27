@@ -2878,6 +2878,43 @@ proc callArgEncodedValue*(call: PublicCliCall; flagName: string):
       return (present: true, value: arg.encodedValue)
   (present: false, value: "")
 
+var implicitTargetNamesSuppressed = 0
+  ## Depth of ``withoutImplicitTargetNames`` blocks currently open. While
+  ## it is above zero, a typed-tool call emits an anonymous edge.
+
+proc beginSuppressingImplicitTargetNames*() {.dynOrStatic.} =
+  ## Open a ``withoutImplicitTargetNames`` block (use the template).
+  inc implicitTargetNamesSuppressed
+
+proc endSuppressingImplicitTargetNames*() {.dynOrStatic.} =
+  ## Close a ``withoutImplicitTargetNames`` block (use the template).
+  if implicitTargetNamesSuppressed > 0:
+    dec implicitTargetNamesSuppressed
+
+template withoutImplicitTargetNames*(body: untyped) =
+  ## Emit the edges of ``body`` without the implicit target names the
+  ## basename rule gives them. A tool's ``implicitTargetName`` hook still
+  ## names its edge, so use the block only around tools that have none
+  ## (binutils ``ar``, ``zig ar`` and ``nim c`` have none).
+  ##
+  ## For a second variant of an artifact whose primary edge already
+  ## carries the name. ``c_library`` under ``linkKind both`` writes
+  ## ``lib<n>.a`` beside the shared library, and a recipe may build
+  ## ``test-bin/ct`` beside ``bin/ct``: the basename rule gives both edges
+  ## of each pair one name, which is an error within one package. The
+  ## anonymous edge stays in the graph and can still be named with
+  ## ``target "name", handle``.
+  ##
+  ## The block settles the name only. Two ``nim c`` edges whose outputs
+  ## share a basename also default to one nimcache, so give the variant a
+  ## ``nimcache`` of its own. An executable with a ``cli:`` section still
+  ## refuses a second Nim compile of its basename, anonymous or not.
+  beginSuppressingImplicitTargetNames()
+  try:
+    body
+  finally:
+    endSuppressingImplicitTargetNames()
+
 proc computeImplicitTargetNames*(call: PublicCliCall;
                                   outputFlags: openArray[string]):
     seq[string] {.dynOrStatic.} =
@@ -2886,6 +2923,11 @@ proc computeImplicitTargetNames*(call: PublicCliCall;
   ## the basename + extension-stripping rule. Flags whose values were
   ## not supplied at the call site contribute no entry. ``seq[string]``
   ## flags expand to one entry per element (in declaration order).
+  ##
+  ## Inside ``withoutImplicitTargetNames`` the result is empty: the edge
+  ## is anonymous.
+  if implicitTargetNamesSuppressed > 0:
+    return
   for flagName in outputFlags:
     var matched = false
     for arg in call.arguments:

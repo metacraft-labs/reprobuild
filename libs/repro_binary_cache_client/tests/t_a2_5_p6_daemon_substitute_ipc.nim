@@ -352,3 +352,94 @@ suite "A2.5 P6 — daemon substitute over real IPC":
 
     try: removeDir(clientRoot) except CatchableError: discard
     try: removeDir(serverRoot) except CatchableError: discard
+
+suite "a substitute request keeps its trust setting through the daemon":
+  test "the request body carries enforceTrust; without it, it reads true":
+    for value in [true, false]:
+      let req = DaemonSubstituteIpcRequest(
+        rootEntryKeyHex: @["00"],
+        endpoint: DaemonSubstituteIpcEndpoint(
+          baseUrl: "http://127.0.0.1:1", priority: 10, enforceTrust: value))
+      let back = parseSubstituteRequestBody(substituteRequestBody(req))
+      check back.endpoint.enforceTrust == value
+    # A body written before the field existed ends after singleWriterMode.
+    let older = DaemonSubstituteIpcRequest(rootEntryKeyHex: @["00"],
+      endpoint: DaemonSubstituteIpcEndpoint(baseUrl: "http://127.0.0.1:1"))
+    var body = substituteRequestBody(older)
+    body.setLen(body.len - 1)
+    check parseSubstituteRequestBody(body).endpoint.enforceTrust
+    # The conversion on each side of the wire keeps it.
+    for value in [true, false]:
+      let ep = SubstituteEndpoint(baseUrl: "http://127.0.0.1:1",
+                                  enforceTrust: value)
+      check fromIpcEndpoint(toIpcEndpoint(ep)).enforceTrust == value
+
+  test "a cache with no trusted signer is refused through the daemon":
+    randomize()
+    let port = pickPort()
+    let serverRoot = getTempDir() / ("a2_5_p6_ipc_trust_srv_" & $rand(999_999))
+    let clientRoot = getTempDir() / ("a2_5_p6_ipc_trust_cli_" & $rand(999_999))
+    removeDir(serverRoot); removeDir(clientRoot)
+    createDir(serverRoot); createDir(clientRoot)
+
+    var state = openBinaryCacheServer(serverRoot)
+    let R = buildMember(state, "R", @[], 31)
+    let pubKey = state.producerKeypair.publicKey
+    close(state)
+
+    let srvProc = startServer(serverRoot, port)
+    defer:
+      try: srvProc.terminate() except CatchableError: discard
+      try: srvProc.close() except CatchableError: discard
+    check waitForListener(port)
+
+    let endpointStr = pickEmbeddedEndpoint("ipc-trust")
+    let cfg = defaultConfig(clientRoot,
+      @[SubstituteEndpoint(baseUrl: "http://127.0.0.1:" & $port,
+                           enforceTrust: true)])
+    let svc = newDaemonSubstituteService(cfg)
+    defer: svc.close()
+    installDaemonSubstituteIpcExecutor(svc)
+
+    var stopFlag = false
+    var ready = false
+    var reqCount = 0
+    var daemonThread: Thread[EmbeddedDaemonArgs]
+    createThread(daemonThread, runEmbeddedDaemon,
+      (endpoint: endpointStr,
+       stopFlag: addr stopFlag,
+       ready: addr ready,
+       reqCount: addr reqCount))
+    defer:
+      stopFlag = true
+      joinThread(daemonThread)
+    let readyDeadline = epochTime() + 5.0
+    while not ready and epochTime() < readyDeadline:
+      sleep(20)
+    check ready
+
+    # The planted entry is signed by the server's producer key, which this
+    # endpoint does not list: with enforceTrust nobody is trusted.
+    let untrusted = substituteViaDaemon(R.entryKeyHex,
+      SubstituteEndpoint(baseUrl: "http://127.0.0.1:" & $port,
+                         enforceTrust: true),
+      daemonEndpoint = endpointStr)
+    check not untrusted.ok
+    check "not trusted for this cache" in untrusted.reason
+    check untrusted.realizedCasPaths.len == 0
+    for outcome in untrusted.outcomes:
+      check not outcome.ok
+
+    # Control: the same request with the publisher's key listed succeeds.
+    let trusted = substituteViaDaemon(R.entryKeyHex,
+      SubstituteEndpoint(baseUrl: "http://127.0.0.1:" & $port,
+                         trustedSigners: @[pubKey], enforceTrust: true),
+      daemonEndpoint = endpointStr)
+    check trusted.ok
+    check trusted.realizedCasPaths.len == 1
+    for path in trusted.realizedCasPaths:
+      check fileExists(path)
+    check reqCount == 2
+
+    try: removeDir(clientRoot) except CatchableError: discard
+    try: removeDir(serverRoot) except CatchableError: discard

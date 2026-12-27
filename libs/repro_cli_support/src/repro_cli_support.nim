@@ -44,6 +44,8 @@ import repro_cli_support/progress_heartbeat
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
+import repro_cli_support/layout_views
+from repro_layout_analysis/footprint import FootprintRequest
 import repro_cli_support/shell_invocation
 import repro_cli_support/stdin_terminal
 # The contract tokens earlier releases generated (CLI/hooks.md §"Re-anchoring
@@ -57,6 +59,7 @@ import repro_cli_support/producer_gitlink_sources
 import repro_cli_support/cli_program
 # The role processes whose command lines test binaries also serve.
 import repro_cli_support/runquota_helper_cli
+import repro_cli_support/run_attribution
 import repro_cli_support/profile_helper_cli
 import repro_cli_support/cache_cli
 import repro_cli_support/test_counts
@@ -82,6 +85,7 @@ import repro_core/ambient_execution
 import repro_core/process_exec
 import repro_core/cli_images
 import repro_core/nix_configuration_env
+import repro_core/command_stats_key
 import repro_core/source_root
 import repro_core/variant_assignments
 from ct_test_nim_unittest/tests_fragment import PerTestRequest,
@@ -15330,6 +15334,70 @@ proc profilesPortability[T](profiles: openArray[T]): string =
   elif anyPortable and anyLocal: "mixed"
   else: "local-only"
 
+type
+  CmakeDirectRoute = object
+    ## The Tier 2a / 2c route (Provider-Compile-Tiering.md §"2a" and §"2c"):
+    ## a CMake build directory whose ``trycompile.rbsz`` is graphed by the
+    ## shipped ``repro-cmake-trycompile-provider`` instead of by compiling
+    ## the ``reprobuild.nim`` the generator writes beside it.
+    metadataPath: string
+    providerBinary: string
+
+  CmakeDirectGraph = object
+    ## What the direct provider produced for one project root.
+    metadata: TryCompileMetadata
+    identity: PathOnlyBuildIdentity
+    refresh: ProviderRefreshReport
+
+proc cmakeDirectRoute(projectRoot, publicCliPath: string;
+                      mode: ToolProvisioningMode): Option[CmakeDirectRoute] =
+  ## Whether a build of ``projectRoot`` takes the direct-provider route.
+  ##
+  ## THE ONE PREDICATE, used by ``executeBuildTarget`` and by
+  ## ``prepareBuildGraphInspection``. The two files the generator writes do
+  ## not describe the same graph: ``reprobuild.nim`` names a link-only
+  ## target with a one-action ``target(name, link)``, which renames the edge
+  ## (``DirectTargetAliases``), while the envelope lists the target's compile
+  ## and link actions and so renames nothing. The action id is part of the
+  ## action's key, so an inspection that graphed ``reprobuild.nim`` while the
+  ## build graphed the envelope named every link differently from the build
+  ## report and computed the key of an action the build never ran. Whichever
+  ## file the build reads, the inspection must read it too, and deciding it
+  ## in one place is what keeps that true.
+  ##
+  ## The route needs path-only tool provisioning (the envelope's actions are
+  ## inline-exec with resolved compiler paths), the envelope, and the
+  ## provider binary installed beside this ``repro``.
+  let metadataPath = projectRoot / "trycompile.rbsz"
+  if mode != tpmPathOnly or not fileExists(extendedPath(metadataPath)):
+    return none(CmakeDirectRoute)
+  let providerBinary = siblingTryCompileProviderPath(publicCliPath)
+  if providerBinary.len == 0:
+    return none(CmakeDirectRoute)
+  some(CmakeDirectRoute(metadataPath: metadataPath,
+    providerBinary: providerBinary))
+
+proc refreshCmakeDirectGraph(route: CmakeDirectRoute;
+                             projectRoot, outDir, pathEnv: string):
+    CmakeDirectGraph =
+  ## Run (or reuse) the direct provider's graph for ``projectRoot``, under the
+  ## identity a build of it is lowered against. Shared by the build and the
+  ## graph inspection so both see one snapshot in one provider-graph store.
+  result.metadata = decodeTryCompileMetadata(
+    toBytes(readFile(extendedPath(route.metadataPath))))
+  result.identity = cmakeDirectBuildIdentity(result.metadata, pathEnv)
+  result.refresh = refreshReadableProviderGraph(RefreshConfig(
+    storeRoot: providerGraphStoreRoot(outDir / "provider-graph"),
+    projectId: TryCompileProviderPackageName,
+    providerBinaryPath: route.providerBinary,
+    providerArtifactId: TryCompileProviderArtifactId,
+    rootEntryPointId: TryCompileProviderRootEntryPointId,
+    rootArguments: projectRoot,
+    namespace: TryCompileProviderNamespace,
+    lockSliceId: digestHex(result.identity.interfaceFingerprint),
+    activity: "build",
+    providerWorkingDir: projectRoot))
+
 proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
                         publicCliPath: string;
                         selectDefaultAction = false;
@@ -16462,11 +16530,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
   # artifact id is a constant per ``repro`` release so every TryCompile
   # against the same toolchain shares a cache key.
   # Per Provider-Compile-Tiering.md §"2a — repro-cmake-trycompile-provider".
-  let tryCompileMetaPath = result.projectRoot / "trycompile.rbsz"
-  let tryCompileProviderBinary = siblingTryCompileProviderPath(publicCliPath)
-  if mode == tpmPathOnly and
-      fileExists(extendedPath(tryCompileMetaPath)) and
-      tryCompileProviderBinary.len > 0:
+  # The route decision and the graph refresh are ``cmakeDirectRoute`` /
+  # ``refreshCmakeDirectGraph``, which the graph inspection calls too.
+  let directRoute = cmakeDirectRoute(result.projectRoot, publicCliPath, mode)
+  if directRoute.isSome:
+    let tryCompileMetaPath = directRoute.get().metadataPath
+    let tryCompileProviderBinary = directRoute.get().providerBinary
     invocationFastPath =
       if prepareOnly: "tier2c-direct-prepare"
       else: "tier2a-trycompile-direct"
@@ -16476,22 +16545,12 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
     logSummary("providerBinary: " & tryCompileProviderBinary)
     logSummary("providerArtifact: " & TryCompileProviderArtifactId)
     logSummary("runQuotaSocket: " & runQuotaSocketDiagnostic())
-    let metadata = decodeTryCompileMetadata(
-      toBytes(readFile(extendedPath(tryCompileMetaPath))))
-    let synthIdentity = cmakeDirectBuildIdentity(metadata, pathEnv)
     let providerGraphStart = statStart(statsEnabled)
     progressRenderer.renderPhase("refreshing trycompile provider graph")
-    let refresh = refreshReadableProviderGraph(RefreshConfig(
-      storeRoot: providerGraphStoreRoot(outDir / "provider-graph"),
-      projectId: TryCompileProviderPackageName,
-      providerBinaryPath: tryCompileProviderBinary,
-      providerArtifactId: TryCompileProviderArtifactId,
-      rootEntryPointId: TryCompileProviderRootEntryPointId,
-      rootArguments: result.projectRoot,
-      namespace: TryCompileProviderNamespace,
-      lockSliceId: digestHex(synthIdentity.interfaceFingerprint),
-      activity: "build",
-      providerWorkingDir: result.projectRoot))
+    let directGraph = refreshCmakeDirectGraph(directRoute.get(),
+      result.projectRoot, outDir, pathEnv)
+    let synthIdentity = directGraph.identity
+    let refresh = directGraph.refresh
     finishStat(buildStats, statsEnabled, "repro provider graph refresh",
       providerGraphStart)
     logSummary("providerGraphSnapshot: " & refresh.persistedSnapshotPath)
@@ -37928,6 +37987,14 @@ proc runBuildCommandBody(args: openArray[string]; publicCliPath: string;
   let targetWasOmitted = resolved.targetWasOmitted
   if target.len == 0:
     target = "."
+  # THE CHECKOUT THIS BUILD'S RUNQUOTA RUNS ARE ATTRIBUTED TO: the
+  # project's, not the directory `repro` was started in, read from git once
+  # (`run_attribution.gitAttribution`). Set before anything opens a session,
+  # the recipe compile's included, so every run of the build names it.
+  try:
+    setRunQuotaAttribution(gitAttribution(buildLockProjectDir(target)))
+  except CatchableError:
+    discard
 
   # ----------------------------------------------------------------
   # MO-1 — ``--print-solved-graph`` no-build inspection. Prints the solved
@@ -38931,14 +38998,61 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   var parsedTarget = parseBuildTarget(target)
   parsedTarget.modulePath = absolutePath(parsedTarget.modulePath)
   let modulePath = parsedTarget.modulePath
-  if not fileExists(extendedPath(modulePath)):
-    raise newException(IOError, "build target module not found: " & modulePath)
   let outDir = outputDirForTarget(parsedTarget, workRoot)
   let projectRoot = projectRootForModule(modulePath)
   result.target = target
   result.modulePath = modulePath
   result.projectRoot = projectRoot
   result.outDir = outDir
+
+  # A CMake build directory the build graphs through the direct provider is
+  # inspected through it as well: the generated ``reprobuild.nim`` beside the
+  # envelope names its links differently, and the action id is part of the
+  # key (see ``cmakeDirectRoute``). Like the build, the route needs no
+  # ``reprobuild.nim`` at all, and it merges no project extensions.
+  let directRoute = cmakeDirectRoute(projectRoot, publicCliPath, mode)
+  if directRoute.isSome:
+    let route = directRoute.get()
+    let directGraph = refreshCmakeDirectGraph(route, projectRoot, outDir,
+      getEnv("PATH"))
+    result.interfacePath = route.metadataPath
+    result.toolProvisioning = tpmPathOnly
+    result.toolIdentity = directGraph.identity
+    result.providerBinaryPath = route.providerBinary
+    result.providerArtifactId = TryCompileProviderArtifactId
+    result.snapshot = directGraph.refresh.snapshot
+    result.providerGraphSnapshotPath =
+      directGraph.refresh.persistedSnapshotPath
+    result.providerInvocations = directGraph.refresh.invoked.len
+    result.providerGraphCacheHit = directGraph.refresh.invoked.len == 0
+    result.defaultActionId = defaultBuildActionId(result.snapshot)
+    result.targetExportTable = aggregateTargetExportTable(result.snapshot)
+    for fragment in result.snapshot.fragments:
+      for node in fragment.nodes:
+        if node.kind == gnkMetadata and
+            node.stableName == "reprobuild.build-target.v1":
+          let targetDef = decodeBuildTargetPayload(toBytes(node.payload))
+          if result.explicitTargetNames.find(targetDef.name) < 0:
+            result.explicitTargetNames.add(targetDef.name)
+    if not lowerGraph:
+      return
+    var selectedActionId =
+      if selectedActionOverride.len > 0: selectedActionOverride
+      else: parsedTarget.selectedActionId
+    if selectDefaultAction and selectedActionId.len == 0:
+      selectedActionId = result.defaultActionId
+    result.selectedActionId = selectedActionId
+    # Lowered exactly as the build's direct route lowers it: the same
+    # snapshot, identity and selector, and no lowered-graph cache, which
+    # that route does not consult either.
+    let lowered = lowerProviderSnapshot(result.snapshot, result.toolIdentity,
+      projectRoot, selectedActionId)
+    result.actions = lowered.actions
+    result.pools = lowered.pools
+    return
+
+  if not fileExists(extendedPath(modulePath)):
+    raise newException(IOError, "build target module not found: " & modulePath)
 
   let interfacePath = outDir / "project-interface.rbsz"
   let stubPath = outDir / "project-interface.nim"
@@ -40795,7 +40909,9 @@ proc toolRankJson(projectRoot, storePath, metric: string; top: int;
     # re-derived from a graph the measurement never saw.
     var toolId = rollup.statsKey
     if toolId.len == 0 and graphById.hasKey(actionId):
-      toolId = graphById[actionId].commandStatsId
+      # Bounded as the lease was requested (``runQuotaStatsKey``), so a
+      # graph-derived id groups with the rows recorded under it.
+      toolId = boundedCommandStatsKey(graphById[actionId].commandStatsId)
     if toolId.len == 0:
       toolId = "unknown-command-shape"
     var item = tools.getOrDefault(toolId)
@@ -41381,6 +41497,58 @@ proc layoutReplayActions(info: BuildGraphInspection;
     r.cost = readCost(gitRoot, reads)
     result.add r
 
+proc runStatsFootprint(conf: ReproCommandLineStats; projectRoot: string;
+                       mode: ToolProvisioningMode; publicCliPath: string;
+                       json: bool): int =
+  ## ``repro stats footprint`` (T1 of Build-Layout-Analysis-And-Search):
+  ## the buckets of the project's storage. The graph, when the project has
+  ## one, says which build outputs are declared; without it the build
+  ## directory's files are counted but not judged.
+  var req = FootprintRequest()
+  var gaps: seq[string] = @[]
+  req.cargoTargets = cargoTargetsOf(projectRoot, conf.cargoTarget)
+  for b in conf.bundle:
+    req.bundles.add absolutePath(b)
+  for c in conf.closure:
+    for p in nixClosurePaths(c, gaps):
+      req.devEnvClosure.add p
+  let actionCacheRoot = currentActionCacheRoot()
+  if actionCacheRoot.len > 0 and dirExists(actionCacheRoot):
+    req.actionCacheRoots.add actionCacheRoot
+  if fileExists(projectRoot / "repro.nim"):
+    var autoRunQuota = startAutoRunQuotaIfNeeded(runQuotaBypassedByEnv())
+    try:
+      let info = prepareBuildGraphInspection(projectRoot, mode, publicCliPath,
+        selectDefaultAction = true, workRoot = conf.workRoot)
+      req.graphKnown = true
+      # The cache portability `repro build` reports for the same graph: from
+      # the provisioning mode, and for nix and scoop from the resolved tool
+      # profiles. `path` tools are local-only, so is the cache built with them.
+      req.actionPortability =
+        case info.toolProvisioning
+        of tpmNix, tpmScoop: profilesPortability(info.toolIdentity.profiles)
+        of tpmTarball:
+          if info.toolIdentity.profiles.anyIt(it.cachePortability != cpPortable): "mixed"
+          else: "portable"
+        of tpmUnspecified: ""
+        else: "local-only"
+      for action in info.actions:
+        for output in action.outputs:
+          req.declaredOutputs.add(
+            if isAbsolute(output): output else: info.projectRoot / output)
+      if info.outDir.len > 0 and dirExists(info.outDir):
+        req.buildDirs.add info.outDir
+    except CatchableError as e:
+      gaps.add "the build graph could not be read, so build outputs are " &
+        "not told apart from stale files: " & e.msg
+    finally:
+      releaseAutoRunQuotaProcess(autoRunQuota)
+  if req.actionPortability.len == 0:
+    gaps.add "the project's tool provisioning, and so its cache portability, " &
+      "is not known: outputs, intermediates and the action cache report " &
+      "portability unknown"
+  runFootprint(req, projectRoot, json, gaps)
+
 proc runStatsCommand(conf: ReproCommandLineStats; publicCliPath: string): int =
   ## ``repro stats [view]``. The command line is parsed from repro's
   ## description (``repro_cli_support/cli_description``): ``view`` is one of
@@ -41441,6 +41609,10 @@ proc runStatsCommand(conf: ReproCommandLineStats; publicCliPath: string): int =
     return runStatsReplayGraph(projectRoot, conf.commits, actions,
       format == sofJson, graphInfo.isSome)
   else: discard
+  if view == "footprint":
+    # Present-state storage: no RunQuota rows are read.
+    return runStatsFootprint(conf, projectRoot, mode, publicCliPath,
+      format == sofJson)
   let storePath = derivedStatsStorePath(projectRoot)
   # ONE QUERY PER INVOCATION, AND EVERY VIEW BELOW RENDERS FROM IT.
   # ``runquotad`` is the only sanctioned reader of the observation store,
@@ -42169,6 +42341,18 @@ proc runGraphCommand(conf: ReproCommandLineGraph; publicCliPath: string): int =
     setActionCacheRootOverride(conf.actionCacheRoot)
   let format = inspectionFormat(conf.format, conf.json, allowDot = true,
     dot = conf.dot)
+  if view in ["sections", "duplication"]:
+    if format == gofDot:
+      raise newException(ValueError, "dot format is not supported for --view=" & view)
+    if conf.artifact.len > 0:
+      # Named artifacts need no graph: the view reads the files only.
+      var roots: seq[string] = @[]
+      for a in conf.artifact: roots.add absolutePath(a)
+      return runLayoutGraphView(view, roots, getCurrentDir(), conf.unit,
+        conf.closure, format == gofJson, rootsFromGraph = false)
+  elif conf.unit.len > 0 or conf.closure.len > 0 or conf.artifact.len > 0:
+    raise newException(ValueError,
+      "--artifact, --unit and --closure belong to --view=sections and --view=duplication")
   let targetWasOmitted = target.len == 0
   # Named-Targets M5: if the first positional is a bare or
   # qualified name (not a path/fragment selector), route it through
@@ -42373,6 +42557,15 @@ proc runGraphCommand(conf: ReproCommandLineGraph; publicCliPath: string): int =
         layoutReplayActions(info, info.projectRoot),
         (if kind.len == 0: "tests" else: kind), filter, conf.threshold,
         format == gofJson)
+    elif view in ["sections", "duplication"]:
+      # The artifacts are the outputs the target's graph declares.
+      var outputs: seq[string] = @[]
+      for action in info.actions:
+        for output in action.outputs:
+          outputs.add output
+      return runLayoutGraphView(view, graphOutputArtifacts(outputs,
+        info.projectRoot), info.projectRoot, conf.unit, conf.closure,
+        format == gofJson, rootsFromGraph = true)
     elif view == "partition-candidates":
       if kind.len == 0:
         kind = "dylib"
@@ -82038,6 +82231,12 @@ proc verifyCommittedLockDependencySet*(repoRoot: string;
   ## Forward declaration; defined beside ``unreachedDevelopSiblings``, whose
   ## solve-completeness rule it shares with ``repro lock refresh``.
 
+proc absentUsesSiblingsBeforeDerivation*(repoRoot: string):
+    tuple[refused: bool; evidence, remediation: string]
+  ## Forward declaration; defined beside ``verifyCommittedLockDependencySet``,
+  ## whose refusal for an absent ``uses:`` sibling it decides without
+  ## compiling anything.
+
 proc absentLockedSiblingsOutsideWorkspace(repoRoot: string):
     seq[tuple[name, path: string]] =
   ## Unified-Locking-And-Hooks.md §13.5, "outside a workspace, with siblings
@@ -82841,6 +83040,31 @@ proc executeCheckPrePush(parsed: CheckArgs;
         source: parsed.currentRepo / CommittedLockFileName))
       result.exitCode = 2
 
+  # ---- 0b. the recipe's direct `uses:` siblings are present --------------
+  #
+  # Unified-Locking-And-Hooks.md §13.5, "a `uses:` sibling absent". Stage
+  # 3d's derivation refuses a push whose recipe `uses:` a sibling that is not
+  # checked out, but only after compiling the provider of every recipe its
+  # fold reaches — hours on a large closure.
+  # When the committed lock, the recipe's text and the checkouts present
+  # already decide that refusal, it is made here, and stage 3d is not run.
+  var absentUsesSibling = false
+  if parsed.currentRepo.len > 0 and not needsWorkspace:
+    var early: tuple[refused: bool; evidence, remediation: string]
+    try:
+      early = absentUsesSiblingsBeforeDerivation(parsed.currentRepo)
+    except CatchableError:
+      discard  # undecided: stage 3d derives the set
+    if early.refused:
+      absentUsesSibling = true
+      result.failures.add(CheckFailure(
+        repo: currentRepoPath,
+        property: "committed_lock_dependency_set_unverified",
+        remediation: early.remediation,
+        evidence: early.evidence,
+        source: parsed.currentRepo / CommittedLockFileName))
+      result.exitCode = 2
+
   # ---- 0. HL-11 H1 / H2: the pushed recipe and locks are consistent -------
   #
   # Unified-Locking-And-Hooks.md §16.3. Each lock the pushed revision carries
@@ -83629,13 +83853,32 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # that is current and names only committed, published revisions.
     #
     # Not asked when stage 0a has already refused for an absent sibling
-    # outside a workspace: the derivation could not run truthfully, and its
-    # compile is exactly what that refusal exists to spare.
+    # outside a workspace, or stage 0b for an absent `uses:` sibling: the
+    # derivation could not run truthfully, and its compile is exactly what
+    # those refusals exist to spare. Nor when any earlier stage has already
+    # refused the push (§13.5, "refusals that need no compile come first"):
+    # every one of them is decided without a compile, the push is refused
+    # whatever the derivation finds, and the derivation can take hours. It is
+    # said, so the next push is not a surprise.
     var depSet: tuple[examined, stale, unverified,
                       engineOlderThanEnvelope, engineRecipeSdkMismatch,
                       runQuotaUnavailable: bool;
                       evidence, remediation: string]
-    if not needsWorkspace:
+    if result.exitCode != 0 and not needsWorkspace and
+        not absentUsesSibling:
+      # Said only where there is a set to derive: a committed lock and a
+      # recipe. Without them the derivation examines nothing either.
+      let recipeToDerive =
+        try: resolveProjectFile(absolutePath(parsed.currentRepo)).path
+        except CatchableError: ""
+      if recipeToDerive.len > 0 and fileExists(extendedPath(
+          committedLockPath(absolutePath(parsed.currentRepo)))):
+        result.notices.add("committed_lock_dependency_set: not derived: " &
+          "this push is already refused by the check(s) above, which " &
+          "need no compile; the dependency set " & recipeToDerive &
+          " derives is checked (compiling its recipe providers) on the " &
+          "push after they pass")
+    elif not needsWorkspace and not absentUsesSibling:
       try:
         depSet = verifyCommittedLockDependencySet(parsed.currentRepo,
           parsed.workspaceRoot)
@@ -107840,6 +108083,199 @@ proc recipeDependencySet(projectDir: string): RecipeDependencySet =
     result.ok = true
   except CatchableError as err:
     result.diagnostic = err.msg
+
+proc recipeMayProvisionFromSource(text: string): bool =
+  ## Whether the recipe ``text`` may declare `from-source` tool provisioning,
+  ## under which ``foldProviderSolverInputs`` can resolve a `uses:` miss
+  ## through a source-catalog tool. Read as text, so it answers "may" whenever
+  ## it cannot be sure: any non-comment mention of the mode (the identifier
+  ## `fromSource`, in any of Nim's spellings, or the literal "from-source"),
+  ## and any `defaultToolProvisioning` / `toolProvisioning` statement whose
+  ## argument is not, on its own line, a literal or identifier naming one of
+  ## the other modes (a `when` expression, a constant from another module, an
+  ## argument on the next line). A mention in a comment is not a declaration:
+  ## codetracer's recipe says "from-source" in one.
+  ##
+  ## Literals are delimited as Nim's lexer delimits them
+  ## (https://nim-lang.org/docs/manual.html#lexical-analysis): a character
+  ## literal (`'"'`) opens no string, and a raw or generalized raw string
+  ## (`r"C:\"`, `ident"…"`) has no escapes, so neither hides the code that
+  ## follows it on the line.
+  const otherModes = ["path", "nix", "tarball", "scoop"]
+  proc norm(s: string): string =
+    # Nim identifier equality: case- and underscore-insensitive (the first
+    # character's case is ignored too, which only widens the match).
+    s.toLowerAscii().replace("_", "")
+  for raw in text.splitLines():
+    # The line's tokens outside comments: identifiers, and string literals
+    # (kept with their quotes so they are told apart).
+    var tokens: seq[string]
+    var i = 0
+    while i < raw.len:
+      let c = raw[i]
+      if c == '#':
+        break
+      elif c == '\'' and (i == 0 or raw[i - 1] notin IdentChars):
+        # A character literal (`'"'`, `'\''`). After an identifier
+        # character a `'` is a numeric type suffix (`1'u8`) instead.
+        var j = i + 1
+        if j < raw.len and raw[j] == '\\': inc j
+        inc j
+        while j < raw.len and raw[j] != '\'': inc j
+        i = j + 1
+      elif c == '"':
+        # A raw string when an identifier is written right before the quote
+        # (`r"…"`, `ident"…"`): a backslash escapes nothing there.
+        let rawString = i > 0 and raw[i - 1] in IdentChars
+        var j = i + 1
+        while j < raw.len and raw[j] != '"':
+          if raw[j] == '\\' and not rawString: inc j
+          inc j
+        tokens.add(raw[i ..< min(j + 1, raw.len)])
+        i = j + 1
+      elif c in IdentStartChars:
+        var j = i
+        while j < raw.len and raw[j] in IdentChars: inc j
+        tokens.add(raw[i ..< j])
+        i = j
+      else:
+        inc i
+    for k, t in tokens:
+      if t.startsWith("\""):
+        if "from-source" in t: return true
+        continue
+      let n = norm(t)
+      if n == "fromsource": return true
+      if n in ["defaulttoolprovisioning", "toolprovisioning"]:
+        if k + 1 >= tokens.len: return true
+        let arg = tokens[k + 1]
+        let value =
+          if arg.startsWith("\""): arg.strip(chars = {'"'})
+          else: norm(arg)
+        if value notin otherModes: return true
+  false
+
+proc absentUsesSiblingsBeforeDerivation*(repoRoot: string):
+    tuple[refused: bool; evidence, remediation: string] =
+  ## Unified-Locking-And-Hooks.md §13.5, "a `uses:` sibling absent": the
+  ## part of the dependency-set check that needs no compile. A sibling the
+  ## recipe at ``repoRoot`` names in a literal, unconditional ``uses:`` (or
+  ## ``buildDeps:``) entry, that the committed ``repro.lock`` records as a
+  ## direct dependency of the root (its root entry's ``depends``), and that
+  ## has no checkout ``uses:`` discovery can find from the recipe, is an
+  ## ``unreachedDevelopSiblings`` finding of the derivation whatever the
+  ## compiles produce: the fold never reads its recipe, so
+  ## ``recipeDependencySet`` is not ``ok`` and the gate refuses
+  ## ``committed_lock_dependency_set_unverified``. Deciding it here, from the
+  ## lock, the recipe's text and which directories exist, lets the gate
+  ## refuse before any provider compile. Measured: a codetracer push spent
+  ## 3.9 h compiling providers before the derivation reached the two absent
+  ## siblings that decided its refusal.
+  ##
+  ## Undecided (``refused`` false), so stage 3d derives the set as before:
+  ##
+  ##   * a ``pinned:`` sibling: the lock records it as a direct dependency
+  ##     too, but its pin is carried forward when it is not checked out
+  ##     (§14.2 item 4), so its absence decides nothing. Telling it apart
+  ##     needs only the recipe's text: it is not a ``uses:`` entry;
+  ##   * an entry under a ``when`` / ``if`` / ``case`` arm, whose
+  ##     applicability is the compile's to decide;
+  ##   * a sibling the lock does not record as a direct dependency (one only
+  ##     another sibling's recipe uses, or one the recipe gained since the
+  ##     lock was written): whether the fold reaches it depends on recipes it
+  ##     compiles;
+  ##   * a recipe whose provisioning is `from-source`, where the fold may
+  ##     resolve a miss through a source-catalog tool;
+  ##   * a finding whose directory exists (a checkout with a recipe that
+  ##     discovery does not reach): another recipe of the fold might reach it;
+  ##   * a sibling any other string literal of the recipe names (a
+  ##     `pinned:` entry, a conditional arm, another dependency block, a
+  ##     comment): the lock may record it because of that literal, and the
+  ##     text cannot tell which one the compile keeps;
+  ##   * a recipe with a `#[ … ]#` block comment: the line scan cannot tell
+  ##     where one ends, so an entry inside it would read as code.
+  ##
+  ## Reads files only. Any error answers undecided.
+  let root = absolutePath(repoRoot)
+  let recipePath =
+    try: resolveProjectFile(root).path
+    except CatchableError: ""
+  if recipePath.len == 0: return
+  let lockPath = committedLockPath(root)
+  if not fileExists(extendedPath(lockPath)): return
+  var text = ""
+  try: text = readFile(extendedPath(recipePath))
+  except CatchableError: return
+  if recipeMayProvisionFromSource(text): return
+  if "#[" in text: return
+  var direct: seq[string]
+  try:
+    for d in parseWorkspaceLockedDeps(readFile(extendedPath(lockPath)),
+        lockPath, lockDir = root).deps:
+      if isSelfLockedDep(d):
+        for name in d.depends:
+          if name notin direct: direct.add(name)
+  except CatchableError:
+    return
+  if direct.len == 0: return
+  var declarations: seq[ReproUsesDeclaration]
+  try: declarations = scanReproUsesDeclarations(text, recipePath)
+  except CatchableError: return
+  # A selector is decided only when every string literal in the recipe that
+  # names it is one of its literal, unconditional `uses:` / `buildDeps:`
+  # entries. Any other literal naming it (a `pinned:` entry, which this scan
+  # does not read; a conditional arm; another dependency block; a comment)
+  # may be why the lock records it.
+  proc literalsNaming(selector: string): int =
+    var at = text.find("\"" & selector)
+    while at >= 0:
+      let after = at + 1 + selector.len
+      if after >= text.len or
+          text[after] in {'"', ' ', '\t', '<', '>', '=', '~', '^', '@', ','}:
+        inc result
+      at = text.find("\"" & selector, after)
+  var qualifying = initCountTable[string]()
+  for decl in declarations:
+    if not decl.conditional and decl.blockHead in ["uses", "buildDeps"]:
+      qualifying.inc(decl.constraint.selector)
+  var misses: seq[UnreachedUsesSelector]
+  for decl in declarations:
+    if decl.conditional or decl.blockHead notin ["uses", "buildDeps"]:
+      continue
+    let selector = decl.constraint.selector
+    if selector.len == 0 or decl.constraint.namespace.len > 0 or
+        selector notin direct or
+        literalsNaming(selector) != qualifying[selector]:
+      continue
+    if discoverProducerSourceRoot(selector, root).len > 0: continue
+    let miss = UnreachedUsesSelector(selector: selector, owner: root)
+    if miss notin misses: misses.add(miss)
+  if misses.len == 0: return
+  var findings: seq[UnreachedDevelopSibling]
+  try: findings = unreachedDevelopSiblings(root, lockPath, misses)
+  except CatchableError: return
+  var lines, names, undeclared: seq[string]
+  for f in findings:
+    if f.checkedOut or dirExists(extendedPath(f.expectedAt)): continue
+    lines.add(renderUnreachedDevelopSibling(f))
+    names.add(f.sibling)
+    if f.undeclared: undeclared.add(f.sibling)
+  if names.len == 0: return
+  result.refused = true
+  result.evidence = "the dependency set " & recipePath & " derives cannot " &
+    "be computed in this workspace, so it was not derived and no recipe " &
+    "provider was compiled: " & lines.join("; ") & " [absent=" &
+    names.join(",") & "]"
+  var steps: seq[string]
+  if undeclared.len > 0:
+    steps.add("add a repos/*.toml fragment for " & undeclared.join(", ") &
+      " to the workspace manifests (or sync the workspace root to the " &
+      "branch that carries it)")
+  steps.add("check out " & names.join(", ") & " where the workspace keeps " &
+    (if names.len == 1: "it" else: "them") & " (`repro sync`, or " &
+    "`repro ws enable` the project that declares " &
+    (if names.len == 1: "it" else: "them") & ")")
+  result.remediation = steps.join(", then ") & ", then re-push"
 
 proc verifyCommittedLockDependencySet*(repoRoot: string;
     workspaceRoot = ""):

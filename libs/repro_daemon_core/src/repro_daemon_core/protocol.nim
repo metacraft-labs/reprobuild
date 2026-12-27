@@ -1059,6 +1059,13 @@ type
       ## Each entry is the hex encoding of the 65-byte P-256 public key
       ## (see ``repro_peer_cache/auth.nim``).
     priority*: int32
+    enforceTrust*: bool
+      ## ``SubstituteEndpoint.enforceTrust``: with it, an empty
+      ## ``trustedSignerHex`` trusts nobody, so the cache is never
+      ## substituted from. Carried so that a request through the daemon
+      ## keeps the rule it has in-process. Written last in the request
+      ## body; a body without it (an older client) reads as ``true``,
+      ## so a missing answer can only be a miss, never a trusted entry.
 
   DaemonSubstituteIpcRequest* = object
     rootEntryKeyHex*: seq[string]
@@ -1104,6 +1111,7 @@ proc substituteRequestBody*(request: DaemonSubstituteIpcRequest): seq[byte] =
   result.writeStringSeq(request.endpoint.trustedSignerHex)
   result.writeI64(int64(request.endpoint.priority))
   result.writeBool(request.singleWriterMode)
+  result.writeBool(request.endpoint.enforceTrust)
 
 proc parseSubstituteRequestBody*(body: openArray[byte]):
     DaemonSubstituteIpcRequest =
@@ -1113,6 +1121,8 @@ proc parseSubstituteRequestBody*(body: openArray[byte]):
   result.endpoint.trustedSignerHex = body.readStringSeq(pos)
   result.endpoint.priority = int32(body.readI64(pos))
   result.singleWriterMode = body.readBool(pos)
+  result.endpoint.enforceTrust =
+    if pos < body.len: body.readBool(pos) else: true
 
 proc writeSubstituteStep(buf: var seq[byte];
                          step: DaemonSubstituteIpcPlanStep) =

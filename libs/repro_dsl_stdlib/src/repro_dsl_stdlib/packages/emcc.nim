@@ -6,61 +6,20 @@ package emcc:
     nixPackage "nixpkgs#emscripten", executablePath = "bin/emcc",
       nixpkgsRev = CanonicalNixpkgsRev,
       nixpkgsNarHash = CanonicalNixpkgsNarHash
-    # Windows / non-Nix Linux: Scoop's `emscripten` manifest unzips the
-    # upstream `emsdk` source tree to the prefix root. Unlike a true
-    # `bin/<tool>` install, a freshly-scooped emsdk is NOT a working
-    # emcc until the operator runs `emsdk install latest` and
-    # `emsdk activate latest` (multi-hundred-MB download of LLVM +
-    # Node + Python). The DSL's executablePath surfaces the emsdk
-    # entry script — invoking it requires the post-install bootstrap
-    # the manifest doesn't run; operators should treat this as a
-    # one-time setup step until reprobuild grows an emsdk activator.
-    scoopApp(bucket = "main", app = "emscripten",
-      preferredVersion = ">=3", executablePath = "emsdk.bat",
-      requiresExecutionProfileChecksum = false)
-    # Direct-download: emsdk source archive from GitHub. Same caveat as
-    # the scoopApp entry above — the realized prefix carries the emsdk
-    # tooling but not a working emcc until the operator runs
-    # `emsdk install latest && emsdk activate latest`. The
-    # executablePath surfaces `emsdk.bat`; downstream callers that need
-    # `emcc` must rely on the post-activation PATH.
-    tarball url = "https://github.com/emscripten-core/emsdk/archive/refs/tags/6.0.0.zip",
-      sha256 = "57aa2e320cd852598034c4bf636ea8693b1be44882111686d71ab1468a3cff9f",
-      archiveType = "zip",
-      stripComponents = 1,
-      executablePath = "emsdk.bat",
-      packageId = "emsdk@6.0.0",
-      cpu = "x86_64",
-      os = "windows",
-      lockIdentity = "tarball:emsdk@6.0.0:sha256:57aa2e320cd852598034c4bf636ea8693b1be44882111686d71ab1468a3cff9f"
-    # Linux x86_64: emsdk source tarball (same project + version as the
-    # Windows entry — emsdk's source archive is platform-agnostic; the
-    # POSIX entry script is `emsdk` rather than `emsdk.bat`). Same
-    # post-install caveat applies: the realized prefix carries the emsdk
-    # tooling but not a working emcc until the operator runs
-    # `./emsdk install latest && ./emsdk activate latest`.
-    tarball url = "https://github.com/emscripten-core/emsdk/archive/refs/tags/6.0.0.tar.gz",
-      sha256 = "85c35c690ff6747243cb439076835c2a870df8cc5e8d304fe0800c69f6f6e265",
-      archiveType = "tar.gz",
-      stripComponents = 1,
-      executablePath = "emsdk",
-      packageId = "emsdk@6.0.0",
-      cpu = "x86_64",
-      os = "linux",
-      lockIdentity = "tarball:emsdk@6.0.0:linux:sha256:85c35c690ff6747243cb439076835c2a870df8cc5e8d304fe0800c69f6f6e265"
-    # macOS aarch64: identical emsdk source tarball as the Linux entry —
-    # emsdk's source archive is platform-agnostic so the same tarball
-    # serves every POSIX host. Same post-install caveat: the realized
-    # prefix carries the emsdk tooling but not a working emcc until the
-    # operator runs `./emsdk install latest && ./emsdk activate latest`
-    # (the activator downloads the per-platform LLVM + Node + Python
-    # toolchain, which IS Apple-Silicon-specific).
-    tarball url = "https://github.com/emscripten-core/emsdk/archive/refs/tags/6.0.0.tar.gz",
-      sha256 = "85c35c690ff6747243cb439076835c2a870df8cc5e8d304fe0800c69f6f6e265",
-      archiveType = "tar.gz",
-      stripComponents = 1,
-      executablePath = "emsdk",
-      packageId = "emsdk@6.0.0",
-      cpu = "aarch64",
-      os = "macos",
-      lockIdentity = "tarball:emsdk@6.0.0:macos-aarch64:sha256:85c35c690ff6747243cb439076835c2a870df8cc5e8d304fe0800c69f6f6e265"
+    # Nix is emcc's only realization, on purpose. There is no Scoop or
+    # archive realization: the obvious candidates (Scoop's `emscripten`
+    # manifest and the emsdk source archive) unpack emsdk, the installer
+    # DRIVER, and emcc exists only after `emsdk install latest`, a mutable
+    # download nothing declares. An archive realization's executable must be
+    # the tool itself or a launcher that runs it, never an installer or
+    # build driver, and a package with no prebuilt archive for a host
+    # declares no archive realization for it. Upstream's prebuilt bundle (`wasm-binaries`) is not a drop-in
+    # replacement either: its `emscripten/emcc` runs only with a python3 and
+    # with its LLVM, Binaryen and Node located through a `.emscripten`
+    # config, `EM_*` variables or PATH, and no archive realization here
+    # supplies those to a build action today (a record's `env` reaches only
+    # home profiles, and the script launcher kind is refused). No verified
+    # bundle-plus-runtime set, nor a contribution for one, exists yet.
+    # Do not re-add emsdk: path tool provisioning would again see the Nix
+    # arm's `emcc` and the archive arm's `emsdk` and refuse `uses: "emcc"`
+    # as naming two programs (tests/unit/t_emcc_realizations_name_emcc.nim).
