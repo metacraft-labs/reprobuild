@@ -1075,6 +1075,11 @@ lint:
     # [OK] and increments the pass count, so running the suite can never
     # surface it. See the script header for the 268-case incident that
     # motivated it.
+    # Its baseline keys a case by source and title, read and scanned alike:
+    # a title that ends in a blank is matched, and --write-baseline keeps a
+    # row's written justification. The script's own functions on a scratch
+    # baseline, under a second; the test first, as for the other gates.
+    python3 ./tests/unit/test_check_vacuous_test_cases_baseline_titles.py 2>&1 | tee -a test-logs/lint.log
     python3 ./scripts/check_vacuous_test_cases.py 2>&1 | tee -a test-logs/lint.log
     # The bare-skip ratchet, immediately beside the vacuous-case gate because
     # the two guard opposite ends of the same property. That one refuses a case
