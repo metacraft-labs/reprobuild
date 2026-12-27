@@ -119,6 +119,23 @@ suite "Remix M4 — registry double":
     check sts.len == 1
     check verifiedSigners(decodeEnvelope(sts[0])) == @[kid(logKey)]
 
+  test "a search excludes a permission by its canonical name":
+    var m = decodeAndVerify(manifest("alice/listens", generateKeypair())[0]).manifest
+    m.permissions = @[Permission(kind: pkFilesystemRead, scope: "user-config"),
+                      Permission(kind: pkNetworkListen)]
+    let entry = entryFor(m, default(Digest32), 0)
+    check entry.permissions == @["filesystem-read:user-config", "network-listen"]
+    let index = IndexSnapshot(entries: @[entry])
+    check index.search(Query(withoutPermission: "network-client")).len == 1
+    check index.search(Query(withoutPermission: "network-listen")).len == 0
+    check index.search(Query(withoutPermission: "filesystem-read")).len == 0
+
+  test "the longest permission scope a manifest may carry does not break the index":
+    var m = decodeAndVerify(manifest("alice/reads", generateKeypair())[0]).manifest
+    m.permissions = @[Permission(kind: pkFilesystemWrite, scope: repeat('s', MaxNameBytes))]
+    let entry = entryFor(decodeManifest(encodeManifest(m)), default(Digest32), 0)
+    check decodeIndex(encodeIndex(IndexSnapshot(entries: @[entry]))).entries == @[entry]
+
   test "admission refuses what clients would refuse, and records why":
     let root = createTempDir("remix-registry-", "")
     var h = startDouble(root, logKey)

@@ -584,7 +584,7 @@ proc compose*(input: ComposeInputs): Composition =
     for p in m.release.manifest.permissions:
       if (p.kind, p.scope) notin granted:
         add(ccPermission, @[Digest32(m.release.id)],
-            $p.kind & (if p.scope.len > 0: ":" & p.scope else: ""),
+            permissionText(p),
             resolvable = false)
 
   # 10. Licenses: each member's expression must be admitted by policy.

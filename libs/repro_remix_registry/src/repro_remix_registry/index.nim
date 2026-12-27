@@ -14,6 +14,11 @@ import repro_remix
 const
   MaxIndexEntries* = 1 shl 20
 
+const MaxPermissionTextBytes = 2 * MaxNameBytes
+  ## A kind's name, a colon and a scope that may itself be `MaxNameBytes`
+  ## long. The writer does not check list limits and the reader does, so a
+  ## limit too small here would make one release break the whole index.
+
 type
   IndexEntry* = object
     release*: Digest32
@@ -40,7 +45,7 @@ type
     intent: List[byte, MaxIntentBytes]
     license: List[byte, MaxNameBytes]
     packages: List[List[byte, MaxNameBytes], MaxEntries]
-    permissions: List[List[byte, MaxNameBytes], MaxSmallLists]
+    permissions: List[List[byte, MaxPermissionTextBytes], MaxSmallLists]
     platforms: List[List[byte, MaxNameBytes], MaxPlatforms]
     authors: List[Digest32, MaxSignatures]
     parents: List[Digest32, MaxParents]
@@ -59,7 +64,7 @@ type
     author*: Digest32
     hasAuthor*: bool
     withoutPermission*: string
-      ## Exclude releases declaring this permission (e.g. "pkNetworkListen").
+      ## Exclude releases declaring this permission (e.g. "network-listen").
 
 proc bytesOf(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -69,10 +74,11 @@ proc strOf(b: openArray[byte]): string =
   result = newString(b.len)
   for i, x in b: result[i] = char(x)
 
-proc names(xs: seq[string]; N: static int): List[List[byte, MaxNameBytes], N] =
-  var ls: seq[List[byte, MaxNameBytes]]
-  for x in xs: ls.add List[byte, MaxNameBytes].init(bytesOf(x))
-  List[List[byte, MaxNameBytes], N].init(ls)
+proc names(xs: seq[string]; N: static int;
+           L: static int = MaxNameBytes): List[List[byte, L], N] =
+  var ls: seq[List[byte, L]]
+  for x in xs: ls.add List[byte, L].init(bytesOf(x))
+  List[List[byte, L], N].init(ls)
 
 proc entryFor*(m: Manifest; release: Digest32; logIndex: uint64): IndexEntry =
   result = IndexEntry(release: release, logIndex: logIndex,
@@ -83,7 +89,7 @@ proc entryFor*(m: Manifest; release: Digest32; logIndex: uint64): IndexEntry =
     if t.original.package notin result.packages:
       result.packages.add t.original.package
   for p in m.permissions:
-    result.permissions.add($p.kind & (if p.scope.len > 0: ":" & p.scope else: ""))
+    result.permissions.add(permissionText(p))
   result.packages.sort()
 
 proc encodeIndex*(s: IndexSnapshot): seq[byte] =
@@ -95,7 +101,7 @@ proc encodeIndex*(s: IndexSnapshot): seq[byte] =
       intent: List[byte, MaxIntentBytes].init(bytesOf(e.intent)),
       license: List[byte, MaxNameBytes].init(bytesOf(e.license)),
       packages: names(e.packages, MaxEntries),
-      permissions: names(e.permissions, MaxSmallLists),
+      permissions: names(e.permissions, MaxSmallLists, MaxPermissionTextBytes),
       platforms: names(e.platforms, MaxPlatforms),
       authors: List[Digest32, MaxSignatures].init(e.authors),
       parents: List[Digest32, MaxParents].init(e.parents))

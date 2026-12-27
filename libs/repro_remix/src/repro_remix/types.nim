@@ -307,6 +307,28 @@ proc permissionTakesScope*(kind: PermissionKind): bool =
   kind in {pkFilesystemRead, pkFilesystemWrite, pkDevice, pkIpc,
            pkDataMigration}
 
+proc permissionText*(p: Permission): string =
+  ## The canonical string of §"Permissions": the kind's name, and
+  ## `:<scope>` for a kind that takes one.
+  const names: array[PermissionKind, string] = [
+    "network-client",
+    "network-listen",
+    "filesystem-read",
+    "filesystem-write",
+    "device",
+    "system-service",
+    "user-service",
+    "privileged-helper",
+    "setuid",
+    "kernel-module",
+    "boot-chain",
+    "credential-store",
+    "ipc",
+    "scheduled-task",
+    "data-migration"]
+  result = names[p.kind]
+  if permissionTakesScope(p.kind): result.add ":" & p.scope
+
 proc refuse*(reason: RemixRefusal; detail: string) {.noreturn.} =
   ## Raise a `RemixError` carrying a stable reason code.
   var e = newException(RemixError, $reason & ": " & detail)

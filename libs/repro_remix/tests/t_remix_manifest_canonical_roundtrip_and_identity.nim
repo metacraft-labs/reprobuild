@@ -296,3 +296,36 @@ suite "Remix M1 — data migrations and ordered lists":
     twice.healthChecks.add HealthCheck(kind: hcSocketListening, target: "z",
                                        timeoutSeconds: 9)
     check refusal(twice) == $rrDuplicate
+
+  test "added dependencies are ordered and unique by package name":
+    var m = fixture(@[aliceId])
+    # The later name has the smaller fingerprint, so an order by encoding
+    # would be the reverse.
+    m.dependenciesAdded = @[original("liba", 200), original("libz", 1)]
+    check roundTrips(m)
+    swap(m.dependenciesAdded[0], m.dependenciesAdded[1])
+    check refusal(m) == $rrUnsorted
+    m.dependenciesAdded = @[original("liba", 1), original("liba", 200)]
+    check refusal(m) == $rrDuplicate
+
+  test "permissions are ordered by their canonical string":
+    var m = fixture(@[aliceId])
+    m.permissions = @[Permission(kind: pkFilesystemRead, scope: "user-config"),
+                      Permission(kind: pkNetworkClient), Permission(kind: pkSetuid)]
+    check m.permissions[0].permissionText == "filesystem-read:user-config"
+    check m.permissions[1].permissionText == "network-client"
+    check roundTrips(m)
+    swap(m.permissions[0], m.permissions[1])
+    check refusal(m) == $rrUnsorted
+
+  test "one original is targeted once, and one source tree has one revision":
+    var m = fixture(@[aliceId])
+    var again = m.targets[0]
+    again.constraint = ">=128 <131"
+    m.targets.add again
+    check refusal(m) == $rrDuplicate
+    m = fixture(@[aliceId])
+    var source = m.sources[0]
+    source.revision = "99abcdef0123456789abcdef0123456789abcdef"
+    m.sources.add source
+    check refusal(m) == $rrDuplicate

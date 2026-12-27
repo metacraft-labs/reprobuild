@@ -82,8 +82,8 @@ proc remember(v: VerifiedManifest): VerifiedManifest =
   parentsOf[Digest32(v.id)] = v.manifest.parents
   v
 
-let allPermissions = @[Permission(kind: pkNetworkClient),
-                       Permission(kind: pkFilesystemRead, scope: "user-config")]
+let allPermissions = @[Permission(kind: pkFilesystemRead, scope: "user-config"),
+                       Permission(kind: pkNetworkClient)]
 
 proc inputs(ms: seq[VerifiedManifest]; rs: seq[Resolution] = @[]): ComposeInputs =
   ComposeInputs(

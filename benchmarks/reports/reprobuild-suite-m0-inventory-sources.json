@@ -35175,7 +35175,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_remix/tests/t_remix_manifest_canonical_roundtrip_and_identity.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 12,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35376,7 +35376,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_remix_registry/tests/t_remix_registry_publish_search_fetch.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

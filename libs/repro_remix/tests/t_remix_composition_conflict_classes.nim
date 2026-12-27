@@ -84,8 +84,8 @@ proc remember(v: VerifiedManifest): VerifiedManifest =
   parentsOf[Digest32(v.id)] = v.manifest.parents
   v
 
-let allPermissions = @[Permission(kind: pkNetworkClient),
-                       Permission(kind: pkFilesystemRead, scope: "user-config")]
+let allPermissions = @[Permission(kind: pkFilesystemRead, scope: "user-config"),
+                       Permission(kind: pkNetworkClient)]
 
 proc specInputs(ms: seq[MemberSpec]; rs: seq[Resolution] = @[]): ComposeInputs =
   ComposeInputs(
@@ -247,5 +247,6 @@ suite "Remix composition — conflict classes and their boundaries":
     # Add an ungranted permission: nothing can resolve that, so refused.
     let c = compose(inputs(@[listenerA, migratorB]))
     check c.classes == @[ccPermission, ccDataMigration]
+    check c.conflicts[0].subject == "network-listen"
     check c.conflicts.allIt(it.resolvedBy == -1)
     check c.status == csRefused

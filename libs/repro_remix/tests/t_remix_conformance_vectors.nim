@@ -190,14 +190,16 @@ proc generate(): seq[Vector] =
   # Data migrations: written order, a reverse edge exactly when reversible,
   # and replaced migrations as (release, migration) pairs.
   v("migration id", "migration-id", hexOf(@(d32(61)) & bytesOf("firefox-profile")))
-  proc migrating(ds: seq[DataMigration]): seq[byte] =
+  proc unchecked(changed: Manifest): seq[byte] =
     # Encoded without the validator, so that a refusal is the reader's.
-    var changed = m
-    changed.dataMigrations = ds
     var env = newManifestEnvelope(m)
     env.body = SSZ.encode(changed.toWire)
     env.signEnvelope(alice)
     encodeEnvelope(env)
+  proc migrating(ds: seq[DataMigration]): seq[byte] =
+    var changed = m
+    changed.dataMigrations = ds
+    unchecked(changed)
   let earlier = ReplacedMigration(release: d32(61),
     migration: migrationId(d32(61), "firefox-profile"))
   let reversible = DataMigration(store: "firefox-profile", kind: mkReversible,
@@ -225,6 +227,33 @@ proc generate(): seq[Vector] =
     (bekBlob, patch)])))
   v("referenced manifest nothing names", "bundle", hexOf(writeBundle([
     (bekManifestEnvelope, good), (bekReferencedManifest, earlierRelease), (bekBlob, patch)])))
+  # List order and uniqueness ("Canonical form").
+  var listed = m
+  listed.permissions = @[Permission(kind: pkFilesystemRead, scope: "user-config"),
+                         Permission(kind: pkNetworkClient)]
+  v("permissions in the order of their strings", "manifest-envelope", hexOf(unchecked(listed)))
+  swap(listed.permissions[0], listed.permissions[1])
+  v("permissions out of order", "manifest-envelope", hexOf(unchecked(listed)))
+  proc dependency(name: string; seed: byte): OriginalRef =
+    result = m.targets[0].original
+    result.package = name
+    result.interfaceFingerprint = d32(seed)
+  listed = m
+  listed.dependenciesAdded = @[dependency("liba", 200), dependency("libz", 1)]
+  v("added dependencies in the order of their names", "manifest-envelope",
+    hexOf(unchecked(listed)))
+  listed.dependenciesAdded = @[dependency("liba", 1), dependency("liba", 200)]
+  v("one package added twice", "manifest-envelope", hexOf(unchecked(listed)))
+  listed = m
+  listed.targets = @[
+    Target(original: m.targets[0].original, constraintKind: ckVersionRange, constraint: ">=128"),
+    Target(original: m.targets[0].original, constraintKind: ckVersionRange, constraint: ">=129")]
+  v("one original targeted twice", "manifest-envelope", hexOf(unchecked(listed)))
+  listed = m
+  for revision in ["01", "02"]:
+    listed.sources.add SourceTree(repo: "tabs", remote: "https://example.invalid/tabs.git",
+      revision: repeat(revision, 20), digest: "blake3:" & repeat("0a", 32))
+  v("one source tree at two revisions", "manifest-envelope", hexOf(unchecked(listed)))
   vs
 
 proc render(vs: seq[Vector]): string =

@@ -374,6 +374,9 @@ proc validateManifest*(m: Manifest) =
     sszKey(TargetW(original: toW(t.original), constraintKind: uint8(ord(t.constraintKind)),
                    constraint: textL(t.constraint, SszName, "constraint"))), "targets")
 
+  requireDistinct(m.targets, proc (t: Target): seq[byte] = sszKey(toW(t.original)),
+                  "targets")
+
   for p in m.platforms:
     checkIdent(p, "platform")
   requireStrictlyAscending(m.platforms, proc (p: string): seq[byte] = toBytes(p),
@@ -391,6 +394,8 @@ proc validateManifest*(m: Manifest) =
       remote: textL(s.remote, SszText, "remote"),
       revision: textL(s.revision, SszRevision, "revision"),
       digest: textL(s.digest, SszDigestText, "digest"))), "sources")
+  requireDistinct(m.sources, proc (s: SourceTree): seq[byte] =
+    toBytes(s.repo) & @[0'u8] & toBytes(s.remote), "sources")
 
   for i, p in m.patches:
     let bound = (if p.appliesToKind == ptTarget: m.targets.len else: m.sources.len)
@@ -452,7 +457,7 @@ proc validateManifest*(m: Manifest) =
     elif p.scope.len != 0:
       refuse(rrNonCanonical, "permissions[" & $i & "] carries a scope its kind does not take")
   requireStrictlyAscending(m.permissions, proc (p: Permission): seq[byte] =
-    @[byte(ord(p.kind))] & toBytes(p.scope), "permissions")
+    toBytes(permissionText(p)), "permissions")
 
   for i, d in m.dataMigrations:
     checkIdent(d.store, "dataMigrations[" & $i & "].store")
@@ -473,7 +478,7 @@ proc validateManifest*(m: Manifest) =
   for i, o in m.dependenciesAdded:
     checkOriginal(o, "dependenciesAdded[" & $i & "]")
   requireStrictlyAscending(m.dependenciesAdded, proc (o: OriginalRef): seq[byte] =
-    sszKey(toW(o)), "dependenciesAdded")
+    toBytes(o.package), "dependenciesAdded")
 
   if m.authors.len == 0:
     refuse(rrMissingAuthorSignature, "manifest names no authors")

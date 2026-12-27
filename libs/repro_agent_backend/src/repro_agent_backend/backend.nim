@@ -546,7 +546,7 @@ method composeCheckout*(b: ReprobuildBackend; package, root: string;
     b.compositionParents[root] = hexes
     var perms: seq[string]
     for p in comp.plan.permissions:
-      perms.add $p.kind & (if p.scope.len > 0: ":" & p.scope else: "")
+      perms.add permissionText(p)
     OpResult(status: osCompleted, output: "composition=" & toHex(comp.id) &
       "\nmembers=" & hexes.sorted.join(",") &
       "\npermissions=" & perms.join(",") & "\n")
