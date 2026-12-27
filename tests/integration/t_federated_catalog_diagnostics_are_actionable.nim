@@ -184,10 +184,10 @@ proc loadGolden() =
   ## values replaced by placeholders (``templ``).
   golden["ambiguous"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
-  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions and no lock or curator policy selects one; import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:6; contributor "github:example/fed-catalog-b" from catalog fed-catalog-b|{remoteB}@{revB1}#{idB} declared at repro.nim:6. Pin one with an explicit selection.
+  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions and no lock or curator policy selects one; import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:1; contributor "github:example/fed-catalog-b" from catalog fed-catalog-b|{remoteB}@{revB1}#{idB} declared at repro.nim:1. Pin one with an explicit selection.
       candidates:
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
-        contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
+        contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
       fix: in {decl}, add a curator policy naming one of "github:example/fed-catalog-a", "github:example/fed-catalog-b":
           [[policy]]
           package = "federatedTool"
@@ -195,48 +195,48 @@ repro lock refresh --provisioning: re-selection refused; {lock} was not written:
         then re-select with `repro lock refresh --provisioning {dir}`"""
   golden["same-contributor"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
-  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions from contributor "github:example/fed-catalog-a", which the curator policy selects; a contributor id names one publisher, so the policy cannot choose between the catalogs that offer it, and import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a-mirror|{remoteMA}@{revMA}#{idA} declared at repro.nim:6; contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:6. Import only the catalog that should offer it.
+  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions from contributor "github:example/fed-catalog-a", which the curator policy selects; a contributor id names one publisher, so the policy cannot choose between the catalogs that offer it, and import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a-mirror|{remoteMA}@{revMA}#{idA} declared at repro.nim:1; contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:1. Import only the catalog that should offer it.
       candidates:
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:6 (imported at {decl}:18)
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:1 (imported at {decl}:18)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
       fix: contributor "github:example/fed-catalog-a" is offered by 2 imported catalogs: "fed-catalog-a-mirror" ({decl}:18), "fed-catalog-a" ({decl}:8). A contributor id names one publisher and no policy can choose between two catalogs that claim it: remove the [[import]] of the catalog that should not offer it from {decl} (or pin it at a revision that does not), then re-select with `repro lock refresh --provisioning {dir}`"""
   golden["duplicate-owner"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
   duplicate-canonical-interface: package "federatedTool" has more than one canonical interface owner: catalog fed-packages-mirror|{remoteMP}@{revMP}#{idP} declares {fp}; catalog fed-packages|{remoteP}@{revP}#{idP} declares {fp}. Exactly one catalog may own a canonical package interface; split the declaration or drop one of the imports.
       owners:
-        catalog "fed-packages-mirror" ({remoteMP}) at {revMP} declares interface {fp} at repro.nim:3 (imported at {decl}:18)
-        catalog "fed-packages" ({remoteP}) at {revP} declares interface {fp} at repro.nim:3 (imported at {decl}:3)
+        catalog "fed-packages-mirror" ({remoteMP}) at {revMP} declares interface {fp} at repro.nim:1 (imported at {decl}:18)
+        catalog "fed-packages" ({remoteP}) at {revP} declares interface {fp} at repro.nim:1 (imported at {decl}:3)
       fix: exactly one imported catalog may own the canonical interface of "federatedTool": in {decl}, remove the [[import]] of every owner but one ("fed-packages" at {decl}:3, "fed-packages-mirror" at {decl}:18), then re-select with `repro lock refresh --provisioning {dir}`
   policy-selection-unsatisfied: curator policy selects contributor "github:example/fed-catalog-a" for package "federatedTool", but no imported catalog offers an eligible contribution from it. Eligible contributors: <none>.
       fix: no contribution for "federatedTool" is eligible until the duplicate-canonical-interface refusal is resolved; resolve that first (the [[policy]] for it ({decl}:23 names "github:example/fed-catalog-a") can stay)"""
   golden["incompatible"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
-  incompatible-interface-fingerprint: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" at interface fingerprint {fp}, but the composed canonical interface is {fp2} (contribution declared at repro.nim:6). The contribution is pinned to a superseded interface revision and must be refreshed against the current interface.
-      contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8), pinned to interface {fp}
-      canonical interface: catalog "fed-packages" ({remoteP}) at {revP2} declares interface {fp2} at repro.nim:3 (imported at {decl}:3)
-      fix: in {decl}, pin catalog "fed-catalog-a" ({decl}:8) at a revision published against interface {fp2}, or pin catalog "fed-packages" ({decl}:3) at the revision whose interface the contribution names, or remove the [[import]] of "fed-catalog-a"; then re-select with `repro lock refresh --provisioning {dir}`. The publisher of "fed-catalog-a" fixes it by republishing with `interfaceFingerprint "{fp2}"` at repro.nim:6
-  incompatible-interface-fingerprint: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" at interface fingerprint {fp}, but the composed canonical interface is {fp2} (contribution declared at repro.nim:6). The contribution is pinned to a superseded interface revision and must be refreshed against the current interface.
-      contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13), pinned to interface {fp}
-      canonical interface: catalog "fed-packages" ({remoteP}) at {revP2} declares interface {fp2} at repro.nim:3 (imported at {decl}:3)
-      fix: in {decl}, pin catalog "fed-catalog-b" ({decl}:13) at a revision published against interface {fp2}, or pin catalog "fed-packages" ({decl}:3) at the revision whose interface the contribution names, or remove the [[import]] of "fed-catalog-b"; then re-select with `repro lock refresh --provisioning {dir}`. The publisher of "fed-catalog-b" fixes it by republishing with `interfaceFingerprint "{fp2}"` at repro.nim:6
+  incompatible-interface-fingerprint: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" at interface fingerprint {fp}, but the composed canonical interface is {fp2} (contribution declared at repro.nim:1). The contribution is pinned to a superseded interface revision and must be refreshed against the current interface.
+      contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8), pinned to interface {fp}
+      canonical interface: catalog "fed-packages" ({remoteP}) at {revP2} declares interface {fp2} at repro.nim:1 (imported at {decl}:3)
+      fix: in {decl}, pin catalog "fed-catalog-a" ({decl}:8) at a revision published against interface {fp2}, or pin catalog "fed-packages" ({decl}:3) at the revision whose interface the contribution names, or remove the [[import]] of "fed-catalog-a"; then re-select with `repro lock refresh --provisioning {dir}`. The publisher of "fed-catalog-a" fixes it by republishing with `interfaceFingerprint "{fp2}"` at repro.nim:1
+  incompatible-interface-fingerprint: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" at interface fingerprint {fp}, but the composed canonical interface is {fp2} (contribution declared at repro.nim:1). The contribution is pinned to a superseded interface revision and must be refreshed against the current interface.
+      contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13), pinned to interface {fp}
+      canonical interface: catalog "fed-packages" ({remoteP}) at {revP2} declares interface {fp2} at repro.nim:1 (imported at {decl}:3)
+      fix: in {decl}, pin catalog "fed-catalog-b" ({decl}:13) at a revision published against interface {fp2}, or pin catalog "fed-packages" ({decl}:3) at the revision whose interface the contribution names, or remove the [[import]] of "fed-catalog-b"; then re-select with `repro lock refresh --provisioning {dir}`. The publisher of "fed-catalog-b" fixes it by republishing with `interfaceFingerprint "{fp2}"` at repro.nim:1
   policy-selection-unsatisfied: curator policy selects contributor "github:example/fed-catalog-a" for package "federatedTool", but no imported catalog offers an eligible contribution from it. Eligible contributors: <none>.
       fix: no contribution for "federatedTool" is eligible until the incompatible-interface-fingerprint refusal is resolved; resolve that first (the [[policy]] for it ({decl}:18 names "github:example/fed-catalog-a") can stay)"""
   golden["unknown-target"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
   policy-selection-unsatisfied: curator policy selects contributor "github:example/fed-catalog-a" for package "federatedTool", but no imported catalog offers an eligible contribution from it. Eligible contributors: <none>.
       fix: no contribution for "federatedTool" is eligible until the unknown-target-interface refusal is resolved; resolve that first (the [[policy]] for it ({decl}:13 names "github:example/fed-catalog-a") can stay)
-  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-      contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:3)
+  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+      contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:3)
       fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-a" ({decl}:3); then re-select with `repro lock refresh --provisioning {dir}`
-  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-      contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:8)
+  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+      contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:8)
       fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-b" ({decl}:8); then re-select with `repro lock refresh --provisioning {dir}`"""
   golden["unsatisfied"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
   policy-selection-unsatisfied: curator policy selects contributor "github:example/nobody" for package "federatedTool", but no imported catalog offers an eligible contribution from it. Eligible contributors: "github:example/fed-catalog-a", "github:example/fed-catalog-b".
-      eligible: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:6 (imported at {decl}:18)
-      eligible: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
-      eligible: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+      eligible: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:1 (imported at {decl}:18)
+      eligible: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
+      eligible: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
       fix: in {decl}, change the [[policy]] for package "federatedTool" ({decl}:23 names "github:example/nobody") to name one of the eligible contributors "github:example/fed-catalog-a", "github:example/fed-catalog-b", or add the [[import]] of the catalog that publishes "github:example/nobody"; then re-select with `repro lock refresh --provisioning {dir}`"""
   golden["contradictory"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
@@ -285,8 +285,8 @@ repro dev-env: no declared tool is provisioned (nothing is provisioned unpinned)
   golden["locked-unavailable"] = """
 provisioning selection refused: the committed lock {lock} does not resolve against the composed catalogs; the lock is not relaxed to an unpinned selection:
   locked-contribution-unavailable: the lock pins contributor "github:example/nobody" for package "federatedTool", but no imported catalog offers an eligible contribution from it. Eligible contributors: "github:example/fed-catalog-a", "github:example/fed-catalog-b". The lock is not re-selected by policy or by a unique eligible contribution: restore the locked catalog, or refresh the lock deliberately.
-    eligible: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
-    eligible: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+    eligible: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
+    eligible: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
     fix: the lock {lock} pins contributor "github:example/nobody" for "federatedTool", which no imported catalog offers (eligible: "github:example/fed-catalog-a", "github:example/fed-catalog-b"). Re-select with `repro lock refresh --provisioning {dir}` (rewrites the lock's provisioning records from the catalogs and the curator policy in {decl}), or restore the lock from version control if it was edited by hand
 what changed since the lock was written (the locked record -> what the composed catalogs offer now):
   provisioning "federatedTool" on {host} -> {host}: changed (not-offered)
@@ -314,12 +314,12 @@ provisioning selection refused: the committed lock {lock} does not resolve again
     fix: the catalog source supplied an incomplete coordinate for catalog "fed-packages" ({remoteP}) (no revision); every import needs `repo`, `remote` and a `commit` or `ref` in {decl}:3, and the lock a full pin: re-select with `repro lock refresh --provisioning {dir}`
   locked-contribution-unavailable: the lock pins contributor "github:example/fed-catalog-a" for package "federatedTool", but no imported catalog offers an eligible contribution for the package at all. Eligible contributors: <none>. The lock is not re-selected: restore the locked catalog, or refresh the lock deliberately.
     fix: no contribution for "federatedTool" is eligible until the incomplete-catalog-coordinate and unknown-target-interface refusal is resolved; resolve that first (the lock {lock} need not change)
-  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-    contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
+  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+    contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
     fix: first resolve the incomplete-catalog-coordinate refusal for "fed-packages": if that catalog owns the canonical interface of "federatedTool", this resolves too
     fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-a" ({decl}:8); then re-select with `repro lock refresh --provisioning {dir}`
-  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-    contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+    contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
     fix: first resolve the incomplete-catalog-coordinate refusal for "fed-packages": if that catalog owns the canonical interface of "federatedTool", this resolves too
     fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-b" ({decl}:13); then re-select with `repro lock refresh --provisioning {dir}`
 what changed since the lock was written (the locked record -> what the composed catalogs offer now):
@@ -334,12 +334,12 @@ provisioning selection refused: the committed lock {lock} does not resolve again
     fix: no contribution for "federatedTool" is eligible until the missing-catalog and unknown-target-interface refusal is resolved; resolve that first (the lock {lock} need not change)
   missing-catalog: catalog fed-packages|{remoteP}@{revP}#{idP} was declared but not found (discovered at "{storeP} @ {revP}"); no interface artifact is available to compose. Pin the catalog in the workspace manifest, or remove the import.
     fix: fetch catalog "fed-packages" ({remoteP}) at {revP} into the workspace's shared clone (`repro ws sync`), or remove its [[import]] ({decl}:3); then re-select with `repro lock refresh --provisioning {dir}`
-  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-    contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
+  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+    contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
     fix: first resolve the missing-catalog refusal for "fed-packages": if that catalog owns the canonical interface of "federatedTool", this resolves too
     fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-a" ({decl}:8); then re-select with `repro lock refresh --provisioning {dir}`
-  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-    contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+    contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
     fix: first resolve the missing-catalog refusal for "fed-packages": if that catalog owns the canonical interface of "federatedTool", this resolves too
     fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-b" ({decl}:13); then re-select with `repro lock refresh --provisioning {dir}`
 what changed since the lock was written (the locked record -> what the composed catalogs offer now):
@@ -355,12 +355,12 @@ provisioning selection refused: the committed lock {lock} does not resolve again
     fix: catalog "fed-packages" ({remoteP}) at {revP} was read with different contents; keep one [[import]] of "fed-packages" in {decl} ({decl}:3), then re-select with `repro lock refresh --provisioning {dir}`
   locked-contribution-unavailable: the lock pins contributor "github:example/fed-catalog-a" for package "federatedTool", but no imported catalog offers an eligible contribution for the package at all. Eligible contributors: <none>. The lock is not re-selected: restore the locked catalog, or refresh the lock deliberately.
     fix: no contribution for "federatedTool" is eligible until the catalog-identity-conflict and unknown-target-interface refusal is resolved; resolve that first (the lock {lock} need not change)
-  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-    contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
+  unknown-target-interface: contribution from "github:example/fed-catalog-a" in catalog fed-catalog-a|{remoteA}@{revA1}#{idA} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+    contribution: contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
     fix: first resolve the catalog-identity-conflict refusal for "fed-packages": if that catalog owns the canonical interface of "federatedTool", this resolves too
     fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-a" ({decl}:8); then re-select with `repro lock refresh --provisioning {dir}`
-  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:6), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
-    contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+  unknown-target-interface: contribution from "github:example/fed-catalog-b" in catalog fed-catalog-b|{remoteB}@{revB1}#{idB} targets package "federatedTool" (declared at repro.nim:1), but no imported catalog declares a canonical interface for it. Import the catalog that owns the interface, or remove the contribution.
+    contribution: contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
     fix: first resolve the catalog-identity-conflict refusal for "fed-packages": if that catalog owns the canonical interface of "federatedTool", this resolves too
     fix: in {decl}, add an [[import]] for the catalog that publishes the canonical interface of "federatedTool", or remove the [[import]] of "fed-catalog-b" ({decl}:13); then re-select with `repro lock refresh --provisioning {dir}`
 what changed since the lock was written (the locked record -> what the composed catalogs offer now):
@@ -509,17 +509,17 @@ repro lock refresh --provisioning: re-selection refused; {lock} was not written:
       (the [[import]] of "fed-catalog-a" is at {decl}:8)"""
   golden["incumbent-same-contributor"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
-  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions from contributor "github:example/fed-catalog-a", which the curator policy selects; a contributor id names one publisher, so the policy cannot choose between the catalogs that offer it, and import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a-mirror|{remoteMA}@{revMA}#{idA} declared at repro.nim:6; contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:6. Import only the catalog that should offer it.
+  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions from contributor "github:example/fed-catalog-a", which the curator policy selects; a contributor id names one publisher, so the policy cannot choose between the catalogs that offer it, and import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a-mirror|{remoteMA}@{revMA}#{idA} declared at repro.nim:1; contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:1. Import only the catalog that should offer it.
       candidates:
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:6 (imported at {decl}:18)
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:1 (imported at {decl}:18)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
       fix: contributor "github:example/fed-catalog-a" is offered by 2 imported catalogs: "fed-catalog-a-mirror" ({decl}:18), "fed-catalog-a" ({decl}:8). A contributor id names one publisher and no policy can choose between two catalogs that claim it: remove the [[import]] of the catalog that should not offer it from {decl} (or pin it at a revision that does not), then re-select with `repro lock refresh --provisioning {dir}`"""
   golden["incumbent-ambiguous"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
-  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions and no lock or curator policy selects one; import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:6; contributor "github:example/fed-catalog-b" from catalog fed-catalog-b|{remoteB}@{revB1}#{idB} declared at repro.nim:6. Pin one with an explicit selection.
+  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions and no lock or curator policy selects one; import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:1; contributor "github:example/fed-catalog-b" from catalog fed-catalog-b|{remoteB}@{revB1}#{idB} declared at repro.nim:1. Pin one with an explicit selection.
       candidates:
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
-        contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:6 (imported at {decl}:13)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
+        contributor "github:example/fed-catalog-b" from catalog "fed-catalog-b" ({remoteB}) at {revB1}, declared at repro.nim:1 (imported at {decl}:13)
       fix: in {decl}, add a curator policy naming one of "github:example/fed-catalog-a", "github:example/fed-catalog-b":
           [[policy]]
           package = "federatedTool"
@@ -561,10 +561,10 @@ repro lock refresh --provisioning: re-selection refused; {lock} was not written:
   # cannot choose between the two catalogs that offer it.
   golden["same-contributor-no-policy"] = """
 repro lock refresh --provisioning: re-selection refused; {lock} was not written:
-  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions, all from contributor "github:example/fed-catalog-a"; a curator policy names a contributor, not one of its contributions, so none can choose between them, and import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a-mirror|{remoteMA}@{revMA}#{idA} declared at repro.nim:6; contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:6. Import only the catalog that should offer it.
+  unresolved-contribution-ambiguity: package "federatedTool" (interface {fp}) has 2 eligible provisioning contributions, all from contributor "github:example/fed-catalog-a"; a curator policy names a contributor, not one of its contributions, so none can choose between them, and import order is never a selection rule (Provisioning-Contributions.md, Resolution). Candidates: contributor "github:example/fed-catalog-a" from catalog fed-catalog-a-mirror|{remoteMA}@{revMA}#{idA} declared at repro.nim:1; contributor "github:example/fed-catalog-a" from catalog fed-catalog-a|{remoteA}@{revA1}#{idA} declared at repro.nim:1. Import only the catalog that should offer it.
       candidates:
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:6 (imported at {decl}:13)
-        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:6 (imported at {decl}:8)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a-mirror" ({remoteMA}) at {revMA}, declared at repro.nim:1 (imported at {decl}:13)
+        contributor "github:example/fed-catalog-a" from catalog "fed-catalog-a" ({remoteA}) at {revA1}, declared at repro.nim:1 (imported at {decl}:8)
       fix: contributor "github:example/fed-catalog-a" is offered by 2 imported catalogs: "fed-catalog-a-mirror" ({decl}:13), "fed-catalog-a" ({decl}:8). A contributor id names one publisher and no policy can choose between two catalogs that claim it: remove the [[import]] of the catalog that should not offer it from {decl} (or pin it at a revision that does not), then re-select with `repro lock refresh --provisioning {dir}`"""
 
 # The fixture every case reads: real catalog repositories published through
@@ -1083,7 +1083,7 @@ suite "federated catalog diagnostics are actionable":
     check dup.len == 1
     check remedyLines(dup[0], remedy, twice.diagnostics)[^1] == fill(
       "fix: catalog \"fed-packages\" ({decl}:3) declares the canonical " &
-      "interface of \"federatedTool\" 2 times, differently (at repro.nim:3, " &
+      "interface of \"federatedTool\" 2 times, differently (at repro.nim:1, " &
       "repro.nim:12); pin it at a revision that declares it once (the " &
       "`commit` or `ref` of its [[import]] in {decl}), or have its publisher " &
       "republish it; then re-select with `repro lock refresh --provisioning " &
@@ -1116,7 +1116,7 @@ suite "federated catalog diagnostics are actionable":
       check remedyLines(d[0], remedy, c.diagnostics)[^1] == fill(
         "fix: catalog \"fed-catalog-a\" ({decl}:8) publishes 2 " &
         "contributions from contributor \"github:example/fed-catalog-a\" " &
-        "for \"federatedTool\" (declared at repro.nim:6, repro.nim:9). A " &
+        "for \"federatedTool\" (declared at repro.nim:1, repro.nim:9). A " &
         "curator policy names a contributor, not one of its contributions, " &
         "so none can choose between them: pin \"fed-catalog-a\" at a " &
         "revision that publishes one (the `commit` or `ref` of its " &
