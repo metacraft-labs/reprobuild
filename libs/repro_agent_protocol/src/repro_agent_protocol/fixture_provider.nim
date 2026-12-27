@@ -62,16 +62,35 @@ proc execute(s: Session; planHex: string; approval = ""): seq[CborItem] =
     raise newException(ProviderError, "execute refused: " & r.reason)
   r.field("results").elems
 
-proc awaitApproval(path: string): string =
-  ## The approval the harness hands over as a file, which is consumed, so
-  ## the next approval is a new file.
+proc awaitApproval(s: Session; planHex: string): string =
+  ## The approval of `planHex`, from the host's `plan.decided` event, sent
+  ## when the user decides on the consent surface (spec §"Messages",
+  ## events). Other events are skipped; a rejection fails the scenario.
   let deadline = epochTime() + 60
-  while not fileExists(path):
-    if epochTime() > deadline:
+  while true:
+    let left = int((deadline - epochTime()) * 1000)
+    if left <= 0:
       raise newException(ProviderError, "no approval arrived")
-    sleep(50)
-  result = readFile(path).strip
-  removeFile(path)
+    let fut = s.client.receiveEvent()
+    if not waitFor fut.withTimeout(left):
+      raise newException(ProviderError, "no approval arrived")
+    let frame = fut.read
+    if frame.len == 0:
+      raise newException(ProviderError, "the host closed the connection")
+    let e = decodeItem(frame)
+    if e.field("kind").text != "plan.decided" or
+        asDigest(e.field("plan"), "plan").hex != planHex:
+      continue
+    if e.field("decision").text != "approved":
+      raise newException(ProviderError, "the user rejected plan " & planHex)
+    return e.field("approval").text
+
+proc key(r: CborItem; name: string): string =
+  ## A result's identifier under its own key (spec §"Messages").
+  let f = r.field(name)
+  if f.isNil:
+    raise newException(ProviderError, "the result names no " & name)
+  f.text
 
 proc run(s: Session; p: Plan): seq[CborItem] =
   let r = s.submit(p)
@@ -110,7 +129,7 @@ proc runFixtureProvider*(): int =
       raise newException(ProviderError, "attach refused: " & attach.reason)
     # 2. Check out the fixture package.
     let ws = s.run(s.plan(@[op(okCheckoutCreate, "fixture")],
-                          @["workspace.create:fixture"]))[0].field("detail").text
+                          @["workspace.create:fixture"]))[0].key("workspace")
     # 3. Read its README.
     discard s.run(s.plan(@[op(okSourceRead, ws, {"path": "README.md"})],
                          @["source.read:fixture"]))
@@ -167,25 +186,21 @@ proc runFixtureProvider*(): int =
         asDigest(built[2].field("result"), "result")]))
     if stage.outcome != "ok" or stage.field("approvalRequired").elems.len != 1:
       raise newException(ProviderError, "stage plan was not held for approval")
-    let approvalFile = env("REPROOS_CONFORMANCE_APPROVAL_FILE")
-    let staged = s.execute(asDigest(stage.field("plan"), "plan").hex,
-                           awaitApproval(approvalFile))
+    let stagePlan = asDigest(stage.field("plan"), "plan").hex
+    let staged = s.execute(stagePlan, s.awaitApproval(stagePlan))
     if staged[0].field("status").text != "completed":
       raise newException(ProviderError, "the approved stage failed")
     # 8. Capture the staged release as a private Remix and export it; the
     # export needs the user's approval.
-    let detail = staged[0].field("detail").text.split(' ')[0]
-    if not detail.startsWith("release="):
-      raise newException(ProviderError, "the stage named no release")
-    let release = detail["release=".len .. ^1]
+    let release = staged[0].key("release")
     let remix = s.submit(s.plan(@[
       op(okRemixCapture, ws, {"release": release}),
       op(okRemixExport, ws, {"release": release})],
       @["remix.publish:private", "remix.publish:export"]))
     if remix.outcome != "ok" or remix.field("approvalRequired").elems.len != 1:
       raise newException(ProviderError, "the export was not held for approval")
-    for x in s.execute(asDigest(remix.field("plan"), "plan").hex,
-                       awaitApproval(approvalFile)):
+    let remixPlan = asDigest(remix.field("plan"), "plan").hex
+    for x in s.execute(remixPlan, s.awaitApproval(remixPlan)):
       if x.field("status").text != "completed":
         raise newException(ProviderError, "the approved Remix plan failed")
     # 9. Activate the staged release, after the user approves.
@@ -193,18 +208,14 @@ proc runFixtureProvider*(): int =
       let r = s.submit(p)
       if r.outcome != "ok" or r.field("approvalRequired").elems.len != 1:
         raise newException(ProviderError, what & " was not held for approval")
-      result = s.execute(asDigest(r.field("plan"), "plan").hex,
-                         awaitApproval(approvalFile))
+      let pid = asDigest(r.field("plan"), "plan").hex
+      result = s.execute(pid, s.awaitApproval(pid))
       if result[0].field("status").text != "completed":
         raise newException(ProviderError, what & " failed")
     let activated = s.approved(s.plan(@[op(okGenerationActivate, release)],
       @["system.generation:activate"]), "the activation")
-    var current, previous = ""
-    for w in activated[0].field("detail").text.split(' '):
-      if w.startsWith("generation="): current = w["generation=".len .. ^1]
-      if w.startsWith("previous="): previous = w["previous=".len .. ^1]
-    if current.len == 0 or previous.len == 0:
-      raise newException(ProviderError, "the activation named no generations")
+    let current = activated[0].key("generation")
+    let previous = activated[0].key("previous")
     # 10. Roll back to the previous generation; the plan is based on the
     # generation that is active now.
     var back = s
