@@ -68,9 +68,8 @@ proc makeCheckout(root: string; withModuleTree: bool): string =
 proc runResolve(bashBin, cwd: string; bearsslSrc: string;
                 setVar: bool): tuple[code: int; output: string] =
   ## Drive the real function in a real shell. `cwd` matters: the resolver
-  ## consults `libs/nim-bearssl`, `../nim-bearssl` and `flake.nix` relative to
-  ## it, so every case runs from a scratch directory rather than from the repo,
-  ## where the repo's own flake would answer for it.
+  ## consults `libs/nim-bearssl` and `../nim-bearssl` relative to it, so every
+  ## case runs from a scratch directory rather than from the repo.
   let script = sourcePathsScript()
   let cmd = "source " & quoteShell(script) & "; resolve_bearssl_src"
   let argv = @[bashBin, "-c", cmd]
@@ -172,8 +171,7 @@ suite "bearssl source resolution — the marker is the module, not the root file
       defer: removeDir(scratch)
       let workdir = scratch / "work"
       createDir(workdir)
-      # No env value, no sibling, and no `flake.nix` in the working directory,
-      # so the dev-shell branch cannot answer either.
+      # No env value and no sibling.
       let res = runResolve(bashBin, workdir, "", setVar = false)
       check res.code != 0
       check res.output.contains("bearssl/abi/consttypes.nim")

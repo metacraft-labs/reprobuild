@@ -232,9 +232,9 @@ clear_set_aside_build() {
 }
 
 # Peer-Cache-BearSSL: resolve nim-bearssl the same way every other sibling
-# source is resolved — explicit env value, then a local checkout, then the dev
-# shell's pinned input — and fail loudly when none of them carries the module
-# tree the build imports.
+# source is resolved — explicit env value (the dev shell exports its pinned
+# input), then a local checkout — and fail loudly when none of them carries the
+# module tree the build imports.
 #
 # This replaced a scan of /nix/store for anything matching `*nim-bearssl-*`.
 # That scan took the FIRST match and accepted it on the strength of a root file

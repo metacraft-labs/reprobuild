@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Prints the directory that holds <marker>: the variable's, else the sibling's.
+# Nix is never asked: evaluating this checkout's own flake copies the whole tree
+# into the Nix store each time it has changed. The dev shell exports every
+# variable resolved here.
 resolve_repo_source_path() {
   local env_name="$1"
   local marker="$2"
@@ -14,21 +18,6 @@ resolve_repo_source_path() {
     printf '%s\n' "${sibling}"
     return 0
   fi
-  if command -v nix >/dev/null 2>&1 && [ -f flake.nix ]; then
-    local system candidate
-    system="$(nix eval --raw --impure --expr 'builtins.currentSystem' 2>/dev/null || true)"
-    if [ -n "${system}" ]; then
-      candidate="$(
-        nix eval --raw ".#devShells.${system}.default.${env_name}" \
-          2>/dev/null || true
-      )"
-      if [ -n "${candidate}" ] && [ -f "${candidate}/${marker}" ]; then
-        printf '%s\n' "${candidate}"
-        return 0
-      fi
-    fi
-  fi
-
   return 1
 }
 
@@ -38,7 +27,7 @@ resolve_cli_spec_src() {
   if resolve_repo_source_path "CLI_SPEC_SRC" "clispec.nim" "../nim-cli-spec/src"; then
     return 0
   fi
-  echo "missing nim-cli-spec source; set CLI_SPEC_SRC or provide ../nim-cli-spec/src" >&2
+  echo "missing nim-cli-spec source; build inside the dev shell (nix develop, or scripts/dev-shell.sh), which exports CLI_SPEC_SRC, or set CLI_SPEC_SRC, or provide ../nim-cli-spec/src" >&2
   return 2
 }
 
@@ -47,7 +36,7 @@ resolve_entrypoints_src() {
   if resolve_repo_source_path "ENTRYPOINTS_SRC" "entrypoints.nim" "../nim-entrypoints/src"; then
     return 0
   fi
-  echo "missing nim-entrypoints source; set ENTRYPOINTS_SRC or provide ../nim-entrypoints/src" >&2
+  echo "missing nim-entrypoints source; build inside the dev shell (nix develop, or scripts/dev-shell.sh), which exports ENTRYPOINTS_SRC, or set ENTRYPOINTS_SRC, or provide ../nim-entrypoints/src" >&2
   return 2
 }
 
@@ -57,7 +46,7 @@ resolve_exec_protocols_src() {
   if resolve_repo_source_path "EXEC_PROTOCOLS_SRC" "exec_protocols.nim" "../nim-exec-protocols/src"; then
     return 0
   fi
-  echo "missing nim-exec-protocols source; set EXEC_PROTOCOLS_SRC or provide ../nim-exec-protocols/src" >&2
+  echo "missing nim-exec-protocols source; build inside the dev shell (nix develop, or scripts/dev-shell.sh), which exports EXEC_PROTOCOLS_SRC, or set EXEC_PROTOCOLS_SRC, or provide ../nim-exec-protocols/src" >&2
   return 2
 }
 
@@ -67,7 +56,7 @@ resolve_confutils_src() {
   if resolve_repo_source_path "CONFUTILS_SRC" "confutils.nim" "../nim-confutils"; then
     return 0
   fi
-  echo "missing nim-confutils source; set CONFUTILS_SRC or provide ../nim-confutils" >&2
+  echo "missing nim-confutils source; build inside the dev shell (nix develop, or scripts/dev-shell.sh), which exports CONFUTILS_SRC, or set CONFUTILS_SRC, or provide ../nim-confutils" >&2
   return 2
 }
 
@@ -92,14 +81,15 @@ resolve_bearssl_src() {
   if [ -n "${BEARSSL_SRC:-}" ] && [ ! -f "${BEARSSL_SRC}/${bearssl_layout_marker}" ]; then
     echo "BEARSSL_SRC=${BEARSSL_SRC} has no ${bearssl_layout_marker};" >&2
     echo "  that checkout predates the bearssl/abi/ module tree reprobuild needs." >&2
-    echo "  Unset BEARSSL_SRC to use the dev shell's pinned nim-bearssl, or point" >&2
-    echo "  it at a checkout carrying that file." >&2
+    echo "  Enter the dev shell (nix develop, or scripts/dev-shell.sh), which sets" >&2
+    echo "  BEARSSL_SRC to the pinned nim-bearssl, or point it at a checkout" >&2
+    echo "  carrying that file." >&2
     return 2
   fi
-  # `libs/` first, then the env value / sibling / dev-shell chain. The dev
-  # shell's value comes from the flake's pinned input, so it is authoritative —
-  # unlike a scan of /nix/store, which returns whichever nim-bearssl some other
-  # derivation happens to have left behind.
+  # `libs/` first, then the env value / sibling chain. The dev shell exports the
+  # flake's pinned input as the value, so it is authoritative — unlike a scan of
+  # /nix/store, which returns whichever nim-bearssl some other derivation
+  # happens to have left behind.
   if [ -f "libs/nim-bearssl/${bearssl_layout_marker}" ]; then
     printf '%s\n' "libs/nim-bearssl"
     return 0

@@ -412,12 +412,9 @@ proc profileCompileEnvAdditions*(repoRoot: string): StringTableRef =
   # cannot supply it. config.nims resolves it from a sibling checkout beside
   # the source tree (preferred over ``$SHM_GSET_SRC`` unless it is behind the
   # pin or ``$REPRO_SIBLING_POLICY`` says otherwise), then from that
-  # variable, then a nix-devshell fallback -- but an installed layout has no
-  # siblings, and the devshell fallback is compiled out on Windows
-  # (``when defined(windows): ""``). Without the env pin the profile compile
-  # therefore fails on Windows with ``cannot open file: shm_gset/...``; on
-  # Linux the devshell fallback happens to mask it. Pin the env var like
-  # every other sibling package.
+  # variable -- but an installed layout has no siblings. Without the env pin
+  # the profile compile therefore fails with ``cannot open file:
+  # shm_gset/...``. Pin the env var like every other sibling package.
   setPackageEnv("SHM_GSET_SRC", [
     dd / "nim-shm-gset" / "src",
   ], "shm_gset.nim")

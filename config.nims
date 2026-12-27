@@ -948,36 +948,19 @@ if repoFileExists(ioMonSrc / "io_mon.nim"):
     judgeFallbackSibling(ioMonSrc, "IO_MON_SRC")
   switch("path", repoPath(ioMonSrc))
 
-proc nixDevShellSourcePath(envName, marker: string): string =
-  when defined(windows):
-    ""
-  else:
-    if not repoFileExists("flake.nix"):
-      return ""
-    let systemResult =
-      gorgeEx("nix eval --raw --impure --expr 'builtins.currentSystem' 2>/dev/null")
-    if systemResult.exitCode != 0:
-      return ""
-    let system = systemResult.output.strip()
-    if system.len == 0:
-      return ""
-    # `cd` first: `.#` names the flake in the working directory, and the
-    # `flake.nix` probe above is anchored at the repo root (see `repoPath`).
-    let valueResult = gorgeEx(
-      "cd " & quoteShell(reproRepoRoot) & " && " &
-      "nix eval --raw '.#devShells." & system & ".default." & envName &
-      "' 2>/dev/null")
-    if valueResult.exitCode != 0:
-      return ""
-    let candidate = valueResult.output.strip()
-    if candidate.len > 0 and repoFileExists(candidate / marker):
-      return candidate
-    ""
+# NIX IS NEVER ASKED FOR A SOURCE PATH. Every compile in this repository reads
+# this file. It used to fill an unset variable with `nix eval` on this
+# checkout's own flake, which copies the whole tree into the Nix store each
+# time the tree has changed: hundreds of megabytes, again after every edit, and
+# one question per variable in each compile. The development shell exports the
+# variables it asked for, and a build outside the shell sets the ones it needs or
+# has the sibling checkouts. An answer kept between compiles would not do either:
+# it would be an input that the compile's cache key does not have.
 
 proc reportUnresolvedPackagePath(envName: string;
                                  candidates: openArray[string];
                                  marker: string; envPath: string;
-                                 useDevShellFallback, optional: bool) =
+                                 optional: bool) =
   ## Say, HERE, that a package got no ``--path``.
   ##
   ## Staying silent is not free. The ``--path`` is simply not added and the
@@ -1017,8 +1000,6 @@ proc reportUnresolvedPackagePath(envName: string;
       report.add "  candidate directory: " & candidate & " -- " &
         (if repoDirExists(candidate): "exists, but has no " & marker
          else: "does not exist") & "\n"
-  if useDevShellFallback:
-    report.add "  development-shell fallback: consulted, no match\n"
   report.add "  fix: build from inside the development shell " &
     "(`direnv exec . <command>`, or `nix develop`), which exports " &
     envName & "; or set " & envName &
@@ -1034,8 +1015,7 @@ proc reportUnresolvedPackagePath(envName: string;
   echo report
 
 proc addPackagePath(envName: string; candidates: openArray[string];
-                    marker: string; useDevShellFallback = false;
-                    optional = false) =
+                    marker: string; optional = false) =
   ## ``optional = true`` says a checkout is EXPECTED to be able to lack this
   ## package, so its report reads as a note rather than a warning. It is for
   ## packages whose absence the tree already tolerates -- today only
@@ -1055,13 +1035,7 @@ proc addPackagePath(envName: string; candidates: openArray[string];
     if repoFileExists(candidate / marker):
       switch("path", repoPath(candidate))
       return
-  if useDevShellFallback:
-    let flakePath = nixDevShellSourcePath(envName, marker)
-    if flakePath.len > 0:
-      switch("path", flakePath)
-      return
-  reportUnresolvedPackagePath(envName, candidates, marker, envPath,
-                              useDevShellFallback, optional)
+  reportUnresolvedPackagePath(envName, candidates, marker, envPath, optional)
 
 # M2 dev-env artifacts use status-im/nim-ssz-serialization for their canonical
 # payload. Prefer explicit checkouts, then workspace siblings, then local
@@ -1122,7 +1096,7 @@ addPackagePath("NIMCRYPTO_SRC", [
 addPackagePath("BEARSSL_SRC", [
   ".." / "nim-bearssl",
   "libs" / "nim-bearssl",
-], "bearssl/abi/consttypes.nim", useDevShellFallback = true)
+], "bearssl/abi/consttypes.nim")
 addPackagePath("RESULTS_SRC", [
   "libs" / "results" / "src",
 ], "results.nim")
@@ -1161,7 +1135,7 @@ addPackagePath("STACKABLE_HOOKS_SRC", [
 # nim-shm-gset MUST resolve to its co-developed sibling too — otherwise a newer
 # io-mon is compiled against an older or missing nim-shm-gset, which is exactly
 # the version skew that breaks the build. It keeps its own sibling-first
-# policy, then the env pin ($SHM_GSET_SRC), then the devshell fallback.
+# policy, then the env pin ($SHM_GSET_SRC).
 proc addSiblingFirstPackagePath(sibling, envName, marker: string) =
   ## Sibling-first, but never silently against an explicit pin.
   ##
@@ -1224,7 +1198,7 @@ proc addSiblingFirstPackagePath(sibling, envName, marker: string) =
       # Anchored as in `addPackagePath`: the probe above tested this path.
       switch("path", repoPath(sibling))
     return
-  addPackagePath(envName, [], marker, useDevShellFallback = true)
+  addPackagePath(envName, [], marker)
 
 addSiblingFirstPackagePath(".." / "nim-shm-gset" / "src", "SHM_GSET_SRC",
   "shm_gset.nim")
@@ -1279,9 +1253,8 @@ addSiblingFirstPackagePath(".." / "nim-confutils", "CONFUTILS_SRC",
 # anything until the pin moved. That was invisible while reprobuild only
 # reached the library transitively through io-mon; it is not invisible now that
 # the action cache imports it directly. The sibling-first helper already falls
-# back to ``$SHM_GSET_SRC`` and then to the devshell when no sibling checkout
-# exists, so removing the duplicate loses no resolution and restores the
-# policy.
+# back to ``$SHM_GSET_SRC`` when no sibling checkout exists, so removing the
+# duplicate loses no resolution and restores the policy.
 
 # R2: gosti lives in the sibling ``D:/metacraft/gosti/`` repo
 # (see ReproOS-MVP R0 status). The R2 boot integration test

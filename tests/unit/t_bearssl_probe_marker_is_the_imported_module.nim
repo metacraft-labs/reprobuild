@@ -95,10 +95,8 @@ proc makeCheckout(path: string; withModuleTree: bool): string =
     writeFile(result / "bearssl" / "abi" / "consttypes.nim", "")
 
 template withScratchCwd(body: untyped) =
-  ## Run `body` from a directory that carries no `flake.nix`, so the
-  ## resolver's dev-shell fallback (`nix eval` against the flake in the
-  ## working directory) cannot answer for the fixtures and make a negative
-  ## case pass or fail depending on where the suite was launched from.
+  ## Run `body` from an empty directory, so that no relative candidate of the
+  ## directory the suite was launched from can answer for the fixtures.
   let previousDir = getCurrentDir()
   let cwdScratch {.inject.} = createTempDir("repro-bearssl-cwd-", "")
   setCurrentDir(cwdScratch)
@@ -181,7 +179,7 @@ suite "the bearssl probe tests the module the build imports":
       check ProbeEnvName in raised
       check BearsslModuleMarker in raised
       # It says what to do, rather than only that something is wrong.
-      check "unset" in raised
+      check "dev shell" in raised
 
   test "t_resolver_never_falls_back_to_a_nix_store_scan":
     withScratchCwd:

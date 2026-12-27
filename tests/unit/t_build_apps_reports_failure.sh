@@ -154,9 +154,7 @@ trap cleanup EXIT
 #
 # Everything build_apps.sh reaches for is either copied verbatim (the two
 # scripts under test) or stubbed with the smallest thing that satisfies the
-# probe. No flake.nix is created: resolve_repo_source_path only shells out to
-# ``nix eval`` when one is present, and this test has no business waiting on
-# flake evaluation.
+# probe.
 # ----------------------------------------------------------------------------
 new_sandbox() {
   local sandbox="${SANDBOX_ROOT}/$1"

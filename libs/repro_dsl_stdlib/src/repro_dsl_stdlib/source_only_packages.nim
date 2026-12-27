@@ -62,13 +62,16 @@
 ##   at a real revision — and the revision predates the module tree, so the
 ##   scan's answer was precisely the one the compiler rejects.
 ##
-## The authoritative non-dev-shell route is the one above it: the flake
-## devShell attribute, read with `nix eval`, which yields the pin. A host with
-## no `nix` has no `/nix/store` to scan either, so nothing is lost.
+## ## Nix is not asked either
+##
+## The resolver used to end with `nix eval` of the variable in this checkout's
+## own dev shell. That yields the pin, but it copies the whole checkout into the
+## Nix store each time the checkout has changed: hundreds of megabytes for one
+## path. The dev shell exports the variable, so a build outside it is told to
+## enter the shell or to set the variable. `config.nims` and
+## `scripts/source_paths.sh` follow the same rule.
 
 import std/[os, strutils]
-
-import repro_core/ambient_execution
 
 const BearsslModuleMarker* = "bearssl/abi/consttypes.nim"
   ## The module `libs/repro_deploy_agent/src/repro_deploy_agent/secrets.nim`
@@ -78,36 +81,6 @@ const BearsslModuleMarker* = "bearssl/abi/consttypes.nim"
   ## compared byte-for-byte against the shell resolvers that declare it;
   ## `fileExists` accepts that spelling on every platform reprobuild targets.
 
-proc nixDevShellSourcePath*(envName, marker: string): string =
-  ## The value this repository's flake devShell exports for ``envName``, when
-  ## the directory it names carries ``marker``. Empty when there is no flake
-  ## here, no usable ``nix``, or the exported tree fails the marker.
-  ##
-  ## This is the AUTHORITATIVE fallback: the attribute's value comes from the
-  ## flake's locked input, so it is the revision the lock names rather than
-  ## whatever a store scan would turn up.
-  when defined(windows):
-    ""
-  else:
-    if not fileExists("flake.nix"):
-      return ""
-    let systemResult = uncontrolledExecCmdEx(
-      "nix eval --raw --impure --expr 'builtins.currentSystem' 2>/dev/null")
-    if systemResult.exitCode != 0:
-      return ""
-    let system = systemResult.output.strip()
-    if system.len == 0:
-      return ""
-    let valueResult = uncontrolledExecCmdEx(
-      "nix eval --raw '.#devShells." & system & ".default." & envName &
-      "' 2>/dev/null")
-    if valueResult.exitCode != 0:
-      return ""
-    let candidate = valueResult.output.strip()
-    if candidate.len > 0 and fileExists(candidate / marker):
-      return candidate
-    ""
-
 proc sourceOnlyPackagePath*(envName: string; candidates: openArray[string];
                             marker: string; remedy = ""):
     tuple[path: string; env: seq[(string, string)]] =
@@ -115,8 +88,7 @@ proc sourceOnlyPackagePath*(envName: string; candidates: openArray[string];
   ## directory that carries ``marker``, together with the environment entry a
   ## consuming action must inherit so the compile sees the same tree.
   ##
-  ## Resolution order: ``$envName``, then ``candidates`` in declaration order,
-  ## then the flake devShell attribute.
+  ## Resolution order: ``$envName``, then ``candidates`` in declaration order.
   ##
   ## AN UNRESOLVED INPUT IS FATAL, NOT DROPPED. This helper used to return
   ## ``("", @[])`` and callers used to skip it with ``if pkg.path.len > 0``, so
@@ -135,23 +107,18 @@ proc sourceOnlyPackagePath*(envName: string; candidates: openArray[string];
       "— that checkout predates the module tree reprobuild needs. This is " &
       "refused rather than silently replaced by another candidate: " &
       "substituting a different checkout for the one you named would hide " &
-      "the stale pin in whatever set $" & envName & ". Remedy: unset $" &
-      envName & " to use the dev shell's pinned input, or point it at a " &
+      "the stale pin in whatever set $" & envName & ". Remedy: enter the " &
+      "dev shell again, which sets it to the pinned input, or point it at a " &
       "checkout that carries `" & marker & "`.")
   for candidate in candidates:
     if fileExists(candidate / marker):
       return (candidate, @[(envName, candidate)])
-  let fromFlake = nixDevShellSourcePath(envName, marker)
-  if fromFlake.len > 0:
-    return (fromFlake, @[(envName, fromFlake)])
   # Every probe missed. Say which probes, with what they were looking for and
   # how to satisfy them, instead of returning an empty path the caller cannot
   # distinguish from "this input is not needed here".
   var tried: seq[string] = @["$" & envName & " (unset)"]
   for candidate in candidates:
     tried.add(candidate)
-  tried.add("the flake devShell attribute `." & "#devShells.<system>." &
-    "default." & envName & "`")
   raise newException(OSError,
     "reprobuild's recipe could not resolve the source-only dependency " &
     "provisioned through $" & envName & ". Every candidate was probed " &
