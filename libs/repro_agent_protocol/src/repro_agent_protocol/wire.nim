@@ -48,6 +48,20 @@ proc refusedResponse(h: Host; rid: CborItem; e: ref AgentRefusal): seq[byte] =
     entries.add tp("requestId", rid)
   encodeDeterministic(cMap(entries))
 
+proc encodeEvent*(e: HostEvent): seq[byte] =
+  ## An event: `kind` and its fields, and no `outcome`, which is how a
+  ## provider tells it from a response (§"Messages").
+  case e.kind
+  of hePlanDecided:
+    var entries = @[tp("kind", cText($e.kind)), tp("plan", cDigest(e.plan)),
+      tp("decision", cText(if e.approved: "approved" else: "rejected"))]
+    if e.approved:
+      entries.add tp("approval", cText(e.approval))
+    encodeDeterministic(cMap(entries))
+  of heIntentCaptured:
+    encodeDeterministic(cMap([tp("kind", cText($e.kind)),
+      tp("intent", cDigest(e.intent)), tp("text", cText(e.text))]))
+
 proc requestKind*(request: openArray[byte]): string =
   ## The `kind` of a request, "" when it does not decode. The transport
   ## uses it to serve `plan.cancel` while another request is executing.
@@ -85,7 +99,8 @@ proc handleMessage*(h: Host; conn: Connection;
         grants.add decodeGrant(g)
       let (sid, secret) = h.createSession(conn,
         asText(req.field("provider"), "provider"), grants)
-      h.okResponse(rid, [tp("session", cText(sid)), tp("secret", cText(secret))])
+      h.okResponse(rid, [tp("session", cText(sid)), tp("secret", cText(secret)),
+        tp("expiresAt", cUInt(uint64(max(h.session(sid).expiresAt, 0))))])
     of "intent.capture":
       var items: seq[Grant]
       let ctx = req.field("context")
@@ -117,10 +132,17 @@ proc handleMessage*(h: Host; conn: Connection;
                           if ap.isNil: "" else: asText(ap, "approval"))
       var rs: seq[CborItem]
       for r in rep.results:
-        rs.add cMap([tp("status", cText($r.status)),
-                     tp("detail", cText(r.detail)),
-                     tp("output", cBytes(r.output.toBytes)),
-                     tp("result", cDigest(r.resultId))])
+        var e = @[tp("status", cText($r.status)),
+                  tp("detail", cText(r.detail)),
+                  tp("output", cBytes(r.output.toBytes)),
+                  tp("result", cDigest(r.resultId))]
+        for (key, value) in [("workspace", r.workspace),
+                             ("release", r.release),
+                             ("generation", r.generation),
+                             ("previous", r.previous)]:
+          if value.len > 0:
+            e.add tp(key, cText(value))
+        rs.add cMap(e)
       h.okResponse(rid, [tp("results", cArray(rs))])
     of "evidence.show":
       let e = h.showEvidence(conn, asText(req.field("session"), "session"),

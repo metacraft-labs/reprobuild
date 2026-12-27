@@ -41,7 +41,9 @@ when defined(windows):
 else:
   import std/[asyncnet, nativesockets, posix]
 
-import ./[types, host, wire]
+import repro_core/file_lock
+
+import ./[types, canonical, host, wire, desktop]
 
 type
   PeerCred* = object
@@ -71,6 +73,9 @@ type
     provider, consent: Listener
     consentPeer*: ConsentPeerCheck
     ownSid: string ## Windows: the host's user SID
+    lock: ReproFileLock
+      ## `host.lock` in `dir`, held from before the channels are created
+      ## until after they are removed: only its holder touches them.
     closed: bool
 
 when defined(posix):
@@ -217,11 +222,29 @@ proc enqueue(st: ConnState; req: seq[byte]) =
         {.cast(gcsafe).}: st.drain())
 
 proc serve(s: HostServer; sock: Stream; channel: AgentChannel;
-           first: seq[byte]) {.async.} =
+           first: seq[byte]; peerPid: int) {.async.} =
   ## Serve an admitted peer. `first`, when not empty, is a request already
-  ## read (on Windows, the frame whose header was read to identify it).
+  ## read (on Windows, the frame whose header was read to identify it). A
+  ## consent peer's connection carries the desktop of its pid, so the
+  ## sessions it creates record that desktop (§"Parties").
   let st = ConnState(server: s, sock: sock, conn: newConnection(channel),
                      queue: initDeque[seq[byte]]())
+  if channel == chConsent:
+    st.conn.desktop = desktopOfPid(peerPid)
+  else:
+    st.conn.onEvent = proc (e: HostEvent) {.gcsafe.} =
+      # In order with the responses: sends are chained.
+      {.cast(gcsafe).}: st.send(encodeEvent(e))
+  st.conn.closer = proc () {.gcsafe.} =
+    # Another connection replaced this one as its session's attachment.
+    # Queued requests are dropped; shutting the socket down ends the read
+    # below, which closes it.
+    st.closed = true
+    st.queue.clear()
+    when defined(windows):
+      sock.closeStream()
+    else:
+      discard posix.shutdown(sock.getFd, SHUT_RDWR)
   try:
     if first.len > 0:
       st.enqueue(first)
@@ -255,12 +278,14 @@ when defined(windows):
     ## response: it is not a protocol participant.
     var admitted = false
     var first: seq[byte]
+    var pid = -1
     try:
       let n = await readHeader(pipe)
       if n >= 0:
         let cred =
           try: peerCred(pipe)
           except OSError: PeerCred(uid: -1, pid: -1, sid: "")
+        pid = cred.pid
         if cred.sid.len > 0 and cred.sid == s.ownSid and
             s.admitConsentPid(channel, cred.pid):
           first = await readBody(pipe, n)
@@ -272,17 +297,19 @@ when defined(windows):
     if not admitted:
       pipe.close()
       return
-    await s.serve(pipe, channel, first)
+    await s.serve(pipe, channel, first, pid)
 else:
-  proc admit(s: HostServer; client: AsyncSocket; channel: AgentChannel): bool =
-    ## The peer-credential checks. A refused peer is closed without a
+  proc admit(s: HostServer; client: AsyncSocket;
+             channel: AgentChannel): tuple[ok: bool; pid: int] =
+    ## The peer-credential checks, and the peer's pid (-1 when the
+    ## platform does not report it). A refused peer is closed without a
     ## response: it is not a protocol participant.
     let cred =
       try: peerCred(client.getFd)
-      except OSError: return false
+      except OSError: return (false, -1)
     if cred.uid != int(getuid()):
-      return false
-    s.admitConsentPid(channel, cred.pid)
+      return (false, cred.pid)
+    (s.admitConsentPid(channel, cred.pid), cred.pid)
 
 proc acceptLoop(s: HostServer; listener: Listener;
                 channel: AgentChannel) {.async.} =
@@ -298,8 +325,9 @@ proc acceptLoop(s: HostServer; listener: Listener;
     when defined(windows):
       asyncCheck s.admitAndServe(client, channel)
     else:
-      if s.admit(client, channel):
-        asyncCheck s.serve(client, channel, @[])
+      let (ok, pid) = s.admit(client, channel)
+      if ok:
+        asyncCheck s.serve(client, channel, @[], pid)
       else:
         client.close()
 
@@ -311,6 +339,10 @@ when not defined(windows):
                             Protocol.IPPROTO_IP)
     result.bindUnix(path)
     result.listen()
+
+proc hostLockPath*(dir: string): string = dir / "host.lock"
+  ## The lock a serving host holds (spec §"Encoding and transport",
+  ## Transport).
 
 proc startServer*(h: Host; dir: string;
                   consentPeer: ConsentPeerCheck = nil;
@@ -327,8 +359,23 @@ proc startServer*(h: Host; dir: string;
   ## owner-only DACL with another SDDL string, which exists for tests that
   ## show the identity check holds without the DACL's help. Raises OSError
   ## when either name already exists. Both parameters are ignored on POSIX.
+  ##
+  ## One live host per endpoint: the server first takes `host.lock` in
+  ## `dir` and raises OSError, touching nothing, when another host holds
+  ## it. Only the holder creates, removes or replaces the channels, so a
+  ## second host never takes over a live host's sockets; a socket a dead
+  ## host left behind is replaced.
   createDir(dir)
-  result = HostServer(host: h, dir: dir, consentPeer: consentPeer)
+  when not defined(windows):
+    setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
+  var lock: ReproFileLock
+  let held =
+    try: tryAcquireExclusiveFileLock(hostLockPath(dir), lock)
+    except IOError as e: raise newException(OSError, e.msg)
+  if not held:
+    raise newException(OSError, "another integration host serves " & dir &
+      " (it holds " & hostLockPath(dir) & ")")
+  result = HostServer(host: h, dir: dir, consentPeer: consentPeer, lock: lock)
   h.pump = proc (waitMs: int) {.gcsafe.} =
     {.cast(gcsafe).}:
       try: poll(waitMs)
@@ -341,20 +388,29 @@ proc startServer*(h: Host; dir: string;
       if pipeSecurity.len > 0: pipeSecurity else: ownerOnlySddl(result.ownSid)
     result.providerPath = base & ProviderSuffix
     result.consentPath = base & ConsentSuffix
-    result.provider = listenPipe(result.providerPath, sddl)
     try:
-      result.consent = listenPipe(result.consentPath, sddl)
+      result.provider = listenPipe(result.providerPath, sddl)
+      try:
+        result.consent = listenPipe(result.consentPath, sddl)
+      except OSError:
+        result.provider.close()
+        raise
     except OSError:
-      result.provider.close()
+      releaseExclusiveFileLock(result.lock)
       raise
   else:
     discard pipeNonce
     discard pipeSecurity
-    setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
     result.providerPath = providerSocketPath(dir)
     result.consentPath = consentSocketPath(dir)
-    result.provider = listenUnix(result.providerPath)
-    result.consent = listenUnix(result.consentPath)
+    try:
+      result.provider = listenUnix(result.providerPath)
+      result.consent = listenUnix(result.consentPath)
+    except CatchableError:
+      if not result.provider.isNil:
+        result.provider.close()
+      releaseExclusiveFileLock(result.lock)
+      raise
   asyncCheck result.acceptLoop(result.provider, chProvider)
   asyncCheck result.acceptLoop(result.consent, chConsent)
 
@@ -366,12 +422,18 @@ proc stop*(s: HostServer) =
   when not defined(windows):
     removeFile(s.providerPath)
     removeFile(s.consentPath)
+  releaseExclusiveFileLock(s.lock)
 
 # ---------------------------------------------------------------------
 # A minimal client, for the consent surface, tests and Nim providers.
 
 type HostClient* = ref object
   sock: Stream
+  events: Deque[seq[byte]]
+    ## Events read while waiting for a response (§"Messages": an event
+    ## carries no `outcome`), kept for `receiveEvent`.
+  responses: Deque[seq[byte]]
+    ## Responses read while waiting for an event, kept for `receive`.
 
 when defined(windows):
   proc connectHost*(path: string;
@@ -379,26 +441,63 @@ when defined(windows):
     ## Connect to a host channel. `level` is the impersonation level the
     ## client grants; the protocol's is `ciIdentification`, and a host
     ## refuses a client it cannot identify.
-    return HostClient(sock: await openPipe(path, level))
+    return HostClient(sock: await openPipe(path, level),
+                      events: initDeque[seq[byte]](),
+                      responses: initDeque[seq[byte]]())
 
   proc newHostClient*(pipe: PipeStream): HostClient =
     ## A client over a pipe the caller opened itself (`openPipeNow`), for
     ## a caller that must open it under another token.
-    HostClient(sock: pipe)
+    HostClient(sock: pipe, events: initDeque[seq[byte]](),
+               responses: initDeque[seq[byte]]())
 else:
   proc connectHost*(path: string): Future[HostClient] {.async.} =
     let sock = newAsyncSocket(Domain.AF_UNIX, SockType.SOCK_STREAM,
                               Protocol.IPPROTO_IP)
     await sock.connectUnix(path)
-    return HostClient(sock: sock)
+    return HostClient(sock: sock, events: initDeque[seq[byte]](),
+                      responses: initDeque[seq[byte]]())
 
 proc send*(c: HostClient; payload: seq[byte]) {.async.} =
   ## Send one request frame without waiting for its response.
   await c.sock.sendBytes(toWire(payload))
 
-proc receive*(c: HostClient): Future[seq[byte]] =
-  ## The next response frame; empty when the host closed the connection.
-  readFrame(c.sock)
+proc isEventFrame*(payload: openArray[byte]): bool =
+  ## Whether a frame from the host is an event: a record with `kind` and
+  ## no `outcome`.
+  try:
+    let v = decodeRecord(payload)
+    v.field("outcome").isNil and not v.field("kind").isNil
+  except AgentRefusal, CatchableError:
+    false
+
+proc receive*(c: HostClient): Future[seq[byte]] {.async.} =
+  ## The next response frame, keeping any event that arrives first for
+  ## `receiveEvent`; empty when the host closed the connection.
+  if c.responses.len > 0:
+    return c.responses.popFirst()
+  while true:
+    let f = await readFrame(c.sock)
+    if f.len > 0 and isEventFrame(f):
+      c.events.addLast f
+      continue
+    return f
+
+proc receiveEvent*(c: HostClient): Future[seq[byte]] {.async.} =
+  ## The next event frame, keeping any response that arrives first for
+  ## `receive`; empty when the host closed the connection.
+  if c.events.len > 0:
+    return c.events.popFirst()
+  while true:
+    let f = await readFrame(c.sock)
+    if f.len > 0 and not isEventFrame(f):
+      c.responses.addLast f
+      continue
+    return f
+
+proc pendingEvents*(c: HostClient): int =
+  ## Events already read and not yet taken by `receiveEvent`.
+  c.events.len
 
 proc request*(c: HostClient; payload: seq[byte]): Future[seq[byte]] {.async.} =
   ## Send one request frame and wait for its response frame; empty when

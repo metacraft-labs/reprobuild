@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24791,
-      "suite": 5831
+      "case": 24810,
+      "suite": 5833
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29580,
+      "nim-unittest": 29601,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30622,
+    "itemsTotal": 30643,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.23,
-    "caseItemsInCatalog": 24791,
-    "casesAddressableThroughTheSurface": 23455,
+    "caseItemsInCatalog": 24810,
+    "casesAddressableThroughTheSurface": 23474,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24755,
+    "distinctCaseIdentities": 24774,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3691,
-      "compared": 3701,
+      "agree": 3693,
+      "compared": 3703,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3701,
+    "sourcesAddressableThroughTheSurface": 3703,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3709,
-    "trackedStaticCaseCount": 23877
+    "trackedNimSuiteSources": 3711,
+    "trackedStaticCaseCount": 23896
   },
   "schemaVersion": 2,
   "surface": {
@@ -757,12 +757,14 @@
     "libs/repro_addon/tests/t_full_host_secrets_materialise_from_the_latest_envelope.nim",
     "libs/repro_addon/tests/t_rdmf_v3_closure_digests_are_enforced.nim",
     "libs/repro_addon/tests/t_system_activity_selects_its_store_packages.nim",
+    "libs/repro_agent_backend/tests/t_agent_backend_process_tree.nim",
     "libs/repro_agent_backend/tests/t_agent_ownership_and_checkout.nim",
     "libs/repro_agent_backend/tests/t_agent_preview_strategy.nim",
     "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
     "libs/repro_agent_protocol/tests/t_agent_protocol_cancellation.nim",
     "libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim",
     "libs/repro_agent_protocol/tests/t_agent_protocol_socket_transport.nim",
+    "libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim",
     "libs/repro_agent_protocol/tests/t_agent_provider_conformance.nim",
     "libs/repro_agent_protocol/tests/t_agent_surface_state_contract.nim",
     "libs/repro_binary_cache_client/tests/t_a2_5_p1_module_loads.nim",
