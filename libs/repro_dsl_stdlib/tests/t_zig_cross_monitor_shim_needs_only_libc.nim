@@ -55,8 +55,7 @@
 ## defines, io-mon's link template, the version script, the wrapper and the
 ## zig on PATH -- and mirrors the edge's arguments; a change to that edge
 ## must be mirrored here (`repro.nim`, "The Linux shim exports a
-## version-scripted, interposed dlsym"). One define is left out, and
-## `emitShimEdge` says why.
+## version-scripted, interposed dlsym").
 ##
 ## NO MOCKS: the real nim, the real `cross_zig` wrapper and zig, the real
 ## linker and io-mon's real shim source. Without zig, nim, readelf or an
@@ -156,9 +155,8 @@ proc neededOf(file: string): seq[string] =
 proc emitShimEdge(dir: string): BuildActionDef =
   ## The monitor-shim compile `repro.nim` emits under `--target=<Glibc>`,
   ## in a fresh registry, with the version-script edge it orders after.
-  ## Mirrors `repro.nim` (`linuxShimDefines(triple)` & `release` less
-  ## `ioMonGlibcPrivateHeap`, the soname `passL`, the
-  ## merged version script).
+  ## Mirrors `repro.nim` (`linuxShimDefines(triple)` & `release`, the
+  ## soname `passL`, the merged version script).
   let saved = getEnv("REPRO_VARIANTS")
   putEnv("REPRO_VARIANTS", "targetTriple=" & Glibc)
   try:
@@ -174,13 +172,11 @@ proc emitShimEdge(dir: string): BuildActionDef =
         targetKeyedPath("build/lib/librepro_monitor_shim.versions.map"))
       result = nim.c(
         source = ioMonSrc() / "io_mon" / "shim" / "linux_preload.nim",
-        # `repro.nim` also passes `ioMonGlibcPrivateHeap` for a glibc row
-        # (`linuxShimDefines`). It is left out here: its
-        # `-Wl,--wrap=malloc,...` is refused by every zig from 0.13 to 0.16
-        # (`unsupported linker arg: --wrap`), so with it the link fails
-        # before any library is NEEDED -- a separate defect. It adds no
-        # library to the link either way.
-        defines = @["useMalloc", "release"],
+        # The defines `repro.nim` passes for a glibc row
+        # (`linuxShimDefines`), `ioMonGlibcPrivateHeap` included. io-mon
+        # binds that private heap without the linker's `--wrap`, which every
+        # zig from 0.13 to 0.16 refuses, so the zig link takes it.
+        defines = @["useMalloc", "ioMonGlibcPrivateHeap", "release"],
         binary = "build/lib/" & ShimFileName,
         appLib = true,
         threadsOn = true,
