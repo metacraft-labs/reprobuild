@@ -251,8 +251,17 @@ CORPUS_SOURCE_FLOOR = 1716
 
 
 def baseline_key(source: str, title: str) -> tuple[str, str]:
-    """The identity of an assertionless case: where it lives and what it is called."""
-    return (source, title)
+    """The identity of an assertionless case: where it lives and what it is called.
+
+    The title is taken without blanks at either end, on every side: the
+    baseline's reader strips each field, and a scanned title keeps the blank
+    a computed title ends in (``test "looked for with " & name:``). Keyed
+    apart, the case was reported as new while its row was reported as stale,
+    and ``--write-baseline`` replaced the row's written justification with an
+    unreviewed one. The writer writes the key, so the row it writes is the one
+    the reader finds.
+    """
+    return (source.strip(), title.strip())
 
 
 def read_assertionless_baseline(
