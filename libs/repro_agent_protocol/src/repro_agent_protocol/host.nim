@@ -13,7 +13,7 @@
 ## connection is attached to, not a session id in the request, decides
 ## whose authority is used.
 
-import std/[os, sets, strutils, tables, times]
+import std/[algorithm, os, sets, strutils, tables, times]
 
 import cbor
 
@@ -75,6 +75,15 @@ type
       ## Results this session's executions produced, by hex result id. A
       ## plan may cite only these as evidence.
     expiresAt*: int64
+      ## Fixed by the host when it grants the session, returned with the
+      ## secret, and measured on the host's clock (§"Session states").
+    attachment: Connection
+      ## The connection that last proved the secret, nil when none is
+      ## attached. Never persisted: a restart leaves every session without
+      ## one.
+    attachGen*: uint64
+      ## The attachment generation: how many times a connection has
+      ## proved the secret.
     running*: string
       ## The operation kind executing right now, "" when idle.
     lastResults*: seq[EvidenceRecord]
@@ -83,6 +92,11 @@ type
       ## Hex id of the most recently captured intent.
     plannedSinceIntent*: bool
       ## Whether a plan was submitted after `lastIntent` was captured.
+    desktop*: string
+      ## The desktop the session was created from (§"Parties").
+    items: Table[string, string]
+      ## The captured `context.file` items, by grant: grant text to hex
+      ## item id. At most one per grant, fixed once captured.
 
   EvidenceRecord* = object
     ## One executed operation's result, as the consent surface shows it.
@@ -118,6 +132,9 @@ type
       ## restart voids every approval (§"Crash recovery").
     sessions: Table[string, Session]
     intentsById: Table[string, Intent]
+    contextItems: Table[string, ContextItem]
+      ## Captured items by hex id. Their bytes are stored beside the state
+      ## (`contextDir`), never in it and never in the audit log.
     plans: Table[string, PendingPlan]
     approvals: Table[string, ApprovalRecord]
     workspaces*: Table[string, Workspace]
@@ -144,6 +161,35 @@ type
     families*: set[Family]
     helloDone*: bool
     sessionId*: string
+    closer*: proc () {.gcsafe.}
+      ## Installed by the transport: closes this connection. The host
+      ## calls it when another connection replaces this one as its
+      ## session's attachment.
+    onEvent*: proc (e: HostEvent) {.gcsafe.}
+      ## Installed by the transport on a provider connection: sends one
+      ## event. nil for a connection that cannot receive events.
+    desktop*: string
+      ## The desktop session of a consent peer (`desktop.desktopOfPid`),
+      ## set by the transport at accept; "" when unknown. A session records
+      ## the desktop of the surface that created it, and a surface reaches
+      ## only its own desktop's sessions (§"Parties").
+
+  HostEventKind* = enum
+    hePlanDecided = "plan.decided"
+    heIntentCaptured = "intent.captured"
+
+  HostEvent* = object
+    ## A message the host sends a provider on its own initiative
+    ## (§"Messages", events): only to the session's current attachment,
+    ## never queued.
+    case kind*: HostEventKind
+    of hePlanDecided:
+      plan*: Digest32
+      approved*: bool
+      approval*: string ## the approval id when approved
+    of heIntentCaptured:
+      intent*: Digest32
+      text*: string
 
   PlanReceipt* = object
     planId*: Digest32
@@ -241,13 +287,17 @@ proc encodeState(h: Host): seq[byte] =
   ## The persisted host state, deterministic CBOR.
   var sessions, workspaces, intents, admitted: seq[CborItem]
   for id, s in h.sessions:
-    var grants, ints: seq[CborItem]
+    var grants, ints, items: seq[CborItem]
     for g in s.grants: grants.add cText($g)
+    for g, item in s.items:
+      items.add cMap([tp("grant", cText(g)), tp("item", cText(item))])
     for i in s.intents: ints.add cText(i)
     sessions.add cMap([tp("id", cText(s.id)), tp("provider", cText(s.provider)),
       tp("secret", cDigest(s.secretDigest)), tp("state", cText($s.state)),
       tp("grants", cArray(grants)), tp("epoch", cUInt(s.epoch)),
       tp("intents", cArray(ints)),
+      tp("items", cArray(items)),
+      tp("desktop", cText(s.desktop)),
       tp("expires", cUInt(uint64(max(s.expiresAt, 0))))])
   for id, w in h.workspaces:
     workspaces.add cMap([tp("id", cText(w.id)), tp("session", cText(w.sessionId)),
@@ -260,6 +310,21 @@ proc encodeState(h: Host): seq[byte] =
     tp("workspaces", cArray(workspaces)), tp("intents", cArray(intents)),
     tp("admitted", cArray(admitted)), tp("counter", cUInt(uint64(h.counter)))]))
 
+proc contextDir(h: Host): string =
+  ## Where captured items' bytes are stored, one file per item named by
+  ## its id; "" for an in-memory host.
+  if h.statePath.len == 0: "" else: h.statePath & ".context"
+
+proc storeContextItem(h: Host; hex: string; item: ContextItem) =
+  ## Written (and renamed into place) before the capture is acknowledged.
+  let dir = h.contextDir
+  if dir.len == 0:
+    return
+  createDir(dir)
+  let tmp = dir / (hex & ".tmp")
+  writeFile(tmp, encodeContextItem(item).toStr)
+  moveFile(tmp, dir / hex)
+
 proc persist(h: Host) =
   ## Write the state atomically (write, flush, rename) before the change it
   ## records is acknowledged.
@@ -269,6 +334,15 @@ proc persist(h: Host) =
   let tmp = h.statePath & ".tmp"
   writeFile(tmp, bytes.toStr)
   moveFile(tmp, h.statePath)
+
+proc persistBestEffort(h: Host) =
+  ## Persist for an action that only takes authority away: the action has
+  ## taken effect in memory and stands even when the state cannot be
+  ## written now (a full disk); the next successful `persist` writes it.
+  try:
+    h.persist()
+  except IOError, OSError:
+    discard
 
 proc loadState(h: Host) =
   let v = decodeRecord(readFile(h.statePath).toBytes)
@@ -284,6 +358,24 @@ proc loadState(h: Host) =
       s.grants.add parseGrant(asText(g, "grant"))
     for i in asArray(e.field("intents"), "intents", 1 shl 16):
       s.intents.incl asText(i, "intent")
+    let desktop = e.field("desktop")
+    if not desktop.isNil:
+      s.desktop = asText(desktop, "desktop")
+    let items = e.field("items")
+    if not items.isNil:
+      for it in asArray(items, "items", MaxGrantsPerSession):
+        let hex = asText(it.field("item"), "item")
+        # An item whose stored bytes are gone or do not match is not
+        # restored: delivering it refuses, and the host does not re-read
+        # the path to make up for it.
+        try:
+          let item = decodeContextItem(
+            readFile(h.contextDir / hex).toBytes)
+          if contextItemId(item).hex == hex and item.sessionId == s.id:
+            s.items[asText(it.field("grant"), "grant")] = hex
+            h.contextItems[hex] = item
+        except AgentRefusal, IOError, OSError:
+          discard
     h.sessions[s.id] = s
   for e in asArray(v.field("workspaces"), "workspaces", 1 shl 16):
     let w = Workspace(id: asText(e.field("id"), "id"),
@@ -321,10 +413,11 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
       if s.state == ssActive:
         s.state = ssSuspended
         inc s.epoch
-        discard result.audit.append(AuditRecord(time: clock(), sessionId: id,
-          provider: s.provider, family: "session", kind: "restart",
-          decision: "recover"))
-    result.persist()
+        # Crash recovery's records may use the audit reserve.
+        discard result.audit.appendWithdrawal(AuditRecord(time: clock(),
+          sessionId: id, provider: s.provider, family: "session",
+          kind: "restart", decision: "recover"))
+    result.persistBestEffort()
 
 proc newConnection*(channel: AgentChannel): Connection =
   Connection(channel: channel)
@@ -353,14 +446,33 @@ proc record(h: Host; conn: Connection; family, kind, decision: string;
     reason: reason, planId: plan, intentId: intent, approvalId: approval,
     grant: grant, resultDigest: resultDigest))
 
+proc recordWithdrawal(h: Host; conn: Connection; family, kind,
+                      decision: string; reason = ""; plan = "";
+                      grant = "") =
+  ## Record an action that only takes authority away (§"Audit"): it is
+  ## written when it can be, owed when it cannot, and never holds the
+  ## action back.
+  let sid = if conn.isNil: "" else: conn.sessionId
+  let provider =
+    if sid.len > 0 and h.sessions.hasKey(sid): h.sessions[sid].provider
+    else: ""
+  discard h.audit.appendWithdrawal(AuditRecord(time: h.clock(),
+    sessionId: sid, provider: provider, family: family, kind: kind,
+    decision: decision, reason: reason, planId: plan, grant: grant))
+
 template audited(h: Host; conn: Connection; family, kind: string;
                  body: untyped): untyped =
   ## Run `body`; a refusal it raises is recorded before it propagates, so
-  ## every refused request is in the audit log (I-AGT-6).
+  ## every refused request is in the audit log (I-AGT-6). A refusal the log
+  ## cannot take (it is down to its reserve, or owes a withdrawal) is still
+  ## answered.
   try:
     body
   except AgentRefusal as e:
-    discard h.record(conn, family, kind, "refused", reason = $e.reason)
+    try:
+      discard h.record(conn, family, kind, "refused", reason = $e.reason)
+    except AgentRefusal, IOError, OSError:
+      discard
     raise
 
 proc requireChannel(conn: Connection; ch: AgentChannel; what: string) =
@@ -368,15 +480,40 @@ proc requireChannel(conn: Connection; ch: AgentChannel; what: string) =
     refuse(arWrongChannel, what & " is only accepted on the " & $ch &
       " channel")
 
+proc dropContextItems(h: Host; s: Session; only = "") =
+  ## Forget a session's captured items (all, or the one of grant `only`)
+  ## once nothing may receive them: the session ended or the grant was
+  ## revoked. Best effort on disk, like every withdrawal.
+  var gone: seq[string]
+  for g, hex in s.items:
+    if only.len == 0 or g == only:
+      gone.add g
+  for g in gone:
+    let hex = s.items[g]
+    s.items.del g
+    h.contextItems.del hex
+    if h.contextDir.len > 0:
+      try: removeFile(h.contextDir / hex)
+      except OSError: discard
+
+proc expireIfDue(h: Host; s: Session) =
+  ## At its expiry a session closes from any non-terminal state.
+  if s.state in {ssActive, ssSuspended} and h.clock() >= s.expiresAt:
+    s.state = ssClosed
+    inc s.epoch
+    s.attachment = nil
+    h.dropContextItems(s)
+
 proc requireLive(h: Host; sid: string): Session =
   if not h.sessions.hasKey(sid):
     refuse(arSessionUnknown, "no session " & sid)
   result = h.sessions[sid]
+  let wasOpen = result.state in {ssActive, ssSuspended}
+  h.expireIfDue(result)
+  if wasOpen and result.state == ssClosed:
+    refuse(arSessionNotLive, "session " & sid & " expired")
   if result.state != ssActive:
     refuse(arSessionNotLive, "session " & sid & " is " & $result.state)
-  if h.clock() >= result.expiresAt:
-    result.state = ssClosed
-    refuse(arSessionNotLive, "session " & sid & " expired")
 
 proc attachedSession(h: Host; conn: Connection): Session =
   conn.requireChannel(chProvider, "a provider request")
@@ -385,6 +522,34 @@ proc attachedSession(h: Host; conn: Connection): Session =
   h.requireLive(conn.sessionId)
 
 proc holds(s: Session; g: Grant): bool = g in s.grants
+
+proc ofOtherDesktop(conn: Connection; s: Session): bool =
+  ## Whether a consent connection names a session another desktop created:
+  ## to that surface such a session does not exist (§"Parties").
+  conn.channel == chConsent and s.desktop != conn.desktop
+
+proc requireOwnDesktop(h: Host; conn: Connection; sid: string) =
+  ## Refuse, as an unknown session, one of another desktop.
+  if h.sessions.hasKey(sid) and conn.ofOtherDesktop(h.sessions[sid]):
+    refuse(arSessionUnknown, "no session " & sid)
+
+proc requireOwnDesktopPlan(h: Host; conn: Connection; planIdHex, sid: string) =
+  ## Refuse, as an unknown plan, a plan of another desktop's session.
+  if h.sessions.hasKey(sid) and conn.ofOtherDesktop(h.sessions[sid]):
+    refuse(arPlanUnknown, planIdHex)
+
+proc emit(h: Host; sessionId: string; e: HostEvent) =
+  ## Send `e` to the session's current attachment, if any. Events are not
+  ## queued: a session that resumes submits its plans again.
+  if not h.sessions.hasKey(sessionId):
+    return
+  let a = h.sessions[sessionId].attachment
+  if a.isNil or a.onEvent.isNil:
+    return
+  try:
+    a.onEvent(e)
+  except CatchableError:
+    discard # a broken attachment is the transport's to notice
 
 proc bumpEpoch(h: Host; s: Session) =
   ## Any change to a session's authority voids its outstanding approvals
@@ -403,7 +568,10 @@ proc hello*(h: Host; conn: Connection; protocol: uint64;
       refuse(arUnsupportedProtocol, "protocol " & $protocol)
     conn.families = families
     conn.helloDone = true
-    discard h.record(conn, "hello", "hello", "allowed")
+    try:
+      discard h.record(conn, "hello", "hello", "allowed")
+    except AgentRefusal, IOError, OSError:
+      discard # negotiation has no effect, so the log does not gate it
     families
 
 # ---------------------------------------------------------------------
@@ -455,7 +623,8 @@ proc createSession*(h: Host; conn: Connection; provider: string;
     let secret = randomHex(32)
     h.sessions[sid] = Session(id: sid, provider: provider,
       secretDigest: secretDigestOf(secret), state: ssActive,
-      grants: sortedUnique(grants), expiresAt: h.clock() + lifetimeSeconds)
+      grants: sortedUnique(grants), expiresAt: h.clock() + lifetimeSeconds,
+      desktop: conn.desktop)
     let saved = conn.sessionId
     conn.sessionId = sid
     for g in sortedUnique(grants):
@@ -471,6 +640,7 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
   ## be grants the session holds: an intent cannot smuggle context.
   h.audited(conn, "intent", "capture"):
     conn.requireChannel(chConsent, "intent capture")
+    h.requireOwnDesktop(conn, sessionId)
     if text.len > MaxIntentTextBytes:
       refuse(arBoundsExceeded, "intent text")
     let s = h.requireLive(sessionId)
@@ -478,6 +648,9 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
       validateGrant(g)
       if not s.holds(g):
         refuse(arCapabilityNotHeld, "context item " & $g)
+      if g.kind == ckContextFile and not s.items.hasKey($g):
+        refuse(arUnknownTarget, "the file of " & $g &
+          " was not captured when the user selected it")
     let intent = Intent(sessionId: sessionId, text: text,
                         contextItems: sortedUnique(contextItems),
                         capturedAt: h.clock())
@@ -488,7 +661,84 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
     h.intentsById[iid] = intent
     discard h.record(conn, "intent", "capture", "allowed", intent = iid)
     h.persist()
+    h.emit(sessionId, HostEvent(kind: heIntentCaptured,
+                                intent: intentId(intent), text: text))
     intent
+
+proc canonicalContextPath(path: string): string =
+  ## The path with every symlink resolved; refuses when it names nothing.
+  if not path.isAbsolute:
+    refuse(arBadScope, "a context file is named by an absolute path")
+  try:
+    expandFilename(path)
+  except OSError:
+    refuse(arUnknownTarget, "no file at " & path)
+
+proc captureContextFile*(h: Host; conn: Connection; sessionId, path: string;
+                         bytes: openArray[byte]): ContextItem =
+  ## The user selected the file at `path` and the consent surface read
+  ## `bytes` from it (§"Path safety"). The host canonicalises the path and
+  ## compares it with the session's `context.file` grants, each likewise
+  ## canonicalised, exactly and never by prefix. The bytes become the
+  ## grant's one immutable item; a second capture under the same grant
+  ## refuses, so nothing can make the host take the path's later contents.
+  h.audited(conn, "context", "capture"):
+    conn.requireChannel(chConsent, "context capture")
+    h.requireOwnDesktop(conn, sessionId)
+    let s = h.requireLive(sessionId)
+    if bytes.len > MaxContextItemBytes:
+      refuse(arBoundsExceeded, "a context file of " & $bytes.len & " bytes")
+    let canon = canonicalContextPath(path)
+    var grant: Grant
+    var found = false
+    for g in s.grants:
+      if g.kind != ckContextFile: continue
+      let gc =
+        try: expandFilename(g.scope)
+        except OSError: g.scope
+      if gc == canon or g.scope == canon:
+        grant = g
+        found = true
+        break
+    if not found:
+      refuse(arCapabilityNotHeld, "no context.file grant for " & canon)
+    if s.items.hasKey($grant):
+      refuse(arImmutableTarget, "the file of " & $grant &
+        " was already captured")
+    let item = ContextItem(sessionId: sessionId, grant: grant,
+                           digest: id(ContextBytesContext, bytes),
+                           capturedAt: h.clock(), bytes: @bytes)
+    let hex = contextItemId(item).hex
+    discard h.record(conn, "context", "capture", "allowed", grant = $grant,
+                     resultDigest = item.digest.hex)
+    h.storeContextItem(hex, item)
+    s.items[$grant] = hex
+    h.contextItems[hex] = item
+    h.persist()
+    item
+
+proc contextItemOf*(h: Host; sessionId: string; grant: Grant): string =
+  ## The hex id of the item captured under `grant`, "" when none was.
+  if h.sessions.hasKey(sessionId):
+    result = h.sessions[sessionId].items.getOrDefault($grant)
+
+proc deliverContextItem*(h: Host; conn: Connection;
+                         itemIdHex: string): ContextItem =
+  ## Hand the attached provider one captured item, by id. Every delivery
+  ## is audited; a resumed session receives the same item again. An item
+  ## of another session is unknown to this one, and one whose grant was
+  ## revoked is no longer held.
+  h.audited(conn, "context", "deliver"):
+    let s = h.attachedSession(conn)
+    if not h.contextItems.hasKey(itemIdHex) or
+        h.contextItems[itemIdHex].sessionId != s.id:
+      refuse(arUnknownTarget, "no context item " & itemIdHex)
+    let item = h.contextItems[itemIdHex]
+    if not s.holds(item.grant):
+      refuse(arCapabilityNotHeld, "context item " & $item.grant)
+    discard h.record(conn, "context", "deliver", "allowed",
+                     grant = $item.grant, resultDigest = item.digest.hex)
+    item
 
 proc showEvidence*(h: Host; conn: Connection; sessionId,
                    resultIdHex: string): EvidenceRecord =
@@ -496,6 +746,7 @@ proc showEvidence*(h: Host; conn: Connection; sessionId,
   ## the before/after preview, a test run, a diff, an ownership record.
   h.audited(conn, "evidence", "show"):
     conn.requireChannel(chConsent, "evidence display")
+    h.requireOwnDesktop(conn, sessionId)
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
@@ -531,38 +782,43 @@ proc cancelRunning(h: Host; conn: Connection; sessionId, why: string;
     return
   let saved = conn.sessionId
   conn.sessionId = sessionId
-  discard h.record(conn, "plan", "cancel", "cancel", reason = why,
-                   plan = e.planIdHex)
+  h.recordWithdrawal(conn, "plan", "cancel", "cancel", reason = why,
+                     plan = e.planIdHex)
   conn.sessionId = saved
   e.cancelledBy = why
 
 proc revokeGrant*(h: Host; conn: Connection; sessionId: string; g: Grant) =
   h.audited(conn, "session", "revoke-grant"):
     conn.requireChannel(chConsent, "revocation")
+    h.requireOwnDesktop(conn, sessionId)
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
+    h.recordWithdrawal(conn, "session", "revoke-grant", "revoke",
+                       grant = $g)
     let i = s.grants.find(g)
     if i >= 0:
       s.grants.delete(i)
+    h.dropContextItems(s, only = $g)
     h.bumpEpoch(s)
-    discard h.record(conn, "session", "revoke-grant", "revoke", grant = $g)
-    h.persist()
     h.cancelRunning(conn, sessionId, "revocation of " & $g, g,
                     onlyIfUses = true)
+    h.persistBestEffort()
 
 proc revokeSession*(h: Host; conn: Connection; sessionId: string) =
   h.audited(conn, "session", "revoke"):
     conn.requireChannel(chConsent, "revocation")
+    h.requireOwnDesktop(conn, sessionId)
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
+    h.recordWithdrawal(conn, "session", "revoke", "revoke")
     if s.state != ssClosed:
       s.state = ssRevoked
+    h.dropContextItems(s)
     h.bumpEpoch(s)
-    discard h.record(conn, "session", "revoke", "revoke")
-    h.persist()
     h.cancelRunning(conn, sessionId, "revocation of the session")
+    h.persistBestEffort()
 
 # ---------------------------------------------------------------------
 # Plan checking.
@@ -637,7 +893,10 @@ proc checkPlan(h: Host; conn: Connection; s: Session;
 proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
   ## Bind a provider connection to a session. The secret is the one the
   ## consent surface handed the provider at session creation; a
-  ## connection can be attached once.
+  ## connection can be attached once. A session has at most one
+  ## attachment (§"Session states"): a connection that proves the secret
+  ## while another is attached replaces it, with the effects of a
+  ## suspension followed by a resume, and the older connection is closed.
   h.audited(conn, "session", "attach"):
     conn.requireChannel(chProvider, "attach")
     if not conn.helloDone:
@@ -649,13 +908,37 @@ proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
     let s = h.sessions[sessionId]
     if not ctEqual(secretDigestOf(secret), s.secretDigest):
       refuse(arSessionSecretMismatch, sessionId)
+    if s.state in {ssActive, ssSuspended} and h.clock() >= s.expiresAt:
+      h.expireIfDue(s)
+      h.persist()
+      refuse(arSessionNotLive, "session " & sessionId & " expired")
+    let old = s.attachment
+    if not old.isNil and old != conn and s.state == ssActive:
+      # The suspension half of a replacement: recorded before it takes
+      # effect, it voids the session's approvals and cancels its running
+      # operation exactly as the loss of the connection would.
+      conn.sessionId = sessionId
+      h.recordWithdrawal(conn, "session", "attach", "replace",
+                         reason = "attachment " & $s.attachGen)
+      s.state = ssSuspended
+      h.bumpEpoch(s)
+      h.cancelRunning(conn, s.id, "the replacement of the provider's connection")
+      conn.sessionId = ""
+    if not old.isNil and old != conn:
+      s.attachment = nil
+      old.sessionId = ""
+      if not old.closer.isNil:
+        old.closer()
     if s.state == ssSuspended:
       s.state = ssActive
       conn.sessionId = sessionId
       discard h.record(conn, "session", "attach", "recover")
     discard h.requireLive(sessionId)
     conn.sessionId = sessionId
-    discard h.record(conn, "session", "attach", "allowed")
+    inc s.attachGen
+    s.attachment = conn
+    discard h.record(conn, "session", "attach", "allowed",
+                     reason = "attachment " & $s.attachGen)
     h.persist()
 
 proc submitPlan*(h: Host; conn: Connection; plan: Plan): PlanReceipt =
@@ -677,6 +960,7 @@ proc showPlan*(h: Host; conn: Connection; planIdHex: string): Plan =
     conn.requireChannel(chConsent, "plan display")
     if not h.plans.hasKey(planIdHex):
       refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     h.plans[planIdHex].plan
 
 iterator pendingPlansNeedingApproval*(h: Host; sessionId: string):
@@ -704,6 +988,7 @@ proc approvePlan*(h: Host; conn: Connection; planIdHex: string;
     conn.requireChannel(chConsent, "approval")
     if not h.plans.hasKey(planIdHex):
       refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     let p = h.plans[planIdHex]
     let s = h.requireLive(p.plan.sessionId)
     let now = h.clock()
@@ -719,6 +1004,8 @@ proc approvePlan*(h: Host; conn: Connection; planIdHex: string;
                      plan = planIdHex, intent = p.plan.intentId.hex,
                      approval = a.approvalId)
     conn.sessionId = saved
+    h.emit(s.id, HostEvent(kind: hePlanDecided, plan: p.id, approved: true,
+                           approval: a.approvalId))
     a.approvalId
 
 proc rejectPlan*(h: Host; conn: Connection; planIdHex: string) =
@@ -726,12 +1013,15 @@ proc rejectPlan*(h: Host; conn: Connection; planIdHex: string) =
     conn.requireChannel(chConsent, "rejection")
     if not h.plans.hasKey(planIdHex):
       refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, h.plans[planIdHex].plan.sessionId)
     let sid = h.plans[planIdHex].plan.sessionId
+    let pid = h.plans[planIdHex].id
     h.plans.del(planIdHex)
     let saved = conn.sessionId
     conn.sessionId = sid
-    discard h.record(conn, "approval", "reject", "reject", plan = planIdHex)
+    h.recordWithdrawal(conn, "approval", "reject", "reject", plan = planIdHex)
     conn.sessionId = saved
+    h.emit(sid, HostEvent(kind: hePlanDecided, plan: pid, approved: false))
 
 proc checkApproval(h: Host; s: Session; p: PendingPlan;
                    approvalId: string): string =
@@ -782,6 +1072,7 @@ proc runOne(h: Host; s: Session; op: Operation): OpResult =
       h.workspaces[wid] = Workspace(id: wid, sessionId: s.id,
                                     package: op.target, root: root)
       result.detail = wid
+      result.workspace = wid
     else:
       removeDir(root)
   of okSourceRead:
@@ -850,8 +1141,15 @@ proc execute*(h: Host; conn: Connection; planIdHex: string;
       if failed or ex.cancelledBy.len > 0 or s.state != ssActive:
         result.results.add OpResult(status: osNotRun)
         continue
-      discard h.record(conn, $familyOf(op.kind), $op.kind, "allowed",
-                       plan = planIdHex, approval = consumed)
+      try:
+        discard h.record(conn, $familyOf(op.kind), $op.kind, "allowed",
+                         plan = planIdHex, approval = consumed)
+      except AgentRefusal:
+        # The log cannot take the decision (it owes a withdrawal, or is
+        # down to its reserve), so the operation does not start.
+        failed = true
+        result.results.add OpResult(status: osNotRun)
+        continue
       var r: OpResult
       s.running = $op.kind
       ex.op = op
@@ -871,13 +1169,17 @@ proc execute*(h: Host; conn: Connection; planIdHex: string;
       s.evidence[r.resultId.hex] = EvidenceRecord(planId: p.id, index: i,
         kind: op.kind, status: r.status, detail: r.detail, output: r.output)
       s.lastResults.add s.evidence[r.resultId.hex]
-      discard h.record(conn, $familyOf(op.kind), $op.kind, "result",
-                       reason = $r.status, plan = planIdHex,
-                       resultDigest = r.resultId.hex)
+      # What an operation did has happened: its record, like a
+      # withdrawal's, is owed when the log cannot take it, never lost and
+      # never a reason to drop the report.
+      discard h.audit.appendWithdrawal(AuditRecord(time: h.clock(),
+        sessionId: s.id, provider: s.provider, family: $familyOf(op.kind),
+        kind: $op.kind, decision: "result", reason: $r.status,
+        planId: planIdHex, resultDigest: r.resultId.hex))
       if r.status != osCompleted:
         failed = true
       result.results.add r
-    h.persist() # workspaces the plan created
+    h.persistBestEffort() # workspaces the plan created
 
 proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
   ## §"Cancellation": a provider cancels a plan of its own session, the
@@ -894,6 +1196,7 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
       if running: e.sessionId
       elif h.plans.hasKey(planIdHex): h.plans[planIdHex].plan.sessionId
       else: refuse(arPlanUnknown, planIdHex)
+    h.requireOwnDesktopPlan(conn, planIdHex, sid)
     let by =
       if conn.channel == chConsent: "the user"
       else:
@@ -907,8 +1210,8 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
         "roll back instead")
     let saved = conn.sessionId
     conn.sessionId = sid
-    discard h.record(conn, "plan", "cancel", "cancel", reason = by,
-                     plan = planIdHex)
+    h.recordWithdrawal(conn, "plan", "cancel", "cancel", reason = by,
+                       plan = planIdHex)
     conn.sessionId = saved
     if running:
       e.cancelledBy = by
@@ -920,6 +1223,15 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
 proc executingPlan*(h: Host): string =
   ## The hex id of the plan executing now, "" when none is.
   if h.executing.isNil: "" else: h.executing.planIdHex
+
+proc sessionsOf*(h: Host; conn: Connection): seq[string] =
+  ## The sessions a consent surface shows: those created from its own
+  ## desktop, sorted by id.
+  conn.requireChannel(chConsent, "the session list")
+  for id, s in h.sessions:
+    if not conn.ofOtherDesktop(s):
+      result.add id
+  result.sort()
 
 proc cancellable*(h: Host; sessionId: string): bool =
   ## Whether `sessionId` has a running operation a cancellation can still
@@ -935,17 +1247,25 @@ proc disconnect*(h: Host; conn: Connection) =
   ## The provider's connection closed (cleanly or by a crash). Its session
   ## is suspended, its approvals voided until it re-attaches, and its
   ## running operation cancelled.
+  ## Only the loss of the session's CURRENT attachment suspends it; a
+  ## connection that was replaced is already detached and changes nothing.
   if conn.channel != chProvider or conn.sessionId.len == 0:
     return
   if h.sessions.hasKey(conn.sessionId):
     let s = h.sessions[conn.sessionId]
+    if s.attachment == conn:
+      s.attachment = nil
     if s.state == ssActive:
+      h.recordWithdrawal(conn, "session", "disconnect", "suspend")
       s.state = ssSuspended
       h.bumpEpoch(s)
-      discard h.record(conn, "session", "disconnect", "suspend")
-      h.persist()
       h.cancelRunning(conn, s.id, "the provider's disconnection")
+      h.persistBestEffort()
   conn.sessionId = ""
+
+proc owesAudit*(h: Host): bool = h.audit.owes
+  ## Whether a withdrawal took effect that the audit log does not hold yet;
+  ## while it does, the host serves no request that has an effect.
 
 proc session*(h: Host; sessionId: string): Session =
   ## Read access for the consent surface's view (`surface`).

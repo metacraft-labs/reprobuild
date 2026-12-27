@@ -24,7 +24,7 @@ import repro_project_dsl/install_mirror_resolver
 import repro_remix
 import repro_peer_cache/auth as peerAuth
 
-import ./[ownership, checkout, preview_strategy, stage]
+import ./[ownership, checkout, preview_strategy, process_tree, stage]
 
 type
   ReprobuildBackend* = ref object of Backend
@@ -75,6 +75,10 @@ proc failed(detail: string): OpResult =
 proc tail(s: string; n = 8192): string =
   if s.len <= n: s else: s[^n .. ^1]
 
+const CancelGraceMs* = 2000
+  ## How long a cancelled or timed-out operation's process tree has, after
+  ## SIGTERM, to exit before it is killed.
+
 proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
          env: StringTableRef): tuple[code: int; output: string] =
   ## Run `exe` with `args`, capturing stdout and stderr together, killing it
@@ -82,9 +86,10 @@ proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
   ## `select` on the pipe, and `posix.read` returns what is there), so a
   ## chatty child cannot fill the pipe and a silent one cannot outlive its
   ## deadline. It waits at the host's cancellation checkpoint, so a
-  ## cancelled operation's child is terminated (then killed, after a grace
-  ## period) and `OperationCancelled` raised; what it printed is
-  ## discarded with it. Ambient by necessity for now (see `checkout.git`):
+  ## cancelled operation's whole process tree is sent SIGTERM, given
+  ## `CancelGraceMs`, then killed (`process_tree`), and `OperationCancelled`
+  ## raised; what it printed is discarded with
+  ## it. A timeout stops the tree the same way. Ambient by necessity for now (see `checkout.git`):
   ## the executables are the active generation's.
   let p = uncontrolledStartProcess(exe, workingDir = cwd, args = args,
                                    env = env, options = {poStdErrToStdOut})
@@ -94,12 +99,7 @@ proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
   let fd = cint(p.outputHandle)
   let deadline = epochTime() + float(b.timeoutSeconds)
   template stopCancelled() =
-    p.terminate()
-    let grace = epochTime() + 5
-    while p.running and epochTime() < grace:
-      sleep(10)
-    if p.running:
-      p.kill()
+    terminateProcessTree(p.processID, CancelGraceMs)
     discard p.waitForExit()
     b.raiseCancelled()
   while true:
@@ -120,7 +120,7 @@ proc run(b: ReprobuildBackend; exe: string; args: seq[string]; cwd: string;
         output.add buf.toOpenArray(0, n - 1).join("")
       break
     if epochTime() > deadline:
-      p.kill()
+      terminateProcessTree(p.processID, CancelGraceMs)
       discard p.waitForExit()
       return (124, output & "\n[killed after " & $b.timeoutSeconds & "s]\n")
     if b.checkpoint():
@@ -369,7 +369,7 @@ proc stageChange(b: ReprobuildBackend; ws: Workspace; op: Operation): OpResult =
     healthChecks: m.healthChecks)
   b.staged[toHex(rid)] = change
   OpResult(status: osCompleted, detail: "release=" & toHex(rid) &
-    " prefix=" & rel, output: patch)
+    " prefix=" & rel, output: patch, release: toHex(rid))
 
 proc activate(b: ReprobuildBackend; op: Operation): OpResult =
   if not b.staged.hasKey(op.target):
@@ -387,7 +387,7 @@ proc activate(b: ReprobuildBackend; op: Operation): OpResult =
       return failed("health check failed (" & why & "); rolled back to " &
         "generation " & previous)
   OpResult(status: osCompleted, detail: "generation=" & next &
-    " previous=" & previous)
+    " previous=" & previous, generation: next, previous: previous)
 
 method generation*(b: ReprobuildBackend; ws: Workspace;
                    op: Operation): OpResult =
@@ -398,8 +398,11 @@ method generation*(b: ReprobuildBackend; ws: Workspace;
     of okGenerationStage: b.stageChange(ws, op)
     of okGenerationActivate: b.activate(op)
     of okGenerationRollback:
+      let previous = b.driver.current()
       b.driver.rollbackTo(op.target)
-      OpResult(status: osCompleted, detail: "generation=" & b.driver.current())
+      let now = b.driver.current()
+      OpResult(status: osCompleted, detail: "generation=" & now,
+               generation: now, previous: previous)
     else: failed("not a generation operation")
   except StageError, CheckoutError, RemixError, KeyError, OSError:
     failed(getCurrentExceptionMsg())

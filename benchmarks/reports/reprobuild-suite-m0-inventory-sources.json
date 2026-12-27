@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3727,
+    "nimTestBinaries": 3729,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 950,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3792
+    "testEntries": 3794
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -123,8 +123,8 @@
       ],
       "owner": "libs/repro_agent_protocol",
       "sources": [
-        "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
-        "libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim"
+        "libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim",
+        "libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2138,7 +2138,7 @@
       "integration": 2122,
       "platform/destructive": 234,
       "pure unit": 950,
-      "unclassified": 449
+      "unclassified": 451
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2370,9 +2370,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3727,
+    "nimTestBinaryCount": 3729,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3792
+    "testEntryCount": 3794
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13107,6 +13107,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_agent_backend_process_tree",
+      "class": "unclassified",
+      "classificationReason": "imports `osproc`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_agent_backend",
+        "repro_core"
+      ],
+      "owner": "libs/repro_agent_backend",
+      "requiresReproBinary": false,
+      "source": "libs/repro_agent_backend/tests/t_agent_backend_process_tree.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_agent_ownership_and_checkout",
       "class": "unclassified",
       "classificationReason": "spawns a subprocess",
@@ -13143,8 +13161,8 @@
     },
     {
       "binary": "build/test-bin/t_agent_harbor_reproos_permission_protocol",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "unclassified",
+      "classificationReason": "creates threads",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -13154,7 +13172,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
       "sourceSuiteCount": 8,
-      "staticCaseCount": 21,
+      "staticCaseCount": 28,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13172,7 +13190,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_protocol_cancellation.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 12,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13206,7 +13224,24 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_protocol_socket_transport.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_agent_protocol_wire_message_fields",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_agent_protocol"
+      ],
+      "owner": "libs/repro_agent_protocol",
+      "requiresReproBinary": false,
+      "source": "libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

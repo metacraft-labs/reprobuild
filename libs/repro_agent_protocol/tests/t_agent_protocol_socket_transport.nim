@@ -104,6 +104,86 @@ suite "M0 — the channels are separate sockets":
     check h.sessionState(sid) == ssSuspended
     consent.close()
 
+  test "a second attachment replaces the first, and only its loss suspends":
+    # Spec §"Session states": a session has at most one attachment; a
+    # connection that proves the secret replaces the attached one, which
+    # the host closes, and the close of a replaced connection changes
+    # nothing.
+    let consent = waitFor connectHost(server.consentPath)
+    check consent.hello().field("outcome").text == "ok"
+    let before = systemClock()
+    let created = consent.call([tp("kind", cText("session.create")),
+      tp("provider", cText("agent-harbor")),
+      tp("grants", cArray([cText("workspace.create:hello")]))])
+    let sid = created.field("session").text
+    let secret = created.field("secret").text
+    # The expiry comes back with the secret, on the host's clock: 8 hours.
+    let expiresAt = int64(asUInt(created.field("expiresAt"), "expiresAt"))
+    check expiresAt >= before + 8 * 3600
+    check expiresAt <= systemClock() + 8 * 3600
+    proc attached(): HostClient =
+      result = waitFor connectHost(server.providerPath)
+      check result.hello().field("outcome").text == "ok"
+      check result.call([tp("kind", cText("session.attach")),
+        tp("session", cText(sid)), tp("secret", cText(secret))]).
+        field("outcome").text == "ok"
+    let a = attached()
+    let b = attached()
+    check h.session(sid).attachGen == 2
+    # The host closed A: its next request gets no answer.
+    check a.hello().isNil
+    a.close()
+    for _ in 0 ..< 20: poll(10)
+    check h.sessionState(sid) == ssActive
+    # B is served.
+    let intent = consent.call([tp("kind", cText("intent.capture")),
+      tp("session", cText(sid)), tp("text", cText("check it out"))])
+    let plan = Plan(sessionId: sid,
+      intentId: asDigest(intent.field("intent"), "intent"),
+      baseGeneration: "",
+      operations: @[Operation(kind: okCheckoutCreate, target: "hello")],
+      declaredCapabilities: @[parseGrant("workspace.create:hello")])
+    check b.call([tp("kind", cText("plan.submit")),
+      tp("plan", encodePlanItem(plan))]).field("outcome").text == "ok"
+    # The capture also reached B, the current attachment, as an event: a
+    # frame with `kind` and no `outcome`, which the client kept aside while
+    # it waited for the submission's response.
+    check b.pendingEvents == 1
+    let ev = decodeItem(waitFor b.receiveEvent())
+    check ev.field("kind").text == "intent.captured"
+    check ev.field("outcome").isNil
+    check asDigest(ev.field("intent"), "intent") ==
+      asDigest(intent.field("intent"), "intent")
+    check ev.field("text").text == "check it out"
+    # Control: closing B, the current attachment, suspends the session.
+    b.close()
+    for _ in 0 ..< 200:
+      if h.sessionState(sid) == ssSuspended: break
+      poll(10)
+    check h.sessionState(sid) == ssSuspended
+    consent.close()
+
+  test "a second host for the same endpoint refuses to start":
+    # Spec §"Encoding and transport": one live host per endpoint. The
+    # second host refuses while the first holds host.lock, and the first
+    # still answers on the sockets it created.
+    let second = newHost(DirBackend(), dir / "second-workspaces")
+    expect OSError:
+      discard startServer(second, dir / "run")
+    let c = waitFor connectHost(server.providerPath)
+    check c.hello().field("outcome").text == "ok"
+    c.close()
+    # Control: once the first host has stopped, a host starts on the same
+    # endpoint and serves.
+    let otherDir = dir / "other"
+    let first = startServer(newHost(DirBackend(), dir / "other-ws"), otherDir)
+    first.stop()
+    let next = startServer(second, otherDir)
+    let d = waitFor connectHost(next.providerPath)
+    check d.hello().field("outcome").text == "ok"
+    d.close()
+    next.stop()
+
   test "a consent peer the policy does not accept gets no response":
     let strictDir = dir / "strict"
     let strict = startServer(h, strictDir,

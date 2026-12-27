@@ -26,6 +26,10 @@ const
   MaxIntentTextBytes* = 16 * 1024
   MaxScopeBytes* = 4096
   MaxFrameBytes* = 16 shl 20
+  MaxContextItemBytes* = 8 shl 20
+    ## The largest file a `context.file` item captures; half a frame, so an
+    ## item and its envelope always fit one. Provisional: the spec names no
+    ## bound for an item.
   DefaultApprovalLifetimeSeconds* = 600'i64
   DefaultProvider* = "agent-harbor"
     ## The provider ReproOS curator policy selects by default (M7).
@@ -166,6 +170,20 @@ type
     contextItems*: seq[Grant]
     capturedAt*: int64
 
+  ContextItem* = object
+    ## §"Path safety": a `context.file` item. The consent surface reads the
+    ## file once, when the user selects it; its bytes and their digest
+    ## become this immutable item, which the provider receives by id. The
+    ## host never opens the path again.
+    sessionId*: string
+    grant*: Grant
+      ## The `context.file` grant it was captured under; the scope is the
+      ## path as the host canonicalised it.
+    digest*: Digest32
+      ## `id(ContextBytesContext, bytes)`.
+    capturedAt*: int64
+    bytes*: seq[byte]
+
   Plan* = object
     ## §"Plan". `PlanId` is the identity of its canonical bytes.
     sessionId*: string
@@ -197,6 +215,16 @@ type
     resultId*: Digest32
       ## Set by the host: the identity of this result, which a later plan
       ## cites as evidence (§"Evidence").
+    workspace*: string
+      ## What the operation made, each under its own key on the wire
+      ## (§"Messages"), so a provider never parses `detail`: the workspace
+      ## of `checkout.create`, `checkout.reapply` and `remix.compose` (set
+      ## by the host), the release of `generation.stage`, and the
+      ## generation and the one it replaced of `generation.activate` and
+      ## `generation.rollback` (set by the backend). "" when not made.
+    release*: string
+    generation*: string
+    previous*: string
 
 proc refuse*(reason: AgentRefusalReason; detail: string) {.noreturn.} =
   ## Raise the refusal for `reason`. Every refusal goes through here so a

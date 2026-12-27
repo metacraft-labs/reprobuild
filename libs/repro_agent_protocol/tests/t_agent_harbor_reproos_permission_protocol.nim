@@ -16,6 +16,9 @@
 
 import std/[algorithm, os, sequtils, strutils, tables, unittest]
 
+when defined(posix):
+  import std/posix
+
 import cbor
 import repro_agent_protocol
 
@@ -251,6 +254,69 @@ suite "M0 — confused deputy":
     f.host.attach(rightful, sb, secretB)
     check f.backend.calls.countIt(it.startsWith("generation")) == 0
 
+  test "a surface sees and cancels only its own desktop's sessions":
+    # One host per user; two desktop sessions of that user each run a
+    # consent surface. The transport tags each surface's connection with
+    # its peer's desktop (`desktopOfPid`); here they are set directly.
+    let f = newFixture("desktops")
+    let left = newConnection(chConsent)
+    left.desktop = "3"
+    let right = newConnection(chConsent)
+    right.desktop = "7"
+    for c in [left, right]:
+      discard f.host.hello(c, ProtocolVersion, AllFamilies)
+    let (ls, lsecret) = f.host.createSession(left, "agent-harbor",
+                                             EditGrants.map(g))
+    let (rs, _) = f.host.createSession(right, "agent-harbor",
+                                       EditGrants.map(g))
+    check f.host.session(ls).desktop == "3"
+    check f.host.sessionsOf(left) == @[ls]
+    check f.host.sessionsOf(right) == @[rs]
+    refuses(arWrongChannel): discard f.host.sessionsOf(newConnection(chProvider))
+    # The left session has a plan waiting.
+    let conn = newConnection(chProvider)
+    discard f.host.hello(conn, ProtocolVersion, AllFamilies)
+    f.host.attach(conn, ls, lsecret)
+    let intent = f.host.captureIntent(left, ls, "check it out")
+    let p = f.host.submitPlan(conn, f.planFor(ls, intent,
+      @[op(okCheckoutCreate, "hello")], @["workspace.create:hello"]))
+    # The right surface cannot reach any of it, and nothing changes.
+    let before = f.host.audit.records.len
+    refuses(arPlanUnknown): discard f.host.cancel(right, p.planId.hex)
+    refuses(arPlanUnknown): discard f.host.showPlan(right, p.planId.hex)
+    refuses(arPlanUnknown): f.host.rejectPlan(right, p.planId.hex)
+    refuses(arPlanUnknown): discard f.host.approvePlan(right, p.planId.hex)
+    refuses(arSessionUnknown): f.host.revokeSession(right, ls)
+    refuses(arSessionUnknown): f.host.revokeGrant(right, ls,
+                                                  g("build.run:hello"))
+    refuses(arSessionUnknown): discard f.host.captureIntent(right, ls, "x")
+    check f.host.sessionState(ls) == ssActive
+    check f.host.sessionGrants(ls) == sortedUnique(EditGrants.map(g))
+    check f.host.showPlan(left, p.planId.hex).sessionId == ls
+    # Each refusal is audited and nothing else was recorded.
+    check f.host.audit.records[before .. ^1].allIt(it.decision == "refused")
+    # Control: the left surface cancels its own plan, and the provider's
+    # own cancellation is not a surface's and is unaffected.
+    check f.host.cancel(left, p.planId.hex) == "withdrawn"
+    let p2 = f.host.submitPlan(conn, f.planFor(ls, intent,
+      @[op(okCheckoutCreate, "hello")], @["workspace.create:hello"]))
+    check f.host.cancel(conn, p2.planId.hex) == "withdrawn"
+
+  test "the desktop of a peer is its logind session":
+    check desktopOfCgroup("0::/user.slice/user-1000.slice/session-3.scope\n") == "3"
+    check desktopOfCgroup(
+      "12:pids:/user.slice/user-1000.slice/session-c2.scope\n" &
+      "0::/user.slice/user-1000.slice/session-c2.scope\n") == "c2"
+    # A user service is in no desktop session.
+    check desktopOfCgroup("0::/user.slice/user-1000.slice/user@1000.service/" &
+                          "app.slice/agent.service\n") == ""
+    check desktopOfCgroup("") == ""
+    check desktopOfPid(-1) == ""
+    when defined(linux):
+      # This test's own process, read the way the transport reads a peer.
+      check desktopOfPid(getCurrentProcessId()) ==
+        desktopOfCgroup(readFile("/proc/self/cgroup"))
+
 suite "M0 — stale approvals":
   proc staged(name: string): tuple[f: Fixture; sid, secret: string;
                                    conn: Connection; intent: Intent;
@@ -474,6 +540,61 @@ suite "M0 — path escape":
       @[op(okSourceRead, ws, {"path": "src/alias"})], @["source.read:hello"]))
     check f.host.execute(conn, r.planId.hex).results[0].output.startsWith("int")
 
+  test "a write follows no symlink, even one inside the workspace":
+    # Spec §"Path safety": writes resolve with no symlinks and land only
+    # in a regular file.
+    let f = newFixture("nosymlink-writes")
+    let (sid, _, conn) = f.session(EditGrants)
+    let intent = f.host.captureIntent(f.consent, sid, "x")
+    let ws = f.checkout(sid, conn, intent)
+    let root = f.host.workspaces[ws].root
+    let original = readFile(root / "src" / "main.c")
+    createSymlink("src", root / "srcdir")      # a directory symlink, inside
+    createDir(root / "adir")
+    proc write(path: string): OpResult =
+      let r = f.host.submitPlan(conn, f.planFor(sid, intent,
+        @[op(okSourceWrite, ws, {"path": path, "content": "overwritten"})],
+        @["source.write:hello"]))
+      f.host.execute(conn, r.planId.hex).results[0]
+    let through = write("srcdir/main.c")
+    check through.status == osFailed
+    check through.detail.startsWith("path-escape")
+    check readFile(root / "src" / "main.c") == original
+    let dir = write("adir")
+    check dir.status == osFailed
+    check dirExists(root / "adir")
+    when defined(posix):
+      discard mkfifo((root / "pipe").cstring, 0o600)
+      let fifo = write("pipe")
+      check fifo.status == osFailed
+      check fifo.detail.startsWith("operation-failed")
+    # Control: the same write through the real directory succeeds.
+    check write("src/main.c").status == osCompleted
+    check readFile(root / "src" / "main.c") == "overwritten"
+
+  test "Windows component names a Windows host refuses":
+    for bad in ["notes:private", "NUL", "nul.txt", "Com1", "lpt9.c",
+                "aux.tar.gz", "trailing.", "trailing "]:
+      checkpoint bad
+      check windowsNameProblem(bad).len > 0
+    for good in ["notes", "nullable.c", "COM10", "LPT0", "console.c",
+                 "con-figure", ".hidden"]:
+      checkpoint good
+      check windowsNameProblem(good) == ""
+    when defined(windows):
+      let f = newFixture("windows-names")
+      let (sid, _, conn) = f.session(EditGrants)
+      let intent = f.host.captureIntent(f.consent, sid, "x")
+      let ws = f.checkout(sid, conn, intent)
+      for bad in ["notes:private", "NUL", "src/aux.c"]:
+        checkpoint "write " & bad
+        let r = f.host.submitPlan(conn, f.planFor(sid, intent,
+          @[op(okSourceWrite, ws, {"path": bad, "content": "x"})],
+          @["source.write:hello"]))
+        let res = f.host.execute(conn, r.planId.hex).results[0]
+        check res.status == osFailed
+        check res.detail.startsWith("path-escape")
+
 suite "M0 — privilege escalation":
   test "operations need grants that are held, declared and approved":
     let f = newFixture("escalation")
@@ -530,6 +651,99 @@ suite "M0 — privilege escalation":
     let ok = f.host.captureIntent(f.consent, sid, "x",
                                   @[g("context.selection")])
     check ok.contextItems == @[g("context.selection")]
+
+  test "a context file is captured once, at selection, and delivered by id":
+    let f = newFixture("context-file")
+    let dir = scratch / "context-file" / "home"
+    createDir(dir)
+    # `getTempDir` may itself pass through a symlink (macOS: /var ->
+    # /private/var); the grant names the path as the user saw it and the
+    # host compares both after canonicalising them.
+    let notes = dir / "notes.txt"
+    writeFile(notes, "secret-free notes, first version")
+    writeFile(dir / "other.txt", "not granted")
+    let fileGrant = g("context.file:" & notes)
+    let (sid, secret, conn) = f.session(@["context.file:" & notes])
+    # An intent cannot cite the file before the user selected it.
+    refuses(arUnknownTarget): discard f.host.captureIntent(f.consent, sid,
+      "summarise", @[fileGrant])
+    # Only the consent surface captures, and only a granted path, exactly.
+    refuses(arWrongChannel): discard f.host.captureContextFile(conn, sid,
+      notes, "x".toBytes)
+    refuses(arCapabilityNotHeld): discard f.host.captureContextFile(
+      f.consent, sid, dir / "other.txt", "not granted".toBytes)
+    refuses(arCapabilityNotHeld): discard f.host.captureContextFile(
+      f.consent, sid, dir, "".toBytes)
+    refuses(arBoundsExceeded): discard f.host.captureContextFile(
+      f.consent, sid, notes, newSeq[byte](MaxContextItemBytes + 1))
+    let item = f.host.captureContextFile(f.consent, sid, notes,
+                                         readFile(notes).toBytes)
+    let itemId = contextItemId(item).hex
+    check item.grant == fileGrant
+    check item.digest == id(ContextBytesContext, item.bytes)
+    check f.host.contextItemOf(sid, fileGrant) == itemId
+    # The item is immutable: a second capture refuses.
+    refuses(arImmutableTarget): discard f.host.captureContextFile(
+      f.consent, sid, notes, "replaced".toBytes)
+    let intent = f.host.captureIntent(f.consent, sid, "summarise",
+                                      @[fileGrant])
+    check intent.contextItems == @[fileGrant]
+    # The file changes after selection; the provider still receives what
+    # the user selected, and every delivery is recorded.
+    writeFile(notes, "second version, written later")
+    check f.host.deliverContextItem(conn, itemId).bytes.toStr ==
+      "secret-free notes, first version"
+    refuses(arWrongChannel): discard f.host.deliverContextItem(f.consent,
+                                                               itemId)
+    refuses(arUnknownTarget): discard f.host.deliverContextItem(conn,
+      "00".repeat(32))
+    # Another session cannot receive it, even by its id.
+    let (_, _, otherConn) = f.session(@["context.selection"])
+    refuses(arUnknownTarget): discard f.host.deliverContextItem(otherConn,
+                                                                itemId)
+    # A provider that resumes after a disconnection receives the same item.
+    f.host.disconnect(conn)
+    let back = newConnection(chProvider)
+    discard f.host.hello(back, ProtocolVersion, AllFamilies)
+    f.host.attach(back, sid, secret)
+    check f.host.deliverContextItem(back, itemId).digest == item.digest
+    let deliveries = f.host.audit.records.filterIt(
+      it.family == "context" and it.kind == "deliver")
+    check deliveries.countIt(it.decision == "allowed") == 2
+    check deliveries.allIt(it.resultDigest.len == 0 or
+                           it.resultDigest == item.digest.hex)
+    # The audit log names the grant and the digest, never the contents.
+    check "secret-free notes" notin readFile(scratch / "context-file" /
+                                             "audit.log")
+    # Revoking the grant withdraws the item.
+    f.host.revokeGrant(f.consent, sid, fileGrant)
+    refuses(arUnknownTarget): discard f.host.deliverContextItem(back, itemId)
+    check f.host.contextItemOf(sid, fileGrant) == ""
+
+  test "a captured context file survives a host restart, and only it":
+    let dir = scratch / "context-restart"
+    let backend = FixtureBackend(active: "gen-1")
+    let notes = dir / "notes.txt"
+    createDir(dir)
+    writeFile(notes, "as selected")
+    var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                    clock = testClock, statePath = dir / "state.cbor")
+    let consent = newConnection(chConsent).tap(h)
+    let (sid, secret) = h.createSession(consent, "agent-harbor",
+                                        @[g("context.file:" & notes)])
+    let item = h.captureContextFile(consent, sid, notes,
+                                    readFile(notes).toBytes)
+    let itemId = contextItemId(item).hex
+    check "as selected" notin readFile(dir / "state.cbor")
+    writeFile(notes, "changed while the host was down")
+    h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                clock = testClock, statePath = dir / "state.cbor")
+    let conn = newConnection(chProvider).tap(h)
+    h.attach(conn, sid, secret)
+    check h.deliverContextItem(conn, itemId).bytes.toStr == "as selected"
+    # Revoking the session drops the stored bytes too.
+    h.revokeSession(consent.tap(h), sid)
+    check toSeq(walkDir(dir / "state.cbor.context")).len == 0
 
   test "unknown protocol versions, families and request kinds refuse":
     let f = newFixture("versions")
@@ -593,5 +807,28 @@ suite "M0 — audit":
     writeFile(scratch / "audit" / "corrupt.log", bytes)
     refuses(arAuditCorrupt):
       discard newAuditLog(scratch / "audit" / "corrupt.log")
+
+  test "two writers appending at once never chain to the same record":
+    # Spec §"Audit": every append holds the log's lock from reading the
+    # last record to the durable write. Two threads, each with its own
+    # handle on one file (as two processes would have), append at once.
+    const PerWriter = 200
+    let path = scratch / "audit" / "shared.log"
+    removeFile(path)
+    proc writer(args: (string, string)) {.thread.} =
+      {.cast(gcsafe).}:
+        let log = newAuditLog(args[0])
+        for i in 0 ..< PerWriter:
+          discard log.append(AuditRecord(time: 1, family: "test",
+            kind: args[1], decision: "allowed", reason: $i))
+    var threads: array[2, Thread[(string, string)]]
+    createThread(threads[0], writer, (path, "a"))
+    createThread(threads[1], writer, (path, "b"))
+    joinThreads(threads)
+    let merged = newAuditLog(path)
+    check merged.verify()
+    check merged.records.len == 2 * PerWriter
+    check merged.records.countIt(it.kind == "a") == PerWriter
+    check merged.records.countIt(it.kind == "b") == PerWriter
 
 removeDir(scratch)
