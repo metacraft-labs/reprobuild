@@ -27,7 +27,7 @@ suite "interface bounded count decoding":
       contributionGemUses[0].tarballProvisioning[0].gemBuildUses.len == 0,
       "a contribution's gem tool uses are walked once around the cycle"
     checkCountMutations(encodeInterfacePayload(value), proc(data: seq[byte]) =
-      discard decodeInterfacePayload(data), expectedCounts = 139)
+      discard decodeInterfacePayload(data), expectedCounts = 140)
   test "file stamp sequence":
     var values: seq[FileStamp]
     populateCountFixture(values)
