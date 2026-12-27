@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25046,
-      "suite": 5881
+      "case": 25081,
+      "suite": 5888
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29885,
+      "nim-unittest": 29922,
       "python-pytest": 7,
-      "python-unittest": 1032
+      "python-unittest": 1037
     },
-    "itemsTotal": 30927,
+    "itemsTotal": 30969,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.25,
-    "caseItemsInCatalog": 25046,
-    "casesAddressableThroughTheSurface": 23710,
+    "caseItemsInCatalog": 25081,
+    "casesAddressableThroughTheSurface": 23741,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25010,
+    "distinctCaseIdentities": 25045,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3723,
-      "compared": 3733,
+      "agree": 3726,
+      "compared": 3736,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3733,
+    "sourcesAddressableThroughTheSurface": 3736,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3741,
-    "trackedStaticCaseCount": 24132
+    "trackedNimSuiteSources": 3744,
+    "trackedStaticCaseCount": 24163
   },
   "schemaVersion": 2,
   "surface": {
@@ -1237,6 +1237,7 @@
     "libs/repro_dsl_stdlib/tests/t_cargo_package_bin_selectors.nim",
     "libs/repro_dsl_stdlib/tests/t_cargo_package_cross_target.nim",
     "libs/repro_dsl_stdlib/tests/t_cargo_test_no_default_features.nim",
+    "libs/repro_dsl_stdlib/tests/t_catalog_archive_arms_name_the_package_program.nim",
     "libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim",
     "libs/repro_dsl_stdlib/tests/t_catalog_nim_nix_arm_is_the_recipe_compiler_release.nim",
     "libs/repro_dsl_stdlib/tests/t_certificate_policy_builder.nim",
@@ -2832,6 +2833,7 @@
     "tests/integration/t_action_index_stale_chain_recreation_converges.nim",
     "tests/integration/t_action_index_unmappable_shard_voids_completeness.nim",
     "tests/integration/t_action_index_unopenable_newest_shard_voids_completeness.nim",
+    "tests/integration/t_action_wider_than_its_pool_is_refused.nim",
     "tests/integration/t_activity_mock_tier_allowed_on_plain_layout.nim",
     "tests/integration/t_activity_validate_gate.nim",
     "tests/integration/t_add_respects_develop_mode_policy_and_overrides.nim",
@@ -4042,6 +4044,7 @@
     "tests/integration/test_unittest_binaries_answer_test_protocol.nim",
     "tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim",
     "tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim",
+    "tests/unit/t_a_source_path_is_never_asked_of_nix.nim",
     "tests/unit/t_action_compatibility_key.nim",
     "tests/unit/t_action_depfile_policy.nim",
     "tests/unit/t_action_index_platform_arm.nim",

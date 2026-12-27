@@ -644,6 +644,7 @@ libs/repro_dsl_stdlib/tests/t_cargo_edge_owns_its_target_dir.nim	nim	16
 libs/repro_dsl_stdlib/tests/t_cargo_package_bin_selectors.nim	nim	4
 libs/repro_dsl_stdlib/tests/t_cargo_package_cross_target.nim	nim	32
 libs/repro_dsl_stdlib/tests/t_cargo_test_no_default_features.nim	nim	2
+libs/repro_dsl_stdlib/tests/t_catalog_archive_arms_name_the_package_program.nim	nim	5
 libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_catalog_nim_nix_arm_is_the_recipe_compiler_release.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_certificate_policy_builder.nim	nim	17
@@ -1441,7 +1442,7 @@ libs/repro_standard_provider/tests/test_crude_fallback.nim	nim	13
 libs/repro_standard_provider/tests/test_crystal_convention.nim	nim	10
 libs/repro_standard_provider/tests/test_csharp_dotnet_convention.nim	nim	9
 libs/repro_standard_provider/tests/test_d_direct_convention.nim	nim	12
-libs/repro_standard_provider/tests/test_delegated_build_outputs.nim	nim	24
+libs/repro_standard_provider/tests/test_delegated_build_outputs.nim	nim	27
 libs/repro_standard_provider/tests/test_delegated_output_discovery.nim	nim	2
 libs/repro_standard_provider/tests/test_elixir_mix_convention.nim	nim	14
 libs/repro_standard_provider/tests/test_emit_cache_m18.nim	nim	8
@@ -2239,6 +2240,7 @@ tests/integration/t_action_index_flatten_retire_preserves_completeness.nim	nim	3
 tests/integration/t_action_index_stale_chain_recreation_converges.nim	nim	4
 tests/integration/t_action_index_unmappable_shard_voids_completeness.nim	nim	1
 tests/integration/t_action_index_unopenable_newest_shard_voids_completeness.nim	nim	1
+tests/integration/t_action_wider_than_its_pool_is_refused.nim	nim	9
 tests/integration/t_activity_mock_tier_allowed_on_plain_layout.nim	nim	2
 tests/integration/t_activity_validate_gate.nim	nim	11
 tests/integration/t_add_respects_develop_mode_policy_and_overrides.nim	nim	7
@@ -2438,7 +2440,7 @@ tests/integration/t_declared_platforms_change_no_existing_resolution.nim	nim	1
 tests/integration/t_declared_role_does_not_fall_back_when_ref_is_absent.nim	nim	1
 tests/integration/t_default_projects_auto_layer_on_fresh_workspace.nim	nim	3
 tests/integration/t_default_target_floor_is_conservative.nim	nim	7
-tests/integration/t_delegated_build_outputs_restore.nim	nim	1
+tests/integration/t_delegated_build_outputs_restore.nim	nim	3
 tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim	nim	11
 tests/integration/t_dependency_lists_resolve_reprobuild_packages_interface.nim	nim	3
 tests/integration/t_dependency_report_and_converter_paths.nim	nim	1
@@ -3452,6 +3454,7 @@ tests/integration/test_unittest_binaries_answer_test_protocol.nim	nim	3
 tests/test_dev_env_m9_policy.py	python	11
 tests/unit/t_a_pinned_block_is_not_a_dependency_to_the_recipe_text_scanners.nim	nim	2
 tests/unit/t_a_read_only_store_prefix_is_published_read_only_and_still_collectable.nim	nim	10
+tests/unit/t_a_source_path_is_never_asked_of_nix.nim	nim	5
 tests/unit/t_action_compatibility_key.nim	nim	5
 tests/unit/t_action_depfile_policy.nim	nim	7
 tests/unit/t_action_index_platform_arm.nim	nim	3
@@ -3544,7 +3547,7 @@ tests/unit/t_hcr_gnu_dwarf_attributes.nim	nim	6
 tests/unit/t_hcr_watch_inference.nim	nim	1
 tests/unit/t_health_progress_renders_lines_and_a_live_status.nim	nim	4
 tests/unit/t_host_system_tools.nim	nim	9
-tests/unit/t_infra_apply_lock_hung_owner.nim	nim	5
+tests/unit/t_infra_apply_lock_hung_owner.nim	nim	12
 tests/unit/t_install_mirror_optional_version.nim	nim	3
 tests/unit/t_install_mirror_prefix_reproduces_its_source_tree.nim	nim	1
 tests/unit/t_install_mirror_realization_id_covers_modes_and_links.nim	nim	4
@@ -3759,6 +3762,7 @@ tests/unit/test_check_markdown_link_targets.py	python	12
 tests/unit/test_check_markdown_links_stay_in_repo.py	python	18
 tests/unit/test_check_private_pm_references.py	python	17
 tests/unit/test_check_superseded_doc_pointers.py	python	3
+tests/unit/test_check_vacuous_test_cases_baseline_titles.py	python	4
 tests/unit/test_ci_bootstrap_logs.py	python	5
 tests/unit/test_ci_nix_builder_logs.py	python	9
 tests/unit/test_ci_reconcile_lock_credentials.py	python	25
