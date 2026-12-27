@@ -24847,6 +24847,39 @@ proc recordFastNoopRunCache(config: BuildEngineConfig;
       except CatchableError:
         discard
 
+proc widerThanPoolRefusal(action: BuildAction;
+                          poolCapacity: Table[string, uint32];
+                          maxParallel: uint32): string =
+  ## Why ``action`` can never start because it asks for more units than its
+  ## pool holds, or "". No wait makes the pool larger, so the build is refused
+  ## instead of queueing the action. RunQuota refuses the same request, but only
+  ## once it is offered, and after its denial deadline.
+  ##
+  ## ``poolCapacity`` holds the pools the graph declares. A pool it does not
+  ## name holds ``maxParallel`` units, so whether an action fits there depends on
+  ## ``REPROBUILD_MAX_PARALLELISM`` or an inherited jobserver, and the text says
+  ## that another build may differ.
+  let units = if action.poolUnits == 0'u32: 1'u32 else: action.poolUnits
+  let cap = poolCapacity.getOrDefault(action.pool, maxParallel)
+  if units <= cap:
+    return ""
+  if action.pool.len == 0:
+    return "action " & action.id & " requests " & $units & " units but names " &
+      "no pool. This build runs at most " & $cap & " actions at once, and such " &
+      "an action's units count against that number. Name the pool the units " &
+      "belong to, or leave out poolUnits."
+  result = "action " & action.id & " requests " & $units &
+    " units from pool " & action.pool & " with capacity " & $cap &
+    ", so it could never start."
+  if poolCapacity.hasKey(action.pool):
+    result.add " Raise the pool's capacity, or lower the action's poolUnits."
+  else:
+    result.add " The graph declares no capacity for pool " & action.pool &
+      ", so it holds one unit for each action this build runs at once, and " &
+      "the same action may fit in a build that runs more actions at once " &
+      "(REPROBUILD_MAX_PARALLELISM). Declare the pool with the capacity it " &
+      "needs, or lower the action's poolUnits."
+
 proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   # A terminating signal (SIGINT, SIGTERM, SIGHUP) that arrives while this
   # build runs cancels it, so the teardown below stops every running action's
@@ -27962,11 +27995,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     runQuotaPoolCaps[p.name] = p.capacity
     runQuotaPoolNames.add(p.name)
   for action in buildGraph.actions:
-    let cap = poolCapacity.getOrDefault(action.pool, maxParallel)
-    let units = if action.poolUnits == 0'u32: 1'u32 else: action.poolUnits
-    if units > cap:
-      raiseEngine("action " & action.id & " requests " & $units &
-        " units from pool " & action.pool & " with capacity " & $cap)
+    let refusal = widerThanPoolRefusal(action, poolCapacity, maxParallel)
+    if refusal.len > 0:
+      raiseEngine(refusal)
   for i, action in buildGraph.actions:
     idToIndex[action.id] = i
     actionsById[action.id] = action
@@ -29573,6 +29604,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       if not actionsById.hasKey(dep):
         raiseEngine("dynamic action-create record from " & producerId &
           ": action " & newAction.id & " depends on unknown action " & dep)
+    # The declared actions were compared with their pools before the build
+    # started. This one joins later, and queued it would only be waited for.
+    let tooWide = widerThanPoolRefusal(newAction, poolCapacity, maxParallel)
+    if tooWide.len > 0:
+      raiseEngine("dynamic action-create record from " & producerId & ": " &
+        tooWide)
 
     var conditionalOwnership = newAction.optionalOutputs.len > 0
     var anyRemovesBeforeRun = false

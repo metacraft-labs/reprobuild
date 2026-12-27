@@ -54,6 +54,16 @@ and a declaration leaves with its session. A `runquotad` too old to accept
 declarations is warned about once per process, naming the pools; its leases
 in pools it does not size are then refused as described below.
 
+**An action wider than its pool is refused by name.** An action that asks for
+more `poolUnits` than its pool holds could never start, so the build is refused,
+with or without RunQuota. For an action the recipe declares, this happens before
+anything runs; for one that a `create-action` record adds, when the record is
+read. The message names the action, the pool, the units and the capacity. A pool
+that the graph uses but does not declare holds one unit for each action the
+build runs at once (`REPROBUILD_MAX_PARALLELISM`, or the width of a jobserver
+the build joins), so there the answer can differ between two builds; the message
+says so. Declare the pool to get the same answer everywhere.
+
 `REPROBUILD_RUNQUOTA_MEMORY_BYTES` remains the one per-invocation override. It
 is passed as `--memory-bytes` to a daemon reprobuild spawns, and reprobuild
 warns every time that it overrides the host file (or the 75% default), how far
