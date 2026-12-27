@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 24791,
-      "suite": 5831
+      "case": 24861,
+      "suite": 5840
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29580,
+      "nim-unittest": 29659,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30622,
+    "itemsTotal": 30701,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -582,22 +582,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.23,
-    "caseItemsInCatalog": 24791,
-    "casesAddressableThroughTheSurface": 23455,
+    "caseCoveragePercent": 98.24,
+    "caseItemsInCatalog": 24861,
+    "casesAddressableThroughTheSurface": 23525,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 24755,
+    "distinctCaseIdentities": 24825,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3691,
-      "compared": 3701,
+      "agree": 3696,
+      "compared": 3706,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.78,
-    "sourcesAddressableThroughTheSurface": 3701,
+    "sourcesAddressableThroughTheSurface": 3706,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3709,
-    "trackedStaticCaseCount": 23877
+    "trackedNimSuiteSources": 3714,
+    "trackedStaticCaseCount": 23947
   },
   "schemaVersion": 2,
   "surface": {
@@ -1925,6 +1925,8 @@
     "libs/repro_project_dsl/tests/test_depends_on_macro.nim",
     "libs/repro_project_dsl/tests/test_library_macro.nim",
     "libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim",
+    "libs/repro_remix/tests/t_remix_blocking_supersession_and_yanks.nim",
+    "libs/repro_remix/tests/t_remix_complete_key_state_and_commitments.nim",
     "libs/repro_remix/tests/t_remix_composition_is_order_independent.nim",
     "libs/repro_remix/tests/t_remix_conformance_vectors.nim",
     "libs/repro_remix/tests/t_remix_experience_state_coverage.nim",
@@ -1933,7 +1935,10 @@
     "libs/repro_remix/tests/t_remix_lowering_writes_patched_recipes.nim",
     "libs/repro_remix/tests/t_remix_manifest_canonical_roundtrip_and_identity.nim",
     "libs/repro_remix/tests/t_remix_negative_safety_blocks_all_install_paths.nim",
+    "libs/repro_remix/tests/t_remix_plan_states_and_rollback.nim",
+    "libs/repro_remix/tests/t_remix_resolution_authors_are_gated.nim",
     "libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim",
+    "libs/repro_remix/tests/t_remix_witnesses_and_mirror_origin.nim",
     "libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim",
     "libs/repro_remix_registry/tests/t_remix_fixture_ecosystem_states.nim",
     "libs/repro_remix_registry/tests/t_remix_registry_boundary_and_authorship.nim",

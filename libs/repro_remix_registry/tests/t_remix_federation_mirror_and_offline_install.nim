@@ -74,7 +74,8 @@ proc blockVerdict(id: Digest32): Envelope =
   result.signEnvelope(policyB)
 
 proc policyCount(f: Fetch): int =
-  decodeEnvelopeList(f("/v1/policy/latest")[1]).len
+  committedPolicy(fetchPolicySnapshot(f, TrustConfig(logKeys: @[kid(upstreamKey),
+    kid(mirrorKey), kid(liarKey)], policyKeys: policyKeys, policyThreshold: 2))).len
 
 suite "Remix M7 — federation, mirrors and offline install":
 
@@ -128,13 +129,13 @@ suite "Remix M7 — federation, mirrors and offline install":
 
     # Offline: export from the mirror, plan with no network.
     let now = getTime().toUnix
-    let offlineA = exportOffline(miF, idOf(aEnv), mirrorTrust, now)
-    let planA = planFromOffline(offlineA, idOf(aEnv), mirrorTrust, now, 3600,
+    let offlineA = exportOffline(miF, idOf(aEnv), mirrorTrust)
+    let planA = planFromOffline(offlineA, idOf(aEnv), mirrorTrust, now, 3600, newSecurityMemory(), default(Digest32),
                                 admittedLicenses = @["MIT"])
     check planA.ok
     check lockMembers(planA.plan.lockBytes) == @[idOf(aEnv)]
-    let offlineB = exportOffline(miF, idOf(bEnv), mirrorTrust, now)
-    let planB = planFromOffline(offlineB, idOf(bEnv), mirrorTrust, now, 3600,
+    let offlineB = exportOffline(miF, idOf(bEnv), mirrorTrust)
+    let planB = planFromOffline(offlineB, idOf(bEnv), mirrorTrust, now, 3600, newSecurityMemory(), default(Digest32),
                                 admittedLicenses = @["MIT"])
     check not planB.ok
     check planB.refusals.mapIt(it.reason) == @[rrBlockedByPolicy]
@@ -142,33 +143,105 @@ suite "Remix M7 — federation, mirrors and offline install":
     # Stale: a day later the frozen snapshot is refused unless the
     # organization allows offline installs; the block still holds then.
     let later = now + 86400
-    check planFromOffline(offlineA, idOf(aEnv), mirrorTrust, later, 3600).stalePolicy
-    check planFromOffline(offlineA, idOf(aEnv), mirrorTrust, later, 3600,
+    check planFromOffline(offlineA, idOf(aEnv), mirrorTrust, later, 3600, newSecurityMemory(), default(Digest32)).stalePolicy
+    check planFromOffline(offlineA, idOf(aEnv), mirrorTrust, later, 3600, newSecurityMemory(), default(Digest32),
       allowStaleOffline = true, admittedLicenses = @["MIT"]).ok
-    check not planFromOffline(offlineB, idOf(bEnv), mirrorTrust, later, 3600,
+    check not planFromOffline(offlineB, idOf(bEnv), mirrorTrust, later, 3600, newSecurityMemory(), default(Digest32),
       allowStaleOffline = true, admittedLicenses = @["MIT"]).ok
+
+    # Offline planning needs the machine's memory and advances it, and a
+    # plan is over the generation the caller names.
+    expect RemixError:
+      discard planFromOffline(offlineA, idOf(aEnv), mirrorTrust, now, 3600, nil,
+                              default(Digest32))
+    let seen = newSecurityMemory()
+    check planFromOffline(offlineA, idOf(aEnv), mirrorTrust, now, 3600, seen,
+                          default(Digest32), admittedLicenses = @["MIT"]).ok
+    check seen.largestSize(kid(mirrorKey)) > 0
+    var base: Digest32
+    base[0] = 9
+    let over = planFromOffline(offlineA, idOf(aEnv), mirrorTrust, now, 3600, seen, base,
+                               admittedLicenses = @["MIT"])
+    check over.ok
+    check lockBase(over.plan.lockBytes) == base
+    # A checkpoint from the future is refused with a fresh memory too.
+    check planFromOffline(offlineA, idOf(aEnv), mirrorTrust, now - 7200, 3600,
+      newSecurityMemory(), default(Digest32), admittedLicenses = @["MIT"]).stalePolicy
 
     # Missing revocation: the liar's own view is self-consistent, but set
     # against any upstream snapshot its missing policy is evidence.
-    let (_, liarPolicy) = fetchPolicySnapshot(liarF, liarTrust, now, 0)
-    let (_, upPolicy) = fetchPolicySnapshot(upF, upstreamTrust, now, 0)
+    let liarPolicy = committedPolicy(fetchPolicySnapshot(liarF, liarTrust))
+    let upPolicy = committedPolicy(fetchPolicySnapshot(upF, upstreamTrust))
     check liarPolicy.len == 0
     check missingPolicy(liarPolicy, upPolicy) == @[statementId(blockVerdict(idOf(bEnv)))]
-    let (_, honestPolicy) = fetchPolicySnapshot(miF, mirrorTrust, now, 0)
+    let honestPolicy = committedPolicy(fetchPolicySnapshot(miF, mirrorTrust))
     check missingPolicy(honestPolicy, upPolicy).len == 0
 
-    # A bundle whose policy list was trimmed no longer matches its
-    # checkpoint's commitment.
+    # A bundle that withholds the verdict is incomplete: its committed
+    # list still names it.
+    proc planReason(bytes: seq[byte]): string =
+      try:
+        discard planFromOffline(bytes, idOf(bEnv), mirrorTrust, now, 3600, newSecurityMemory(), default(Digest32),
+                                admittedLicenses = @["MIT"])
+        "accepted"
+      except RemixError as e:
+        $e.reason
     let trimmed = readBundle(offlineB).entries.filterIt(not (it.kind == bekStatementEnvelope and
       decodeStatement(decodeEnvelope(it.bytes).body).kind == skVerdict))
-    let trimmedBytes = writeBundle(trimmed.mapIt((it.kind, it.bytes)))
+    check planReason(writeBundle(trimmed.mapIt((it.kind, it.bytes)))) == $rrIncompleteEvidence
+    # Trimming the committed list too no longer matches the checkpoint's
+    # commitment.
+    var both: seq[(BundleEntryKind, seq[byte])]
+    for e in trimmed:
+      if e.kind == bekCommittedList:
+        var p = decodeCommittedLists(e.bytes)
+        p.policy = p.policy.filterIt(it.identity != statementId(blockVerdict(idOf(bEnv))))
+        both.add (e.kind, encodeCommittedLists(p))
+      else:
+        both.add (e.kind, e.bytes)
+    check planReason(writeBundle(both)) == $rrDigestMismatch
+
+  test "a witnessed offline bundle installs; its witnesses carry no proof (falsifier 25)":
+    # Built by hand from a local log, exactly as `exportOffline` lays it
+    # out, plus the witness statement the trust configuration requires.
+    var l = initLocalLog(mirrorKey)
+    let alice = generateKeypair()
+    let g = decodeEnvelope(genesis(alice))
+    discard l.append(g)
+    let (mEnv, mBlob) = manifest("alice/witnessed", alice)
+    let pos = l.append(decodeEnvelope(mEnv))
+    let cp = l.checkpoint(issuedAt = getTime().toUnix)
+    let witnessKey = generateKeypair()
+    let w = newWitnessStatement(cp, witnessKey, @["append-only", "projection"])
+    let ev = l.evidence(cp)
+    proc proofOf(kind: RecordKind; rec: LoggedRecord): seq[byte] =
+      encodeProofRecord(ProofRecord(recordKind: kind,
+        identity: envelopeIdentity(decodeEnvelope(rec.envelopeBytes)),
+        leafIndex: rec.index, treeSize: uint64(l.size), path: rec.proof))
+    proc bundle(withWitness: bool): seq[byte] =
+      var entries = @[(bekManifestEnvelope, mEnv), (bekBlob, mBlob),
+        (bekStatementEnvelope, encodeEnvelope(cp)),
+        (bekCommittedList, encodeCommittedLists(Projection(policy: ev.policy,
+          heads: ev.heads, owners: ev.owners))),
+        (bekKeyLogEnvelope, encodeEnvelope(g)),
+        (bekTransparencyProof, proofOf(rkKeyLogEntry, l.logged(0, cp))),
+        (bekTransparencyProof, proofOf(rkManifest, l.logged(pos, cp)))]
+      if withWitness: entries.add (bekStatementEnvelope, encodeEnvelope(w))
+      writeBundle(entries)
+    var trust = mirrorTrust
+    trust.witnessRequirements = @[WitnessRequirement(log: kid(mirrorKey),
+      keys: @[kid(witnessKey)], scope: "projection", threshold: 1)]
+    let id = idOf(mEnv)
+    let ok = planFromOffline(bundle(true), id, trust, getTime().toUnix, 3600, newSecurityMemory(), default(Digest32),
+                             admittedLicenses = @["MIT"])
+    check ok.ok
     var reason = "accepted"
     try:
-      discard planFromOffline(trimmedBytes, idOf(bEnv), mirrorTrust, now, 3600,
+      discard planFromOffline(bundle(false), id, trust, getTime().toUnix, 3600, newSecurityMemory(), default(Digest32),
                               admittedLicenses = @["MIT"])
     except RemixError as e:
       reason = $e.reason
-    check reason == $rrDigestMismatch
+    check reason == $rrMissingAuthorSignature
 
   test "a mirror stops on a split view and keeps the evidence":
     let root = createTempDir("remix-federation-", "")

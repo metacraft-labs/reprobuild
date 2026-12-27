@@ -88,8 +88,12 @@ proc seedEcosystem*(h: DoubleHandle; logKey: PeerKeypair): FixtureEcosystem =
                            ("rita", rita, {roleReviewer}), ("ray", ray, {roleReviewer}),
                            ("bea", bea, {roleBuilder}),
                            ("ivy", ivy, {roleAttestedInference})]:
+    # Mallory's backup is also her recovery set, so its revocation below
+    # can declare a window reaching into the past.
+    let recovery = if name == "mallory": @[kid(malloryBackup)] else: @[]
     let g = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(k.publicKey), roles: roles), @[k])
+      publicKey: @(k.publicKey), roles: roles, recoveryKeys: recovery,
+      recoveryThreshold: uint8(recovery.len)), @[k])
     genesisOf[name] = g
     post("release", encodeEnvelope(g))
   let addBackup = entrySigned(KeyLogEntry(principal: kid(mallory), sequence: 1,
@@ -180,10 +184,11 @@ proc seedEcosystem*(h: DoubleHandle; logKey: PeerKeypair): FixtureEcosystem =
     previous: envelopeIdentity(addBackup), operation: klRevokeKey,
     target: kid(mallory), compromisedFrom: 0), @[malloryBackup])
   post("release", encodeEnvelope(revoke))
-  # Wait until every statement and verdict is published.
+  # Wait until every committed record is published: the two verdicts,
+  # the yank and the revocation.
   let deadline = epochTime() + 30
   while epochTime() < deadline:
     let (status, body) = fetch("/v1/policy/latest")
-    if status == 200 and decodeEnvelopeList(body).len == 2: break
+    if status == 200 and decodeKeyLogFile(body).len == 4: break
     sleep(20)
   sleep(300)

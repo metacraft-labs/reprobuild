@@ -1,12 +1,11 @@
 ## Policy commitments, freshness and proof records
 ## (`Remix-Registry.md` §"Policy commitments and freshness").
 ##
-## A checkpoint commits to the digest of every policy statement logged up
-## to its tree size, as the scope item `policy:<hex>`, and its signed
-## `issuedAt` says when the log was current. A client's policy snapshot is
-## valid only when the policy list it was handed matches that commitment
-## and the checkpoint is fresh, so a source that withholds a revocation is
-## caught either as stale or as inconsistent.
+## The commitments themselves and their verification are in
+## `security.nim`. A client's policy snapshot is valid only when the
+## evidence it was handed matches the checkpoint's commitments and the
+## checkpoint is fresh, so a source that withholds a revocation is caught
+## either as stale or as inconsistent.
 
 import std/[algorithm, strutils]
 
@@ -20,10 +19,6 @@ import ./statements
 import ./keylog
 import ./acceptance
 import ./install
-
-const
-  PolicySetContext* = "reproos.remix.policy-set.v1"
-  PolicyScopePrefix* = "policy:"
 
 type
   ProofRecord* = object
@@ -42,54 +37,14 @@ type
     treeSize: uint64
     path: List[Digest32, 64]
 
-proc cmpD(a, b: Digest32): int =
-  for i in 0 ..< 32:
-    if a[i] != b[i]: return cmp(a[i], b[i])
-  0
-
-proc policyCommitment*(statementIds: seq[Digest32]): Digest32 =
-  ## Digest of the ascending, de-duplicated policy statement identities.
-  var ids = statementIds
-  ids.sort(cmpD)
-  var flat: seq[byte]
-  var prev: Digest32
-  for i, d in ids:
-    if i > 0 and d == prev: continue
-    flat.add d
-    prev = d
-  domainDigest(PolicySetContext, flat)
-
-proc policyScope*(statementIds: seq[Digest32]): string =
-  PolicyScopePrefix & toHex(policyCommitment(statementIds))
-
-proc committedPolicy*(cp: Statement): (bool, string) =
-  for s in cp.scope:
-    if s.startsWith(PolicyScopePrefix):
-      return (true, s[PolicyScopePrefix.len .. ^1])
-  (false, "")
-
-proc buildPolicySnapshot*(checkpoint: Envelope; policyStatements: seq[Envelope];
-                          principals: seq[Principal]; trust: TrustConfig;
-                          now, maxAgeSeconds: int64;
+proc buildPolicySnapshot*(ev: SecurityEvidence; trust: TrustConfig;
+                          maxAgeSeconds: int64;
                           allowStaleOffline = false): PolicySnapshot =
-  ## Verify a checkpoint, its freshness, and that `policyStatements` is
-  ## exactly the set it commits to; each statement must meet quorum.
-  let cp = verifyCheckpoint(checkpoint, trust.logKeys)
-  let st = decodeStatement(checkpoint.body)
-  let (has, committed) = committedPolicy(st)
-  if not has:
-    refuse(rrForbiddenContent, "checkpoint carries no policy commitment")
-  var ids: seq[Digest32]
-  for env in policyStatements:
-    discard verifyQuorum(env, trust.policyKeys, trust.policyThreshold)
-    ids.add statementId(env)
-  if toHex(policyCommitment(ids)) != committed:
-    refuse(rrDigestMismatch, "policy list does not match the checkpoint's commitment")
-  discard cp
-  PolicySnapshot(trust: trust, checkpoint: checkpoint,
-    policyStatements: policyStatements, principals: principals,
-    issuedAt: int64(st.issuedAt), maxAgeSeconds: maxAgeSeconds,
-    allowStaleOffline: allowStaleOffline)
+  ## Verify served security evidence (spec §"Acceptance", rules 4 and 5)
+  ## into the snapshot the gate consults. Freshness is judged by the gate
+  ## against the checkpoint's signed `issuedAt`.
+  PolicySnapshot(security: verifySecurityState(ev, trust),
+    maxAgeSeconds: maxAgeSeconds, allowStaleOffline: allowStaleOffline)
 
 proc missingPolicy*(mirror, upstream: seq[Envelope]): seq[Digest32] =
   ## Upstream policy statements the mirror does not carry: each one is

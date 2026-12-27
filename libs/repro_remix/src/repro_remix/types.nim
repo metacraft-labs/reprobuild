@@ -90,6 +90,12 @@ type
     rrRevokedKey = "revoked-key"
     rrInactiveKey = "inactive-key"
     rrBlockedByPolicy = "blocked-by-policy"
+    rrIncompleteKeyLog = "incomplete-key-log"
+      ## A key log not served through the head the checkpoint commits to.
+    rrIncompleteEvidence = "incomplete-evidence"
+      ## A committed record the evidence does not carry.
+    rrYanked = "yanked"
+      ## A new installation of a release its author withdrew.
 
   RecordKind* = enum
     ## §"Envelope". Only `rkManifest` has a body codec in this build; the

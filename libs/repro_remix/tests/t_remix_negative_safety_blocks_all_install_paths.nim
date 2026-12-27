@@ -27,23 +27,7 @@ let policyB = generateKeypair()
 let trust = TrustConfig(logKeys: @[kid(logKey)],
   policyKeys: @[kid(policyA), kid(policyB)], policyThreshold: 2)
 
-type World = object
-  log: MerkleLog
-  records: seq[seq[byte]]
-
-proc logRecord(w: var World; env: Envelope): uint64 =
-  let bytes = encodeEnvelope(env)
-  result = uint64(w.log.append(logLeaf(env.recordKind, envelopeIdentity(env), bytes)))
-  w.records.add bytes
-
-proc checkpoint(w: World): Envelope =
-  result = newStatementEnvelope(Statement(kind: skLogCheckpoint, subjectKind: sbLog,
-    subject: kid(logKey), treeSize: uint64(w.log.size), rootHash: w.log.root()))
-  result.signEnvelope(logKey)
-
-proc logged(w: World; pos: uint64): LoggedRecord =
-  LoggedRecord(envelopeBytes: w.records[pos], index: pos,
-               proof: w.log.inclusionProof(int(pos), w.log.size))
+proc logRecord(w: var LocalLog; env: Envelope): uint64 = w.append(env)
 
 proc release(name: string; k: PeerKeypair; parents: seq[Digest32] = @[]): Envelope =
   result = newManifestEnvelope(Manifest(remixName: "u/" & name, version: "1.0.0",
@@ -65,11 +49,14 @@ proc blockVerdict(id: Digest32): Envelope =
 proc refusalReasons(r: PlanResult): seq[RemixRefusal] = r.refusals.mapIt(it.reason)
 
 # --- the world ---------------------------------------------------------------
-var w: World
+var w = initLocalLog(logKey)
 let author = generateKeypair()
 let backup = generateKeypair()
+# The backup key is also the recovery set, so its revocation below can
+# declare a window reaching back before its own position.
 let genesis = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-  publicKey: @(author.publicKey), roles: {roleAuthor}), @[author])
+  publicKey: @(author.publicKey), roles: {roleAuthor},
+  recoveryKeys: @[kid(backup)], recoveryThreshold: 1), @[author])
 let addBackup = entrySigned(KeyLogEntry(principal: kid(author), sequence: 1,
   previous: envelopeIdentity(genesis), operation: klAddKey, algorithm: saEcdsaP256,
   publicKey: @(backup.publicKey), roles: {roleAuthor}), @[author, backup])
@@ -83,18 +70,26 @@ let revoke = entrySigned(KeyLogEntry(principal: kid(author), sequence: 2,
   previous: envelopeIdentity(addBackup), operation: klRevokeKey, target: kid(author),
   compromisedFrom: stolenPos), @[backup])
 chain.add (revoke, w.logRecord(revoke))
-let principal = replayKeyLog(chain)
+check replayKeyLog(chain).voided.len == 0
+
+var snapLog: LocalLog
+  ## The log as of the last snapshot: the world plus the policy statements
+  ## logged after it. Plans prove inclusion against its checkpoint.
 
 proc snapshot(policy: seq[Envelope]; issuedAt = 1000'i64; maxAge = 0'i64;
               allowStaleOffline = false): PolicySnapshot =
-  PolicySnapshot(trust: trust, checkpoint: w.checkpoint(), policyStatements: policy,
-    principals: @[principal], issuedAt: issuedAt, maxAgeSeconds: maxAge,
-    allowStaleOffline: allowStaleOffline)
+  ## Log `policy` after everything in the world, sign a checkpoint at
+  ## `issuedAt`, and verify what an honest source serves for it.
+  snapLog = w
+  for p in policy: discard snapLog.append(p)
+  buildPolicySnapshot(snapLog.evidence(snapLog.checkpoint(issuedAt = issuedAt)),
+                      trust, maxAge, allowStaleOffline)
 
 proc plan(src: InstallSource; pos: uint64; ancestors: seq[uint64] = @[];
           snap: PolicySnapshot; now = 1000'i64): PlanResult =
-  planInstall(src, @[Candidate(record: w.logged(pos))],
-              ancestors.mapIt(w.logged(it)), snap, d32(9), now,
+  let cp = snap.security.checkpoint
+  planInstall(src, @[Candidate(record: snapLog.logged(pos, cp))],
+              ancestors.mapIt(snapLog.logged(it, cp)), snap, d32(9), now,
               admittedLicenses = @["MIT"])
 
 const AllSources = [srcRegistry, srcBundle, srcLock, srcCache, srcCli,

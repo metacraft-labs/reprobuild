@@ -7,7 +7,7 @@
 ## from a trusted log key, and inclusion proofs — including the positions
 ## of key-log entries, which decide whether an author key was active.
 
-import std/[algorithm, httpclient, strutils]
+import std/[algorithm, httpclient, sets, strutils, tables]
 
 import repro_remix
 
@@ -54,44 +54,57 @@ proc must(fetch: Fetch; path: string): seq[byte] =
     refuse(rrMissingBlob, "read front returned " & $status & " for " & path)
   body
 
+proc fetchEvidence*(fetch: Fetch; size: uint64; principals: seq[Digest32]): SecurityEvidence =
+  ## What the read front serves for the checkpoint at `size`: the
+  ## checkpoint, the committed records with their proofs (the `policy`
+  ## list is rebuilt from them, so a withheld record fails the digest),
+  ## the head and ownership maps, and the key logs of `principals`.
+  ## Nothing here is trusted; `verifySecurityState` checks all of it.
+  result.checkpoint = decodeEnvelope(fetch.must("/v1/checkpoint/" & $size))
+  if decodeStatement(result.checkpoint.body).treeSize != size:
+    refuse(rrNotLogged, "served checkpoint is not at the requested size")
+  for item in decodeKeyLogFile(fetch.must("/v1/policy/" & $size)):
+    if item.treeSize != size:
+      refuse(rrNotLogged, "a committed record's proof is not against the checkpoint")
+    result.committed.add LoggedRecord(envelopeBytes: item.envelope,
+      index: item.position, proof: item.proof)
+    result.policy.add CommittedEntry(
+      identity: envelopeIdentity(decodeEnvelope(item.envelope)), position: item.position)
+  result.heads = decodeHeads(fetch.must("/v1/keys/" & $size))
+  result.owners = decodeOwners(fetch.must("/v1/owners/" & $size))
+  for pid in principals:
+    var log: seq[LoggedRecord]
+    for item in decodeKeyLogFile(fetch.must("/v1/key-log/" & toHex(pid))):
+      if item.treeSize != size:
+        refuse(rrNotLogged, "key-log proof is not against the release's checkpoint")
+      log.add LoggedRecord(envelopeBytes: item.envelope, index: item.position,
+                           proof: item.proof)
+    result.keyLogs.add log
+
+proc authorPrincipals(owners: seq[KeyOwner]; manifests: seq[Manifest]): seq[Digest32] =
+  ## The principals whose key logs a decision about `manifests` needs,
+  ## found through the served ownership map (verified afterwards).
+  for m in manifests:
+    for a in m.authors:
+      for o in owners:
+        if o.key == a and o.principal notin result:
+          result.add o.principal
+
 proc fetchAndAccept*(fetch: Fetch; release: Digest32; trust: TrustConfig): AcceptedRelease =
   ## Fetch a release and decide acceptance offline. Raises on malformed or
   ## missing input; a policy refusal is a non-accepted `Decision`.
   let hex = toHex(release)
   let envBytes = fetch.must("/v1/release/" & hex)
   let (index, treeSize, path) = decodeProof(fetch.must("/v1/release/" & hex & "/proof"))
-  let cpEnv = decodeEnvelope(fetch.must("/v1/checkpoint/" & $treeSize))
-  let cp = verifyCheckpoint(cpEnv, trust.logKeys)
   let bundle = readBundle(fetch.must("/v1/bundle/" & hex))
   let v = decodeAndVerify(envBytes)
-  result.manifest = v.manifest
   if Digest32(v.id) != release:
     refuse(rrDigestMismatch, "served release is not the requested identity")
-  # Principals: every genesis key-log entry in the bundle names one. Their
-  # full logs come from the read front, each position proven by inclusion.
-  var principals: seq[Principal]
-  var seen: seq[Digest32]
-  for e in bundle.entries:
-    if e.kind != bekKeyLogEnvelope: continue
-    let entry = decodeKeyLogEntry(decodeEnvelope(e.bytes).body)
-    let pid =
-      if entry.operation == klGenesis: Digest32(keyId(entry.algorithm, entry.publicKey))
-      else: entry.principal
-    if pid in seen: continue
-    seen.add pid
-    var chain: seq[(Envelope, uint64)]
-    for item in decodeKeyLogFile(fetch.must("/v1/key-log/" & toHex(pid))):
-      let env = decodeEnvelope(item.envelope)
-      if item.treeSize != cp.treeSize:
-        refuse(rrNotLogged, "key-log proof is not against the release's checkpoint")
-      let leaf = hashLeaf(logLeaf(rkKeyLogEntry, envelopeIdentity(env), item.envelope))
-      if not verifyInclusion(leaf, item.position, cp.treeSize, item.proof, cp.rootHash):
-        refuse(rrNotLogged, "key-log entry position is not proven")
-      chain.add (env, item.position)
-    principals.add replayKeyLog(chain)
+  var ev = fetchEvidence(fetch, treeSize, @[])
+  ev = fetchEvidence(fetch, treeSize, authorPrincipals(ev.owners, @[v.manifest]))
   result.decision = acceptRelease(AcceptanceInput(
     release: LoggedRecord(envelopeBytes: envBytes, index: index, proof: path),
-    checkpoint: cpEnv, principals: principals), trust)
+    security: verifySecurityState(ev, trust)))
   result.manifest = v.manifest
   result.envelopeBytes = envBytes
   result.bundle = bundle
@@ -100,37 +113,56 @@ proc fetchAndAccept*(fetch: Fetch; release: Digest32; trust: TrustConfig): Accep
 # Offline bundles (`Remix-Registry.md` §"Federation and mirrors (M7)").
 # ---------------------------------------------------------------------------
 
-proc fetchPolicySnapshot*(fetch: Fetch; trust: TrustConfig; now, maxAge: int64;
-                          size = -1): (Envelope, seq[Envelope]) =
-  ## The checkpoint (latest, or at `size`) and the policy list it commits
-  ## to, both verified: quorum on every statement, digest against the
-  ## commitment. Freshness is judged by the caller's gate.
+proc fetchPolicySnapshot*(fetch: Fetch; trust: TrustConfig; size = -1): SecurityEvidence =
+  ## The evidence for the checkpoint (latest, or at `size`), verified:
+  ## every committed record proven at its position, every list against the
+  ## checkpoint's commitments. No key logs; callers add the ones their
+  ## decision touches. Freshness is judged by the caller's gate.
   let which = (if size < 0: "latest" else: $size)
-  let cpEnv = decodeEnvelope(fetch.must("/v1/checkpoint/" & which))
-  let cpSize = decodeStatement(cpEnv.body).treeSize
-  var policy: seq[Envelope]
-  for b in decodeEnvelopeList(fetch.must("/v1/policy/" & $cpSize)):
-    policy.add decodeEnvelope(b)
-  discard buildPolicySnapshot(cpEnv, policy, @[], trust, now, maxAge)
-  (cpEnv, policy)
+  let cpSize = decodeStatement(decodeEnvelope(fetch.must("/v1/checkpoint/" & which)).body).treeSize
+  result = fetchEvidence(fetch, cpSize, @[])
+  discard verifySecurityState(result, trust)
 
-proc exportOffline*(fetch: Fetch; release: Digest32; trust: TrustConfig;
-                    now: int64): seq[byte] =
-  ## One self-contained file: the release bundle (lineage, blobs, key logs,
-  ## publication statements) plus the latest checkpoint, the policy list it
-  ## commits to, and inclusion proofs for every manifest and key-log entry
-  ## against that checkpoint.
-  let (cpEnv, policy) = fetchPolicySnapshot(fetch, trust, now, 0)
-  let cpSize = decodeStatement(cpEnv.body).treeSize
+proc committedPolicy*(ev: SecurityEvidence): seq[Envelope] =
+  ## The quorum-kind policy statements among the committed records.
+  for rec in ev.committed:
+    let env = decodeEnvelope(rec.envelopeBytes)
+    if env.recordKind == rkStatement and
+       decodeStatement(env.body).kind in {skVerdict, skRevocation, skModeration}:
+      result.add env
+
+proc exportOffline*(fetch: Fetch; release: Digest32; trust: TrustConfig): seq[byte] =
+  ## One self-contained file with the evidence closure of the release
+  ## (spec §"Acceptance"): its bundle (lineage, blobs, key-log entries),
+  ## the latest checkpoint, the committed lists (entry kind 7) with every
+  ## record they name, the complete key logs of every author principal,
+  ## and an inclusion proof for every manifest, committed record and
+  ## key-log entry against that checkpoint.
+  let base = fetchPolicySnapshot(fetch, trust)
+  let cpSize = decodeStatement(base.checkpoint.body).treeSize
   let inner = readBundle(fetch.must("/v1/bundle/" & toHex(release)))
+  var manifests: seq[Manifest]
+  for v in inner.manifests: manifests.add v.manifest
+  let ev = fetchEvidence(fetch, cpSize, authorPrincipals(base.owners, manifests))
+  discard verifySecurityState(ev, trust)
   var entries: seq[(BundleEntryKind, seq[byte])]
   for e in inner.entries:
-    entries.add (e.kind, e.bytes)
-  entries.add (bekStatementEnvelope, encodeEnvelope(cpEnv))
-  for p in policy:
-    entries.add (bekStatementEnvelope, encodeEnvelope(p))
-  # Proofs: manifests from the release's proof files (re-fetched at the
-  # checkpoint's size), key-log entries from the key-log files.
+    if e.kind in {bekManifestEnvelope, bekBlob}:
+      entries.add (e.kind, e.bytes)
+  entries.add (bekStatementEnvelope, encodeEnvelope(ev.checkpoint))
+  entries.add (bekCommittedList, encodeCommittedLists(Projection(
+    policy: ev.policy, heads: ev.heads, owners: ev.owners)))
+  proc carry(rec: LoggedRecord) =
+    let env = decodeEnvelope(rec.envelopeBytes)
+    let kind = if env.recordKind == rkKeyLogEntry: bekKeyLogEnvelope
+               else: bekStatementEnvelope
+    entries.add (kind, rec.envelopeBytes)
+    entries.add (bekTransparencyProof, encodeProofRecord(ProofRecord(
+      recordKind: env.recordKind, identity: envelopeIdentity(env),
+      leafIndex: rec.index, treeSize: cpSize, path: rec.proof)))
+  for rec in ev.committed: carry(rec)
+  for log in ev.keyLogs:
+    for rec in log: carry(rec)
   for v in inner.manifests:
     let hex = toHex(Digest32(v.id))
     let (index, treeSize, path) = decodeProof(fetch.must("/v1/release/" & hex & "/proof"))
@@ -139,89 +171,90 @@ proc exportOffline*(fetch: Fetch; release: Digest32; trust: TrustConfig;
     entries.add (bekTransparencyProof, encodeProofRecord(ProofRecord(
       recordKind: rkManifest, identity: Digest32(v.id), leafIndex: index,
       treeSize: treeSize, path: path)))
-  var principals: seq[Digest32]
-  for e in inner.entries:
-    if e.kind != bekKeyLogEnvelope: continue
-    let entry = decodeKeyLogEntry(decodeEnvelope(e.bytes).body)
-    let pid =
-      if entry.operation == klGenesis: Digest32(keyId(entry.algorithm, entry.publicKey))
-      else: entry.principal
-    if pid notin principals: principals.add pid
-  for pid in principals:
-    for item in decodeKeyLogFile(fetch.must("/v1/key-log/" & toHex(pid))):
-      if item.treeSize != cpSize:
-        refuse(rrNotLogged, "key-log proof is not against the exported checkpoint")
-      entries.add (bekKeyLogEnvelope, item.envelope)
-      entries.add (bekTransparencyProof, encodeProofRecord(ProofRecord(
-        recordKind: rkKeyLogEntry, identity: envelopeIdentity(decodeEnvelope(item.envelope)),
-        leafIndex: item.position, treeSize: item.treeSize, path: item.proof)))
   writeBundle(entries)
 
 proc planFromOffline*(bundleBytes: openArray[byte]; release: Digest32;
                       trust: TrustConfig; now, maxAge: int64;
+                      memory: SecurityMemory; baseLock: Digest32;
+                      activeMembers: seq[Digest32] = @[];
                       allowStaleOffline = false; source = srcBundle;
                       grantedPermissions: seq[Permission] = @[];
                       admittedLicenses: seq[string] = @[]): PlanResult =
   ## Install planning with no network: everything comes from the bundle,
   ## every position is proven, and the result goes through the same gate
-  ## as every other install path.
+  ## as every other install path. A bundle missing any of the evidence
+  ## closure is refused; nothing fills a gap from another source.
+  ## `memory` is required: an old bundle is the easiest way to present a
+  ## machine with a state from before a block it already knows.
+  if memory.isNil:
+    refuse(rrForbiddenContent, "offline planning needs the machine's monotonic security state")
   let b = readBundle(bundleBytes)
-  var checkpoint: Envelope
-  var haveCheckpoint = false
-  var policy: seq[Envelope]
+  var ev: SecurityEvidence
+  var haveCheckpoint, haveLists = false
   for e in b.entries:
-    if e.kind != bekStatementEnvelope: continue
-    let env = decodeEnvelope(e.bytes)
-    let st = decodeStatement(env.body)
-    case st.kind
-    of skLogCheckpoint:
-      if st.subject in trust.logKeys:
+    case e.kind
+    of bekStatementEnvelope:
+      let env = decodeEnvelope(e.bytes)
+      let st = decodeStatement(env.body)
+      if st.kind == skLogCheckpoint and st.subject in trust.logKeys:
         if haveCheckpoint:
           refuse(rrDuplicate, "an offline bundle carries one checkpoint per trusted log")
-        checkpoint = env
+        ev.checkpoint = env
         haveCheckpoint = true
-    of skVerdict, skRevocation, skModeration:
-      policy.add env
+      elif st.kind == skLogCheckpoint:
+        ev.upstreamCheckpoints.add env     # a trust anchor: no proof
+      elif st.kind == skWitness:
+        ev.witnesses.add env               # a trust anchor: no proof
+    of bekCommittedList:
+      if haveLists:
+        refuse(rrDuplicate, "an offline bundle carries one set of committed lists")
+      let p = decodeCommittedLists(e.bytes)
+      ev.policy = p.policy
+      ev.heads = p.heads
+      ev.owners = p.owners
+      haveLists = true
     else: discard
   if not haveCheckpoint:
     refuse(rrNotLogged, "offline bundle has no checkpoint from a trusted log")
-  let cp = verifyCheckpoint(checkpoint, trust.logKeys)
-  var proofs: seq[ProofRecord]
+  if not haveLists:
+    refuse(rrIncompleteEvidence, "offline bundle has no committed lists")
+  let cpSize = verifyCheckpoint(ev.checkpoint, trust.logKeys).treeSize
+  var proofs: Table[(RecordKind, Digest32), ProofRecord]
   for e in b.entries:
     if e.kind == bekTransparencyProof:
-      proofs.add decodeProofRecord(e.bytes)
+      let p = decodeProofRecord(e.bytes)
+      if p.treeSize == cpSize and (p.recordKind, p.identity) notin proofs:
+        proofs[(p.recordKind, p.identity)] = p
   proc proofFor(kind: RecordKind; id: Digest32): ProofRecord =
-    for p in proofs:
-      if p.recordKind == kind and p.identity == id and p.treeSize == cp.treeSize:
-        return p
+    if (kind, id) in proofs: return proofs[(kind, id)]
     refuse(rrNotLogged, "offline bundle lacks an inclusion proof for a record")
-  # Principals from key-log entries, each position proven.
-  var chains: seq[(Digest32, seq[(Envelope, uint64)])]
+  # Committed records and key logs, each with its proof. Key-log entries
+  # are grouped by principal; a group without its genesis holds only an
+  # unrelated principal's committed revocation, which is carried in the
+  # committed list and replays nothing.
+  var committedIds: HashSet[Digest32]
+  for c in ev.policy: committedIds.incl c.identity
+  var chains: OrderedTable[Digest32, seq[LoggedRecord]]
   for e in b.entries:
-    if e.kind != bekKeyLogEnvelope: continue
+    if e.kind notin {bekStatementEnvelope, bekKeyLogEnvelope}: continue
     let env = decodeEnvelope(e.bytes)
     let id = envelopeIdentity(env)
-    let p = proofFor(rkKeyLogEntry, id)
-    let leaf = hashLeaf(logLeaf(rkKeyLogEntry, id, e.bytes))
-    if not verifyInclusion(leaf, p.leafIndex, cp.treeSize, p.path, cp.rootHash):
-      refuse(rrNotLogged, "key-log entry position is not proven")
-    let entry = decodeKeyLogEntry(env.body)
-    let pid =
-      if entry.operation == klGenesis: Digest32(keyId(entry.algorithm, entry.publicKey))
-      else: entry.principal
-    var found = false
-    for c in chains.mitems:
-      if c[0] == pid:
-        c[1].add (env, p.leafIndex)
-        found = true
-    if not found: chains.add (pid, @[(env, p.leafIndex)])
-  var principals: seq[Principal]
-  for (_, chain) in chains:
+    # Checkpoints and witness statements are trust anchors, verified under
+    # configured keys and never by inclusion in the tree they attest.
+    if env.recordKind == rkStatement and
+       decodeStatement(env.body).kind in {skLogCheckpoint, skWitness}: continue
+    let p = proofFor(env.recordKind, id)
+    let rec = LoggedRecord(envelopeBytes: e.bytes, index: p.leafIndex, proof: p.path)
+    if id in committedIds: ev.committed.add rec
+    if env.recordKind == rkKeyLogEntry:
+      let pid = entryPrincipal(decodeKeyLogEntry(env.body))
+      chains.mgetOrPut(pid, @[]).add rec
+  for _, chain in chains:
     var sorted = chain
-    sorted.sort(proc (a, b: (Envelope, uint64)): int = cmp(a[1], b[1]))
-    principals.add replayKeyLog(sorted)
-  let snap = buildPolicySnapshot(checkpoint, policy, principals, trust, now, maxAge,
-                                 allowStaleOffline)
+    sorted.sort(proc (a, b: LoggedRecord): int = cmp(a.index, b.index))
+    if decodeKeyLogEntry(decodeEnvelope(sorted[0].envelopeBytes).body).operation == klGenesis:
+      ev.keyLogs.add sorted
+  let snap = buildPolicySnapshot(ev, trust, maxAge, allowStaleOffline)
   var candidates: seq[Candidate]
   var ancestors: seq[LoggedRecord]
   for e in b.entries:
@@ -234,12 +267,13 @@ proc planFromOffline*(bundleBytes: openArray[byte]; release: Digest32;
   if candidates.len != 1:
     refuse(rrMissingBlob, "the requested release is not in the bundle")
   let blobs = b.entries
-  planInstall(source, candidates, ancestors, snap, default(Digest32), now,
+  planInstall(source, candidates, ancestors, snap, baseLock, now,
     blobs = proc (id: Digest32): (bool, seq[byte]) =
       for e in blobs:
         if e.kind == bekBlob and e.digest == id: return (true, e.bytes)
       (false, newSeq[byte]()),
-    grantedPermissions = grantedPermissions, admittedLicenses = admittedLicenses)
+    grantedPermissions = grantedPermissions, admittedLicenses = admittedLicenses,
+    memory = memory, activeMembers = activeMembers)
 
 # ---------------------------------------------------------------------------
 # Release views: registry API data -> the shared visible-state input.
@@ -262,13 +296,13 @@ proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
     of skVerdict, skRevocation, skModeration:
       # Policy counts only under quorum, exactly as at the gate.
       try:
-        discard verifyQuorum(env, trust.policyKeys, trust.policyThreshold)
+        if not env.meetsQuorum(trust): continue
       except RemixError:
         continue
       if "block" in st.scope and not result.refused:
         result.refused = true
         result.refusal = rrBlockedByPolicy
-    of skPublication, skLogCheckpoint:
+    of skPublication, skLogCheckpoint, skWitness:
       continue
     else:
       # Personal statements were role-checked at admission and are

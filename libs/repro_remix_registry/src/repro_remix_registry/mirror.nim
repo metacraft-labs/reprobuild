@@ -77,13 +77,17 @@ proc must(f: Fetch; path: string): seq[byte] =
 proc sync*(m: MirrorSync): SyncOutcome =
   let cpEnv = decodeEnvelope(m.upstream.must("/v1/checkpoint/latest"))
   let cp = verifyCheckpoint(cpEnv, m.upstreamTrust.logKeys)
+  if cp.treeSize > uint64(high(int)):
+    refuse(rrBound, "the upstream names an impossible tree size")
   if m.haveLast:
     let last = verifyCheckpoint(m.lastCheckpoint, m.upstreamTrust.logKeys)
     if cp.treeSize < last.treeSize:
       m.evidence.add (m.lastCheckpoint, cpEnv)
       return soSplitView
     if cp.treeSize == last.treeSize:
-      if cp.rootHash != last.rootHash:
+      if cp.rootHash != last.rootHash or
+         committedState(decodeStatement(cpEnv.body)) !=
+           committedState(decodeStatement(m.lastCheckpoint.body)):
         m.evidence.add (m.lastCheckpoint, cpEnv)
         return soSplitView
       return soNothingNew
@@ -97,8 +101,8 @@ proc sync*(m: MirrorSync): SyncOutcome =
       return soSplitView
   # Policy first: a mirror must never carry a release without the policy
   # that applies to it.
-  let (_, policy) = fetchPolicySnapshot(m.upstream, m.upstreamTrust, 0, 0,
-                                        int(cp.treeSize))
+  let policy = committedPolicy(fetchPolicySnapshot(m.upstream, m.upstreamTrust,
+                                                    int(cp.treeSize)))
   for p in policy:
     let id = statementId(p)
     if id in m.delivered or not m.copyPolicy: continue
@@ -113,7 +117,11 @@ proc sync*(m: MirrorSync): SyncOutcome =
     if e.release in m.delivered: continue
     if not m.curate.isNil and not m.curate(e): continue
     let accepted = fetchAndAccept(m.upstream, e.release, m.upstreamTrust)
-    if not accepted.decision.accepted: continue
+    # A mirror replicates the log; a block is enforced where a release is
+    # installed, and the mirror carries the block with it. Anything else
+    # that fails acceptance is not carried.
+    if not accepted.decision.accepted and
+       accepted.decision.reason != rrBlockedByPolicy: continue
     # Key logs in chain order, then blobs, then manifests ancestors-first,
     # each as the exact upstream bytes. (Bundle entries are sorted by
     # digest, which is neither order.)

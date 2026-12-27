@@ -120,3 +120,239 @@ suite "Remix registry — role-checked statements":
     let o = reg.tick()
     check not o[0].admitted
     check o[0].refusal == rrForbiddenContent
+
+  test "no author can make the committed list unreadable":
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let cfg = dirs(root)
+    let reg = newRegistrar(cfg, logKey)
+    let spool = initSpool(cfg.spoolDir)
+    proc submit(b: seq[byte]): Outcome =
+      discard spool.deliver("i", frame(b))
+      reg.tick()[0]
+    let author = generateKeypair()
+    check submit(genesis(author, {roleAuthor})).admitted
+    let rel = manifest("alice/noisy", author)
+    check submit(rel).admitted
+    let relId = Digest32(decodeAndVerify(rel).id)
+    proc yankWith(fill: int; at: uint64): seq[byte] =
+      var env = newStatementEnvelope(Statement(kind: skYank, subjectKind: sbRelease,
+        subject: relId, issuer: kid(author), issuedAt: at,
+        extensions: @[Extension(id: "x", critical: false, payload: newSeq[byte](fill))]))
+      env.signEnvelope(author)
+      encodeEnvelope(env)
+    let size = reg.log.size
+    let big = submit(yankWith(MaxYankBytes, 1))
+    check not big.admitted
+    check big.refusal == rrOversize
+    check reg.log.size == size
+    # The largest that is admitted is still served and decoded.
+    check submit(yankWith(MaxYankBytes - 1024, 2)).admitted
+    for i in 1 ..< MaxYanksPerIssuer:
+      check submit(yankWith(1, uint64(10 + i))).admitted
+    let over = submit(yankWith(1, 99))
+    check not over.admitted
+    check over.refusal == rrBound
+    discard reg.tick()
+    check decodeKeyLogFile(bytesOf(readFile(cfg.publishDir / "current" / "v1" /
+                                            "policy" / "latest"))).len == MaxYanksPerIssuer
+    # The bound on all yanks together, on another release, counts those
+    # logged before a restart.
+    let rel2 = manifest("alice/second", author)
+    check submit(rel2).admitted
+    let second = statement(skYank, Digest32(decodeAndVerify(rel2).id), author)
+    var full = cfg
+    full.maxCommittedYanks = MaxYanksPerIssuer
+    let restarted = newRegistrar(full, logKey)
+    discard spool.deliver("i", frame(second))
+    check restarted.tick()[0].refusal == rrBound
+    full.maxCommittedYanks = MaxYanksPerIssuer + 1
+    let roomier = newRegistrar(full, logKey)
+    discard spool.deliver("i", frame(second))
+    check roomier.tick()[0].admitted
+
+  test "statements about one release cannot stop the registry publishing":
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let policyA = generateKeypair()
+    var cfg = dirs(root)
+    cfg.policyKeys = @[kid(policyA)]
+    cfg.policyThreshold = 1
+    cfg.maxPersonalPerRelease = 2
+    let reg = newRegistrar(cfg, logKey)
+    let spool = initSpool(cfg.spoolDir)
+    proc submit(b: seq[byte]): Outcome =
+      discard spool.deliver("i", frame(b))
+      reg.tick()[0]
+    let author = generateKeypair()
+    check submit(genesis(author, {roleAuthor})).admitted
+    let rel = manifest("alice/busy", author)
+    check submit(rel).admitted
+    let relId = Digest32(decodeAndVerify(rel).id)
+    var refusals: seq[RemixRefusal]
+    for i in 0 ..< 3:
+      let reviewer = generateKeypair()
+      check submit(genesis(reviewer, {roleReviewer})).admitted
+      let o = submit(statement(skReview, relId, reviewer))
+      if not o.admitted: refusals.add o.refusal
+    check refusals == @[rrBound]
+    # Strangers' statements never use up the author's right to withdraw.
+    check submit(statement(skYank, relId, author)).admitted
+    # Policy is never refused for want of room, and is served.
+    var verdict = newStatementEnvelope(Statement(kind: skVerdict, subjectKind: sbRelease,
+      subject: relId, scope: @["block"]))
+    verdict.signEnvelope(policyA)
+    check reg.addPolicyStatement(verdict)
+    discard reg.tick()
+    check decodeKeyLogFile(bytesOf(readFile(cfg.publishDir / "current" / "v1" /
+                                            "policy" / "latest"))).len == 2
+
+  test "a release too large to bundle does not hold up the next revocation":
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let policyA = generateKeypair()
+    var cfg = dirs(root)
+    cfg.policyKeys = @[kid(policyA)]
+    cfg.policyThreshold = 1
+    cfg.maxBundleEntries = 4            # a manifest, a key log, two statements
+    let reg = newRegistrar(cfg, logKey)
+    let spool = initSpool(cfg.spoolDir)
+    proc submit(b: seq[byte]): Outcome =
+      discard spool.deliver("i", frame(b))
+      reg.tick()[0]
+    let v1 = cfg.publishDir / "current" / "v1"
+    let author = generateKeypair()
+    check submit(genesis(author, {roleAuthor})).admitted
+    let small = manifest("alice/small", author)
+    let large = manifest("alice/large", author)
+    check submit(small).admitted
+    check submit(large).admitted
+    let largeId = Digest32(decodeAndVerify(large).id)
+    for i in 0 ..< 3:
+      let reviewer = generateKeypair()
+      check submit(genesis(reviewer, {roleReviewer})).admitted
+      check submit(statement(skReview, largeId, reviewer)).admitted
+    var verdict = newStatementEnvelope(Statement(kind: skVerdict, subjectKind: sbRelease,
+      subject: largeId, scope: @["block"]))
+    verdict.signEnvelope(policyA)
+    check reg.addPolicyStatement(verdict)
+    discard reg.tick()
+    check decodeKeyLogFile(bytesOf(readFile(v1 / "policy" / "latest"))).len == 1
+    check fileExists(v1 / "bundle" / toHex(Digest32(decodeAndVerify(small).id)))
+    check fileExists(v1 / "release" / toHex(largeId))
+    check not fileExists(v1 / "bundle" / toHex(largeId))
+    var reported = 0
+    for e in capturedEvents(cfg.captureDir):
+      if e[1] == "bundle-refused": inc reported
+    check reported == 1
+
+  test "a revocation that changes nothing is not logged again":
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let reg = newRegistrar(dirs(root), logKey)
+    let spool = initSpool(dirs(root).spoolDir)
+    let owner = generateKeypair()
+    let other = generateKeypair()
+    let recovery = generateKeypair()
+    var last = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
+      publicKey: @(owner.publicKey), roles: {roleAuthor, roleManage},
+      recoveryKeys: @[kid(recovery)], recoveryThreshold: 1), @[owner])
+    var sequence = 0'u64
+    proc submit(e: KeyLogEntry; signers: seq[PeerKeypair]): Outcome =
+      var entry = e
+      entry.principal = kid(owner)
+      entry.sequence = sequence + 1
+      entry.previous = envelopeIdentity(last)
+      let env = entrySigned(entry, signers)
+      discard spool.deliver("i", frame(encodeEnvelope(env)))
+      result = reg.tick()[0]
+      if result.admitted:
+        last = env
+        inc sequence
+    discard spool.deliver("i", frame(encodeEnvelope(last)))
+    discard reg.tick()
+    check submit(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256,
+      publicKey: @(other.publicKey), roles: {roleAuthor}), @[owner, other]).admitted
+    let revoke = KeyLogEntry(operation: klRevokeKey, target: kid(other))
+    check submit(revoke, @[owner]).admitted
+    check submit(revoke, @[owner]).refusal == rrForbiddenContent
+    # Recovery's revocation is a stronger one even with a later window, and
+    # may still be moved earlier. Repeating it is refused.
+    var later = revoke
+    later.compromisedFrom = 500
+    check submit(later, @[recovery]).admitted
+    check submit(later, @[recovery]).refusal == rrForbiddenContent
+    check submit(revoke, @[recovery]).admitted
+    check submit(revoke, @[recovery]).refusal == rrForbiddenContent
+
+  test "a logged record is logged once: resubmission, its ECDSA twin and the policy path append nothing":
+    # Duplicates of every kind and on every intake path take no leaf, and
+    # the committed list names the record once, at its first leaf.
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let policyA = generateKeypair()
+    let policyB = generateKeypair()
+    var cfg = dirs(root)
+    cfg.policyKeys = @[kid(policyA), kid(policyB)]
+    cfg.policyThreshold = 2
+    let reg = newRegistrar(cfg, logKey)
+    let spool = initSpool(cfg.spoolDir)
+    proc submit(b: seq[byte]): Outcome =
+      discard spool.deliver("i", frame(b))
+      reg.tick()[0]
+    let author = generateKeypair()
+    check submit(genesis(author, {roleAuthor})).admitted
+    let rel = manifest("alice/once", author)
+    check submit(rel).admitted
+    const n = [0xFF'u8, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF,
+      0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xBC, 0xE6, 0xFA, 0xAD, 0xA7, 0x17, 0x9E, 0x84,
+      0xF3, 0xB9, 0xCA, 0xC2, 0xFC, 0x63, 0x25, 0x51]
+      ## The P-256 group order.
+    proc twinOf(env: Envelope): Envelope =
+      ## The same envelope with its first signature's `s` replaced by
+      ## `n - s`: a second valid signature anyone can derive.
+      result = env
+      var borrow = 0
+      for i in countdown(31, 0):
+        var d = int(n[i]) - int(result.signatures[0].value[32 + i]) - borrow
+        borrow = (if d < 0: 1 else: 0)
+        if d < 0: d += 256
+        result.signatures[0].value[32 + i] = byte(d)
+    let relId = Digest32(decodeAndVerify(rel).id)
+    # A quorum statement, logged by the policy service.
+    var verdict = newStatementEnvelope(Statement(kind: skVerdict, subjectKind: sbRelease,
+      subject: relId, scope: @["block"]))
+    verdict.signEnvelope(policyA)
+    verdict.signEnvelope(policyB)
+    let twin = twinOf(verdict)
+    check twin.signatures[0].value != verdict.signatures[0].value
+    check verifiedSigners(twin) == verifiedSigners(verdict)   # it verifies
+    check reg.addPolicyStatement(verdict)
+    let verdictAt = uint64(reg.log.size - 1)
+    # A personal statement, through the spool.
+    let yank = decodeEnvelope(statement(skYank, relId, author))
+    let firstYank = submit(encodeEnvelope(yank))
+    check firstYank.admitted
+    let size = reg.log.size
+    # Resubmissions and twins, through the policy path and the spool: each
+    # gets its existing leaf and appends nothing.
+    check not reg.addPolicyStatement(verdict)
+    check not reg.addPolicyStatement(twin)
+    # Through the spool a quorum statement is refused by kind before
+    # admission (the Boundary does not relay policy yet), so it cannot take
+    # a leaf there either.
+    for env in [verdict, twin]:
+      let o = submit(encodeEnvelope(env))
+      check not o.admitted and o.refusal == rrForbiddenContent
+    for env in [yank, twinOf(yank)]:
+      let o = submit(encodeEnvelope(env))
+      check o.admitted and o.logIndex == firstYank.logIndex
+    check reg.log.size == size
+    # The committed list names each once, at its first leaf.
+    discard reg.tick()
+    let served = decodeKeyLogFile(bytesOf(readFile(cfg.publishDir / "current" / "v1" /
+                                                   "policy" / "latest")))
+    check served.len == 2
+    var positions: seq[uint64]
+    for item in served: positions.add item.position
+    check verdictAt in positions and firstYank.logIndex in positions

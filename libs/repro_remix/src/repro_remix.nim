@@ -3,5 +3,5 @@
 ##
 ## Normative source: `reprobuild-pm/spec/Remix-Protocol.md`.
 
-import ./repro_remix/[types, wire, identity, codec, verify, lineage, bundle, patchdiff, composition, translog, statements, keylog, acceptance, install, policy, events, states, lowering]
-export types, wire, identity, codec, verify, lineage, bundle, patchdiff, composition, translog, statements, keylog, acceptance, install, policy, events, states, lowering
+import ./repro_remix/[types, wire, identity, codec, verify, lineage, bundle, patchdiff, composition, translog, statements, keylog, security, blocking, acceptance, locallog, witness, install, authorization, policy, events, states, lowering]
+export types, wire, identity, codec, verify, lineage, bundle, patchdiff, composition, translog, statements, keylog, security, blocking, acceptance, locallog, witness, install, authorization, policy, events, states, lowering

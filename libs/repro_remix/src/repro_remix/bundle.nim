@@ -38,6 +38,13 @@ type
       ## Reserved for M3 key logs; carried and digest-checked only.
     bekTransparencyProof = 5
       ## Reserved for M3 inclusion proofs; carried and digest-checked only.
+    bekCompositionEnvelope = 6
+      ## A standalone composition record's envelope; carried and
+      ## digest-checked only.
+    bekCommittedList = 7
+      ## The `policy`, `keys` and `owners` lists of the bundled checkpoint
+      ## (`encodeCommittedLists`); carried and digest-checked here, verified
+      ## against the checkpoint by `verifySecurityState`.
 
   BundleEntryW = object
     kind: uint8

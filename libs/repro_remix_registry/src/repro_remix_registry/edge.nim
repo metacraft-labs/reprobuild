@@ -73,7 +73,7 @@ proc routeToFile*(path: string): (bool, string) =
   of "name":
     if parts.len == 4 and parts[2].isNamePart and parts[3].isNamePart:
       return (true, "v1/name/" & parts[2] & "/" & parts[3])
-  of "index", "policy":
+  of "index", "policy", "keys", "owners":
     if parts.len == 3 and (parts[2] == "latest" or parts[2].isDecimal):
       return (true, "v1/" & parts[1] & "/" & parts[2])
   else: discard

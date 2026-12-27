@@ -763,6 +763,18 @@ proc requiredSigners*(c: Composition): seq[Digest32] =
     if r.author notin result: result.add r.author
   result.sort(cmpD)
 
+proc resolutionAuthors*(env: Envelope): seq[Digest32] =
+  ## The resolution authors a composition record names, ascending and
+  ## unique, read from the record alone.
+  if env.recordKind != rkComposition:
+    refuse(rrUnknownRecordKind, "not a composition record")
+  try:
+    for r in asSeq(SSZ.decode(env.body, CompositionW).resolutions):
+      if r.author notin result: result.add r.author
+  except SerializationError as e:
+    refuse(rrMalformed, "composition record: " & e.msg)
+  result.sort(cmpD)
+
 proc verifyCompositionSignatures*(c: Composition) =
   ## Every resolution is attributable: its author signed the record, and
   ## nobody else did (§"Resolutions").

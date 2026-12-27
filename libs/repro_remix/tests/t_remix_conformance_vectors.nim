@@ -93,14 +93,31 @@ proc compute(op, input: string): string =
   of "nullifier":
     # Input: secret hex; release d32(1), kind interest, epoch 20000.
     toHex(eventNullifier(bytes, d32(1), ekInterest, 20000))
-  of "policy-commitment":
-    # Input: concatenated 32-byte statement ids.
-    var ids: seq[Digest32]
-    for i in countup(0, bytes.len - 32, 32):
-      var d: Digest32
-      for j in 0 ..< 32: d[j] = bytes[i + j]
-      ids.add d
-    toHex(policyCommitment(ids))
+  of "policy-commitment", "heads-commitment", "owners-commitment":
+    # Input: concatenated fixed-width rows, each digest 32 bytes and each
+    # position u64 little-endian: (identity, position) for `policy`;
+    # (principal, head, position) for `keys`; (key, principal) for
+    # `owners`.
+    proc digestAt(i: int): Digest32 =
+      for j in 0 ..< 32: result[j] = bytes[i + j]
+    proc u64At(i: int): uint64 =
+      for j in 0 ..< 8: result = result or (uint64(bytes[i + j]) shl (8 * j))
+    case op
+    of "policy-commitment":
+      var xs: seq[CommittedEntry]
+      for i in countup(0, bytes.len - 40, 40):
+        xs.add CommittedEntry(identity: digestAt(i), position: u64At(i + 32))
+      toHex(policyCommitment(xs))
+    of "heads-commitment":
+      var xs: seq[KeyHead]
+      for i in countup(0, bytes.len - 72, 72):
+        xs.add KeyHead(principal: digestAt(i), head: digestAt(i + 32), position: u64At(i + 64))
+      toHex(headsCommitment(xs))
+    else:
+      var xs: seq[KeyOwner]
+      for i in countup(0, bytes.len - 64, 64):
+        xs.add KeyOwner(key: digestAt(i), principal: digestAt(i + 32))
+      toHex(ownersCommitment(xs))
   of "bundle":
     var n = ""
     let r = refusalOf(proc () = n = $readBundle(bytes).manifests.len)
@@ -151,8 +168,17 @@ proc generate(): seq[Vector] =
   for (a, b) in [(1, 2), (3, 7), (4, 7), (6, 8), (8, 16)]:
     v("consistency " & $a & " to " & $b, "consistency", $a & "/" & $b)
   v("event nullifier", "nullifier", hexOf(bytesOf("installation-secret")))
+  proc le(x: uint64): seq[byte] =
+    for j in 0 ..< 8: result.add byte((x shr (8 * j)) and 0xff)
   v("empty policy commitment", "policy-commitment", "")
-  v("policy commitment of two ids", "policy-commitment", hexOf(@(d32(9)) & @(d32(3))))
+  v("policy commitment of two entries, served unsorted", "policy-commitment",
+    hexOf(@(d32(9)) & le(7) & @(d32(3)) & le(300)))
+  v("empty head map", "heads-commitment", "")
+  v("head map of two principals", "heads-commitment",
+    hexOf(@(d32(4)) & @(d32(5)) & le(12) & @(d32(1)) & @(d32(2)) & le(3)))
+  v("empty ownership map", "owners-commitment", "")
+  v("ownership map of two keys", "owners-commitment",
+    hexOf(@(d32(6)) & @(d32(1)) & @(d32(2)) & @(d32(1))))
   let bundle = writeBundle([(bekManifestEnvelope, good), (bekBlob, patch)])
   v("export bundle", "bundle", hexOf(bundle))
   v("export bundle missing its blob", "bundle", hexOf(writeBundle([(bekManifestEnvelope, good)])))

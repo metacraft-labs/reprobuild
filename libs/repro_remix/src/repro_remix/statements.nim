@@ -10,6 +10,8 @@
 ## (`keylog.nim`); this module only checks the cryptography and the quorum
 ## counts it is given.
 
+import std/strutils
+
 import ssz_serialization
 
 import ./types
@@ -39,6 +41,10 @@ type
     skKeyRevocation = 12
     skAttestedInference = 13
     skLogCheckpoint = 14
+    skWitness = 15
+      ## A witness's attestation about one checkpoint (subject: its
+      ## `StatementId`), with scope `append-only` and optionally
+      ## `projection`.
 
   SubjectKind* = enum
     sbRelease = 1
@@ -46,6 +52,8 @@ type
     sbOriginal = 3
     sbKey = 4
     sbLog = 5
+    sbStatement = 6
+      ## A statement identity: what a `witness` attests.
 
   Statement* = object
     kind*: StatementKind
@@ -122,6 +130,8 @@ proc validateStatement*(st: Statement) =
   let isCheckpoint = st.kind == skLogCheckpoint
   if isCheckpoint and st.subjectKind != sbLog:
     refuse(rrForbiddenContent, "a checkpoint's subject must be a log key")
+  if st.kind == skWitness and (st.subjectKind != sbStatement or isZero(st.issuer)):
+    refuse(rrForbiddenContent, "a witness statement names a checkpoint and its issuer")
   if not isCheckpoint and (st.treeSize != 0 or not isZero(st.rootHash)):
     refuse(rrNonCanonical, "checkpoint fields on a non-checkpoint statement")
   for e in st.extensions:
@@ -237,6 +247,13 @@ proc verifyEquivocationEvidence*(ev: EquivocationEvidence;
   ## the same log, and they commit to the same size with different roots.
   ## (Different sizes need a failed consistency proof, which is not
   ## self-contained evidence; a log that refuses a proof is refused.)
+  ## The committed state is the root and the `policy`, `keys` and `owners`
+  ## commitments; a refresh differs only in `issuedAt` and signature.
   let a = verifyCheckpoint(ev.a.envelope, trustedLogKeys)
   let b = verifyCheckpoint(ev.b.envelope, trustedLogKeys)
-  a.logKey == b.logKey and a.treeSize == b.treeSize and a.rootHash != b.rootHash
+  proc committed(env: Envelope): seq[string] =
+    for s in decodeStatement(env.body).scope:
+      if s.startsWith("policy:") or s.startsWith("keys:") or s.startsWith("owners:"):
+        result.add s
+  a.logKey == b.logKey and a.treeSize == b.treeSize and
+    (a.rootHash != b.rootHash or committed(a.envelope) != committed(b.envelope))

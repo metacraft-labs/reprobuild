@@ -26,6 +26,27 @@ import ./index
 const
   MaxPublishedEnvelope* = MaxBodyBytes + 64 * 1024
   MaxListedEnvelopes* = 4096
+  MaxListedRecords* = MaxCommittedEntries
+    ## Records in one served key log or committed policy list.
+  MaxListedRecordBytes* = 65536
+    ## An envelope in such a list. Admission refuses a longer one: the log
+    ## is append-only, so a list no client can decode would stay that way.
+  MaxYankBytes* = 4096
+  MaxCommittedYanks* = MaxCommittedEntries div 4
+    ## Yanks are committed records any author can write, so their number
+    ## and size are bounded together: the served list has 32-bit offsets,
+    ## and all the yanks it can hold stay well under 4 GiB with their
+    ## proofs. The rest is kept for policy statements and revocations,
+    ## which are never refused for want of room. A log that outgrows one
+    ## list needs a paged one.
+  MaxYanksPerIssuer* = 16
+    ## Of one release; a yank may be superseded, and yanked again.
+  MaxPersonalPerIssuer* = 256
+    ## Other personal statements of one kind by one issuer about one
+    ## release. A builder makes one per platform and install lock.
+  MaxPersonalPerRelease* = MaxListedEnvelopes div 2
+    ## By everyone, yanks apart: a release's authors can always withdraw
+    ## it. The other half is kept for those and for policy statements.
   DefaultRatePerMinute* = 600
   ReservedNamespaces* = ["remix", "reproos", "metacraft"]
     ## Advertised reserved namespaces (canaries, EVID-4). A deployment adds
@@ -47,6 +68,8 @@ const
 type
   RegistrarConfig* = object
     dataDir*, publishDir*, spoolDir*, captureDir*: string
+    maxCommittedYanks*, maxPersonalPerRelease*, maxBundleEntries*: int
+      ## Zero means the default above.
     policyInbox*: string
       ## Interior-only directory the policy service drops quorum-signed
       ## policy statements into. Never reachable from the Edge.
@@ -96,13 +119,14 @@ type
     genDir: string
     generations: seq[string]
     lastCheckpoint: (uint64, string, int64, seq[byte])
-      ## (tree size, policy scope, signed at, envelope bytes).
-    policyIds: seq[Digest32]
-    policyRecords: seq[int]
+      ## (tree size, committed scope, signed at, envelope bytes).
     deferred: seq[(string, seq[byte], int)]
       ## Releases waiting for blobs: (message name, frame bytes, first tick).
       ## Interior-held, bounded by `MaxDeferred` and `MaxDeferTicks`.
     ticks: int
+    yankCount: int
+    unbundled: Table[Digest32, bool]
+      ## Releases already reported as too large to bundle.
     dirty: bool
 
 proc bytesOf(s: string): seq[byte] =
@@ -162,10 +186,10 @@ type
     proof: List[Digest32, 64]
       ## Inclusion of this entry at `position`, so a client verifies the
       ## position instead of trusting the read front for it.
-    envelope: List[byte, 65536]
+    envelope: List[byte, MaxListedRecordBytes]
 
   KeyLogFileW = object
-    items: List[KeyLogItemW, MaxListedEnvelopes]
+    items: List[KeyLogItemW, MaxListedRecords]
 
   NameFileW = object
     releases: List[Digest32, 65536]
@@ -200,12 +224,16 @@ type
     proof*: seq[Digest32]
 
 proc encodeKeyLogFile*(items: seq[KeyLogItem]): seq[byte] =
+  if items.len > MaxListedRecords:
+    refuse(rrBound, "too many records in one list")
   var ls: seq[KeyLogItemW]
   for it in items:
+    if it.envelope.len > MaxListedRecordBytes:
+      refuse(rrOversize, "a listed record is too long")
     ls.add KeyLogItemW(position: it.position, treeSize: it.treeSize,
       proof: List[Digest32, 64].init(it.proof),
-      envelope: List[byte, 65536].init(it.envelope))
-  SSZ.encode(KeyLogFileW(items: List[KeyLogItemW, MaxListedEnvelopes].init(ls)))
+      envelope: List[byte, MaxListedRecordBytes].init(it.envelope))
+  SSZ.encode(KeyLogFileW(items: List[KeyLogItemW, MaxListedRecords].init(ls)))
 
 proc decodeKeyLogFile*(b: openArray[byte]): seq[KeyLogItem] =
   try:
@@ -272,6 +300,8 @@ proc bundleFor(r: Registrar; id: Digest32): seq[byte] =
       for (env, _) in r.chains[r.keyOwner[a]]:
         entries.add (bekKeyLogEnvelope, encodeEnvelope(env))
     for p in m.parents: todo.add p
+    if entries.len > r.cfg.maxBundleEntries:
+      refuse(rrBound, "the release's evidence does not fit in one bundle")
   writeBundle(entries)
 
 proc publish(r: Registrar) =
@@ -290,9 +320,12 @@ proc publish(r: Registrar) =
   r.genDir = r.cfg.publishDir / genName
   removeDir(r.genDir)
   createDir(r.genDir)
-  # The checkpoint commits to every policy statement logged so far and
+  # The checkpoint commits to the log's own projection of its leaves —
+  # the `policy` list, the key-log head map and the ownership map — and
   # says, under the log's signature, when it was current.
-  let scope = policyScope(r.policyIds)
+  let projection = projectRecords(r.records, size)
+  let scopeItems = securityScope(projection)
+  let scope = scopeItems.join(" ")
   let now = getTime().toUnix
   var cpBytes: seq[byte]
   let (lastSize, lastScope, lastAt, lastBytes) = r.lastCheckpoint
@@ -302,7 +335,7 @@ proc publish(r: Registrar) =
   else:
     var cp = newStatementEnvelope(Statement(kind: skLogCheckpoint,
       subjectKind: sbLog, subject: r.logKeyId, treeSize: uint64(size),
-      rootHash: r.log.root(), scope: @[scope], issuedAt: uint64(now)))
+      rootHash: r.log.root(), scope: scopeItems, issuedAt: uint64(now)))
     cp.signEnvelope(r.logKey)
     cpBytes = encodeEnvelope(cp)
     r.lastCheckpoint = (uint64(size), scope, now, cpBytes)
@@ -327,7 +360,15 @@ proc publish(r: Registrar) =
       for j in r.statements.getOrDefault(id): sts.add r.records[j]
       r.publishFile("v1/release/" & toHex(id) & ".statements", encodeEnvelopeList(sts))
       index.entries.add entryFor(r.manifests[id], id, uint64(i))
-      r.publishFile("v1/bundle/" & toHex(id), r.bundleFor(id))
+      # A release whose evidence outgrew one bundle is served without it.
+      # It must not hold up the rest of the generation: the next
+      # revocation is in there.
+      try:
+        r.publishFile("v1/bundle/" & toHex(id), r.bundleFor(id))
+      except RemixError as e:
+        if id notin r.unbundled:
+          r.unbundled[id] = true
+          r.capture("bundle-refused", toHex(id), bytesOf($e.reason))
     else: discard
   for principal, chain in r.chains:
     var items: seq[KeyLogItem]
@@ -337,11 +378,22 @@ proc publish(r: Registrar) =
     r.publishFile("v1/key-log/" & toHex(principal), encodeKeyLogFile(items))
   for name, ids in r.names:
     r.publishFile("v1/name/" & name, encodeNameFile(ids))
-  var policyEnvs: seq[seq[byte]]
-  for j in r.policyRecords: policyEnvs.add r.records[j]
-  let policyBytes = encodeEnvelopeList(policyEnvs)
+  # The committed lists. `/v1/policy/<size>` carries every record the
+  # `policy` list names, each at its first leaf with its inclusion proof,
+  # so a client rebuilds the list from what it can verify.
+  var committed: seq[KeyLogItem]
+  for e in projection.policy:
+    committed.add KeyLogItem(envelope: r.records[e.position], position: e.position,
+      treeSize: uint64(size), proof: r.log.inclusionProof(int(e.position), size))
+  let policyBytes = encodeKeyLogFile(committed)
   r.publishFile("v1/policy/" & $size, policyBytes)
   r.publishFile("v1/policy/latest", policyBytes)
+  let headBytes = encodeHeads(projection.heads)
+  r.publishFile("v1/keys/" & $size, headBytes)
+  r.publishFile("v1/keys/latest", headBytes)
+  let ownerBytes = encodeOwners(projection.owners)
+  r.publishFile("v1/owners/" & $size, ownerBytes)
+  r.publishFile("v1/owners/latest", ownerBytes)
   let indexBytes = encodeIndex(index)
   r.publishFile("v1/index/" & $size, indexBytes)
   r.publishFile("v1/index/latest", indexBytes)
@@ -351,7 +403,8 @@ proc publish(r: Registrar) =
   let prevCurrent = r.cfg.publishDir / "current"
   if symlinkExists(prevCurrent):
     let prevGen = r.cfg.publishDir / expandSymlink(prevCurrent)
-    for sub in ["v1/checkpoint", "v1/consistency", "v1/index", "v1/policy"]:
+    for sub in ["v1/checkpoint", "v1/consistency", "v1/index", "v1/policy",
+                "v1/keys", "v1/owners"]:
       if dirExists(prevGen / sub):
         for kind, f in walkDir(prevGen / sub):
           let dst = r.genDir / sub / f.extractFilename
@@ -415,6 +468,7 @@ proc reload(r: Registrar) =
       for b in m.assets: r.referenced[b.id] = true
     of rkStatement:
       let st = decodeStatement(env.body)
+      if st.kind == skYank: inc r.yankCount
       case st.kind
       of skPublication:
         r.statements.mgetOrPut(st.subject, @[]).add pos
@@ -425,8 +479,6 @@ proc reload(r: Registrar) =
               let a = r.manifests[st.subject].authors[0]
               r.namespaces[ns] = r.keyOwner.getOrDefault(a, a)
       of skVerdict, skRevocation, skModeration:
-        r.policyIds.add id
-        r.policyRecords.add pos
         if st.subjectKind == sbRelease:
           r.statements.mgetOrPut(st.subject, @[]).add pos
       else:
@@ -447,6 +499,9 @@ proc reload(r: Registrar) =
 proc newRegistrar*(cfg: RegistrarConfig; logKey: PeerKeypair): Registrar =
   var c = cfg
   if c.ratePerMinute <= 0: c.ratePerMinute = DefaultRatePerMinute
+  if c.maxCommittedYanks <= 0: c.maxCommittedYanks = MaxCommittedYanks
+  if c.maxPersonalPerRelease <= 0: c.maxPersonalPerRelease = MaxPersonalPerRelease
+  if c.maxBundleEntries <= 0: c.maxBundleEntries = MaxBundleEntries
   if c.checkpointRefreshSeconds <= 0: c.checkpointRefreshSeconds = 3600
   if c.validate.isNil:
     c.validate = proc (payload: seq[byte]): seq[byte] =
@@ -485,7 +540,12 @@ proc isReserved(r: Registrar; ns: string): (bool, string) =
 proc principalOf(r: Registrar; key: Digest32): (bool, Digest32) =
   if key in r.keyOwner: (true, r.keyOwner[key]) else: (false, key)
 
+proc requireListable(env: Envelope) =
+  if encodeEnvelope(env).len > MaxListedRecordBytes:
+    refuse(rrOversize, "a record of this kind may be at most " & $MaxListedRecordBytes & " bytes")
+
 proc admitKeyLog(r: Registrar; env: Envelope; o: var Outcome) =
+  requireListable(env)
   let e = decodeKeyLogEntry(env.body)
   let principal =
     if e.operation == klGenesis: Digest32(keyId(e.algorithm, e.publicKey))
@@ -494,6 +554,22 @@ proc admitKeyLog(r: Registrar; env: Envelope; o: var Outcome) =
   var chain = r.chains.getOrDefault(principal)
   chain.add (env, pos)
   let p = replayKeyLog(chain)            # refuses an invalid extension
+  # A well-formed entry without the authorization its operation needs is
+  # void to every reader; logging it would only add noise to the chain.
+  if e.sequence in p.voided:
+    refuse(rrMissingAuthorSignature, "key-log entry lacks the authorization its operation needs")
+  # Revocations are committed records; one that repeats another would let
+  # a key's holder grow the committed list. Repetition is judged by who
+  # signed, never by comparing positions: a recovery revocation is
+  # stronger than a `manage` one whatever its window, since it survives
+  # the revocation of the `manage` key, and on a mirror the positions of
+  # the two are not comparable.
+  if e.operation == klRevokeKey:
+    let mine = p.revocations[^1]
+    for earlier in p.revocations[0 ..< p.revocations.high]:
+      if earlier.target == mine.target and earlier.byRecovery == mine.byRecovery and
+         (not mine.byRecovery or earlier.compromisedFrom <= mine.compromisedFrom):
+        refuse(rrForbiddenContent, "this key already has such a revocation")
   # A key belongs to one principal. Without this, a thief holding a key
   # its owner revoked could add it to a log of their own and keep
   # publishing with it (threat model T7).
@@ -559,7 +635,7 @@ proc admitManifest(r: Registrar; env: Envelope; v: Verdict; payload: seq[byte];
       refuse(rrMissingAuthorSignature, "no key log for author " & toHex(a))
     let p = replayKeyLog(r.chains[principal])
     let h = p.keys[a]
-    if h.revoked and pos >= h.compromisedFrom:
+    if pos >= h.windowStart:
       refuse(rrRevokedKey, "author key revoked")
     if not p.keyActiveAt(a, pos, {roleAuthor, roleMaintainer}):
       refuse(rrInactiveKey, "author key not active with an authoring role")
@@ -626,6 +702,10 @@ proc admitStatement(r: Registrar; env: Envelope; v: Verdict; o: var Outcome) =
       if s notin r.manifests[v.subject].authors or
          not p.keyActiveAt(s, pos, {roleAuthor, roleMaintainer}):
         refuse(rrForbiddenContent, "only an active author of the release may yank it")
+      if encodeEnvelope(env).len > MaxYankBytes:
+        refuse(rrOversize, "a yank may be at most " & $MaxYankBytes & " bytes")
+      if r.yankCount >= r.cfg.maxCommittedYanks:
+        refuse(rrBound, "this log holds as many yanks as it can commit to")
     of skReview, skVouch:
       if not p.keyActiveAt(s, pos, {roleReviewer}):
         refuse(rrInactiveKey, "reviews need an active reviewer key")
@@ -642,7 +722,22 @@ proc admitStatement(r: Registrar; env: Envelope; v: Verdict; o: var Outcome) =
         refuse(rrInactiveKey, "attested inference needs its role")
     else:
       refuse(rrForbiddenContent, $kind & " is not submitted through the Boundary")
+  # Every statement about a release is served with it and carried in its
+  # bundle. Without a bound, a flood about one release would stop the
+  # registry publishing at all, revocations included.
+  requireListable(env)
+  var mine, personal = 0
+  for j in r.statements.getOrDefault(v.subject):
+    let other = decodeStatement(decodeEnvelope(r.records[j]).body)
+    if other.kind notin SubmittableStatements: continue
+    if other.kind != skYank: inc personal
+    if other.kind == kind and other.issuer == st.issuer: inc mine
+  if mine >= (if kind == skYank: MaxYanksPerIssuer else: MaxPersonalPerIssuer):
+    refuse(rrBound, "this issuer has made as many " & $kind & " statements about the release as the log allows")
+  if kind != skYank and personal >= r.cfg.maxPersonalPerRelease:
+    refuse(rrBound, "this release carries as many statements as it can")
   o.logIndex = r.appendRecord(env)
+  if kind == skYank: inc r.yankCount
   r.statements.mgetOrPut(v.subject, @[]).add int(o.logIndex)
   o.admitted = true
 
@@ -734,11 +829,10 @@ proc addPolicyStatement*(r: Registrar; env: Envelope): bool =
   ## it was already logged. Refuses anything that does not meet the
   ## configured quorum.
   discard verifyQuorum(env, r.cfg.policyKeys, r.cfg.policyThreshold)
+  requireListable(env)
   let id = statementId(env)
   if id in r.byIdentity: return false
   let pos = r.appendRecord(env)
-  r.policyIds.add id
-  r.policyRecords.add int(pos)
   # Also list it with the release it is about, so a surface reading a
   # release's statements sees the verdict.
   let st = decodeStatement(env.body)

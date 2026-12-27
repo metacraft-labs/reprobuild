@@ -144,6 +144,7 @@ proc stateForRefusal*(r: RemixRefusal): VisibleState =
   ## How a gate refusal reaches the user. Exhaustive.
   case r
   of rrBlockedByPolicy: vsBlocked
+  of rrYanked: vsYanked
   of rrRevokedKey: vsRevoked
   of rrIncompleteLineage, rrLineageCycle, rrLineageTooDeep: vsIncompleteLineage
   # Everything that means "these bytes are not what they claim": a bad or
@@ -153,7 +154,10 @@ proc stateForRefusal*(r: RemixRefusal): VisibleState =
   # A release whose publication or blobs cannot be proven is in the same
   # place: the gate refused it, so it must never look installable.
   # `evidence-unavailable` is reserved for display items that do not gate.
-  of rrNotLogged, rrMissingBlob,
+  # So is one whose author key state or committed policy the source did
+  # not serve in full: the gate cannot tell a clean history from a
+  # withheld revocation.
+  of rrNotLogged, rrMissingBlob, rrIncompleteKeyLog, rrIncompleteEvidence,
      rrInactiveKey, rrMissingAuthorSignature, rrBadSignature, rrKeyMismatch,
      rrForbiddenContent, rrDigestMismatch, rrSizeMismatch,
      rrTruncated, rrBadMagic, rrUnknownEnvelopeVersion, rrUnknownTypeId,
@@ -167,10 +171,13 @@ proc stateForStatement*(st: Statement): (bool, VisibleState) =
   ## The state a statement contributes, if any. Exhaustive over kinds.
   case st.kind
   of skVerdict, skRevocation:
+    # Only a verdict warns: the gate asks for no acknowledgement of a
+    # revocation that does not block.
     if "block" in st.scope: (true, vsBlocked)
-    elif "warn" in st.scope: (true, vsWarning)
+    elif st.kind == skVerdict and "warn" in st.scope: (true, vsWarning)
     else: (false, vsUnknown)
   of skYank: (true, vsYanked)
+  of skWitness: (false, vsUnknown)
   of skKeyRevocation: (true, vsRevoked)
   of skReview, skVouch: (true, vsReviewed)
   of skAttestedInference: (true, vsCertifiedReview)

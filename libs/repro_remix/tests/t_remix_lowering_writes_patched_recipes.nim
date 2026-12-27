@@ -50,39 +50,25 @@ proc blobs(id: Digest32): (bool, seq[byte]) =
 proc diffOf(path, newLine: string): string =
   "--- a/" & path & "\n+++ b/" & path & "\n@@ -1,1 +1,2 @@\n line\n+" & newLine & "\n"
 
-type World = object
-  log: MerkleLog
-  records: seq[seq[byte]]
-
-proc logRecord(w: var World; env: Envelope): uint64 =
-  let b = encodeEnvelope(env)
-  result = uint64(w.log.append(logLeaf(env.recordKind, envelopeIdentity(env), b)))
-  w.records.add b
-
 proc gatedPlan(manifests: seq[(Manifest, PeerKeypair)]): PlanResult =
-  var w: World
-  var chains: seq[Principal]
+  var w = initLocalLog(logKey)
   var seenKeys: seq[Digest32]
   for (_, k) in manifests:
     if kid(k) in seenKeys: continue
     seenKeys.add kid(k)
-    let g = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(k.publicKey), roles: {roleAuthor}), @[k])
-    chains.add replayKeyLog(@[(g, w.logRecord(g))])
+    discard w.append(entrySigned(KeyLogEntry(operation: klGenesis,
+      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor}), @[k]))
   var positions: seq[uint64]
   for (m, k) in manifests:
     var env = newManifestEnvelope(m)
     env.signEnvelope(k)
-    positions.add w.logRecord(env)
-  var cp = newStatementEnvelope(Statement(kind: skLogCheckpoint, subjectKind: sbLog,
-    subject: kid(logKey), treeSize: uint64(w.log.size), rootHash: w.log.root()))
-  cp.signEnvelope(logKey)
+    positions.add w.append(env)
+  let cp = w.checkpoint()
   var cands: seq[Candidate]
   for p in positions:
-    cands.add Candidate(record: LoggedRecord(envelopeBytes: w.records[p], index: p,
-      proof: w.log.inclusionProof(int(p), w.log.size)))
-  planInstall(srcCli, cands, @[], PolicySnapshot(trust: trust, checkpoint: cp,
-    principals: chains), d32(9), 0, blobs = blobs, admittedLicenses = @["MIT"])
+    cands.add Candidate(record: w.logged(p, cp))
+  planInstall(srcCli, cands, @[], buildPolicySnapshot(w.evidence(cp), trust, 0),
+    d32(9), 0, blobs = blobs, admittedLicenses = @["MIT"])
 
 proc release(name, path, line: string; k: PeerKeypair; strip = 1'u8;
              config = false): Manifest =
