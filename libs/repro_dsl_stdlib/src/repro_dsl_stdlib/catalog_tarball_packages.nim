@@ -60,7 +60,7 @@ const CatalogTarballModules* = [
     "rust_std", "rustc",
     "rustfmt", "rustup",
     "sh",
-    "solc", "stylus", "swift", "swig", "taplo", "tar", "tmux", "uv",
+    "solc", "swift", "swig", "taplo", "tar", "tmux", "uv",
     "wasm_opt", "whisper_ggml_base", "windows_terminal", "winfsp", "wix",
     "wix3", "wix3_tools", "zig", "zlib_dev", "zstd", "zstd_dev"
   ]

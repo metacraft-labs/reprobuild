@@ -36,8 +36,6 @@ import repro_dsl_stdlib/catalog_tarball_packages
 const UnversionedArmPackages = {
   "rustup": "the arms realize the Rust standalone distribution and expose " &
     "``cargo``; the archive does not contain rustup at all",
-  "stylus": "the arms realize Node.js and expose ``node``; stylus itself " &
-    "arrives through the project's own ``yarn install``",
   "piper-voice-lessac-medium": "a Hugging Face ``resolve/main`` model " &
     "file: upstream publishes no version, only the moving ``main``",
   "piper-voice-lessac-medium-config": "a Hugging Face ``resolve/main`` " &
