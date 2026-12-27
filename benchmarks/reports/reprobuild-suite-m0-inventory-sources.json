@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3714,
+    "nimTestBinaries": 3719,
     "pureUnitConsolidationGroups": 111,
     "pureUnitTests": 945,
     "staticallyDetectedRuntimeCompilerFlowTests": 174,
-    "testEntries": 3779
+    "testEntries": 3784
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2135,7 +2135,7 @@
       "integration": 2114,
       "platform/destructive": 234,
       "pure unit": 945,
-      "unclassified": 452
+      "unclassified": 457
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2367,9 +2367,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3714,
+    "nimTestBinaryCount": 3719,
     "pythonTestFileCount": 65,
-    "testEntryCount": 3779
+    "testEntryCount": 3784
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -34964,6 +34964,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_remix_bundle_lineage_and_patch_edges",
+      "class": "unclassified",
+      "classificationReason": "imports `ssz_serialization`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_remix",
+      "requiresReproBinary": false,
+      "source": "libs/repro_remix/tests/t_remix_bundle_lineage_and_patch_edges.nim",
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 16,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_remix_complete_key_state_and_commitments",
       "class": "unclassified",
       "classificationReason": "imports `posix`, which grants out-of-process reach (through `libs/repro_peer_cache/src/repro_peer_cache/auth.nim`)",
@@ -34978,6 +34996,24 @@
       "source": "libs/repro_remix/tests/t_remix_complete_key_state_and_commitments.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_remix_composition_conflict_classes",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach (through `libs/repro_peer_cache/src/repro_peer_cache/auth.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_remix",
+      "requiresReproBinary": false,
+      "source": "libs/repro_remix/tests/t_remix_composition_conflict_classes.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35053,6 +35089,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_remix_install_gate_policy_and_event_edges",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach (through `libs/repro_peer_cache/src/repro_peer_cache/auth.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_project_dsl",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_remix",
+      "requiresReproBinary": false,
+      "source": "libs/repro_remix/tests/t_remix_install_gate_policy_and_event_edges.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_remix_interest_and_popularity_event_integrity",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -35103,6 +35158,24 @@
       "source": "libs/repro_remix/tests/t_remix_manifest_canonical_roundtrip_and_identity.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_remix_manifest_field_rules",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach (through `libs/repro_peer_cache/src/repro_peer_cache/auth.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_remix",
+      "requiresReproBinary": false,
+      "source": "libs/repro_remix/tests/t_remix_manifest_field_rules.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 20,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35175,6 +35248,24 @@
       "source": "libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim",
       "sourceSuiteCount": 3,
       "staticCaseCount": 14,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_remix_transparency_and_key_log_edges",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach (through `libs/repro_peer_cache/src/repro_peer_cache/auth.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_remix",
+      "requiresReproBinary": false,
+      "source": "libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
