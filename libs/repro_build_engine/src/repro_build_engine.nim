@@ -479,6 +479,12 @@ type
       ## into no key: it changes how the action is capped, never what it
       ## produces (a lowered edge's key still covers the DSL payload that
       ## carries it, as it does the width fields).
+    expectedMemoryBytes*: uint64
+      ## The peak memory the engine expects of the command, stated beside the
+      ## reservation ``memoryBytes`` so that RunQuota admits by it and not by
+      ## the figure it learned (``ReproResourceRequest.expectedMemoryBytes``).
+      ## Zero states nothing. Only the engine's own edges set it; it is in no
+      ## key, record or lowered graph.
     memoryBytes*: uint64
     commandStatsId*: string
     cacheable*: bool
@@ -22045,7 +22051,8 @@ proc startRunQuotaProcess(action: BuildAction; config: BuildEngineConfig;
     namedPool: action.pool,
     namedPoolUnits: action.poolUnits,
     namedPoolCapacity: poolCapacity,
-    stateDependentPeak: action.stateDependentPeak)
+    stateDependentPeak: action.stateDependentPeak,
+    expectedMemoryBytes: action.expectedMemoryBytes)
   var command = preparedRunQuotaCommand(action.withWidthPlaceholders(), config)
   command.widthFlag = action.widthFlag
   let helper = if config.runQuotaCliPath.len > 0: config.runQuotaCliPath
@@ -22065,7 +22072,8 @@ proc runQuotaRequest*(action: BuildAction): ReproResourceRequest =
     memoryBytes: action.memoryBytes,
     namedPool: action.pool,
     namedPoolUnits: action.poolUnits,
-    stateDependentPeak: action.stateDependentPeak)
+    stateDependentPeak: action.stateDependentPeak,
+    expectedMemoryBytes: action.expectedMemoryBytes)
 
 proc runQuotaCommand(action: BuildAction; config: BuildEngineConfig):
     ReproCommandSpec =
@@ -28464,14 +28472,19 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
             # A QUEUED SUB-LEASE WHOSE PARENT ENDED is refused with `invalid
             # argument`: the parent is unusable, as when the daemon says so
             # at once, so the action is offered to the host instead
-            # (`reofferWithoutParent`), started or queued there. Any other
-            # refusal is handled below as before.
+            # (`reofferRefusedQueued`), started or queued there. So is a host
+            # lease that stated its peak, now without it. Any other refusal
+            # is handled below as before.
+            let reofferCause =
+              if running[j].queuedRunQuotaProcess.subLease:
+                "runquota-host-after-parent-ended"
+              else: "runquota-host-without-stated-peak"
             var reoffered = none(ReproRunQuotaOffer)
             var reofferFailure = ""
             var reofferLaunched = false
             try:
               var queued = running[j].queuedRunQuotaProcess
-              reoffered = inlineRunQuotaSession.reofferWithoutParent(queued,
+              reoffered = inlineRunQuotaSession.reofferRefusedQueued(queued,
                 grant)
               running[j].queuedRunQuotaProcess = queued
             except CatchableError as err:
@@ -28487,18 +28500,16 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                 buildPressure.noteGranted(running[j].id, pressureNowMicros())
                 recordCanonicalTree(running[j].id,
                   running[j].runQuotaProcess.processId())
-                runResult.trace(running[j].id, "launched",
-                  "runquota-host-after-parent-ended")
+                runResult.trace(running[j].id, "launched", reofferCause)
               of rqokQueued:
                 running[j].queuedRunQuotaProcess = offer.queued
-                runResult.trace(running[j].id, "queued",
-                  "runquota-host-after-parent-ended")
+                runResult.trace(running[j].id, "queued", reofferCause)
               break
             # The daemon removed a denied lease from its table already.
             running[j].queuedRunQuotaProcess.active = false
             if reofferFailure.len > 0:
               failRunningAction(j, "runquota could not offer the action to " &
-                "the host after its parent lease ended, at " &
+                "the host again (" & reofferCause & "), at " &
                 runQuotaEndpointText() & ": " & reofferFailure,
                 launched = reofferLaunched)
               if result < 0: result = j

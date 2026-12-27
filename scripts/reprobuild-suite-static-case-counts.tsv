@@ -2528,6 +2528,7 @@ tests/integration/t_execute_edge_gives_tests_a_usable_path.nim	nim	3
 tests/integration/t_executed_binary_is_a_recorded_input.nim	nim	19
 tests/integration/t_execution_lease_confinement.nim	nim	11
 tests/integration/t_exit_codes_are_documented_and_stable.nim	nim	6
+tests/integration/t_expected_peak_sizes_a_lease_over_the_learned_figure.nim	nim	4
 tests/integration/t_ext_repro_action_rows.nim	nim	2
 tests/integration/t_ext_test_execution_rows.nim	nim	3
 tests/integration/t_extension_type_lifted_and_consumed.nim	nim	1

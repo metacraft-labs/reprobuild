@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25042,
-      "suite": 5880
+      "case": 25046,
+      "suite": 5881
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29880,
+      "nim-unittest": 29885,
       "python-pytest": 7,
       "python-unittest": 1032
     },
-    "itemsTotal": 30922,
+    "itemsTotal": 30927,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -373,11 +373,11 @@
       "sites": [
         {
           "file": "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
-          "startLine": 268
+          "startLine": 275
         },
         {
           "file": "tests/integration/t_pre_push_recipe_compiles_wait_for_host_memory.nim",
-          "startLine": 373
+          "startLine": 393
         }
       ]
     },
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.25,
-    "caseItemsInCatalog": 25042,
-    "casesAddressableThroughTheSurface": 23706,
+    "caseItemsInCatalog": 25046,
+    "casesAddressableThroughTheSurface": 23710,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25006,
+    "distinctCaseIdentities": 25010,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3722,
-      "compared": 3732,
+      "agree": 3723,
+      "compared": 3733,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3732,
+    "sourcesAddressableThroughTheSurface": 3733,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3740,
-    "trackedStaticCaseCount": 24128
+    "trackedNimSuiteSources": 3741,
+    "trackedStaticCaseCount": 24132
   },
   "schemaVersion": 2,
   "surface": {
@@ -3121,6 +3121,7 @@
     "tests/integration/t_executed_binary_is_a_recorded_input.nim",
     "tests/integration/t_execution_lease_confinement.nim",
     "tests/integration/t_exit_codes_are_documented_and_stable.nim",
+    "tests/integration/t_expected_peak_sizes_a_lease_over_the_learned_figure.nim",
     "tests/integration/t_ext_repro_action_rows.nim",
     "tests/integration/t_ext_test_execution_rows.nim",
     "tests/integration/t_extension_type_lifted_and_consumed.nim",

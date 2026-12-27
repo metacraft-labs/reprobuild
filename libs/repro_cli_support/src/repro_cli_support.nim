@@ -15041,7 +15041,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
   when defined(windows):
     ignoredInputPrefixes.add(
       absolutePath(getTempDir() / "repro-interface-extract"))
-  let extractAction = action(actionId, command,
+  var extractAction = action(actionId, command,
     # Named-Lock-Files §7.2 — see `lockIdentityOutsideSolvedGraph`.
     governingLockIdentity = lockIdentityOutsideSolvedGraph(),
     cwd = edgeCwd,
@@ -15066,6 +15066,7 @@ proc extractInterfaceEdge(modulePath, artifactPath, stubPath: string;
     # (`recipeCompileOutputDir`): the engine moves `staging/` to the
     # record's computation directory when it publishes.
     computationStagingDir = stagingDir)
+  extractAction.expectedMemoryBytes = InterfaceExtractExpectedMemoryBytes
   var edgeConfig = BuildEngineConfig(
     cacheRoot: cacheRoot,
     actionCacheRoot: currentActionCacheRoot(),

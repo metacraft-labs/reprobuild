@@ -11319,6 +11319,20 @@ const RecipeCompileMemoryReservationBytes* = 1'u64 shl 30
   ## stats id still raises it. Scheduling metadata only: `memoryBytes` is
   ## not part of any action's cache identity.
 
+const InterfaceExtractExpectedMemoryBytes* = 5'u64 shl 29
+  ## The peak an interface extraction states beside that reservation: 2.5 GiB
+  ## (`BuildAction.expectedMemoryBytes`), so that its lease is sized by this
+  ## and not by the figure RunQuota learned. Every project's extraction runs
+  ## under the one id `repro interface extract edge`, so one unusual run would
+  ## size them all; a daemon that never lowers its figure was seen to reserve
+  ## 18.5 GiB for each.
+  ##
+  ## Measured 2026-12-27 on two 32-thread Linux hosts: the largest peak of the
+  ## newest 600 and 228 extractions was 1.87 GiB, and the largest successful
+  ## one RunQuota kept, which may count file cache, 2.25 GiB. This is that
+  ## plus about a tenth. The provider compile states none: its id names the
+  ## project, so it learns a figure for each.
+
 const ProjectDslRuntimeLibStem* = "librepro_project_dsl_runtime"
   ## The shared DSL runtime library's file stem, without the platform's
   ## dynamic-library extension. Named once so the resolver below and the

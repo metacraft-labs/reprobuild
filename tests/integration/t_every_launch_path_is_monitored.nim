@@ -88,11 +88,14 @@
 ##       (``RUNQUOTA_PARENT_LEASE``) that the daemon then refuses with
 ##       ``invalid argument``, because the parent stopped holding its
 ##       reservation while it waited. The grant poll hands it to
-##       ``reofferWithoutParent``, which offers the SAME queued request and
+##       ``reofferRefusedQueued``, which offers the SAME queued request and
 ##       command spec to the host (``offerWithRunQuota``): started there at
 ##       once, or queued again and started later as L3b. Traced as
 ##       ``launched``/``runquota-host-after-parent-ended``. Same command
-##       spec as L3, so the same monitor wrapper.
+##       spec as L3, so the same monitor wrapper. The same call re-offers a
+##       queued HOST lease that stated its peak and was refused, now without
+##       the peak; traced as
+##       ``launched``/``runquota-host-without-stated-peak``.
 ##
 ##   L4  PRIVILEGED-OPERATION BROKER (elevation) — NOT monitored, by design
 ##       when ``action.requiresElevation`` (:6004), evaluated BEFORE the
@@ -634,8 +637,8 @@ const SpawnPrimitives: array[48, tuple[name: string; expected: int;
   ("startDirect", 2, "L1 bypass-runquota: its unsized and its sized arm"),
   ("offerWithRunQuotaBatch", 1, "L3 inline-runquota"),
   ("startGrantedWithRunQuota", 1, "L3b inline-runquota-after-queue"),
-  ("reofferWithoutParent", 1,
-    "L3c: a queued sub-lease whose parent ended, offered to the host"),
+  ("reofferRefusedQueued", 1,
+    "L3c: a queued request refused while it waited, offered to the host"),
   ("startWithRunQuota", 0, "superseded by the batch offer"),
   ("offerWithRunQuota", 0, "superseded by the batch offer"),
   ("runWithRunQuota", 0, "blocking; the engine polls instead"),
@@ -939,7 +942,7 @@ proc capabilitySurfaces(): seq[CapabilitySurface] =
                   "offerWithRunQuotaBatch", "startGrantedWithRunQuota",
                   # L3c: offers a queued request's command to the host
                   # (`offerWithRunQuota`), which may start it at once.
-                  "reofferWithoutParent",
+                  "reofferRefusedQueued",
                   "runWithRunQuota", "runRunQuotaHelper",
                   "acquireCliArgs", "helperCliArgs"],
       inert: @["toRunQuotaRequest", "grantHeartbeatMs", "grantUnresponsiveMs",

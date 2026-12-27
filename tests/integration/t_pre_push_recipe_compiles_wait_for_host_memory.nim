@@ -20,7 +20,9 @@
 ## available memory does not cover 1 GiB plus the floor (default 2 GiB) the
 ## gate's first recipe compile waits in RunQuota's queue with "waiting on
 ## host memory", and the gate does not finish; once memory frees up, the
-## compile is granted and the same gate completes and passes. Each
+## compile is granted and the same gate completes and passes. The interface
+## extraction states an expected peak beside its reservation, and its lease
+## is that size. Each
 ## provider compile's lease names its project (`...@app`, `...@lib-b`), so
 ## RunQuota learns each project's compile peak on its own.
 ##
@@ -50,15 +52,16 @@
 ## (available >= request + floor) can hold a request.
 ##
 ## FALSIFYING MUTATION: dropping the reservation from the recipe-compile
-## edges (`RecipeCompileMemoryReservationBytes`) sends 128 MiB again; the
-## gate's first compile is granted at once while memory is short, and the
-## case fails listing it, running at 128 MiB.
+## edges (`RecipeCompileMemoryReservationBytes`) sends 128 MiB again. The
+## extraction is still held, by the peak it states; the provider compiles'
+## leases, which state none, are then below 1 GiB and the case fails on them.
 ##
 ## Linux only: the stand-in is a Linux `/proc` layout. On macOS the daemon
 ## samples the real host, whose free memory no test controls.
 
 import std/[json, os, osproc, strtabs, strutils, tempfiles, times, unittest]
 
+import repro_interface_artifacts
 import repro_interface_artifacts/provider_compile_stats_id
 import repro_runquota
 import repro_test_support
@@ -107,7 +110,11 @@ proc startDaemon(root, procRoot: string): Process =
     releaseDirAtProcessExit(socket.parentDir)
   if fileExists(socket):
     removeFile(socket)
-  writeFile(root / "runquotad.toml", "schema = \"runquota.host-config.v1\"\n")
+  # The daemon grants nothing while the host's load is above `load-limit`, which
+  # is on unless the file says otherwise. This test is not about the load, and
+  # a busy host must not decide it.
+  writeFile(root / "runquotad.toml", "schema = \"runquota.host-config.v1\"\n\n" &
+    "[admission]\nload-limit = \"off\"\n")
   putEnv("RUNQUOTA_ENDPOINT_SCOPE", "private")
   putEnv("RUNQUOTA_SOCKET", socket)
   let env = newStringTable(modeCaseSensitive)
@@ -332,6 +339,12 @@ when defined(linux):
         check ungated.len == 0
         require not held.isNil
         check gateRunning
+        # The gate's first compile is an interface extraction, which states
+        # its expected peak: the lease is that size, not the 1 GiB
+        # reservation's.
+        check held["command_stats_id"].getStr() == InterfaceExtractStatsId
+        check uint64(held["resources"]["memory_bytes"].getBiggestInt()) ==
+          InterfaceExtractExpectedMemoryBytes
         # The hold persists while nothing changes: the compile is still
         # queued over several admission passes and the gate still waits.
         for _ in 0 ..< 5:
@@ -348,17 +361,24 @@ when defined(linux):
         writeMeminfo(procRoot, HostTotal, PlentyAvailable)
         # While the gate finishes, collect the provider compiles' ids: one
         # per project, each naming its recipe's directory.
-        var providerIds: seq[string]
+        var providerIds, underReserved: seq[string]
         let finishBy = epochTime() + 30.0 * 60.0
         while gate.running and epochTime() < finishBy:
           for lease in compileLeases():
             if lease.isProviderCompile:
               let id = lease["command_stats_id"].getStr()
               if id notin providerIds: providerIds.add(id)
+              # A queued or running provider compile holds its reservation.
+              if lease["state"].getStr() in ["queued", "running"] and
+                  uint64(lease["resources"]["memory_bytes"].getBiggestInt()) <
+                  GiB and describe(lease) notin underReserved:
+                underReserved.add(describe(lease))
           sleep(200)
         let code = gate.waitForExit(10_000)
         checkpoint "provider-compile ids seen: " & providerIds.join(", ")
         require providerIds.len > 0
+        checkpoint "provider compiles below 1 GiB: " & underReserved.join("; ")
+        check underReserved.len == 0
         for id in providerIds:
           check id in ProviderCompileStatsIds
         let output = readOutput(outputPath)

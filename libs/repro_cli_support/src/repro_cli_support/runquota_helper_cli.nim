@@ -27,7 +27,8 @@ proc helperRequestOf*[T](c: T): ReproResourceRequest =
     namedPoolCapacity: uint32(max(c.poolCapacity, 0)),
     cpuMinMilli: uint32(max(c.cpuMin, 0)),
     cpuPreferredMilli: uint32(max(c.cpuPref, 0)),
-    stateDependentPeak: c.stateDependentPeak)
+    stateDependentPeak: c.stateDependentPeak,
+    expectedMemoryBytes: uint64(max(c.expectMem, 0)))
 
 proc runRunQuotaHelperOf*[T](c: T): int =
   ## The helper run from its configuration (the ``internal runquota-helper``
@@ -35,6 +36,7 @@ proc runRunQuotaHelperOf*[T](c: T): int =
   ## command, as ``helperCliArgs`` wrote them. A negative count or size is a
   ## usage error (exit 2).
   for (name, value) in [("cpu", c.cpu), ("mem", c.mem),
+                        ("expect-mem", c.expectMem),
                         ("pool-units", c.poolUnits),
                         ("pool-capacity", c.poolCapacity),
                         ("cpu-min", c.cpuMin), ("cpu-pref", c.cpuPref)]:

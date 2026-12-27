@@ -267,6 +267,17 @@ suite "CS-M6 round 8b: the role processes' command lines":
     check m.stateDependentPeak
     check helperRequestOf(m) == marked
     check helperRequestOf(m).toRunQuotaRequest().stateDependentPeak
+    # A stated peak comes back the same way, and becomes RunQuota's expected
+    # memory. Mutation: `helperRequestOf` not reading `expectMem`.
+    var stating = request
+    stating.expectedMemoryBytes = 5'u64 shl 29
+    let stated = parse(helperCliArgs(stating, command,
+      "/tmp/result.json")).internal.runquotaHelper
+    check helperRequestOf(stated) == stating
+    check helperRequestOf(stated).toRunQuotaRequest().expectedMemory.present
+    check helperRequestOf(stated).toRunQuotaRequest().expectedMemory.bytes ==
+      5'u64 shl 29
+    check not rebuilt.toRunQuotaRequest().expectedMemory.present
     # The per-user daemon, with every optional flag set.
     var daemon = defaultUserDaemonConfig()
     daemon.endpoint = "/run/user/1/repro/d.sock"

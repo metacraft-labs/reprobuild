@@ -2058,6 +2058,8 @@ proc runquotaHelperParams(): NimNode {.compileTime.} =
       help = "The command-statistics id the execution is recorded under"
     flag cpu is int, help = "The CPU request, in milli-CPUs"
     flag mem is int, help = "The memory request, in bytes"
+    flag expectMem is int,
+      help = "The peak memory the command is expected to reach, in bytes"
     flag pool is string, help = "The named pool the lease draws from"
     flag poolUnits is int, help = "The units of the named pool requested"
     flag poolCapacity is int, help = "The named pool's capacity"

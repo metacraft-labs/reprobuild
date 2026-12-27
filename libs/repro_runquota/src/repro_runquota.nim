@@ -126,6 +126,14 @@ type
       ## daemon is asked never to cap it from the command's history
       ## (``runquota_client.withStateDependentPeak``). A daemon too old to
       ## read it is not sent it and caps as it always did.
+    expectedMemoryBytes*: uint64
+      ## The peak memory the caller EXPECTS, sent apart from the reservation
+      ## ``memoryBytes`` (``runquota_client.withExpectedMemory``). The daemon
+      ## then admits the lease at the larger of the two and does not consult
+      ## the figure it learned for ``commandStatsId``. Zero states nothing. A
+      ## daemon too old to read it is not sent it. A daemon whose budget can
+      ## never hold it refuses the lease, and the lease is then asked for
+      ## again without it (``withoutExpectedMemory``).
 
   ReproCommandSpec* = object
     argv*: seq[string]
@@ -265,8 +273,8 @@ type
     command: ReproCommandSpec
     request: ReproResourceRequest
       ## What was asked for, so the request can be offered again
-      ## (`reofferWithoutParent`).
-    subLease: bool
+      ## (`reofferRefusedQueued`).
+    subLease*: bool
       ## Whether the queued lease is a sub-lease of the session's parent.
     active*: bool
     reason*: string
@@ -284,7 +292,7 @@ type
     invalidArgument: bool
       ## The decision's code is `invalid argument`. For a sub-lease that
       ## says its PARENT cannot be used (ended, unknown, another owner's),
-      ## not that the request can never fit (`reofferWithoutParent`).
+      ## not that the request can never fit (`reofferRefusedQueued`).
     lease: RunQuotaLease
 
   ReproRunQuotaOfferKind* = enum
@@ -349,6 +357,18 @@ proc toRunQuotaRequest*(request: ReproResourceRequest): ResourceRequest =
   if request.stateDependentPeak:
     # The client library drops it for a daemon that predates it.
     result = result.withStateDependentPeak()
+  if request.expectedMemoryBytes > 0'u64:
+    # Dropped for a daemon that predates it, too.
+    result = result.withExpectedMemory(request.expectedMemoryBytes)
+
+proc withoutExpectedMemory(request: ReproResourceRequest):
+    ReproResourceRequest =
+  ## The request a denial is answered with. An expected peak is not capped at
+  ## the host's budget, so on a small host it can turn a request that fits
+  ## into one that never can; the reservation alone decides then, as it did
+  ## before the peak was stated.
+  result = request
+  result.expectedMemoryBytes = 0'u64
 
 proc diagnosticText(diagnostic: Diagnostic): string =
   if diagnostic.detail.len > 0:
@@ -652,6 +672,7 @@ proc reportQueuedReason(label, statsId, reason: string) =
 proc waitForQueuedGrant(session: var RunQuotaSession;
                         request: ResourceRequest): RunQuotaLease =
   const CandidateId = 1'u64
+  var request = request
   # Denied leases MUST NOT break the build (docs/runquota-policy.md).
   # We loop forever, re-offering the same candidate after a backoff on
   # every denial.  A protocol-level error from the daemon is still a
@@ -691,6 +712,8 @@ proc waitForQueuedGrant(session: var RunQuotaSession;
     if denied:
       waitAfterDenial(request.label, request.commandStatsId,
         denialMessage, attempts, firstDeniedMs, backoffMs)
+      # See `withoutExpectedMemory`.
+      request.expectedMemory = ExpectedMemory()
       continue
     if not sawQueued:
       raise newException(ReproRunQuotaError,
@@ -773,6 +796,7 @@ proc waitForQueuedGrant(session: var RunQuotaSession;
       return awaited.lease
     waitAfterDenial(request.label, request.commandStatsId,
       awaited.denialMessage, attempts, firstDeniedMs, backoffMs)
+    request.expectedMemory = ExpectedMemory()
     continue
 
 # ---------------------------------------------------------------------------
@@ -1447,6 +1471,8 @@ proc helperCliArgs*(request: ReproResourceRequest;
   # one it was before the flag existed.
   if request.stateDependentPeak:
     result.add(HelperFlags.stateDependentPeak)
+  if request.expectedMemoryBytes > 0'u64:
+    result.add(HelperFlags.expectMem & "=" & $request.expectedMemoryBytes)
   # The build's memory-cap policy, only when it is active: an inactive one
   # adds nothing, and the helper then applies no cap.
   let capArg = encodePolicyArg(memoryCap)
@@ -4345,6 +4371,7 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
   ## and requests that remain impossible beyond that deadline raise.
   if not session.active:
     raise newException(ReproRunQuotaError, "runquota session is not active")
+  var request = request
   let rqRequest = request.toRunQuotaRequest()
   while true:
     inc attempts
@@ -4402,6 +4429,7 @@ proc offerWithRunQuotaRetry(session: ReproRunQuotaSession;
     if denied:
       waitAfterDenial(rqRequest.label, rqRequest.commandStatsId,
         denialMessage, attempts, firstDeniedMs, backoffMs)
+      request = request.withoutExpectedMemory()
       continue
     if not sawDecision:
       raise newException(ReproRunQuotaError,
@@ -4417,10 +4445,18 @@ proc offerWithRunQuota*(session: ReproRunQuotaSession;
   session.offerWithRunQuotaRetry(request, command, attempts, backoffMs,
     firstDeniedMs)
 
-proc reofferWithoutParent*(session: ReproRunQuotaSession;
+proc reofferRefusedQueued*(session: ReproRunQuotaSession;
                            queued: var ReproRunQuotaQueuedProcess;
                            grant: ReproRunQuotaGrant):
     Option[ReproRunQuotaOffer] =
+  ## A queued request the daemon refused while it waited, offered to the host
+  ## again without what it was refused for. Two refusals have such an answer:
+  ##
+  ## A HOST LEASE THAT STATED ITS PEAK (`expectedMemoryBytes`). A budget
+  ## reloaded to a smaller one refuses a queued request it can never hold,
+  ## and the stated peak may be all that made it too large. It is asked again
+  ## without the peak (`withoutExpectedMemory`), as after an immediate denial.
+  ##
   ## A QUEUED SUB-LEASE WHOSE PARENT ENDED GOES TO THE HOST. The daemon
   ## refuses a queued sub-lease with `invalid argument` when its parent
   ## stops holding its reservation while it waits. That says the parent is
@@ -4431,10 +4467,18 @@ proc reofferWithoutParent*(session: ReproRunQuotaSession;
   ## (`offerWithRunQuota`). `queued` is spent either way.
   ##
   ## None for any other decision, which the caller treats as before: a
-  ## sub-lease DENIED is final, and a host lease's denial is the daemon's.
+  ## sub-lease DENIED is final, and the denial of a host lease that stated no
+  ## peak is the daemon's.
   ## Raises what `offerWithRunQuota` raises.
-  if not queued.subLease or grant.candidateId != queued.candidateId or
-      grant.active or not grant.invalidArgument:
+  if grant.candidateId != queued.candidateId or grant.active:
+    return none(ReproRunQuotaOffer)
+  if not queued.subLease:
+    if queued.request.expectedMemoryBytes == 0'u64:
+      return none(ReproRunQuotaOffer)
+    queued.active = false
+    return some(session.offerWithRunQuota(
+      queued.request.withoutExpectedMemory(), queued.command))
+  if not grant.invalidArgument:
     return none(ReproRunQuotaOffer)
   queued.active = false
   if session.parent.isSome:
@@ -4691,7 +4735,8 @@ proc offerWithRunQuotaBatch*(session: ReproRunQuotaSession;
             deniedRetryAttempts, firstDeniedMs, deniedRetryBackoff)
           startingIndex = inputIndex
           result[inputIndex] = session.offerWithRunQuotaRetry(
-            requests[inputIndex], commands[inputIndex], deniedRetryAttempts,
+            requests[inputIndex].withoutExpectedMemory(),
+            commands[inputIndex], deniedRetryAttempts,
             deniedRetryBackoff, firstDeniedMs,
             memberLaunchHook(onStarted, inputIndex))
           startingIndex = -1
