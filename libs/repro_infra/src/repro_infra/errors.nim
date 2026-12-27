@@ -12,6 +12,18 @@ type
   EPendingSwitch* = object of EInfra
     ## An interrupted add-on switch is on the host and could not be
     ## recovered before an apply; the apply refused to run on top of it.
+
+  EApplyLockTakenOver* = object of EInfra
+    ## The state directory's apply lock, which this process took, no
+    ## longer names this process: another apply took it (``--force-unlock``,
+    ## or a reclaim of an owner it judged hung or dead) or removed it.
+    ## Raised at the first check after the takeover, before the next write;
+    ## raised by the check after the commit, it means `current` may name
+    ## this apply's generation although another apply holds the lock
+    ## (``apply_lock.fenceApplyLock``).
+    lockPath*: string
+    newOwner*: int
+      ## The pid the lock record names now, or 0 when there is no record.
   ESystemStateDirInvalid* = object of EInfra
     ## The per-host system state directory could not be resolved
     ## (e.g. `PROGRAMDATA` unset on Windows).

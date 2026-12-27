@@ -24,15 +24,48 @@
 ## acquirer must still refuse because it observes a beat land while it
 ## is watching.
 ##
+## The second suite pins the other half of `--force-unlock`: taking the
+## lock does not stop its previous owner, so the lock FENCES it. An apply
+## whose process took the state directory's lock, and finds that the
+## record no longer names it, stops before its next write to the state
+## directory, raises `EApplyLockTakenOver` (an `EInfra`, which the CLI
+## reports and exits 1 on) and names the apply that holds the lock now. Its
+## release leaves that apply's lock in place. Apply A runs in this process
+## under a lock it took; apply B is this binary re-executed as a TAKER: it
+## takes the lock as `--force-unlock` does, runs its own apply to completion
+## on the same state directory, and then releases the lock or keeps holding
+## it. B starts at the point under test: after A's plan is written, between
+## A's generation envelope and its `current` pointer, after `current` has
+## moved (A's last check then reports it), and before A began at all,
+## after A's caller took the lock.
+## Controls: A with nobody taking over commits as before, and an apply whose
+## caller never took the lock (library code) is not fenced at all. Each
+## expectation is labelled (`verify`), so a failing run shows WHICH one
+## failed. The takeover cases skip as root: there the host-wide apply lock A
+## holds would make B wait, which is the other lock's business.
+##
 ## No mocks: a real child process, real pids, a real kill.
 
-import std/[os, osproc, strutils, tempfiles, times, unittest]
+import std/[algorithm, os, osproc, strutils, tempfiles, times, unittest]
 
+import repro_core/process_privilege
 import repro_infra
+import repro_test_support/reasoned_skip
 
 const
   HolderDirEnv = "REPRO_TEST_APPLY_LOCK_HOLDER_DIR"
   HolderBeatEnv = "REPRO_TEST_APPLY_LOCK_HOLDER_BEAT_MS"
+  TakerDirEnv = "REPRO_TEST_APPLY_LOCK_TAKER_DIR"
+  TakerHoldEnv = "REPRO_TEST_APPLY_LOCK_TAKER_HOLD"
+
+proc unprivilegedApplyOptions(stateDir: string): ApplyOptions =
+  ## An apply of the empty profile that needs no privilege: nothing to
+  ## dispatch, so it plans, writes its plan and commits a generation.
+  result.stateDir = stateDir
+  result.hostIdentity = "takeover-test-host"
+  result.reproExe = "/usr/bin/false"  # never spawned: no operation to run
+  result.elevationMode = emNoElevate
+  result.noPreview = true
 
 # ---------------------------------------------------------------------------
 # Child mode. Re-executing THIS binary with `HolderDirEnv` set turns it
@@ -59,6 +92,31 @@ block childMode:
     else:
       # A hung apply: alive, holding the lock, making no progress.
       sleep(25)
+
+# Taker mode, apply B: take the lock as `--force-unlock` does, run an apply
+# to completion, then release the lock, or keep it while beating when
+# `TakerHoldEnv` is "1". Exit 97: the lock was not taken; 96: the apply
+# failed.
+block takerMode:
+  let takerDir = getEnv(TakerDirEnv)
+  if takerDir.len == 0:
+    break takerMode
+  var policy = defaultApplyLockPolicy()
+  policy.reclaimConfirmMs = 0
+  policy.forceUnlock = true
+  if not tryAcquireApplyLock(takerDir, policy).acquired:
+    quit(97)
+  try:
+    discard runInfraApply("", unprivilegedApplyOptions(takerDir))
+  except CatchableError as e:
+    stderr.writeLine("taker: its apply failed: " & e.msg)
+    quit(96)
+  if getEnv(TakerHoldEnv) == "1":
+    while true:
+      sleep(25)
+      refreshApplyLock(takerDir)
+  releaseApplyLock(takerDir)
+  quit(0)
 
 proc startHolder(stateDir: string; beatMs: int): Process =
   ## Start the lock holder as a child process. The environment is set on
@@ -236,3 +294,230 @@ suite "repro infra apply: a hung lock owner does not wedge the host":
     check acq.reclaim == alrDeadOwner
     check acq.previousOwner == holderPid
     check applyLockOwner(sd) == getCurrentProcessId()
+
+proc startTaker(stateDir: string; hold: bool): Process =
+  ## Start apply B (taker mode) against `stateDir`.
+  putEnv(TakerDirEnv, stateDir)
+  putEnv(TakerHoldEnv, if hold: "1" else: "0")
+  try:
+    result = startProcess(getAppFilename(), args = [], options = {})
+  finally:
+    delEnv(TakerDirEnv)
+    delEnv(TakerHoldEnv)
+
+proc generationIds(stateDir: string): seq[string] =
+  ## The generations the state directory records, sorted.
+  if dirExists(generationsRoot(stateDir)):
+    for kind, path in walkDir(generationsRoot(stateDir)):
+      if kind == pcDir:
+        result.add(lastPathPart(path))
+  result.sort()
+
+template verify(label: string; cond: bool) =
+  ## ``check``, printing ``label`` first when it fails, so that a run can be
+  ## told apart by WHICH expectation failed. ``cond`` is evaluated once.
+  let holds = cond
+  if not holds:
+    echo "EXPECTATION FAILED: " & label
+  check holds
+
+suite "repro infra apply: an apply displaced by --force-unlock stops":
+
+  setup:
+    let sd = createTempDir("repro-takeover-", "")
+    ensureSystemStateDir(sd)
+
+  teardown:
+    removeDir(sd)
+
+  test "an apply whose lock was taken stops before writing again":
+    if processIsPrivileged():
+      skip("runs unprivileged: as root the host-wide apply lock apply A " &
+        "holds would make apply B wait")
+    else:
+      check acquireApplyLock(sd)
+      var takerCode = -1
+      var bGeneration = ""
+      var opts = unprivilegedApplyOptions(sd)
+      opts.phases.beforePrivilegedSet = proc(planId: string) {.gcsafe.} =
+        {.cast(gcsafe).}:
+          let taker = startTaker(sd, hold = false)
+          takerCode = waitForExit(taker)
+          close(taker)
+          bGeneration = readCurrentGenerationId(sd)
+      var stopped = ""
+      try:
+        discard runInfraApply("", opts)
+      except EApplyLockTakenOver as e:
+        stopped = e.msg
+      verify("c1: apply B ran to completion", takerCode == 0 and
+        bGeneration.len > 0)
+      verify("c1: apply A stops with the takeover",
+        stopped.contains("this apply's lock was taken over"))
+      verify("c1: apply A says no apply holds the lock now",
+        stopped.contains("no apply holds it now"))
+      verify("c1: current is apply B's generation",
+        readCurrentGenerationId(sd) == bGeneration)
+      verify("c1: the only generation is apply B's",
+        generationIds(sd) == @[bGeneration])
+
+  test "a displaced apply names the apply that holds the lock and leaves it":
+    if processIsPrivileged():
+      skip("runs unprivileged: as root the host-wide apply lock apply A " &
+        "holds would make apply B wait")
+    else:
+      check acquireApplyLock(sd)
+      var taker: Process
+      var takerPid = 0
+      var bGeneration = ""
+      var opts = unprivilegedApplyOptions(sd)
+      opts.phases.beforePrivilegedSet = proc(planId: string) {.gcsafe.} =
+        {.cast(gcsafe).}:
+          taker = startTaker(sd, hold = true)
+          takerPid = processID(taker)
+          # B holds the lock once it names B and B's apply has committed.
+          var waited = 0
+          while waited < 20_000 and (applyLockOwner(sd) != takerPid or
+              readCurrentGenerationId(sd).len == 0):
+            sleep(25)
+            waited += 25
+          bGeneration = readCurrentGenerationId(sd)
+      defer:
+        if takerPid > 0: stopHolder(taker)
+      var stopped = ""
+      var newOwner = -1
+      try:
+        discard runInfraApply("", opts)
+      except EApplyLockTakenOver as e:
+        stopped = e.msg
+        newOwner = e.newOwner
+      verify("c2: apply B holds the lock after its apply",
+        takerPid > 0 and applyLockOwner(sd) == takerPid and
+        bGeneration.len > 0)
+      verify("c2: apply A stops with the takeover",
+        stopped.contains("this apply's lock was taken over"))
+      verify("c2: apply A names apply B as the holder",
+        stopped.contains("pid " & $takerPid & " holds it now") and
+        newOwner == takerPid)
+      verify("c2: apply A wrote no generation",
+        generationIds(sd) == @[bGeneration])
+      # What the CLI does when apply A ends: it must not remove B's lock.
+      verify("c2: apply A's release reports it owned nothing",
+        not releaseApplyLockIfOwned(sd))
+      verify("c2: apply A's release leaves apply B's lock",
+        applyLockOwner(sd) == takerPid)
+
+  test "a takeover just before the current pointer moves leaves it to B":
+    if processIsPrivileged():
+      skip("runs unprivileged: as root the host-wide apply lock apply A " &
+        "holds would make apply B wait")
+    else:
+      check acquireApplyLock(sd)
+      var takerCode = -1
+      var bGeneration = ""
+      var aGeneration = ""
+      var opts = unprivilegedApplyOptions(sd)
+      opts.phases.commitPoint = proc(point: string) {.gcsafe.} =
+        {.cast(gcsafe).}:
+          # A's envelope is durable here and `current` not moved yet.
+          if point == "commit-envelope" and takerCode == -1:
+            let taker = startTaker(sd, hold = false)
+            takerCode = waitForExit(taker)
+            close(taker)
+            bGeneration = readCurrentGenerationId(sd)
+      var stopped = ""
+      try:
+        aGeneration = runInfraApply("", opts).generationId
+      except EApplyLockTakenOver as e:
+        stopped = e.msg
+      verify("c3: apply B ran to completion", takerCode == 0 and
+        bGeneration.len > 0)
+      verify("c3: apply A stops with the takeover",
+        stopped.contains("this apply's lock was taken over"))
+      verify("c3: current stays apply B's generation",
+        readCurrentGenerationId(sd) == bGeneration)
+      verify("c3: apply A returned no generation", aGeneration.len == 0)
+
+  test "an apply whose lock was taken before it began stops at once":
+    # The caller took the lock, then lost it before the apply started (the
+    # CLI does work of its own in between, and the apply waits for the
+    # host-wide lock). Whether the apply is fenced must not be read from
+    # the lock record, which the takeover has rewritten.
+    if processIsPrivileged():
+      skip("runs unprivileged: as root the host-wide apply lock apply A " &
+        "holds would make apply B wait")
+    else:
+      check acquireApplyLock(sd)
+      let taker = startTaker(sd, hold = false)
+      let takerCode = waitForExit(taker)
+      close(taker)
+      let bGeneration = readCurrentGenerationId(sd)
+      var stopped = ""
+      try:
+        discard runInfraApply("", unprivilegedApplyOptions(sd))
+      except EApplyLockTakenOver as e:
+        stopped = e.msg
+      verify("c6: apply B ran to completion", takerCode == 0 and
+        bGeneration.len > 0)
+      verify("c6: apply A stops with the takeover",
+        stopped.contains("this apply's lock was taken over"))
+      verify("c6: current is apply B's generation",
+        readCurrentGenerationId(sd) == bGeneration and
+        generationIds(sd) == @[bGeneration])
+
+  test "a takeover after current moved is reported when the apply ends":
+    if processIsPrivileged():
+      skip("runs unprivileged: as root the host-wide apply lock apply A " &
+        "holds would make apply B wait")
+    else:
+      check acquireApplyLock(sd)
+      var takerCode = -1
+      var aGeneration = ""
+      var opts = unprivilegedApplyOptions(sd)
+      opts.phases.commitPoint = proc(point: string) {.gcsafe.} =
+        {.cast(gcsafe).}:
+          # A's `current` has moved; only A's last check is still to come.
+          if point == "commit-current" and takerCode == -1:
+            let taker = startTaker(sd, hold = false)
+            takerCode = waitForExit(taker)
+            close(taker)
+      var stopped = ""
+      try:
+        aGeneration = runInfraApply("", opts).generationId
+      except EApplyLockTakenOver as e:
+        stopped = e.msg
+      verify("c7: apply B ran to completion", takerCode == 0)
+      verify("c7: apply A reports the takeover after its commit",
+        stopped.contains("this apply's lock was taken over"))
+      verify("c7: apply A does not end as if it had committed",
+        aGeneration.len == 0)
+
+  test "an apply that keeps its lock commits as before":
+    check acquireApplyLock(sd)
+    var committed = false
+    var generation = ""
+    try:
+      let r = runInfraApply("", unprivilegedApplyOptions(sd))
+      committed = r.committed
+      generation = r.generationId
+    except CatchableError as e:
+      checkpoint("the apply raised: " & e.msg)
+    verify("c4: the apply commits", committed and generation.len > 0)
+    verify("c4: current is its generation",
+      readCurrentGenerationId(sd) == generation)
+    verify("c4: its lock is its own until released",
+      applyLockOwner(sd) == getCurrentProcessId())
+    verify("c4: its release removes its own lock",
+      releaseApplyLockIfOwned(sd) and not fileExists(applyLockPath(sd)))
+
+  test "an apply started without the lock is not fenced":
+    # Library code and in-process drivers call the apply without taking
+    # the lock: there is nothing to be displaced from.
+    var committed = false
+    try:
+      committed = runInfraApply("", unprivilegedApplyOptions(sd)).committed
+    except CatchableError as e:
+      checkpoint("the apply raised: " & e.msg)
+    verify("c5: the apply commits without the lock", committed)
+    # Nor does the apply take a lock of its own on the way.
+    check not fileExists(applyLockPath(sd))

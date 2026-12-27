@@ -719,8 +719,11 @@ var cliHostLock: HostApplyLock
   ## The host lock `takeInfraApplyLock` took for this command.
 
 proc releaseInfraApplyLock(stateDir: string) =
-  ## The two locks `takeInfraApplyLock` took, in reverse order.
-  releaseApplyLock(stateDir)
+  ## The two locks `takeInfraApplyLock` took, in reverse order. The state
+  ## directory's lock is removed only while it still names this process:
+  ## after a takeover (`--force-unlock`, a reclaim) it is the other apply's,
+  ## and removing it would let a third apply in beside that one.
+  releaseApplyLockIfOwned(stateDir)
   cliHostLock.release()
 
 proc takeInfraApplyLock(stateDir, command: string;

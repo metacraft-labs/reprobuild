@@ -169,8 +169,10 @@ type
       ## withholding the commit under `commitOnlyWhenClean`.
     commitPoint*: proc(point: string) {.gcsafe.}
       ## Told at the commit's crash-relevant points (``commit-envelope``:
-      ## the envelope is durable, `current` not moved yet; and inside the
-      ## move). A test seam for the add-on's crash gate; nil otherwise.
+      ## the envelope is durable, `current` not moved yet; inside the move;
+      ## and ``commit-current``: `current` has moved, the apply's last check
+      ## of its lock is still to come). A test seam for the add-on's crash
+      ## gate and the lock-takeover tests; nil otherwise.
     stageEnvelope*: bool
       ## Write the generation envelope the commit would write to
       ## ``stagedEnvelopePath`` BEFORE the after-hook runs, durably. The
@@ -2368,13 +2370,34 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
   ## lock (library tests, in-process drivers), so every beat is safe to
   ## issue unconditionally.
   ##
+  ## Each beat between steps is also a FENCE (``fenceApplyLock``), and so
+  ## are the checks just before the commit's writes: an apply whose process
+  ## took the state directory's lock, and finds that the lock record no
+  ## longer names it, raises ``EApplyLockTakenOver`` before its next write
+  ## to the state directory. ``--force-unlock`` and a reclaim move the
+  ## lock and leave its previous owner running, so without the fence a
+  ## displaced apply would go on writing plans, pending records and a
+  ## generation over the one that displaced it. The per-operation progress
+  ## hook inside the privileged set beats only: the fence after the set
+  ## stops the apply before it records anything. A last check after the
+  ## move of `current` reports a takeover that landed during the commit.
+  ##
   ## The whole apply holds the host-wide apply lock
   ## (``repro_core/host_apply_lock``): the per-state-directory lock above
   ## does not stop a second apply that uses another state directory, and
   ## the deploy agent's tick reaches this proc without taking it at all.
+  # Whether this apply runs under the state directory's lock, and so must
+  # stop if the lock is taken from it: the caller took the lock in this
+  # process (``applyLockTakenByThisProcess``). Asked of this process, not
+  # of the lock record, so a takeover before this point is caught too. A
+  # caller that never took the lock (a library test, an in-process driver)
+  # runs unfenced, as before.
+  let lockFenced = applyLockTakenByThisProcess(opts.stateDir)
   var hostLock = acquireHostApplyLock("repro infra apply (state " &
     opts.stateDir & ")", privileged = isProcessElevated())
   defer: hostLock.release()
+  # Waiting for the host-wide lock can take long; the steps below write.
+  fenceApplyLock(opts.stateDir, lockFenced)
   # Before anything at all -- the pending-switch recovery, any action edge,
   # the plan file: an essential unit the carried-state check would hold --
   # judged, a trigger, or a requirer held with the judged units (§13
@@ -2461,7 +2484,7 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
         (if opts.carriedStateRoot.len > 0: opts.carriedStateRoot else: "/"))
     else: profileText
   resetBrokerLaunchCount()
-  refreshApplyLock(opts.stateDir)
+  fenceApplyLock(opts.stateDir, lockFenced)
 
   # --- 0. Action-edge half (Windows-System-Resources Phase G). ---
   # Per spec § 2.3, action edges and live-state resources share one
@@ -2470,7 +2493,7 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
   # FIRST so a downstream live-state resource (a service that points
   # at an extracted binary) sees the extraction side effect.
   dispatchBuildActions(opts, result)
-  refreshApplyLock(opts.stateDir)
+  fenceApplyLock(opts.stateDir, lockFenced)
 
   # Drop-ins an earlier generation declared and this profile does not: the
   # apply removes them (planned as destroys, dispatched below).
@@ -2518,13 +2541,13 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
     # Persist the fresh plan so the apply is auditable by id.
     writePlanFile(planPath(opts.stateDir, env.planId), env)
   result.planId = env.planId
-  refreshApplyLock(opts.stateDir)
+  fenceApplyLock(opts.stateDir, lockFenced)
   # A layered apply's work between the plan and the first write (the
   # add-on switch's realise, pre-stop and flip steps). A raise here leaves
   # the plan on disk and nothing else touched.
   if opts.phases.beforePrivilegedSet != nil:
     opts.phases.beforePrivilegedSet(env.planId)
-    refreshApplyLock(opts.stateDir)
+    fenceApplyLock(opts.stateDir, lockFenced)
 
   # --- 2. Partition the effective operations. ---
   var planned = plannedOperationsFor(profileText, env)
@@ -2572,7 +2595,7 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
       for p in planned: ops.add(p.operation)
       ops,
     nonPrivilegedOperationCount = 0)
-  refreshApplyLock(opts.stateDir)
+  fenceApplyLock(opts.stateDir, lockFenced)
 
   # The carried-state cross-check (§13 decision 59): the units it judges
   # are held from here until they pass it, as in the add-on's switch.
@@ -2590,6 +2613,9 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
     # started under it -- for the next apply or `recover` (A13 review round
     # 11, H1), with the units it held (``LiveCheckUnitsFile``). The holds
     # stay: the next full apply adopts them (round 12, M3).
+    # This record is written even when a lock check stops the apply: it
+    # names units the apply really holds on the host, and recovery needs
+    # it. Root applies also hold the host-wide lock throughout.
     defer:
       when ApplyMutation != "interrupted-apply-unrecorded":
         # FALSIFYING MUTATION (when absent): an apply that raises between
@@ -2680,7 +2706,7 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
           "were skipped (equivalent to --no-elevate)")
         result.usedBroker = false
   result.brokerLaunchCount = brokerLaunchCount()
-  refreshApplyLock(opts.stateDir)
+  fenceApplyLock(opts.stateDir, lockFenced)
 
   # --- Tally the outcome. ---
   for r in outcome.results:
@@ -2734,6 +2760,9 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
       result.diagnostics.add(pr)
 
   # --- 4. Commit the generation + write the audit log. ---
+  # The first write of the commit: a takeover during the work above stops
+  # the apply before it allocates a generation.
+  fenceApplyLock(opts.stateDir, lockFenced)
   var commitTs = getTime().toUnix()
   let previousGenerationId = readCurrentGenerationId(opts.stateDir)
   let generationId = allocateGenerationId(opts.stateDir,
@@ -2772,7 +2801,7 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
       inc result.errorCount
       result.diagnostics.add(p)
     clean = clean and problems.len == 0
-    refreshApplyLock(opts.stateDir)
+    fenceApplyLock(opts.stateDir, lockFenced)
   if opts.phases.commitOnlyWhenClean and not clean:
     # The attempt is on disk for audit (its log, under its id) but it is
     # not a generation: no envelope, and `current` stays where it was.
@@ -2781,27 +2810,35 @@ proc runInfraApply*(profileText: string; opts: ApplyOptions): ApplyResult =
       "committed: the apply did not complete cleanly, so `current` still " &
       "names " & (if previousGenerationId.len > 0: previousGenerationId
                   else: "no generation"))
-    refreshApplyLock(opts.stateDir)
+    fenceApplyLock(opts.stateDir, lockFenced)
     return
   # Write the per-generation RBSG envelope. It embeds the applied
   # `system.nim` text so `repro system history` can enumerate this
   # generation and `repro system rollback` can re-apply a prior
   # generation's profile (the system state dir has no CAS, so the
   # small profile text is embedded directly).
+  fenceApplyLock(opts.stateDir, lockFenced)
   writeGenerationEnvelope(pointerPath(opts.stateDir, generationId), envelope)
   # The generation pointer / `current` marker is updated by the
   # NON-elevated parent (this proc), never the broker.
   if opts.phases.commitPoint != nil:
     opts.phases.commitPoint("commit-envelope")
+  fenceApplyLock(opts.stateDir, lockFenced)
   writeCurrentGenerationId(opts.stateDir, generationId,
     onPoint = (if opts.phases.commitPoint != nil:
                  proc(p: string) = opts.phases.commitPoint(p)
                else: nil))
   result.committed = true
-  discard refreshApplyLock(opts.stateDir)
+  if opts.phases.commitPoint != nil:
+    opts.phases.commitPoint("commit-current")
+  # Once more after the last write: a takeover that landed between the
+  # check above and the move of `current` is reported, and the apply exits
+  # non-zero, rather than ending as if its generation were the host's.
+  fenceApplyLock(opts.stateDir, lockFenced)
   # An add-on switch clears what it resolves at its own commit; any other
   # committed apply here.
   if pendingSwitchCommitted != nil and not opts.carriedStateChecked:
+    fenceApplyLock(opts.stateDir, lockFenced)
     pendingSwitchCommitted(opts.stateDir,
       recordComparisonProfile(recordText, profileText),
       clean = result.errorCount == 0 and result.driftCount == 0)

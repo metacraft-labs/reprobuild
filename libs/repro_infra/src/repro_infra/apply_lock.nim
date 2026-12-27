@@ -118,6 +118,7 @@
 import std/[os, strutils, times]
 
 import repro_core/process_liveness
+import ./errors
 import ./state_dir
 
 export process_liveness.processAlive
@@ -344,6 +345,49 @@ proc progressed(before, after: ApplyLockRecord): bool =
 # Acquire / beat / release.
 # ---------------------------------------------------------------------------
 
+var takenApplyLocks: seq[string]
+  ## The state directories whose apply lock THIS process took
+  ## (``tryAcquireApplyLock``) and has not released (``releaseApplyLock``),
+  ## each as ``takenKey`` spells it. Whether an apply must be fenced cannot
+  ## be read from the lock record: that is what another apply rewrites when
+  ## it takes the lock over, so a takeover before the apply asked would
+  ## leave it unfenced. Taking and releasing the lock happen on the thread
+  ## that runs the apply; nothing else reads this.
+
+proc takenKey(stateDir: string): string =
+  ## One spelling per state directory. Never raises: ``absolutePath`` asks
+  ## for the working directory even for an absolute path, and a working
+  ## directory that is gone must not stop an acquire or a release, so a
+  ## relative path that cannot be resolved is kept as spelled.
+  var path = stateDir
+  if not path.isAbsolute:
+    try: path = absolutePath(path)
+    except OSError: discard
+  normalizedPath(path)
+
+proc noteApplyLockTaken(stateDir: string) =
+  {.cast(gcsafe).}:
+    let key = takenKey(stateDir)
+    if key notin takenApplyLocks:
+      takenApplyLocks.add(key)
+
+proc noteApplyLockReleased(stateDir: string) =
+  {.cast(gcsafe).}:
+    let key = takenKey(stateDir)
+    let i = takenApplyLocks.find(key)
+    if i >= 0:
+      takenApplyLocks.delete(i)
+
+proc applyLockTakenByThisProcess*(stateDir: string): bool =
+  ## Whether this process took the state directory's apply lock and has not
+  ## released it since, whatever the lock record says now. An apply asks
+  ## this when it starts, to learn whether it must FENCE its writes
+  ## (``fenceApplyLock``): an apply whose caller took the lock must stop
+  ## when the lock is taken from it, even before the apply began, while
+  ## library tests and in-process drivers that never took it run unfenced.
+  {.cast(gcsafe).}:
+    takenKey(stateDir) in takenApplyLocks
+
 proc tryAcquireApplyLock*(stateDir: string;
                           policy = defaultApplyLockPolicy()):
     ApplyLockAcquisition =
@@ -396,6 +440,7 @@ proc tryAcquireApplyLock*(stateDir: string;
     # operator needs the pid to check on it.
     fresh.reclaimedFrom = existing.pid
   writeApplyLockRecord(lockPath, fresh)
+  noteApplyLockTaken(stateDir)
   result.acquired = true
   result.reclaim = reclaim
 
@@ -426,10 +471,56 @@ proc refreshApplyLock*(stateDir: string): bool {.discardable.} =
   writeApplyLockRecord(lockPath, rec)
   true
 
+proc fenceApplyLock*(stateDir: string; fenced: bool) =
+  ## Beat the lock (``refreshApplyLock``) and, for a ``fenced`` apply,
+  ## confirm that the lock record still names this process. Called before
+  ## each write to the state directory.
+  ##
+  ## Taking a lock never stops its previous owner (``--force-unlock`` and
+  ## a reclaim only REPORT the displaced pid), so this check is what keeps
+  ## a displaced apply from writing plans, pending records and generations
+  ## after another apply has taken over: it raises
+  ## ``EApplyLockTakenOver`` instead. The check and the write are not one
+  ## atomic step: a takeover that lands between them is caught at the
+  ## next check (the apply checks once more after its last write).
+  if refreshApplyLock(stateDir) or not fenced:
+    return
+  let lockPath = applyLockPath(stateDir)
+  let now = readApplyLockRecord(stateDir)
+  let holder =
+    if now.present and now.pid != 0: "pid " & $now.pid & " holds it now"
+    else: "no apply holds it now"
+  var e = newException(EApplyLockTakenOver, "this apply's lock was taken " &
+    "over: the apply lock at " & lockPath & " no longer names this " &
+    "process (pid " & $getCurrentProcessId() & "); " & holder & ". " &
+    "Another apply took it (--force-unlock, or a reclaim) or removed it. " &
+    "This apply stopped and writes nothing more to the state directory " &
+    stateDir & "; if it had already moved `current`, the other apply's " &
+    "commit decides what `current` names. Re-plan and apply again once " &
+    "the other apply has finished.")
+  e.lockPath = lockPath
+  e.newOwner = if now.present: now.pid else: 0
+  raise e
+
 proc releaseApplyLock*(stateDir: string) =
+  ## Remove the lock file, whoever it names (callers that clear a lock on
+  ## purpose). An apply ending its own run uses ``releaseApplyLockIfOwned``.
+  noteApplyLockReleased(stateDir)
   let lockPath = applyLockPath(stateDir)
   if fileExists(lockPath):
     try: removeFile(lockPath) except OSError: discard
+
+proc releaseApplyLockIfOwned*(stateDir: string): bool {.discardable.} =
+  ## Remove the lock file only while its record names this process, and
+  ## say whether it did. A displaced apply must not remove the lock of the
+  ## apply that took it over: removing it is a write to the state
+  ## directory like any other. Either way this process no longer counts the
+  ## lock as taken.
+  if applyLockOwner(stateDir) != getCurrentProcessId():
+    noteApplyLockReleased(stateDir)
+    return false
+  releaseApplyLock(stateDir)
+  true
 
 proc describeApplyLockHolder*(stateDir: string;
                               acq: ApplyLockAcquisition): string =
