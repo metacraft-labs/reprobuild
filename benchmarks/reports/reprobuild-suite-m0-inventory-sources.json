@@ -35395,7 +35395,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_remix_registry/tests/t_remix_registry_restart.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

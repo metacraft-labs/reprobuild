@@ -85,6 +85,30 @@ suite "Remix registry — restart and crash recovery":
     check verifyConsistency(before.treeSize, after.treeSize, before.rootHash,
       after.rootHash, reg.log.consistencyProof(int(before.treeSize), int(after.treeSize)))
 
+  test "a registrar that published more than once publishes and proves after a restart":
+    let root = createTempDir("remix-restart-", "")
+    defer: removeDir(root)
+    let cfg = dirs(root)
+    let spool = initSpool(cfg.spoolDir)
+    var reg = newRegistrar(cfg, logKey)
+    var sizes: seq[uint64]
+    proc grow() =
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      check reg.tick().mapIt(it.admitted) == @[true]
+      sizes.add latestCheckpoint(root).treeSize
+    for _ in 1 .. 2: grow()
+    # Nothing was ever signed at size 0, whatever lies in that folder.
+    writeFile(cfg.publishDir / "current" / "v1" / "checkpoint" / "0", "")
+    for _ in 1 .. 2:
+      reg = newRegistrar(cfg, logKey)
+      discard reg.tick()
+      grow()
+    check sizes == @[1'u64, 2, 3, 4]
+    # Whoever holds an old checkpoint gets the proof that this log extends it.
+    for old in sizes[0 ..< ^1]:
+      check fileExists(cfg.publishDir / "current" / "v1" / "consistency" / ($old & "-4"))
+    check capturedEvents(cfg.captureDir).len == 0
+
   test "a message claimed before a crash is processed after the restart":
     let root = createTempDir("remix-restart-", "")
     defer: removeDir(root)

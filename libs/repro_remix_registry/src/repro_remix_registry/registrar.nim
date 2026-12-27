@@ -406,6 +406,7 @@ proc publish(r: Registrar) =
     for sub in ["v1/checkpoint", "v1/consistency", "v1/index", "v1/policy",
                 "v1/keys", "v1/owners"]:
       if dirExists(prevGen / sub):
+        createDir(r.genDir / sub)
         for kind, f in walkDir(prevGen / sub):
           let dst = r.genDir / sub / f.extractFilename
           if kind == pcFile and not fileExists(dst):
@@ -495,6 +496,16 @@ proc reload(r: Registrar) =
       r.blobSizes[d] = uint64(getFileSize(path))
       r.blobAge[d] = 0
   r.dirty = r.records.len > 0
+  # The sizes signed before: whoever holds one of those checkpoints asks for
+  # the proof that this log extends it, and takes its absence for a split.
+  let signed = r.cfg.publishDir / "current" / "v1" / "checkpoint"
+  if dirExists(signed):
+    for kind, path in walkDir(signed):
+      let name = path.extractFilename
+      if kind == pcFile and name.len in 1 .. 18 and name.allCharsInSet(Digits):
+        let size = uint64(parseBiggestInt(name))
+        if size > 0: r.publishedSizes.add size
+    r.publishedSizes.sort
 
 proc newRegistrar*(cfg: RegistrarConfig; logKey: PeerKeypair): Registrar =
   var c = cfg
