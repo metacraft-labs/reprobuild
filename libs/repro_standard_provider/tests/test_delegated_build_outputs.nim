@@ -26,11 +26,18 @@
 ## Each case runs only where its toolchain is on PATH (a reasoned skip
 ## otherwise). Maven runs offline, so the pinned ``maven-help-plugin`` must
 ## be in the local repository (one online ``help:evaluate`` warms it).
+## The last suite checks that gate itself against a scratch user
+## (``repro_test_support/maven_gate_fixture``: stand-in ``mvn`` and
+## ``javac`` that are looked up, never run, and exit 97 if they were).
 
 import std/[net, os, osproc, streams, strtabs, strutils, tempfiles, times, unittest]
 import nimcrypto/[hash, sha2]
 import repro_test_support/reasoned_skip
 import repro_test_support
+import repro_test_support/maven_gate_fixture
+import repro_test_support/maven_help_plugin
+import repro_test_support/scoped_env
+import repro_core/process_env
 
 import repro_core
 import repro_provider_runtime
@@ -101,9 +108,7 @@ proc runTool(argv: seq[string]; cwd: string;
              env: openArray[(string, string)] = []): string =
   ## Runs a tool with the current environment plus `env`, failing the test
   ## with its output when it exits non-zero.
-  let environment = newStringTable(modeCaseSensitive)
-  for key, value in envPairs():
-    environment[key] = value
+  let environment = inheritedEnvTable()
   for (key, value) in env:
     environment[key] = value
   let process = startProcess(argv[0], workingDir = cwd, args = argv[1 .. ^1],
@@ -199,16 +204,9 @@ proc reproNim(packageName, uses, member: string): string =
 # --- toolchain gates --------------------------------------------------------
 
 proc mavenReady(): string =
-  ## "" when Maven can run this file's cases, else why not.
-  if findExe("mvn").len == 0 or findExe("javac").len == 0:
-    return "mvn or javac not on PATH"
-  let local = getHomeDir() / ".m2" / "repository" / "org" / "apache" /
-    "maven" / "plugins" / "maven-help-plugin" / "3.5.1"
-  if not dirExists(local):
-    return "maven-help-plugin 3.5.1 is not in the local repository " &
-      "(warm it once online: mvn " & MavenHelpEvaluate &
-      " -Dexpression=project.version -q -DforceStdout)"
-  ""
+  ## "" when Maven can run this file's cases, else why not: the gate every
+  ## offline Maven test shares (repro_test_support/maven_help_plugin).
+  mavenOfflineMissing()
 
 proc gradleReady(): string =
   if findExe("gradle").len == 0 or findExe("javac").len == 0:
@@ -904,3 +902,30 @@ suite "discovery fragments":
       "opaque-output\tbuild\tC:/w/obj\n" &
       "output\tbuild\tC:/w/bin/a.dll\n" &
       "optional-output\tbuild\t/w/a.pdb\n"
+
+suite "the Maven gate needs the pinned plugin's jar":
+  ## Against a scratch user (repro_test_support/maven_gate_fixture), so the
+  ## host's own Maven and local repository play no part.
+  proc gateFor(withJar: bool): string =
+    let root = createTempDir("repro-maven-gate-", "")
+    defer: removeDir(root)
+    let user = mavenGateUser(root, "3.5.1", withJar)
+    let env {.used.} = scopedEnv([("HOME", user.home),
+      ("USERPROFILE", user.home), ("PATH", user.path)])
+    mavenReady()
+
+  test "the plugin's failure markers alone do not make Maven ready":
+    let why = gateFor(withJar = false)
+    check "maven-help-plugin-3.5.1.jar is missing" in why
+    check "warm it once online" in why
+
+  test "CONTROL: the plugin's jar makes Maven ready":
+    check gateFor(withJar = true) == ""
+
+  test "the gate pins the plugin the convention runs":
+    when declared(MavenHelpPluginVersion):
+      check MavenHelpEvaluate == "org.apache.maven.plugins:" &
+        "maven-help-plugin:" & MavenHelpPluginVersion & ":evaluate"
+    else:
+      checkpoint("MavenHelpPluginVersion is not declared")
+      fail()

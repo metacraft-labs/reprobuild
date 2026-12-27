@@ -19,15 +19,21 @@
 ##
 ## Spawns the built ``repro`` (``build/bin/repro``) and the real tools; a
 ## case whose toolchain is not on PATH is skipped with its reason. Nothing
-## is mocked. Where the monitor loses events in a tool's runtime the edge is
-## never published, and only the first build can be checked (see the
-## comment at the check).
+## is mocked, apart from the last suite's stand-ins (below). Where the
+## monitor loses events in a tool's runtime the edge is never published,
+## and only the first build can be checked (see the comment at the check).
+## The last suite checks the Maven case's gate against a scratch user
+## (``repro_test_support/maven_gate_fixture``: stand-in ``mvn`` and ``javac``
+## that are looked up, never run, and exit 97 if they were).
 
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
 import std/[algorithm, json, os, osproc, sequtils, strutils, tables, tempfiles, unittest]
 import repro_test_support/reasoned_skip
+import repro_test_support/maven_gate_fixture
+import repro_test_support/maven_help_plugin
+import repro_test_support/scoped_env
 from repro_core/paths import extendedPath
 
 const reproBinary =
@@ -100,21 +106,13 @@ type Case = object
 proc mavenMissing(): string =
   ## "" when the Maven case can run here, else why not. The convention runs
   ## Maven OFFLINE and its output discovery runs the pinned
-  ## ``maven-help-plugin`` (java_maven.nim), so the plugin has to be in the
-  ## local repository already -- the same precondition, and the same reasoned
-  ## skip, as ``libs/repro_standard_provider/tests/
-  ## test_delegated_build_outputs.nim``'s ``mavenReady``. Without it the
-  ## first build fails before anything this file checks has happened.
-  if findExe("mvn").len == 0 or findExe("javac").len == 0:
-    return "mvn or javac not on PATH"
-  let local = getHomeDir() / ".m2" / "repository" / "org" / "apache" /
-    "maven" / "plugins" / "maven-help-plugin" / "3.5.1"
-  if not dirExists(local):
-    return "maven-help-plugin 3.5.1 is not in the local repository " &
-      "(warm it once online: mvn org.apache.maven.plugins:" &
-      "maven-help-plugin:3.5.1:evaluate -Dexpression=project.version " &
-      "-q -DforceStdout)"
-  ""
+  ## ``maven-help-plugin`` (java_maven.nim), so the plugin has to be usable
+  ## from the local repository already. That is the gate every offline Maven
+  ## test shares (repro_test_support/maven_help_plugin), as
+  ## ``libs/repro_standard_provider/tests/test_delegated_build_outputs.nim``'s
+  ## ``mavenReady`` does. Without it the first build fails before anything
+  ## this file checks has happened.
+  mavenOfflineMissing()
 
 proc cases(): seq[Case] =
   result.add(Case(name: "maven", buildId: "java-maven-package",
@@ -295,3 +293,22 @@ suite "a delegated build's output tree is restored from the cache":
             check dirExists(tree)
             if testCase.product.len > 0:
               check fileExists(project / testCase.product)
+
+suite "the Maven case's gate needs the pinned plugin's jar":
+  ## Against a scratch user (repro_test_support/maven_gate_fixture), so the
+  ## host's own Maven and local repository play no part.
+  proc gateFor(withJar: bool): string =
+    let root = createTempDir("repro-maven-gate-", "")
+    defer: removeDir(root)
+    let user = mavenGateUser(root, "3.5.1", withJar)
+    let env {.used.} = scopedEnv([("HOME", user.home),
+      ("USERPROFILE", user.home), ("PATH", user.path)])
+    mavenMissing()
+
+  test "the plugin's failure markers alone do not let the Maven case run":
+    let why = gateFor(withJar = false)
+    check "maven-help-plugin-3.5.1.jar is missing" in why
+    check "warm it once online" in why
+
+  test "CONTROL: the plugin's jar lets the Maven case run":
+    check gateFor(withJar = true) == ""
