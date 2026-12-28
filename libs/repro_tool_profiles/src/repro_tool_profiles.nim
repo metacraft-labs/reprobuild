@@ -2252,12 +2252,6 @@ proc nixMaterializationCachePath(storeRoot, key: string): string =
   storeRoot / "nix-materialization-cache" /
     (materializationKeyFileComponent(key) & ".rbnm")
 
-proc executableFileUsable(path: string): bool =
-  if not fileExists(extendedPath(path)):
-    return false
-  let permissions = getFilePermissions(extendedPath(path))
-  {fpUserExec, fpGroupExec, fpOthersExec}.anyIt(it in permissions)
-
 proc nixMaterializationProfileMatches(profile: PathOnlyToolProfile;
                                       useDef: InterfaceToolUse;
                                       plan: NixAcquisitionPlan): bool =
@@ -2283,17 +2277,21 @@ proc nixMaterializationProfileMatches(profile: PathOnlyToolProfile;
   if profile.realizationBoundary.len == 0 or
       not dirExists(extendedPath(profile.realizationBoundary)):
     return false
+  # The declared file is judged by the rule the resolution that wrote the
+  # record used: a header or a library needs no execute permission.
   if profile.resolvedExecutablePath.len == 0 or
-      not executableFileUsable(profile.resolvedExecutablePath):
+      profile.resolvedExecutablePath != executableInStorePath(
+        profile.selectedStorePath, profile.declaredExecutablePath):
     return false
   if profile.realizedStorePaths.len == 0:
     return false
   for storePath in profile.realizedStorePaths:
     if storePath.len == 0 or not dirExists(extendedPath(storePath)):
       return false
-  for searchPath in profile.pathSearchList:
-    if searchPath.len == 0 or not dirExists(extendedPath(searchPath)):
-      return false
+  # The list ``resolveNixTool`` writes, for a library too, which has no
+  # ``bin``: its contents are compared, not looked up on disk.
+  if profile.pathSearchList != @[profile.selectedStorePath / "bin"]:
+    return false
   if profile.profileFingerprint != profileFingerprintFor(profile):
     return false
   true
@@ -2334,7 +2332,6 @@ proc decodeNixMaterializationProfile(bytes: openArray[byte]):
       "trailing nix materialization receipt bytes")
 
 proc expandNixPropagatedStorePaths*(paths: var seq[string])
-proc expandNixProfilePropagatedPaths*(profile: var PathOnlyToolProfile)
 proc nixStorePathsCarryWrapperLibc*(storePaths: openArray[string];
                                     selectedStorePath: string): bool
 
@@ -2362,7 +2359,20 @@ proc readCachedNixMaterialization(storeRoot: string; useDef: InterfaceToolUse;
     if nixStorePathsCarryWrapperLibc(profile.realizedStorePaths,
         profile.selectedStorePath):
       return
-    expandNixProfilePropagatedPaths(profile)
+    # A record names the prefix its resolution registered in the tool store.
+    # In a store copied from elsewhere that prefix is still the other store's.
+    let ownPrefixes = storeRoot / "prefixes" & DirSep
+    if not profile.realizedStorePaths.anyIt(it.startsWith(ownPrefixes)):
+      return
+    # Sealed again over the executable's bytes as they are now, and otherwise
+    # served as it was written. Its search lists are complete, and a second
+    # ``expandNixProfilePropagatedPaths`` would add the tool store's prefix to
+    # them: another fingerprint than the first resolution's, and with it
+    # another key for every action of the unchanged tool. So nothing here
+    # repairs an old record: a change to the lists ``resolveNixTool`` builds
+    # must also raise ``NixMaterializationVersion``, or records written before
+    # it are served with the old lists.
+    refreshProfileIdentity(profile)
     return (hit: true, profile: profile)
   except CatchableError:
     return
@@ -2373,10 +2383,18 @@ proc writeCachedNixMaterialization(storeRoot: string; useDef: InterfaceToolUse;
                                    key: NixMaterializationKey) =
   if storeRoot.len == 0 or not key.cacheable:
     return
+  # A probe that timed out or did not start says something about the host at
+  # that moment, not about the tool. Recorded, it would be served for good.
+  if profile.probes.anyIt(it.timedOut or it.exitCode == -1):
+    return
   let path = nixMaterializationCachePath(storeRoot, key.key)
+  # Sealed here: ``resolveNixTool`` seals its result only after this call, and
+  # ``nixMaterializationProfileMatches`` refuses a record with no fingerprint.
+  var sealed = profile
+  refreshProfileIdentity(sealed)
   createDir(extendedPath(parentDir(path)))
   writeFile(extendedPath(path),
-    toByteString(encodeNixMaterializationProfile(profile)))
+    toByteString(encodeNixMaterializationProfile(sealed)))
 
 proc nixRealizationRootDir*(storeRoot: string; useDef: InterfaceToolUse;
                             plan: NixAcquisitionPlan): string =
@@ -2679,7 +2697,7 @@ proc pathProfileLacksNixDarwinSdkChannels*(
     expected.libraryPathList != profile.libraryPathList
 
 proc expandNixProfilePropagatedPaths*(profile: var PathOnlyToolProfile) =
-  ## Repair cached Nix profiles as well as fresh resolutions. Split
+  ## Complete a Nix profile whose lists lack its propagated outputs. Split
   ## development outputs commonly propagate the runtime output that
   ## owns their shared libraries; omitting it leaves LD_LIBRARY_PATH
   ## and embedded RPATHs pointed at an empty ``-dev/lib`` directory.
