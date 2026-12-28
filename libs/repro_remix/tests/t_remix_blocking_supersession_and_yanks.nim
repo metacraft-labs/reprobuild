@@ -52,7 +52,7 @@ proc yank(release: Digest32; k: PeerKeypair; supersedes = default(Digest32)): En
 
 proc genesis(k: PeerKeypair): Envelope =
   entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-    publicKey: @(k.publicKey), roles: {roleAuthor}), @[k])
+    publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k])
 
 proc idAt(l: LocalLog; pos: uint64): Digest32 = Digest32(decodeAndVerify(l.records[pos]).id)
 proc sid(e: Envelope): Digest32 = statementId(e)
@@ -87,7 +87,7 @@ suite "Remix — supersession and the blocking predicate":
     let s1 = policy(sbRelease, id, @["block"], supersedes = sid(s0), issuedAt = 2)
     discard l.append(s1)
     check l.decide(r).reason == rrBlockedByPolicy
-    let s2 = policy(sbRelease, id, @["allow"], supersedes = sid(s1), issuedAt = 3)
+    let s2 = policy(sbRelease, id, @[], supersedes = sid(s1), issuedAt = 3)
     discard l.append(s2)
     check l.decide(r).accepted
     let eff = effectiveStatements(l.state(trust))
@@ -106,7 +106,7 @@ suite "Remix — supersession and the blocking predicate":
     let id = l.idAt(r)
     let root = policy(sbRelease, id, @["block"], issuedAt = 1)
     discard l.append(root)
-    discard l.append(policy(sbRelease, id, @["allow"], supersedes = sid(root), issuedAt = 2))
+    discard l.append(policy(sbRelease, id, @[], supersedes = sid(root), issuedAt = 2))
     check l.decide(r).accepted
     # A second branch off the same root, logged later: the latest
     # non-displaced statement is in force.
@@ -123,7 +123,7 @@ suite "Remix — supersession and the blocking predicate":
     discard l.append(blk)
     # Under another policy that the trust configuration does not name as
     # the successor: ignored.
-    discard l.append(policy(sbRelease, id, @["allow"], supersedes = sid(blk),
+    discard l.append(policy(sbRelease, id, @[], supersedes = sid(blk),
                             issuedUnder = policyV2, issuedAt = 2))
     check l.decide(r).reason == rrBlockedByPolicy
     # Named as the successor: it lifts the block.
@@ -149,7 +149,7 @@ suite "Remix — supersession and the blocking predicate":
     # naming it can be logged first. Its edge is invalid: the block that
     # follows stays in force.
     let blk = policy(sbRelease, id, @["block"], issuedAt = 2)
-    discard l.append(policy(sbRelease, id, @["allow"], supersedes = sid(blk), issuedAt = 1))
+    discard l.append(policy(sbRelease, id, @[], supersedes = sid(blk), issuedAt = 1))
     discard l.append(blk)
     check l.decide(r).reason == rrBlockedByPolicy
     check not effectiveStatements(l.state(trust)).isDisplaced(sid(blk))
@@ -175,7 +175,7 @@ suite "Remix — supersession and the blocking predicate":
     let r = l.append(release("r", a))
     let id = l.idAt(r)
     discard l.append(policy(sbRelease, id, @["block"]))
-    discard l.append(policy(sbRelease, id, @["allow"], issuedUnder = d32(77)))
+    discard l.append(policy(sbRelease, id, @[], issuedUnder = d32(77)))
     check l.decide(r).reason == rrBlockedByPolicy
     var named = trust
     named.policySuccessors = @[(policyV1, d32(77))]
@@ -222,7 +222,7 @@ suite "Remix — the gate's monotonic state and yank rule":
     let a = generateKeypair()
     let recovery = generateKeypair()
     let g = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(a.publicKey), roles: {roleAuthor}, recoveryKeys: @[kid(recovery)],
+      publicKey: @(a.publicKey), roles: {roleAuthor, roleManage}, recoveryKeys: @[kid(recovery)],
       recoveryThreshold: 1), @[a])
     discard l.append(g)
     let r = l.append(release("r", a))
@@ -239,7 +239,25 @@ suite "Remix — the gate's monotonic state and yank rule":
     check l.decide(r).accepted
     check l.plan(@[r]).reasons == @[rrYanked]
 
-  test "a yank its named issuer did not sign displaces nothing":
+  test "a yank by a stolen, later revoked key has no effect":
+    var l = initLocalLog(logKey)
+    let a = generateKeypair()
+    let recovery = generateKeypair()
+    let g = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
+      publicKey: @(a.publicKey), roles: {roleAuthor, roleManage}, recoveryKeys: @[kid(recovery)],
+      recoveryThreshold: 1), @[a])
+    discard l.append(g)
+    let r = l.append(release("r", a))
+    check l.plan(@[r]).reasons.len == 0
+    let stolenFrom = uint64(l.size)
+    discard l.append(yank(l.idAt(r), a))
+    check l.plan(@[r]).reasons == @[rrYanked]
+    discard l.append(entrySigned(KeyLogEntry(principal: kid(a), sequence: 1,
+      previous: envelopeIdentity(g), operation: klRevokeKey, target: kid(a),
+      compromisedFrom: stolenFrom), @[recovery]))
+    check l.plan(@[r]).reasons.len == 0
+
+  test "a yank its named issuer did not sign refuses the log's state":
     var l = initLocalLog(logKey)
     let a = generateKeypair()
     discard l.append(genesis(a))
@@ -250,7 +268,10 @@ suite "Remix — the gate's monotonic state and yank rule":
       subject: l.idAt(r), issuer: kid(a), supersedes: sid(first)))
     forged.signEnvelope(generateKeypair())
     discard l.append(forged)
-    check l.plan(@[r]).reasons == @[rrYanked]
+    var why = ""
+    try: discard l.plan(@[r])
+    except RemixError as e: why = $e.reason
+    check why == $rrMissingAuthorSignature
 
   test "a snapshot older than one already verified is stale (falsifier 9)":
     var l = initLocalLog(logKey)
@@ -350,10 +371,10 @@ suite "Remix — the gate's monotonic state and yank rule":
     named.policySuccessors = @[(policyV1, policyV2)]
     # A later verdict under an unrelated policy does not hide it, even one
     # that claims to supersede it. The successor's lifts it either way.
-    discard l.append(policy(sbRelease, id, @["allow"], issuedUnder = policyV2, issuedAt = 2))
+    discard l.append(policy(sbRelease, id, @[], issuedUnder = policyV2, issuedAt = 2))
     check warned() == @[sid(warning)]
     check warned(named).len == 0
-    discard l.append(policy(sbRelease, id, @["allow"], supersedes = sid(warning),
+    discard l.append(policy(sbRelease, id, @[], supersedes = sid(warning),
                             issuedUnder = policyV2, issuedAt = 3))
     check warned() == @[sid(warning)]
     check l.plan(@[r]).warnings == @[sid(warning)]
@@ -363,7 +384,7 @@ suite "Remix — the gate's monotonic state and yank rule":
     discard l.append(other)
     check warned().len == 2 and sid(warning) in warned() and sid(other) in warned()
     # The issuing policy lifts its own, without naming it, and only that.
-    discard l.append(policy(sbRelease, id, @["allow"], issuedAt = 5))
+    discard l.append(policy(sbRelease, id, @[], issuedAt = 5))
     check warned() == @[sid(other)]
 
   test "a revocation neither warns nor lifts a warning":
@@ -377,11 +398,9 @@ suite "Remix — the gate's monotonic state and yank rule":
         subject: id, scope: scope, policy: policyV1, issuedAt: at))
       result.signEnvelope(policyA)
       result.signEnvelope(policyB)
-    discard l.append(revocation(@["warn"], 1))
-    check effectiveStatements(l.state(trust)).warnings(id).len == 0
-    check not stateForStatement(Statement(kind: skRevocation, scope: @["warn"]))[0]
+    expect RemixError: discard revocation(@["warn"], 1)
     check stateForStatement(Statement(kind: skVerdict, scope: @["warn"])) == (true, vsWarning)
     let warning = policy(sbRelease, id, @["warn"], issuedAt = 2)
     discard l.append(warning)
-    discard l.append(revocation(@["allow"], 3))
+    discard l.append(revocation(@[], 3))
     check effectiveStatements(l.state(trust)).warnings(id) == @[sid(warning)]

@@ -130,8 +130,7 @@ proc committedPolicy*(ev: SecurityEvidence): seq[Envelope] =
   ## The quorum-kind policy statements among the committed records.
   for rec in ev.committed:
     let env = decodeEnvelope(rec.envelopeBytes)
-    if env.recordKind == rkStatement and
-       decodeStatement(env.body).kind in {skVerdict, skRevocation, skModeration}:
+    if env.recordKind == rkStatement and committedStatement(env).kind in PolicyKinds:
       result.add env
 
 proc exportOffline*(fetch: Fetch; release: Digest32; trust: TrustConfig): seq[byte] =
@@ -198,7 +197,8 @@ proc planFromOffline*(bundleBytes: openArray[byte]; release: Digest32;
     case e.kind
     of bekStatementEnvelope:
       let env = decodeEnvelope(e.bytes)
-      let st = decodeStatement(env.body)
+      let st = try: decodeStatement(env.body)
+               except RemixError: continue     # a committed one is read below
       if st.kind == skLogCheckpoint and st.subject in trust.logKeys:
         if haveCheckpoint:
           refuse(rrDuplicate, "an offline bundle carries one checkpoint per trusted log")
@@ -244,8 +244,10 @@ proc planFromOffline*(bundleBytes: openArray[byte]; release: Digest32;
     let id = envelopeIdentity(env)
     # Checkpoints and witness statements are trust anchors, verified under
     # configured keys and never by inclusion in the tree they attest.
-    if env.recordKind == rkStatement and
-       decodeStatement(env.body).kind in {skLogCheckpoint, skWitness}: continue
+    if env.recordKind == rkStatement and id notin committedIds:
+      let st = try: decodeStatement(env.body)
+               except RemixError: continue   # no effect; a committed one is read
+      if st.kind in {skLogCheckpoint, skWitness}: continue
     let p = proofFor(env.recordKind, id)
     let rec = LoggedRecord(envelopeBytes: e.bytes, index: p.leafIndex, proof: p.path)
     if id in committedIds: ev.committed.add rec
@@ -283,7 +285,8 @@ proc planFromOffline*(bundleBytes: openArray[byte]; release: Digest32;
 # ---------------------------------------------------------------------------
 
 proc judgeAsGate(fetch: Fetch; accepted: AcceptedRelease; trust: TrustConfig;
-                 view: var ReleaseView) =
+                 view: var ReleaseView):
+    tuple[security: SecurityState, authors: HashSet[Digest32]] =
   ## Whether the install gate refuses the release, judged as the gate does:
   ## the release and each of its ancestors is accepted on its own. Of
   ## several refusals the view shows one: a block before any other, and the
@@ -328,6 +331,11 @@ proc judgeAsGate(fetch: Fetch; accepted: AcceptedRelease; trust: TrustConfig;
       (Digest32(id) in parents, parents.getOrDefault(Digest32(id))))
   if not lineage.isComplete:
     offer(4): view.refusal = rrIncompleteLineage
+  result.security = security
+  for m in manifests:
+    for key in m.authors:
+      let (known, principal) = security.ownerOf(key)
+      if known: result.authors.incl principal
 
 proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
               localPlatform: string): ReleaseView =
@@ -336,17 +344,19 @@ proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
   ## statements, supersession from its name's history, and
   ## platform compatibility. Both desktop and web build views only here.
   let accepted = fetchAndAccept(fetch, release, trust)
-  judgeAsGate(fetch, accepted, trust, result)
+  let (security, authors) = judgeAsGate(fetch, accepted, trust, result)
+  var taken: Table[Digest32, Statement]
+    ## Reviews and vouches so far, for one that is withdrawn later.
   for b in decodeEnvelopeList(fetch.must("/v1/release/" & toHex(release) & "/statements")):
     let env = decodeEnvelope(b)
-    let st = decodeStatement(env.body)
-    case st.kind
-    of skVerdict, skRevocation, skModeration:
-      # Policy counts only under quorum, exactly as at the gate.
-      try:
-        if not env.meetsQuorum(trust): continue
+    let st =
+      try: decodeStatement(env.body)
       except RemixError:
+        inc result.notUnderstood
         continue
+    case st.kind
+    of skVerdict, skRevocation, skYank:
+      continue     # below, from what the gate reads
     of skPublication, skLogCheckpoint, skWitness:
       continue
     else:
@@ -356,8 +366,28 @@ proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
         if verifiedSigners(env) != @[st.issuer]: continue
       except RemixError:
         continue
+      # An author of the release or of an ancestor says nothing about it.
+      if st.kind in {skReview, skVouch, skAttestedInference}:
+        let (known, principal) = security.ownerOf(st.issuer)
+        if known and principal in authors: continue
+      # A later statement of the same issuer takes back the one it names.
+      let named = taken.getOrDefault(st.supersedes)
+      if named.kind == st.kind and named.issuer == st.issuer and named.subject == st.subject:
+        let at = result.statements.find(named)
+        if at >= 0: result.statements.delete at
+      if st.kind in {skReview, skVouch}: taken[envelopeIdentity(env)] = st
+      if st.isWithdrawal: continue
     result.statements.add st
   let m = accepted.manifest
+  # Blocks, warnings and yanks count here exactly as at the gate: under
+  # quorum, not lifted, and also when this version can't read them whole.
+  let effective = effectiveStatements(security)
+  var standing: HashSet[Digest32]
+  for id in effective.policyBlocks(release, @[]): standing.incl id
+  for id in effective.warnings(release): standing.incl id
+  for id in effective.yanksOf(security, release, m.authors): standing.incl id
+  for (env, _) in security.policyStatements & security.yanks:
+    if envelopeIdentity(env) in standing: result.statements.add committedStatement(env)
   let slash = m.remixName.find('/')
   let (status, names) = fetch("/v1/name/" & m.remixName[0 ..< slash] & "/" &
                               m.remixName[slash + 1 .. ^1])

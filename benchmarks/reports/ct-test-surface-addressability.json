@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25097,
-      "suite": 5891
+      "case": 25127,
+      "suite": 5896
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29941,
+      "nim-unittest": 29976,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 30988,
+    "itemsTotal": 31023,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -582,22 +582,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.25,
-    "caseItemsInCatalog": 25097,
-    "casesAddressableThroughTheSurface": 23757,
+    "caseCoveragePercent": 98.26,
+    "caseItemsInCatalog": 25127,
+    "casesAddressableThroughTheSurface": 23787,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25061,
+    "distinctCaseIdentities": 25091,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3728,
-      "compared": 3738,
+      "agree": 3730,
+      "compared": 3740,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3738,
+    "sourcesAddressableThroughTheSurface": 3740,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3746,
-    "trackedStaticCaseCount": 24179
+    "trackedNimSuiteSources": 3748,
+    "trackedStaticCaseCount": 24209
   },
   "schemaVersion": 2,
   "surface": {
@@ -1953,8 +1953,10 @@
     "libs/repro_remix/tests/t_remix_manifest_field_rules.nim",
     "libs/repro_remix/tests/t_remix_negative_safety_blocks_all_install_paths.nim",
     "libs/repro_remix/tests/t_remix_plan_states_and_rollback.nim",
+    "libs/repro_remix/tests/t_remix_protocol_vectors.nim",
     "libs/repro_remix/tests/t_remix_resolution_authors_are_gated.nim",
     "libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim",
+    "libs/repro_remix/tests/t_remix_statement_table.nim",
     "libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim",
     "libs/repro_remix/tests/t_remix_witnesses_and_mirror_origin.nim",
     "libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim",

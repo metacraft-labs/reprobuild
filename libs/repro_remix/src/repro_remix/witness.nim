@@ -40,6 +40,10 @@ proc projectionMatches*(records: openArray[seq[byte]]; cp: Envelope): bool =
   if st.kind != skLogCheckpoint or st.treeSize > uint64(records.len): return false
   let n = int(st.treeSize)
   if rootOf(records, n) != st.rootHash: return false
+  # What it can't read may belong into the lists.
+  for i in 0 ..< n:
+    let env = decodeEnvelope(records[i])
+    if env.recordKind == rkStatement and not outsideList(env.body): return false
   var mine: seq[string]
   for item in securityScope(projectRecords(records, n)): mine.add item
   var theirs: seq[string]
@@ -66,8 +70,8 @@ proc attest*(key: PeerKeypair; records: openArray[seq[byte]]; cp: Envelope;
     let p = verifyCheckpoint(last, @[trustedLog])
     if p.treeSize <= c.treeSize and rootOf(records, int(p.treeSize)) == p.rootHash:
       scope.add "append-only"
+  if scope.len == 0:
+    return (false, Envelope())          # `projection` alone says too little
   if projectionMatches(records, cp):
     scope.add "projection"
-  if scope.len == 0:
-    return (false, Envelope())
   (true, newWitnessStatement(cp, key, scope))

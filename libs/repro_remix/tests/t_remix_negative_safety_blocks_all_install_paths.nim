@@ -55,7 +55,7 @@ let backup = generateKeypair()
 # The backup key is also the recovery set, so its revocation below can
 # declare a window reaching back before its own position.
 let genesis = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-  publicKey: @(author.publicKey), roles: {roleAuthor},
+  publicKey: @(author.publicKey), roles: {roleAuthor, roleManage},
   recoveryKeys: @[kid(backup)], recoveryThreshold: 1), @[author])
 let addBackup = entrySigned(KeyLogEntry(principal: kid(author), sequence: 1,
   previous: envelopeIdentity(genesis), operation: klAddKey, algorithm: saEcdsaP256,

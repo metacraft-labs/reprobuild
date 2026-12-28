@@ -50,7 +50,7 @@ proc checkpoint(w: World; size = -1; key = logKey): Envelope =
   let n = (if size < 0: w.log.size else: size)
   result = newStatementEnvelope(Statement(kind: skLogCheckpoint,
     subjectKind: sbLog, subject: kid(key), treeSize: uint64(n),
-    rootHash: w.log.root(n)))
+    rootHash: w.log.root(n), scope: securityScope(projectRecords(w.records, n))))
   result.signEnvelope(key)
 
 proc release(name: string; signer: PeerKeypair): Envelope =
@@ -82,11 +82,13 @@ proc keyEntries(w: var World; envs: seq[Envelope]): seq[(Envelope, uint64)] =
 
 proc genesisOf(k: PeerKeypair; roles: set[Role] = {roleAuthor}): Envelope =
   entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-    publicKey: @(k.publicKey), roles: roles), @[k])
+    publicKey: @(k.publicKey), roles: roles + {roleManage}), @[k])
 
-proc policyStatement(kind: StatementKind; signers: seq[PeerKeypair]): Envelope =
+proc policyStatement(kind: StatementKind; signers: seq[PeerKeypair];
+                     scope = @["block"]): Envelope =
   result = newStatementEnvelope(Statement(kind: kind,
-    subjectKind: sbRelease, subject: d32(7), scope: @["block"]))
+    subjectKind: sbRelease, subject: d32(7), scope: scope,
+    issuer: (if kind in PersonalKinds: d32(8) else: default(Digest32))))
   for s in signers: result.signEnvelope(s)
 
 suite "Remix transparency log — proof edges":
@@ -138,8 +140,9 @@ suite "Remix statements — quorum, checkpoint order and equivocation":
   test "a quorum of policy keys on a non-policy statement is refused":
     check verifyQuorum(policyStatement(skVerdict, @[policyA, policyB]),
       trust.policyKeys, 2).kind == skVerdict
-    for kind in [skReview, skVouch, skYank, skPublication]:
-      let env = policyStatement(kind, @[policyA, policyB, policyC])
+    for (kind, scope) in {skReview: @["files"], skVouch: @["files"], skYank: @[],
+                          skPublication: @[]}:
+      let env = policyStatement(kind, @[policyA, policyB, policyC], scope)
       check refusal(proc () = discard verifyQuorum(env, trust.policyKeys, 2)) ==
         $rrForbiddenContent
 
@@ -198,6 +201,96 @@ suite "Remix key logs — activation, roles and re-adding keys":
     check not d.accepted
     check d.reason == rrInactiveKey
     check w.decide(onTime).accepted
+
+  test "a field that the operation doesn't use has to be empty, one it uses filled":
+    let k = generateKeypair()
+    let key = @(k.publicKey)
+    proc made(e: KeyLogEntry): string =
+      refusal(proc () = doAssert decodeKeyLogEntry(encodeKeyLogEntry(e)).operation == e.operation)
+    let genesis = KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256, publicKey: key,
+      roles: {roleAuthor, roleManage}, recoveryKeys: @[d32(1)], recoveryThreshold: 1)
+    let added = KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: key,
+      roles: {roleAuthor})
+    let removed = KeyLogEntry(operation: klRemoveKey, target: d32(1))
+    let revoked = KeyLogEntry(operation: klRevokeKey, target: d32(1), compromisedFrom: 3)
+    let recovery = KeyLogEntry(operation: klSetRecovery, recoveryKeys: @[d32(1)],
+      recoveryThreshold: 1)
+    for e in [genesis, added, removed, revoked, recovery]: check made(e) == "accepted"
+    var bad = genesis
+    bad.roles = {roleAuthor}
+    check made(bad) == $rrMalformed
+    for e in [genesis, added, recovery]:
+      bad = e
+      bad.target = d32(1)
+      check made(bad) == $rrNonCanonical
+    for e in [removed, revoked]:
+      bad = e
+      bad.target = default(Digest32)
+      check made(bad) == $rrNonCanonical
+    for e in [genesis, added, removed, recovery]:
+      bad = e
+      bad.compromisedFrom = 1
+      check made(bad) == $rrNonCanonical
+    for e in [added, removed, revoked]:
+      bad = e
+      bad.recoveryKeys = @[d32(1)]
+      bad.recoveryThreshold = 1
+      check made(bad) == $rrNonCanonical
+    for e in [removed, revoked, recovery]:
+      bad = e
+      bad.roles = {roleAuthor}
+      check made(bad) == $rrNonCanonical
+    bad = recovery
+    bad.recoveryThreshold = 2
+    check made(bad) != "accepted"
+    bad.recoveryKeys = @[]
+    bad.recoveryThreshold = 0
+    check made(bad) == "accepted"
+
+  test "a second genesis entry refuses the whole log":
+    let k = generateKeypair()
+    let first = genesisOf(k)
+    let second = entrySigned(KeyLogEntry(principal: kid(k), sequence: 1,
+      previous: envelopeIdentity(first), operation: klGenesis, algorithm: saEcdsaP256,
+      publicKey: @(k.publicKey), roles: {roleManage}), @[k])
+    check replayKeyLog(@[(first, 0'u64)]).voided.len == 0
+    check refusal(proc () = discard replayKeyLog(@[(first, 0'u64), (second, 1'u64)])) ==
+      $rrMalformed
+
+  test "the last way to write an entry can't be given up, and a void attempt changes nothing":
+    let owner = generateKeypair()
+    let recovery = generateKeypair()
+    let next = generateKeypair()
+    var chain = @[(entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
+      publicKey: @(owner.publicKey), roles: {roleAuthor, roleManage},
+      recoveryKeys: @[kid(recovery)], recoveryThreshold: 1), @[owner]), 0'u64)]
+    proc add(e: KeyLogEntry; signers: seq[PeerKeypair]) =
+      var entry = e
+      entry.principal = kid(owner)
+      entry.sequence = uint64(chain.len)
+      entry.previous = envelopeIdentity(chain[^1][0])
+      chain.add (entrySigned(entry, signers), uint64(chain.len))
+    let giveUp = KeyLogEntry(operation: klSetRecovery)
+    let kept = chain
+    add(giveUp, @[recovery])                       # the owner's key remains
+    check replayKeyLog(chain).voided.len == 0
+    check replayKeyLog(chain).recoveryThreshold == 0
+    add(KeyLogEntry(operation: klRemoveKey, target: kid(owner)), @[owner])
+    check replayKeyLog(chain).voided == @[2'u64]
+    chain = kept
+    add(KeyLogEntry(operation: klRemoveKey, target: kid(owner)), @[owner])
+    add(giveUp, @[recovery])                       # nobody would remain
+    check replayKeyLog(chain).voided == @[2'u64]
+    # So the recovery key still counts, for what comes later and for a
+    # window that starts in the past.
+    add(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: @(next.publicKey),
+      roles: {roleManage}), @[recovery, next])
+    add(KeyLogEntry(operation: klRevokeKey, target: kid(owner), compromisedFrom: 1), @[recovery])
+    let p = replayKeyLog(chain)
+    check p.voided == @[1'u64, 2]                  # the removal fell into the window
+    check p.keyActiveAt(kid(next), 5, {roleManage})
+    check not p.keyActiveAt(kid(owner), 1, {roleAuthor})
+    check p.keyActiveAt(kid(owner), 0, {roleAuthor})
 
   test "a key is active only in the roles it was given":
     var w: World

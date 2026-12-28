@@ -9,7 +9,7 @@
 ## refusal code, statement kind or conflict class without deciding how a
 ## user sees it fails to compile — the mechanical half of the coverage rule.
 
-import std/algorithm
+import std/[algorithm, sequtils]
 
 import ./types
 import ./statements
@@ -97,6 +97,9 @@ type
       ## Set when the refusal is a block.
     ancestor*: Digest32
       ## With `bcAncestor`: which one.
+    notUnderstood*: int
+      ## Statements about it that this version can't read; they have no
+      ## effect, except as the gate decides, and are shown as such.
     statements*: seq[Statement]
       ## Statements about this release (quorum and signatures verified by
       ## the caller).
@@ -115,9 +118,9 @@ proc info*(s: VisibleState): StateInfo =
     explanation: "Not enough evidence yet to judge this release.")
   of vsLowConfidence: StateInfo(axis: axConfidence, gate: gAllowWithWarning,
     explanation: "Some evidence, from few independent sources.")
-  of vsReviewed: StateInfo(axis: axConfidence, gate: gAllow,
-    explanation: "Reviewed within the stated scope by credible reviewers.")
-  of vsCertifiedReview: StateInfo(axis: axConfidence, gate: gAllow,
+  of vsReviewed: StateInfo(axis: axConfidence, gate: gAllowWithWarning,
+    explanation: "Someone other than its authors reviewed the stated scope; read what they found.")
+  of vsCertifiedReview: StateInfo(axis: axConfidence, gate: gAllowWithWarning,
     explanation: "Includes an attested automated review within its stated scope.")
   of vsWarning: StateInfo(axis: axSafety, gate: gAllowWithAcknowledgement,
     explanation: "Open concerns exist; read them before installing.")
@@ -194,20 +197,18 @@ proc stateForStatement*(st: Statement): (bool, VisibleState) =
   case st.kind
   of skVerdict:
     if "warn" in st.scope: (true, vsWarning) else: (false, vsUnknown)
-  of skRevocation, skModeration, skKeyRevocation:
-    # Only a verdict warns: the gate asks for no acknowledgement of these.
+  of skRevocation:
+    # Only a verdict warns: the gate asks for no acknowledgement of this.
     # Whether a release is blocked or revoked depends on later statements,
     # its log position and its ancestors too, so only the gate's refusal
     # shows it (`stateForRefused`).
     (false, vsUnknown)
   of skYank: (true, vsYanked)
   of skWitness: (false, vsUnknown)
-  of skReview, skVouch: (true, vsReviewed)
+  of skReview: (not st.isWithdrawal, vsReviewed)
+  of skVouch: (not st.isWithdrawal, vsLowConfidence)
   of skAttestedInference: (true, vsCertifiedReview)
-  of skVulnerabilityClaim:
-    if "embargoed" in st.scope: (true, vsEmbargoedClaim) else: (true, vsWarning)
-  of skPublication, skBuildEvidence, skTestEvidence, skKeyRotation,
-     skLogCheckpoint:
+  of skPublication, skBuildEvidence, skTestEvidence, skLogCheckpoint:
     (false, vsUnknown)
 
 proc decisionForConflict*(c: ConflictClass): JourneyDecision =
@@ -224,25 +225,20 @@ proc deriveStates*(v: ReleaseView): seq[VisibleState] =
   ## All states that apply, most severe first, without duplicates.
   if v.refused:
     result.add stateForRefused(v)
-  var reviews = 0
   for st in v.statements:
     let (has, s) = stateForStatement(st)
     if has:
-      if s == vsReviewed: inc reviews
       if s notin result: result.add s
   if v.incompatibleAxis.len > 0 and vsIncompatible notin result:
     result.add vsIncompatible
   if v.missingEvidence.len > 0 and vsEvidenceUnavailable notin result:
     result.add vsEvidenceUnavailable
   if v.superseded: result.add vsSuperseded
-  # Confidence: no review is `unknown`, one independent review is still
-  # `low-confidence`; `reviewed` needs two (Trust And Reputation will
-  # replace this rule with its credibility model).
-  if vsCertifiedReview notin result:
-    if reviews == 0: result.add vsUnknown
-    elif reviews == 1:
-      result.add vsLowConfidence
-      result.delete(result.find(vsReviewed))
+  # A review says what was looked at and a vouch may be anybody's, so no
+  # state of confidence ends the warning.
+  if vsReviewed in result or vsCertifiedReview in result:
+    result.keepItIf(it != vsLowConfidence)
+  elif vsLowConfidence notin result: result.add vsUnknown
   result.sort(proc (a, b: VisibleState): int = cmp(ord(a), ord(b)))
 
 proc decisionForRecordKind*(k: RecordKind): JourneyDecision =
@@ -258,14 +254,17 @@ proc fixtureViews*(): seq[(string, ReleaseView)] =
   ## are round-tripped through the real codec, so a fixture cannot carry a
   ## statement the protocol would refuse. Used by the coverage check and as
   ## the seed of the UI fixture dataset.
-  proc st(kind: StatementKind; scope: seq[string] = @[]): Statement =
-    let s = Statement(kind: kind, subjectKind: sbRelease, scope: scope)
+  proc st(kind: StatementKind; scope: seq[string] = @[]; by = 1'u8): Statement =
+    var s = Statement(kind: kind, subjectKind: sbRelease, scope: scope)
+    if kind in PersonalKinds: s.issuer[0] = by
     decodeStatement(encodeStatement(s))
   result = @[
     ("new release, no evidence", ReleaseView()),
-    ("one review", ReleaseView(statements: @[st(skReview)])),
-    ("two reviews", ReleaseView(statements: @[st(skReview), st(skVouch)])),
-    ("attested review", ReleaseView(statements: @[st(skAttestedInference)])),
+    ("one review", ReleaseView(statements: @[st(skReview, @["files"])])),
+    ("one vouch", ReleaseView(statements: @[st(skVouch, @["files"])])),
+    ("a review and a vouch", ReleaseView(statements: @[st(skReview, @["files"], 1),
+      st(skVouch, @["files"], 2)])),
+    ("attested review", ReleaseView(statements: @[st(skAttestedInference, @["files"])])),
     ("open concern", ReleaseView(statements: @[st(skVerdict, @["warn"])])),
     ("blocked by verdict", ReleaseView(refused: true, refusal: rrBlockedByPolicy,
       cause: bcRelease,
@@ -283,7 +282,6 @@ proc fixtureViews*(): seq[(string, ReleaseView)] =
     ("ancestor missing", ReleaseView(refused: true, refusal: rrIncompleteLineage)),
     ("evidence unreachable", ReleaseView(missingEvidence: @["build report"],
       missingEvidenceGates: false)),
-    ("embargoed claim", ReleaseView(statements: @[st(skVulnerabilityClaim, @["embargoed"])])),
   ]
 
 proc withStalePolicy*(states: seq[VisibleState]): seq[VisibleState] =

@@ -32,7 +32,7 @@ let trust = TrustConfig(logKeys: @[kid(logKey)])
 
 proc genesis(k: PeerKeypair): seq[byte] =
   encodeEnvelope(entrySigned(KeyLogEntry(operation: klGenesis,
-    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor}), @[k]))
+    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k]))
 
 proc patchBlob(name: string): seq[byte] =
   bytesOf("--- a/" & name & ".css\n+++ b/" & name & ".css\n@@ -1,1 +1,1 @@\n-a\n+b\n")

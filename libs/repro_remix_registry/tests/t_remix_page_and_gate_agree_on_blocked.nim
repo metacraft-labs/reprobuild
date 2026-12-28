@@ -78,7 +78,7 @@ suite "Remix registry — a page and the install gate agree on what is blocked":
   var last: Envelope
   for (k, recovery) in [(alice, @[]), (outcast, @[]), (careless, @[kid(spare)])]:
     last = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(k.publicKey), roles: {roleAuthor}, recoveryKeys: recovery,
+      publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}, recoveryKeys: recovery,
       recoveryThreshold: uint8(recovery.len)), @[k])
     post(encodeEnvelope(last))
     let path = "/v1/key-log/" & toHex(kid(k))
@@ -103,16 +103,15 @@ suite "Remix registry — a page and the install gate agree on what is blocked":
   releases["nothing"] = (publish("nothing"), bcNone)
   let verdict = says("verdict", skVerdict, "block", bcRelease)
   discard says("revocation", skRevocation, "block", bcRelease)
-  discard says("moderation", skModeration, "block")
   discard says("warning", skVerdict, "warn")
   let lifted = says("lifted", skVerdict, "block")
-  discard decree(skVerdict, lifted, @["note"])
+  discard decree(skVerdict, lifted, @[])
   let replaced = publish("replaced")
   releases["replaced"] = (replaced, bcNone)
   let first = decree(skVerdict, replaced, @["block"])
-  discard decree(skVerdict, replaced, @["note"], supersedes = first)
+  discard decree(skVerdict, replaced, @[], supersedes = first)
   let again = says("again", skVerdict, "block", bcRelease)
-  discard decree(skRevocation, again, @["note"])     # another kind lifts nothing
+  discard decree(skRevocation, again, @[])     # another kind lifts nothing
   let byOutcast = publish("author", outcast)
   releases["author"] = (byOutcast, bcAuthorKey)
   discard decree(skVerdict, kid(outcast), @["block"], about = sbKey)
@@ -185,6 +184,75 @@ suite "Remix registry — a page and the install gate agree on what is blocked":
     discard decree(skVerdict, child, @["block"])
     let after = viewFor(other, child, trust, "x86_64-linux")
     check (after.refused, after.cause, after.refusal) == (true, bcRelease, rrBlockedByPolicy)
+
+suite "Remix registry — a page shows only what counts":
+
+  let release = publish("reviewed")
+  let served = "/v1/release/" & toHex(release) & "/statements"
+  proc listed(): int = decodeEnvelopeList(fetch(served)[1]).len
+  proc reviews(): seq[Digest32] =
+    viewFor(fetch, release, trust, "x86_64-linux").statements.filterIt(
+      it.kind == skReview).mapIt(it.issuer)
+  let reviewers = [generateKeypair(), generateKeypair()]
+  for k in reviewers:
+    post(encodeEnvelope(entrySigned(KeyLogEntry(operation: klGenesis,
+      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleReviewer, roleManage}), @[k])))
+    let path = "/v1/key-log/" & toHex(kid(k))
+    until("reviewer", proc (): bool = fetch(path)[0] == 200)
+
+  proc review(k: PeerKeypair; scope: seq[string]; supersedes = default(Digest32)): Digest32 =
+    let before = listed()
+    var env = newStatementEnvelope(Statement(kind: skReview, subjectKind: sbRelease,
+      subject: release, issuer: kid(k), scope: scope, supersedes: supersedes))
+    env.signEnvelope(k)
+    post(encodeEnvelope(env))
+    until("review", proc (): bool = listed() > before)
+    statementId(env)
+
+  test "a review is taken back or replaced by its own issuer only":
+    let first = review(reviewers[0], @["files"])
+    check reviews() == @[kid(reviewers[0])]
+    discard review(reviewers[1], @[], supersedes = first)
+    check reviews() == @[kid(reviewers[0])]
+    let second = review(reviewers[0], @["files", "packages"], supersedes = first)
+    check reviews() == @[kid(reviewers[0])]
+    discard review(reviewers[0], @[], supersedes = second)
+    check reviews().len == 0
+
+  test "a statement this version can't read is counted and has no effect":
+    let before = viewFor(fetch, release, trust, "x86_64-linux")
+    check before.notUnderstood == 0
+    var body = encodeStatement(Statement(kind: skReview, subjectKind: sbRelease,
+      subject: release, issuer: kid(reviewers[0]), scope: @["files"], issuedAt: 9))
+    body[0] = 6                                      # `vulnerability-claim`
+    var env = Envelope(schemaVersion: RemixSchemaVersion, recordKind: rkStatement, body: body)
+    env.signEnvelope(reviewers[0])
+    let newer: Fetch = proc (path: string): (int, seq[byte]) =
+      result = fetch(path)
+      if path == served:
+        result[1] = encodeEnvelopeList(decodeEnvelopeList(result[1]) & @[encodeEnvelope(env)])
+    let view = viewFor(newer, release, trust, "x86_64-linux")
+    check view.notUnderstood == 1
+    check view.statements == before.statements
+    check view.refused == before.refused
+
+  test "an author's review of the release or of what builds on it has no effect":
+    # No honest registry logs one, so it is added to what this one serves.
+    let child = publish("child-of-reviewed", k = outcast, parents = @[release])
+    let path = "/v1/release/" & toHex(child) & "/statements"
+    proc shown(by: PeerKeypair; kind: StatementKind): int =
+      var env = newStatementEnvelope(Statement(kind: kind, subjectKind: sbRelease,
+        subject: child, issuer: kid(by), scope: @["files"]))
+      env.signEnvelope(by)
+      let other: Fetch = proc (p: string): (int, seq[byte]) =
+        result = fetch(p)
+        if p == path:
+          result[1] = encodeEnvelopeList(decodeEnvelopeList(result[1]) & @[encodeEnvelope(env)])
+      viewFor(other, child, trust, "x86_64-linux").statements.len
+    for kind in [skReview, skVouch, skAttestedInference]:
+      check shown(reviewers[0], kind) == 1
+      check shown(outcast, kind) == 0
+      check shown(alice, kind) == 0
 
   h.stopDouble()
   removeDir(root)
