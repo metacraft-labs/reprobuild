@@ -348,12 +348,19 @@ proc checkOriginal(o: OriginalRef; field: string) =
   checkIdent(o.catalogRemote, field & ".catalogRemote")
   checkRevision(o.catalogRevision, field & ".catalogRevision")
 
-proc checkBlob(b: BlobRef; field: string; maxSize = MaxBlobBytes) =
+proc checkBlob*(b: BlobRef; field: string; maxSize = MaxBlobBytes) =
   checkIdent(b.mediaType, field & ".mediaType")
   if b.size == 0:
     refuse(rrInvalidText, field & " declares an empty blob")
   if b.size > maxSize:
     refuse(rrBound, field & " declares " & $b.size & " bytes, bound " & $maxSize)
+
+proc checkExtensions*(items: seq[Extension]) =
+  for e in items:
+    checkIdent(e.id, "extension id")
+    if e.critical and e.id notin KnownExtensions:
+      refuse(rrUnknownCriticalExtension, "critical extension " & e.id)
+  requireStrictlyAscending(items, proc (e: Extension): seq[byte] = toBytes(e.id), "extensions")
 
 proc validateManifest*(m: Manifest) =
   ## Every rule a well-formed v1 manifest satisfies. Raises `RemixError`.
@@ -484,12 +491,7 @@ proc validateManifest*(m: Manifest) =
     refuse(rrMissingAuthorSignature, "manifest names no authors")
   requireStrictlyAscending(m.authors, proc (d: Digest32): seq[byte] = @d, "authors")
 
-  for e in m.extensions:
-    checkIdent(e.id, "extension id")
-    if e.critical and e.id notin KnownExtensions:
-      refuse(rrUnknownCriticalExtension, "critical extension " & e.id)
-  requireStrictlyAscending(m.extensions, proc (e: Extension): seq[byte] = toBytes(e.id),
-                           "extensions")
+  checkExtensions(m.extensions)
 
 # ---------------------------------------------------------------------------
 # Manifest body bytes.

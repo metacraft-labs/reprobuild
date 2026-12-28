@@ -98,7 +98,7 @@ suite "Remix M3 — signatures, transparency and revocation":
     let k1 = generateKeypair()
     let k2 = generateKeypair()
     let genesis = entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(k1.publicKey), roles: {roleAuthor}), @[k1])
+      algorithm: saEcdsaP256, publicKey: @(k1.publicKey), roles: {roleAuthor, roleManage}), @[k1])
     var chain = w.keyEntries(@[genesis])
     let v1 = w.logRecord(release("v1", k1))
     # Rotate: add k2 (signed by k1, the genesis `manage` key), then k1
@@ -129,7 +129,7 @@ suite "Remix M3 — signatures, transparency and revocation":
     # The backup is the recovery set: only the recovery quorum declares a
     # window reaching back before its own position.
     let genesis = entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor},
+      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor, roleManage},
       recoveryKeys: @[kid(backup)], recoveryThreshold: 1), @[k])
     var chain = w.keyEntries(@[genesis])
     let addB = entrySigned(KeyLogEntry(principal: kid(k), sequence: 1,
@@ -159,7 +159,7 @@ suite "Remix M3 — signatures, transparency and revocation":
     let r3 = generateKeypair()
     let fresh = generateKeypair()
     let genesis = entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(lost.publicKey), roles: {roleAuthor},
+      algorithm: saEcdsaP256, publicKey: @(lost.publicKey), roles: {roleAuthor, roleManage},
       recoveryKeys: sortedIds(@[kid(r1), kid(r2), kid(r3)]), recoveryThreshold: 2), @[lost])
     let base = w.keyEntries(@[genesis])
     proc addFresh(signers: seq[PeerKeypair]): Envelope =
@@ -229,7 +229,7 @@ suite "Remix M3 — signatures, transparency and revocation":
     var w: World
     let k = generateKeypair()
     let chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor}), @[k])])
+      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k])])
     let pos = w.logRecord(release("q", k))
     # A checkpoint signed by a key that is not a trusted log.
     let rogue = generateKeypair()
@@ -278,9 +278,9 @@ suite "Remix M3 — signatures, transparency and revocation":
     let thief = generateKeypair()
     let stranger = generateKeypair()
     let vg = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(victim.publicKey), roles: {roleAuthor}), @[victim])
+      publicKey: @(victim.publicKey), roles: {roleAuthor, roleManage}), @[victim])
     let tg = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(thief.publicKey), roles: {roleAuthor}), @[thief])
+      publicKey: @(thief.publicKey), roles: {roleAuthor, roleManage}), @[thief])
     let vChain = w.keyEntries(@[vg])
     let tChain = w.keyEntries(@[tg])
     # Without the added key's signature, an add-key is void.
@@ -323,7 +323,7 @@ suite "Remix M3 — key-log authorization and replay (refined contract)":
     let rev = generateKeypair()
     let x = generateKeypair()
     var chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(g.publicKey), roles: {roleAuthor}), @[g])])
+      algorithm: saEcdsaP256, publicKey: @(g.publicKey), roles: {roleAuthor, roleManage}), @[g])])
     discard w.extend(chain, addKey(rev, {roleReviewer, roleBuilder, roleAuthor}), @[g, rev])
     # The operational key (every role but manage) adds an attacker key.
     discard w.extend(chain, addKey(x, {roleAuthor}), @[rev, x])
@@ -351,7 +351,7 @@ suite "Remix M3 — key-log authorization and replay (refined contract)":
     let r2 = generateKeypair()
     let attacker = generateKeypair()
     var chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor},
+      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor, roleManage},
       recoveryKeys: sortedIds(@[kid(r1), kid(r2)]), recoveryThreshold: 2), @[a])])
     discard w.extend(chain, addKey(b, {roleAuthor, roleManage}), @[a, b])
     # The thief tries to lock B out and to take over recovery.
@@ -383,7 +383,7 @@ suite "Remix M3 — key-log authorization and replay (refined contract)":
     let r2 = generateKeypair()
     let x = generateKeypair()
     var chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor},
+      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor, roleManage},
       recoveryKeys: sortedIds(@[kid(r1), kid(r2)]), recoveryThreshold: 2), @[a])])
     discard w.extend(chain, addKey(b, {roleManage}), @[a, b])
     let compromisedFrom = uint64(w.log.size)
@@ -420,7 +420,7 @@ suite "Remix M3 — key-log authorization and replay (refined contract)":
     let r = generateKeypair()
     let y = generateKeypair()
     var chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor},
+      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor, roleManage},
       recoveryKeys: @[kid(r)], recoveryThreshold: 1), @[a])])
     discard w.extend(chain, addKey(m, {roleManage}), @[a, m])
     let stolenFrom = uint64(w.log.size)
@@ -436,7 +436,7 @@ suite "Remix M3 — key-log authorization and replay (refined contract)":
     let a = generateKeypair()
     let b = generateKeypair()
     var chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor}), @[a])])
+      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor, roleManage}), @[a])])
     discard w.extend(chain, addKey(b, {roleManage, roleAuthor}), @[a, b])
     discard w.extend(chain, KeyLogEntry(operation: klRevokeKey, target: kid(a)), @[b])
     discard w.extend(chain, KeyLogEntry(operation: klRevokeKey, target: kid(b)), @[a])
@@ -450,7 +450,7 @@ suite "Remix M3 — key-log authorization and replay (refined contract)":
     let a = generateKeypair()
     let b = generateKeypair()
     var chain = w.keyEntries(@[entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor}), @[a])])
+      algorithm: saEcdsaP256, publicKey: @(a.publicKey), roles: {roleAuthor, roleManage}), @[a])])
     discard w.extend(chain, addKey(b, {roleAuthor}), @[a, b])
     # B retires itself; A, the only manage key and with no recovery set,
     # cannot.

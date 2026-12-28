@@ -57,7 +57,7 @@ proc gatedPlan(manifests: seq[(Manifest, PeerKeypair)]): PlanResult =
     if kid(k) in seenKeys: continue
     seenKeys.add kid(k)
     discard w.append(entrySigned(KeyLogEntry(operation: klGenesis,
-      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor}), @[k]))
+      algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k]))
   var positions: seq[uint64]
   for (m, k) in manifests:
     var env = newManifestEnvelope(m)

@@ -361,14 +361,16 @@ suite "M17: neither publisher offers a Level-1 record":
     # that).
     var raw = readFile(extendedPath(sidecars[0]))
     require raw.len > 6
-    # The current sidecar (version 5, SRE-M3's network level last).
-    require raw[4] == char(5) and raw[5] == char(0)
+    # The current sidecar (version 6, the undeclared writes last).
+    require raw[4] == char(6) and raw[5] == char(0)
     let stated = decodeInputAccesses(raw.toOpenArrayByte(0, raw.high),
       extractFilename(sidecars[0]).changeFileExt("")).get()
     raw[4] = char(1)
-    # Strip from the end: the network level byte (v5), the host-bound reason
-    # (v4), the evidence source (v3) and the level byte (v2).
-    raw.setLen(raw.len - 1 - 4 - stated.hostBoundReason.len -
+    # Strip from the end: the undeclared writes (v6), the network level byte
+    # (v5), the host-bound reason (v4), the evidence source (v3) and the
+    # level byte (v2).
+    raw.setLen(raw.len - 4 - stated.undeclaredWrites.len - 1 - 4 -
+      stated.hostBoundReason.len -
       4 - ($stated.evidenceSource).len - 1)
     writeFile(extendedPath(sidecars[0]), raw)
     let warm = build(project, cacheRoot, capture)
@@ -397,8 +399,8 @@ suite "M17: neither publisher offers a Level-1 record":
     require sidecars.len == 1
     var raw = readFile(extendedPath(sidecars[0]))
     require raw.len > 6
-    # The current sidecar (version 5, SRE-M3's network level last).
-    require raw[4] == char(5) and raw[5] == char(0)
+    # The current sidecar (version 6, the undeclared writes last).
+    require raw[4] == char(6) and raw[5] == char(0)
     let stated = decodeInputAccesses(raw.toOpenArrayByte(0, raw.high),
       extractFilename(sidecars[0]).changeFileExt("")).get()
     check stated.evidenceLevel == elComplete
@@ -406,7 +408,8 @@ suite "M17: neither publisher offers a Level-1 record":
     # The version-2 sidecar: level stated, no source (and no version-4
     # host-bound reason) after it.
     raw[4] = char(2)
-    raw.setLen(raw.len - 1 - 4 - stated.hostBoundReason.len -
+    raw.setLen(raw.len - 4 - stated.undeclaredWrites.len - 1 - 4 -
+      stated.hostBoundReason.len -
       4 - ($stated.evidenceSource).len)
     writeFile(extendedPath(sidecars[0]), raw)
     let warm = build(project, cacheRoot, capture)
@@ -436,15 +439,16 @@ suite "M17: neither publisher offers a Level-1 record":
     require sidecars.len == 1
     var raw = readFile(extendedPath(sidecars[0]))
     require raw.len > 6
-    # The current sidecar (version 5, SRE-M3's network level last).
-    require raw[4] == char(5) and raw[5] == char(0)
+    # The current sidecar (version 6, the undeclared writes last).
+    require raw[4] == char(6) and raw[5] == char(0)
     let stated = decodeInputAccesses(raw.toOpenArrayByte(0, raw.high),
       extractFilename(sidecars[0]).changeFileExt("")).get()
     check not stated.hostBoundUnknown
     check stated.hostBoundReason == ""
-    # The version-3 sidecar: everything but the trailing host-bound reason.
+    # The version-3 sidecar: nothing from the host-bound reason on.
     raw[4] = char(3)
-    raw.setLen(raw.len - 1 - 4 - stated.hostBoundReason.len)
+    raw.setLen(raw.len - 4 - stated.undeclaredWrites.len - 1 - 4 -
+      stated.hostBoundReason.len)
     writeFile(extendedPath(sidecars[0]), raw)
     let decoded = decodeInputAccesses(raw.toOpenArrayByte(0, raw.high),
       extractFilename(sidecars[0]).changeFileExt(""))

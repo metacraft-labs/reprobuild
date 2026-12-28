@@ -103,6 +103,17 @@ proc sync*(m: MirrorSync): SyncOutcome =
   # that applies to it.
   let policy = committedPolicy(fetchPolicySnapshot(m.upstream, m.upstreamTrust,
                                                     int(cp.treeSize)))
+  # The registrar refuses what this version can't read and what its policy
+  # keys don't confirm, also when a key that it doesn't know signed besides
+  # enough known ones. Without this, such a block would be dropped on the
+  # way, and the mirror would offer what the upstream blocks.
+  if m.copyPolicy:
+    for p in policy:
+      try: discard verifyQuorum(p, m.upstreamTrust.policyKeys, m.upstreamTrust.policyThreshold)
+      except RemixError as e:
+        refuse(e.reason, "this mirror can't confirm the upstream's committed statement " &
+          toHex(statementId(p)) & ", so nothing is mirrored; the upstream may have a newer " &
+          "version or newer policy keys: " & e.msg)
   for p in policy:
     let id = statementId(p)
     if id in m.delivered or not m.copyPolicy: continue

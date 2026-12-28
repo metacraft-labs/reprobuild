@@ -43,7 +43,7 @@ proc frame(t: MessageType; payload: seq[byte]; rateKey = "client-1";
 
 proc genesis(k: PeerKeypair): seq[byte] =
   encodeEnvelope(entrySigned(KeyLogEntry(operation: klGenesis,
-    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor}), @[k]))
+    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k]))
 
 proc manifestBytes(name: string; signer: PeerKeypair; listed: seq[Digest32]): seq[byte] =
   let m = Manifest(remixName: name, version: "1.0.0", intent: "Fixture.",

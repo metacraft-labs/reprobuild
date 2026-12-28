@@ -6369,6 +6369,21 @@ proc containerDirectoryOutputs*(action: BuildAction): seq[string] =
   else:
     discard
 
+proc fileStamp(path: string): string =
+  ## Differs when what stands at `path` was replaced or changed its size; ""
+  ## when nothing does. No time is in it: `chmod`, `touch` and a new hard link
+  ## move those and write nothing. A link is not followed.
+  when defined(windows):
+    try:
+      let info = getFileInfo(extendedPath(path), followSymlink = false)
+      result = $info.id.file & " " & $info.size
+    except OSError:
+      discard
+  else:
+    var st: Stat
+    if lstat(path.cstring, st) == 0:
+      result = $st.st_ino & " " & $st.st_size
+
 type RestoreOutcome = object
   ## What `runBuild`'s `restoreRecordedOutputs` did for one hit.
   ok: bool
@@ -12688,6 +12703,21 @@ const PreRunVerdictSidecarRefusal* =
   ## (`InputAccesses.hostBoundUnknown`) is neither derived into a portable
   ## record nor published from a local hit.
 
+const PreUndeclaredWritesSidecarRefusal* =
+  "the local record's input-access record predates version 6: it does not " &
+  "say whether the run that produced it left files it does not declare, so " &
+  "no portable record is derived from it; the action's next run records one"
+  ## The reason no portable record is derived from an older access sidecar
+  ## (`InputAccesses.undeclaredWritesUnknown`).
+
+func undeclaredWritesRefusal*(undeclared: string): string =
+  ## Why an execution that left undeclared files has no portable record, or
+  ## "" (`undeclared` is `InputAccesses.undeclaredWrites`).
+  if undeclared.len > 0:
+    result = "the action left files it does not declare (" & undeclared &
+      "), which putting its declared outputs back would not make; declare " &
+      "them as outputs, or as an ignored (machine-local derived) prefix"
+
 const ScratchEnvHostBoundMarker* = "scratch-env-not-empty:"
   ## Leads the host-bound reason stored with a record (the access sidecar's
   ## `hostBoundReason`) when one of the action's scratch-environment
@@ -14021,6 +14051,7 @@ type
   LinkComponent = object
     ## One `lstat` (and, for a link, one `readlink`) of a path component.
     present: bool
+    directory: bool
     isLink: bool
     target: string
 
@@ -14050,8 +14081,22 @@ const MaxTraversedLinkExpansions = 40
   ## `MAXSYMLINKS`, path_resolution(7)); past it the `open` fails with
   ## `ELOOP`, so a longer chain read nothing.
 
-proc traversedLinks(path: string;
-                    memo: var Table[string, LinkComponent]): seq[string] =
+type PathResolution = object
+  links: seq[string]
+    ## Every symbolic link passed through, at its entry location.
+  visited: seq[string]
+    ## Every component reached, links included, each at its physical parent
+    ## with its own name (only when the walk goes on past an absent one).
+  final: string
+    ## Where the walk ended.
+  endsAtLink: bool
+    ## Whether the path's last component is itself a link.
+  throughGap: bool
+    ## Whether a `..` left something that is no directory now, absent or a
+    ## file: the kernel fails there, whatever the rest of the path names.
+
+proc walkResolution(path: string; memo: var Table[string, LinkComponent];
+                    pastAbsent: bool): PathResolution =
   ## Every symbolic link resolving the absolute `path` passes through, each
   ## at its ENTRY location (its physical parent and its own name), in the
   ## order the resolution meets them. Replays path_resolution(7)
@@ -14064,6 +14109,8 @@ proc traversedLinks(path: string;
   ## (`src/link -> ../ign/a.txt`) is one of its own links. The walk stops at
   ## the first absent component (nothing past it was resolved) and after
   ## `MaxTraversedLinkExpansions` links, returning what it gathered.
+  ## With `pastAbsent` it takes an absent component for a plain one instead
+  ## and goes on: where the path WILL lead once something is made there.
   ## A relative path resolves against nothing here and yields nothing.
   when defined(windows):
     discard
@@ -14079,13 +14126,17 @@ proc traversedLinks(path: string;
     # The physical prefix resolved so far; "" is `/`.
     var current = ""
     var expansions = 0
+    var atDirectory = true
     while pending.len > 0:
       let name = pending.pop()
       if name.len == 0 or name == ".":
         continue
       if name == "..":
+        if not atDirectory:
+          result.throughGap = true
         let slash = current.rfind('/')
         current = if slash <= 0: "" else: current[0 ..< slash]
+        result.final = current
         continue
       let candidate = current & "/" & name
       var component: LinkComponent
@@ -14095,6 +14146,7 @@ proc traversedLinks(path: string;
         var st: Stat
         if lstat(candidate.cstring, st) == 0:
           component.present = true
+          component.directory = S_ISDIR(st.st_mode)
           if S_ISLNK(st.st_mode):
             try:
               component.target = expandSymlink(candidate)
@@ -14103,12 +14155,18 @@ proc traversedLinks(path: string;
               # Unreadable: the resolution cannot be followed past it.
               component.present = false
         memo[candidate] = component
-      if not component.present:
+      if pastAbsent:
+        result.visited.add(candidate)
+      elif not component.present:
         return
       if not component.isLink:
         current = candidate
+        atDirectory = component.directory
+        result.final = current
         continue
-      result.add(candidate)
+      result.links.add(candidate)
+      if pending.allIt(it.len == 0 or it == "."):
+        result.endsAtLink = true
       inc expansions
       if expansions > MaxTraversedLinkExpansions:
         return
@@ -14117,6 +14175,11 @@ proc traversedLinks(path: string;
       let parts = component.target.split('/')
       for i in countdown(parts.high, 0):
         pending.add(parts[i])
+
+proc traversedLinks(path: string;
+                    memo: var Table[string, LinkComponent]): seq[string] =
+  ## The links of `walkResolution`, up to the first absent component.
+  walkResolution(path, memo, pastAbsent = false).links
 
 proc initTraversedLinkCollector(action: BuildAction;
                                 ignoredRoots, canonicalIgnoredRoots,
@@ -16693,6 +16756,50 @@ proc undeclaredSurvivingWrites*(action: BuildAction;
     if not symlinkExists(path) and (dirExists(path) or not fileExists(path)):
       continue
     result.addUnique(seen, path)
+
+proc writesOutsidePortableOutputs(action: BuildAction;
+                                  evidence: PathSetEvidence): seq[string] =
+  ## What the execution wrote and left that a PORTABLE record of it would not
+  ## carry: `undeclaredSurvivingWrites` less what lies in a declared write
+  ## root. The local record does not carry such a tree, but the portable one
+  ## does, file by file.
+  ##
+  ## Compared by where each path IS, both sides resolved
+  ## (Monitor-Hook-Shim.md, "Both sides in one resolution"): the record holds
+  ## a link in the tree as a link, so a file written through one that leads
+  ## out of the tree is not carried, and one that stays inside is. Of a write
+  ## root that is itself a link the record makes a directory in its place, so
+  ## what was written where the link leads is not carried either. On Windows
+  ## no link is followed.
+  let left = action.undeclaredSurvivingWrites(evidence)
+  if left.len == 0:
+    return
+  var places = initTable[string, string]()
+  proc placeOf(path: string): string =
+    ## Its directory resolved, its own name kept: a link is where it stands.
+    let spelling = normalizeWriteRoot(path)   # no trailing separator
+    let slash = spelling.rfind('/')
+    if slash <= 0:
+      return scratchKey(path)
+    let parent = spelling[0 ..< slash]
+    if parent notin places:
+      # Twice: a path with a `..` is resolved only through the last of them,
+      # and a link may follow it.
+      places[parent] = canonicalPolicyPath(canonicalPolicyPath(parent))
+    scratchKey(places[parent] & spelling[slash .. ^1])
+  var roots: seq[string] = @[]
+  var spelled = initHashSet[string]()
+  for output in action.outputs & action.optionalOutputs &
+      action.declaredOutputs:
+    let physical = materialPath(action.cwd, output)
+    spelled.incl(scratchKey(physical))
+    roots.add(placeOf(physical))
+  for path in left:
+    if scratchKey(path) in spelled:
+      continue
+    let place = placeOf(path)
+    if not roots.anyIt(place == it or place.startsWith(it & "/")):
+      result.add(path)
 
 proc cacheEnumeratedDirectories*(action: BuildAction;
                                  evidence: PathSetEvidence;
@@ -26453,6 +26560,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return finding.describe(shown)
     ""
 
+  proc sharedPlaceRefusal(id: string): string
+  proc writerInsideDone(id: string): string
+  proc noteLeftInside(id: string)
+
   proc finishPortableRecord(idx: int; launched: BuildAction;
                             reads, probes, enumerations: seq[string];
                             observedEnv: seq[ObservedEnv];
@@ -26460,6 +26571,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
                             recordInputs: seq[FileFingerprint];
                             evidenceLevel: EvidenceLevel;
                             evidenceSource: EvidenceSource;
+                            undeclaredWrites: string;
                             hostBoundInput = "";
                             changesKnown = false;
                             changed: seq[string] = @[];
@@ -26478,6 +26590,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## `InputAccesses.hostBoundReason`), or "". A non-empty one makes the
     ## record not portable: what the action saw there is state of this host
     ## that no fingerprint carries.
+    ##
+    ## `undeclaredWrites` names what the execution left on disk that the
+    ## record would not carry (`InputAccesses.undeclaredWrites`), or is "". A
+    ## non-empty one makes the record not portable, whether or not the build
+    ## asks for complete output evidence: a hit completes the action without
+    ## making those files. It has no default, so no caller leaves it out
+    ## unawares.
     ##
     ## The record is the published-trace record `rbpm-v2` (campaign M17
     ## chunk 2; Edge-Derived-Identities.md §3.1): it states the policy, the
@@ -26510,6 +26629,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       if config.portableMemoPublisher != nil:
         runResult.trace(action.id, "portable-memo-publish-refused",
           UnsafePreserveOutputsCrossHostRefusal)
+      return
+    let shared = sharedPlaceRefusal(action.id)
+    if shared.len > 0:
+      runResult.results[idx].portable = false
+      runResult.results[idx].portableReason = shared
+      runResult.trace(action.id, "portable-record-refused", shared)
       return
     # A store path the record reads is bound by its NAR hash through the
     # configured resolver; tell it the basenames first, so the store is
@@ -26591,6 +26716,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # execution, and the diagnostic names the variable and the entry.
       fp.portable = false
       fp.reason = scratchEnvContentRefusal(launched)
+      fp.strongHex = ""
+    if fp.portable and undeclaredWrites.len > 0:
+      fp.portable = false
+      fp.reason = undeclaredWritesRefusal(undeclaredWrites)
       fp.strongHex = ""
     if fp.portable:
       # An input the volatile-path fold KEPT under a volatile prefix -- under
@@ -26812,6 +26941,12 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # local hit must say so too (`ScratchEnvHostBoundMarker`).
       result.hostBoundReason = ScratchEnvHostBoundMarker &
         action.scratchEnvPreexisting
+    let undeclared = action.writesOutsidePortableOutputs(evidence)
+    if undeclared.len > 0:
+      result.undeclaredWrites = undeclared[0]
+      if undeclared.len > 1:
+        result.undeclaredWrites.add(" and " & $(undeclared.len - 1) &
+          " more")
     for path in keyed:
       if path in enumerated or isHostTempListing(path) or
           transient.transientOwnPath(path) or
@@ -26874,8 +27009,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         present: variable.present, value: variable.value))
     finishPortableRecord(idx, action, accesses.reads, accesses.probes,
       accesses.enumerations, observed, record.policy, record.inputs,
-      evidenceLevel, evidenceSource, accesses.hostBoundReason,
-      changesKnown = true,
+      evidenceLevel, evidenceSource, accesses.undeclaredWrites,
+      accesses.hostBoundReason, changesKnown = true,
       changed = toSeq(evidence.monitorWrites.items) &
         toSeq(evidence.monitorRemovals.items) & evidence.renamedAway,
       networkLevel = accesses.networkLevel)
@@ -26902,6 +27037,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     finishPortableRecord(idx, action, reads, @[], @[], @[],
       action.actionCachePolicy, @[], evidenceLevel,
       evidenceSourceOf(declaredActions.getOrDefault(action.id, action)),
+      # Not asked here: `fixedOutput` is the recipe's word that the result
+      # is what the action declares and verifies by hash, so a downloaded
+      # archive it leaves beside that is not part of it.
+      undeclaredWrites = "",
       networkLevel = netLevelById.getOrDefault(action.id,
         networkLevelBase(action)))
 
@@ -26969,6 +27108,13 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       runResult.trace(action.id, "portable-fingerprint-unavailable",
         runResult.results[idx].portableReason)
       return
+    if derived.undeclaredWritesUnknown:
+      runResult.results[idx].portable = false
+      runResult.results[idx].portableReason =
+        PreUndeclaredWritesSidecarRefusal
+      runResult.trace(action.id, "portable-fingerprint-unavailable",
+        runResult.results[idx].portableReason)
+      return
     # The level the producing run stored beside the record: a hit is served
     # without monitor evidence of its own, and a Level-1 record must not
     # publish from its hit what it could not publish when it ran.
@@ -26976,8 +27122,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # for a sidecar written before the field, which keeps the record local).
     finishPortableRecord(idx, action, derived.reads, derived.probes,
       derived.enumerations, observed, record.policy, record.inputs,
-      derived.evidenceLevel, derived.evidenceSource, derived.hostBoundReason,
-      networkLevel = derived.networkLevel)
+      derived.evidenceLevel, derived.evidenceSource, derived.undeclaredWrites,
+      derived.hostBoundReason, networkLevel = derived.networkLevel)
 
   proc localHitHostBoundRefusal(record: ActionResultRecord): string =
     ## Why a record served by a local hit must not leave this host, or "".
@@ -27693,6 +27839,15 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         return decline("input changed: " & changed & " (its content was " &
           "re-read before restoring the recorded outputs, and is not the " &
           "recorded one)", changed)
+    # Putting a directory back replaces all of it. A step that has already
+    # written into it, and that this one does not depend on, would lose its
+    # file. Running this one is what a first build in this order does.
+    if record.outputs.anyIt(it.metadata.kind == ffkDirectory and
+        not isContainerOutput(action.cwd, it.path, containers)):
+      let inside = writerInsideDone(id)
+      if inside.len > 0:
+        return decline("'" & inside & "' has already written into its " &
+          "directory; the action re-runs rather than replacing it")
     if config.dryRun:
       # CLI/build.md §"Dry Run": "no declared output is written". Everything
       # above only READ (the inputs, the outputs on disk), so the decision is
@@ -27722,6 +27877,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           dropped.join(", ") else: "") & "); re-running")
     fileMetadataCache.clear()
     finishStat("repro cache restore", restoreStart)
+    noteLeftInside(id)
     for overwrite in overwrites:
       runResult.results[idx].outputOverwrites.add(overwrite)
       runResult.trace(id, "cache-restore-overwrote", overwriteDetail(overwrite))
@@ -27903,6 +28059,14 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   proc invalidateCachedOutputs(action: BuildAction) =
     for output in action.outputs:
       invalidateCachedPath(materialPath(action.cwd, output))
+    for output in action.optionalOutputs:
+      invalidateCachedPath(materialPath(action.cwd, output))
+    # Without the monitor only the declaration tells what else was written.
+    # Not covered: a monitored step whose capture was lost.
+    if action.kind != bakProcess or
+        action.dependencyPolicy.kind notin MonitorPolicyKinds:
+      for output in action.declaredOutputs:
+        invalidateCachedPath(materialPath(action.cwd, output))
 
   proc invalidateCachedWrites(action: BuildAction; evidence: PathSetEvidence) =
     for output in evidence.monitorWrites:
@@ -27911,6 +28075,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # would describe a file that no longer exists.
     for removed in evidence.monitorRemovals:
       invalidateCachedPath(materialPath(action.cwd, removed))
+    for renamed in evidence.renamedAway:
+      invalidateCachedPath(materialPath(action.cwd, renamed))
 
   proc storeOutputBlobsFor(action: BuildAction;
                            evidence: PathSetEvidence): bool =
@@ -28880,17 +29046,37 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
   var portableResolved = initTable[string, PortableMemoRecord]()
     ## Actions resolved from a portable record, by id.
   var portableProducedOutputs = initTable[string, PortableOutput]()
-    ## The outputs those records state, by logical path.
-  var portableProducer = initTable[string, string]()
-    ## Which graph action produces each logical path (created actions are
+    ## The outputs those records state, by action and logical path
+    ## (`statedKey`).
+  var portableProducers = initTable[string, seq[string]]()
+    ## Which graph actions produce each logical path (created actions are
     ## added when they are registered: `notePortableProducer`).
+  var portablePosition = initTable[string, int]()
+    ## The place of each action in the pre-pass's topological order.
   var unmaterializedResolved = 0
     ## How many resolved actions have their outputs not yet in place, so an
     ## action whose ancestors need none skips the walk
     ## (`materializeResolvedAncestors`).
   var portableLookedUp = initHashSet[string]()
     ## Actions a lookup has been made for, by the pre-pass or at dispatch,
-    ## so none is looked up twice.
+    ## so none is looked up twice (but see `portableLookupTooEarly`).
+  var portableLookupTooEarly = false
+    ## Whether the lookup being made met an input it can identify only once
+    ## an ancestor's outputs are in place. The pre-pass then leaves the
+    ## action to `latePortableLookup`.
+  var outputsToLocate: seq[tuple[physical, key, id: string]] = @[]
+    ## Outputs not yet in the three tables below.
+  var outputsAt = initTable[string, seq[tuple[key, id: string]]]()
+    ## The outputs at each physical location: the output's directory with
+    ## its links resolved, and its own name. The key is "" for an output
+    ## outside every root.
+  var writersBelow = initTable[string, seq[string]]()
+    ## The actions with an output below each physical location.
+  var locationsOf = initTable[string, seq[string]]()
+    ## The locations of each action's outputs.
+  var leftInside = initTable[string,
+      seq[tuple[writer, path, stamp: string]]]()
+    ## See `noteLeftInside`.
 
   proc portableLookupConfigured(): bool =
     # A portable record carries no captured output, so a caller that needs
@@ -28915,7 +29101,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     for physical in portablePhysicalOutputsOf(action):
       let key = portableLogicalKey(physical)
       if key.len > 0:
-        portableProducer[key] = action.id
+        portableProducers.mgetOrPut(key, @[]).add(action.id)
+      outputsToLocate.add((physical, key, action.id))
       # An output under the installed images (a graph that builds
       # reprobuild's own images where the engine runs them from): a read of
       # it is named by the images root, so it is known by that name too,
@@ -28923,17 +29110,168 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # bytes on disk.
       let asImage = toLogicalPath(imagesRootOnly, physical)
       if asImage.kind == lpkTracked:
-        portableProducer[asImage.label & ":" & asImage.rel] = action.id
+        portableProducers.mgetOrPut(asImage.label & ":" & asImage.rel,
+          @[]).add(action.id)
 
   proc completedOnDisk(id: string): bool =
     ## Whether ``id`` has completed in this run with its outputs on disk:
     ## executed, served by a local record, or up to date. Those outputs are
     ## the ones this run made or verified, so an action looked up after it
-    ## completed identifies them from disk. One resolved from a portable
-    ## record is identified from that record instead, materialized or not.
-    id notin portableResolved and
+    ## completed identifies them from disk. The same holds for one resolved
+    ## from a portable record once its outputs are in place: a later action
+    ## may have written into a directory it produced since, which its record
+    ## does not know. Until they are in place (all through the pre-pass) it
+    ## is identified from that record.
+    if id in portableResolved:
+      portableSatisfied.getOrDefault(id, "portable-resolved") !=
+        "portable-resolved"
+    else:
       statuses.getOrDefault(id, asPending) in {asSucceeded, asCacheHit,
                                                 asUpToDate}
+
+  proc statedKey(id, path: string): string =
+    id & "\x00" & path
+
+  proc locateOutputs(memo: var Table[string, LinkComponent]) =
+    ## Bring `outputsAt`, `writersBelow` and `locationsOf` up to date.
+    for output in outputsToLocate:
+      let spelled = scratchKey(output.physical)
+      let slash = spelled.rfind('/')
+      if slash < 0:
+        continue
+      var parent = walkResolution(spelled[0 ..< slash], memo,
+        pastAbsent = true).final
+      when defined(windows):
+        parent = spelled[0 ..< slash]   # nothing is followed there
+      let location = parent & "/" & spelled[slash + 1 .. ^1]
+      outputsAt.mgetOrPut(location, @[]).add((output.key, output.id))
+      locationsOf.mgetOrPut(output.id, @[]).add(location)
+      var up = parent
+      while up.len > 0:
+        let writers = addr writersBelow.mgetOrPut(up, @[])
+        if writers[].len == 0 or writers[][^1] != output.id:
+          writers[].add(output.id)
+        up = up[0 ..< max(up.rfind('/'), 0)]
+    outputsToLocate.setLen(0)
+
+  proc overlapping(id: string): HashSet[string] =
+    ## The other actions with an output at, above or below one of `id`'s.
+    ## What stands there depends on which of them wrote last.
+    var memo = initTable[string, LinkComponent]()
+    locateOutputs(memo)
+    for location in locationsOf.getOrDefault(id):
+      var up = location
+      while up.len > 0:
+        for output in outputsAt.getOrDefault(up):
+          result.incl(output.id)
+        up = up[0 ..< max(up.rfind('/'), 0)]
+      for writer in writersBelow.getOrDefault(location):
+        result.incl(writer)
+    result.excl(id)
+
+  proc ancestorClosure(id: string): HashSet[string]
+
+  proc descendantClosure(id: string): HashSet[string] =
+    ## Every action that depends on ``id``, transitively.
+    var stack = dependents.getOrDefault(id)
+    while stack.len > 0:
+      let dependent = stack.pop()
+      if not result.containsOrIncl(dependent):
+        stack.add(dependents.getOrDefault(dependent))
+
+  proc unorderedWriter(id: string; ancestors: HashSet[string]): string =
+    ## An action with an output at, above or below one of `id`'s that neither
+    ## depends on `id` nor is one of its `ancestors`; "" when there is none.
+    ## No record says which of the two wrote last, and putting a directory
+    ## back replaces all of it, so neither is served from the portable plane.
+    let others = overlapping(id) - ancestors
+    if others.len > 0:
+      let after = descendantClosure(id)
+      for other in others:
+        if other notin after:
+          return other
+
+  proc unorderedWriterRefusal(other: string): string =
+    "it and " & other & " write in one place, and neither depends on the " &
+      "other"
+
+  proc sharedPlaceRefusal(id: string): string =
+    ## Why what stands at the outputs of ``id`` may not be recorded as its
+    ## own, or "". The record would list, as made by ``id``, a file another
+    ## action makes, and a build without that action would be served it.
+    ## What an action it depends on made there is its own starting point.
+    if overlapping(id).len == 0:
+      return ""
+    let ancestors = ancestorClosure(id)
+    let unordered = unorderedWriter(id, ancestors)
+    if unordered.len > 0:
+      return unorderedWriterRefusal(unordered)
+    # A later action's file, there since before `id` was looked up or run.
+    for left in leftInside.getOrDefault(id):
+      if fileStamp(left.path) == left.stamp:
+        return "its directory holds what " & left.writer & ", which comes " &
+          "after it, left there"
+
+  proc noteLeftInside(id: string) =
+    ## Note what actions after ``id`` left below its outputs in an earlier
+    ## build, before ``id`` is looked up locally or runs. What it then writes
+    ## itself is its own, a file that a later action rewrites included.
+    ## Noted again after its outputs were put back: a directory recorded here
+    ## may hold a later action's file, and brings it back as a new one.
+    if config.portableRoots.len == 0 or overlapping(id).len == 0:
+      return
+    let ancestors = ancestorClosure(id)
+    var left: seq[tuple[writer, path, stamp: string]] = @[]
+    for location in locationsOf.getOrDefault(id):
+      for writer in writersBelow.getOrDefault(location):
+        if writer == id or writer in ancestors:
+          continue
+        for written in locationsOf.getOrDefault(writer):
+          if written.startsWith(location & "/"):
+            let stamp = fileStamp(written)
+            if stamp.len > 0:
+              left.add((writer, written, stamp))
+    leftInside[id] = left
+
+  proc writerInsideDone(id: string): string =
+    ## An action that has written below one of the outputs of ``id`` in this
+    ## build, or is doing so, and that ``id`` does not depend on.
+    if overlapping(id).len == 0:
+      return ""
+    let ancestors = ancestorClosure(id)
+    for location in locationsOf.getOrDefault(id):
+      for writer in writersBelow.getOrDefault(location):
+        if writer != id and writer notin ancestors and
+            statuses.getOrDefault(writer, asPending) in
+              {asRunning, asSucceeded, asCacheHit, asUpToDate}:
+          return writer
+
+  proc resolvedBeside(ids: seq[string]; wanted: proc (id: string): bool):
+      seq[string] =
+    ## `ids` with every `wanted` action that writes where one of them does,
+    ## before it or after it, and so on: put back in their order, they leave
+    ## there what the last of them wrote.
+    var seen = initHashSet[string]()
+    var next = ids
+    while next.len > 0:
+      let id = next.pop()
+      if seen.containsOrIncl(id):
+        continue
+      result.add(id)
+      for other in overlapping(id):
+        if other notin seen and wanted(other):
+          next.add(other)
+
+  proc ancestorClosure(id: string): HashSet[string] =
+    ## Every action ``id`` depends on, transitively (engine deps are
+    ## ordering edges, not per-file edges, so an executing action may read
+    ## any ancestor's output).
+    var stack = actionsById[id].deps
+    while stack.len > 0:
+      let dep = stack.pop()
+      if not result.containsOrIncl(dep):
+        for above in actionsById[dep].deps:
+          stack.add(above)
 
   const Unresolved = "unresolved-upstream-output"
     ## An identity no real input has, so a path set that names an output
@@ -28954,22 +29292,35 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     -1
 
   proc makeResolver(ancestors: HashSet[string]; action: BuildAction;
-                    diskIdentities: ref Table[string, Option[string]]):
+                    diskIdentities: ref Table[string, Option[string]];
+                    walks: ref Table[string, PathResolution]):
       IdentityResolver =
-    ## Inputs another graph action produces are identified from that
-    ## action's resolved RECORD: a produced file by its digest, a path
-    ## inside a produced directory by the directory's manifest, a directory
-    ## above declared paths by the graph view (`graphDirView`: what no
-    ## graph action declares, as it is here, plus what this action's
-    ## ancestors produce). An output of an action that already completed in
-    ## this run (`completedOnDisk`) is identified from disk, where that run
-    ## left it; one of an action that has neither completed nor resolved is
-    ## unresolved, so the lookup cannot be served (a stale file from an
-    ## earlier build must not key a hit). Everything else is on disk.
+    ## Inputs another graph action produces are identified as this build
+    ## makes them, whatever stands on disk from an earlier one:
     ##
-    ## ``diskIdentities`` memoizes the identities of paths no graph action
-    ## produces; nil for a lookup made while actions are running, when the
-    ## disk is no longer what it was a moment ago.
+    ## * From DISK when every action that writes there has its outputs in
+    ##   place (`completedOnDisk`).
+    ## * Else from the RECORD of the last of them to write, when the lookup
+    ##   resolved it: a produced file by its digest, a path inside a produced
+    ##   directory by the directory's manifest.
+    ## * Else not at all. The input is unresolved, so the lookup cannot be
+    ##   served. When it can be identified once the outputs are in place, the
+    ##   lookup is TOO EARLY and may be made again then.
+    ##
+    ## A directory above declared paths is identified by the graph view
+    ## (`graphDirView`: what no graph action declares, as it is here, plus
+    ## what this action's ancestors produce).
+    ##
+    ## An output is recognized through links and parent walks as well as by
+    ## its declared name (`src/../gen/x.h`). On Windows a parent walk is
+    ## folded, as the Win32 path layer folds it, and links are not followed.
+    ## Everything else is on disk.
+    ##
+    ## ``diskIdentities`` and ``walks`` memoize the identities of paths no
+    ## graph action produces and where paths lead. The pre-pass shares one
+    ## pair among all its lookups. A lookup made while actions are running
+    ## has a pair of its own: the disk is no longer what it was a moment ago.
+    var linkMemo = initTable[string, LinkComponent]()
     let launchEnv = action.actionEnvResolver(unsafeAddr config)
     # The roots with the credentials this action declares, or none when it
     # declares no configuration root (the common case, which then never
@@ -28977,29 +29328,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     let credentialRoots =
       if action.configurationRoots.len == 0: newSeq[LogicalRoot]()
       else: credentialScopedRoots(action, portableLookupRoots)
-    result = proc (entry: PathSetEntry): Option[string] =
-      if entry.kind == pikEnvironment:
-        # What the action WOULD launch with here, the value the local
-        # fingerprint re-reads too — not the engine process's own env.
-        let name = entry.path["env:".len .. ^1]
-        let (present, value) = launchEnv(name)
-        return some(envIdentity(portableRecordRoots(), present, value))
-      # A PATTERN-SCOPED name (`patternScopedEnumerationPath`) is answered
-      # for its directory, listing only the names that may match its
-      # pattern, which is what the recorder's `membershipHex` and
-      # `graphDirView` computed for the same name. Looked up as written, it
-      # named no produced path or manifest entry, so a scoped listing of a
-      # produced directory could never resolve.
-      let (path, scope) = splitPatternScopedEnumeration(entry.path)
-      block producedHere:
-        if path notin portableProducer:
-          break producedHere
-        if completedOnDisk(portableProducer[path]):
-          break producedHere
-        if path notin portableProducedOutputs:
-          return some(Unresolved)
-        let o = portableProducedOutputs[path]
-        case entry.kind
+
+    proc tooEarly(): Option[string] =
+      portableLookupTooEarly = true
+      some(Unresolved)
+
+    proc fromRecord(o: PortableOutput; at, path: string;
+                    kind: PortableInputKind; scope: string): Option[string] =
+      ## What the record that states output `o` at `at` says of `path`, which
+      ## is `at` or inside it.
+      if path == at:
+        case kind
         of pikRead:
           # `readIdentity`'s answers, so a lookup agrees with the recorder:
           # a file by its executable bit and digest, as the record states.
@@ -29014,85 +29353,192 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               childNames(o.entries, "").namesMatchingScope(scope)))
           return some(Unresolved)
         of pikEnvironment:
-          return some(Unresolved)   # answered above
-      var up = portableParentKey(path)
-      block insideProduced:
+          return some(Unresolved)   # answered by the caller
+      if not o.directory:
+        return some(Unresolved)
+      let rel = path[at.len + 1 .. ^1]
+      # A manifest states a link by its target and does not descend into it,
+      # so what the link, or a path through it, leads to is not in there.
+      var slash = rel.find('/')
+      while slash >= 0:
+        let above = findEntry(o.entries, rel[0 ..< slash])
+        if above >= 0 and o.entries[above].kind in {tekLinkToFile,
+                                                    tekLinkToDir}:
+          return tooEarly()
+        slash = rel.find('/', slash + 1)
+      let entry = findEntry(o.entries, rel)
+      if entry >= 0 and o.entries[entry].kind in {tekLinkToFile,
+                                                  tekLinkToDir}:
+        return tooEarly()
+      case kind
+      of pikRead:
+        # A produced directory's manifest names every entry in it, so
+        # an entry it lacks is absent (a failed open, as node's module
+        # resolution makes at every level it walks).
+        if entry < 0:
+          return some(ReadOfAbsent)
+        some(readIdentityOf(o.entries[entry]))
+      of pikProbe:
+        if entry < 0:
+          return some(ProbeAbsent)
+        let directory = o.entries[entry].kind == tekDirectory
+        some(probeIdentityOf(if directory: iekDirectory else: iekFile,
+          executable = not directory and o.entries[entry].executable))
+      of pikEnumeration:
+        if entry >= 0 and o.entries[entry].kind == tekDirectory:
+          return some(membershipHexOfNames(
+            childNames(o.entries, rel).namesMatchingScope(scope)))
+        some(Unresolved)
+      of pikEnvironment:
+        some(Unresolved)   # answered by the caller
+
+    proc answer(entry: PathSetEntry): Option[string] =
+      if entry.kind == pikEnvironment:
+        # What the action WOULD launch with here, the value the local
+        # fingerprint re-reads too — not the engine process's own env.
+        let name = entry.path["env:".len .. ^1]
+        let (present, value) = launchEnv(name)
+        return some(envIdentity(portableRecordRoots(), present, value))
+      # A PATTERN-SCOPED name (`patternScopedEnumerationPath`) is answered
+      # for its directory, listing only the names that may match its
+      # pattern, which is what the recorder's `membershipHex` and
+      # `graphDirView` computed for the same name. Looked up as written, it
+      # named no produced path or manifest entry, so a scoped listing of a
+      # produced directory could never resolve.
+      let (path, scope) = splitPatternScopedEnumeration(entry.path)
+      let physical = toPhysicalPath(portableLookupRoots, path)
+      # A name with `..`, `.` or an empty component is no record's name for
+      # anything: where it leads is found by walking it.
+      let inRoot = path[path.find(':') + 1 .. ^1].strip(trailing = false,
+        chars = {'/'})
+      let indirect = inRoot.len > 0 and inRoot != "." and
+        inRoot.split('/').anyIt(it in ["", ".", ".."])
+      when defined(windows):
+        if indirect and physical.isSome:
+          let folded = portableLogicalKey(physical.get())
+          if folded.len > 0 and folded != path:
+            return answer(PathSetEntry(kind: entry.kind, path: folded &
+              entry.path[path.len .. ^1]))
+      if not indirect:
+        # The actions that write at the path or above it, the nearest first.
+        # Those this action depends on decide; another one matters only
+        # when none of them writes there.
+        var covering: seq[tuple[id, at: string]] = @[]
+        var up = path
         while up.len > 0:
-          if up in portableProducer:
-            if completedOnDisk(portableProducer[up]):
-              break insideProduced
-            if up notin portableProducedOutputs or
-                not portableProducedOutputs[up].directory:
-              return some(Unresolved)
-            let o = portableProducedOutputs[up]
-            let rel = path[up.len + 1 .. ^1]
-            let at = findEntry(o.entries, rel)
-            case entry.kind
-            of pikRead:
-              # A produced directory's manifest names every entry in it, so
-              # an entry it lacks is absent (a failed open, as node's module
-              # resolution makes at every level it walks).
-              if at < 0:
-                return some(ReadOfAbsent)
-              case o.entries[at].kind
-              of tekFile, tekDirectory:
-                return some(readIdentityOf(o.entries[at]))
-              else: return some(Unresolved)
-            of pikProbe:
-              if at < 0:
-                return some(ProbeAbsent)
-              let dirLike = o.entries[at].kind in {tekDirectory, tekLinkToDir}
-              return some(probeIdentityOf(
-                if dirLike: iekDirectory else: iekFile,
-                executable = not dirLike and o.entries[at].executable))
-            of pikEnumeration:
-              if at >= 0 and o.entries[at].kind == tekDirectory:
-                return some(membershipHexOfNames(
-                  childNames(o.entries, rel).namesMatchingScope(scope)))
-              return some(Unresolved)
-            of pikEnvironment:
-              return some(Unresolved)   # answered above
+          for id in portableProducers.getOrDefault(up):
+            covering.add((id, up))
           up = portableParentKey(up)
-      # Above produced paths: the rule the recorder and the determinism
-      # probe apply -- this host's undeclared entries plus what this
-      # action's ancestors produce, from their records, or from disk for an
-      # ancestor that completed in this run.
-      # The scoped name itself: `graphDirView` applies its scope.
-      let physical = toPhysicalPath(portableLookupRoots, entry.path)
+        if covering.anyIt(it.id in ancestors or it.id == action.id):
+          covering.keepItIf(it.id in ancestors or it.id == action.id)
+        if covering.len > 0:
+          var writers: HashSet[string]
+          for writer in covering:
+            writers.incl(writer.id)
+          if physical.isSome:
+            refreshGraphPathIndex()
+            for i in graphPathsBeneath.getOrDefault(
+                scratchKey(physical.get())):
+              let below = graphPathEntries[i]
+              if not below.scratch and below.owner in ancestors:
+                writers.incl(below.owner)
+          var inPlace = 0
+          for id in writers:
+            if completedOnDisk(id):
+              inc inPlace
+            elif id notin portableResolved:
+              return some(Unresolved)
+          if inPlace < writers.len:
+            var last = covering[0].id
+            if writers.len > 1:
+              last = ""
+              for writer in covering:
+                let before = ancestorClosure(writer.id)
+                if writers.allIt(it == writer.id or it in before):
+                  last = writer.id
+                  break
+            if last.len == 0 or completedOnDisk(last):
+              return tooEarly()
+            for writer in covering:
+              if writer.id == last:
+                let key = statedKey(last, writer.at)
+                if key notin portableProducedOutputs:
+                  return some(Unresolved)
+                return fromRecord(portableProducedOutputs[key], writer.at,
+                  path, entry.kind, scope)
       if physical.isSome:
-        let view = graphDirView(physical.get(), action.id, ancestors,
+        # Above produced paths: the rule the recorder and the determinism
+        # probe apply -- this host's undeclared entries plus what this
+        # action's ancestors produce, from their records, or from disk for an
+        # ancestor whose outputs are in place.
+        # The scoped name itself: `graphDirView` applies its scope.
+        let named = toPhysicalPath(portableLookupRoots, entry.path)
+        let view = graphDirView(named.get(), action.id, ancestors,
           proc (output: GraphPathEntry): AncestorOutputState =
-            let key = portableLogicalKey(output.physical)
-            if key.len > 0 and key in portableProducer and
-                completedOnDisk(portableProducer[key]):
+            if completedOnDisk(output.owner):
               let p = extendedPath(output.physical)
               if dirExists(p): aosDirectory
               elif fileExists(p) or symlinkExists(p): aosFile
               else: aosUnresolved
-            elif key.len == 0 or key notin portableProducedOutputs:
-              aosUnresolved
-            elif portableProducedOutputs[key].directory: aosDirectory
-            else: aosFile)
+            else:
+              let key = statedKey(output.owner,
+                portableLogicalKey(output.physical))
+              if key notin portableProducedOutputs: aosUnresolved
+              elif portableProducedOutputs[key].directory: aosDirectory
+              else: aosFile)
         if view.applies:
           if view.unresolved:
             return some(Unresolved)
           return some(graphViewIdentity(view, entry.kind))
+        # Where the path leads, for an output reached under another name.
+        locateOutputs(linkMemo)
+        if path notin walks[]:
+          walks[][path] = walkResolution(physical.get(), linkMemo,
+            pastAbsent = true)
+        let walk = walks[][path]
+        var passed: seq[tuple[key, id: string]] = @[]
+        var pending = false
+        for location in walk.visited:
+          for output in outputsAt.getOrDefault(location):
+            if output.id != action.id:
+              passed.add(output)
+              if not completedOnDisk(output.id):
+                pending = true
+        if pending:
+          # The one file it leads to, spelled with `..` or through linked
+          # directories: the same as under its own name. Not through a
+          # directory that is missing now: that is for the disk to say, once
+          # what this build makes is in place.
+          if passed.len == 1 and not walk.endsAtLink and
+              not walk.throughGap and
+              entry.kind in {pikRead, pikProbe} and
+              outputsAt.getOrDefault(walk.final) == passed:
+            let key = statedKey(passed[0].id, passed[0].key)
+            if key in portableProducedOutputs and
+                not portableProducedOutputs[key].directory:
+              return fromRecord(portableProducedOutputs[key], passed[0].key,
+                passed[0].key, entry.kind, scope)
+          return tooEarly()
+        if entry.kind != pikProbe or
+            not dirExists(extendedPath(physical.get())):
+          for id in writersBelow.getOrDefault(walk.final):
+            if id in ancestors and not completedOnDisk(id):
+              return tooEarly()
       # On disk: what `currentIdentity` would compute without a resolver,
-      # memoized when the caller gave a memo (`diskIdentities`). A credential
-      # file THIS action declares is identified by presence
-      # (`credentialScopedRoots`), as its record identified it, and never
-      # through the memo, which every action shares and which holds the
+      # memoized. A credential file THIS action declares is identified by
+      # presence (`credentialScopedRoots`), as its record identified it, and
+      # never through the memo, which every action shares and which holds the
       # content identity another action binds the same file by.
       if credentialRoots.len > 0 and physical.isSome and
           isDeclaredCredential(credentialRoots, physical.get()):
         return currentIdentity(credentialRoots, entry, nil)
-      if diskIdentities == nil:
-        return currentIdentity(portableLookupRoots, entry, nil)
       let memoKey = $entry.kind & "\x00" & entry.path
       if memoKey notin diskIdentities[]:
         diskIdentities[][memoKey] = currentIdentity(portableLookupRoots, entry,
           nil)
       diskIdentities[][memoKey]
+
+    result = proc (entry: PathSetEntry): Option[string] = answer(entry)
 
   proc portableLookupRefusal(id: string; action: BuildAction): string =
     ## Why ``action`` takes no portable record at all, "" when it may (the
@@ -29152,7 +29598,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
 
   proc portableLookupOne(id: string; action: BuildAction;
                          ancestors: HashSet[string];
-                         diskIdentities: ref Table[string, Option[string]]):
+                         diskIdentities: ref Table[string, Option[string]];
+                         walks: ref Table[string, PathResolution];
+                         prepass: bool):
       Option[PortableMemoRecord] =
     ## The lookup of one action by its portable weak fingerprint: candidate
     ## path sets, then a strong fingerprint computed from THIS host's
@@ -29161,8 +29609,9 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## the action produces here and its directory listings are the trees its
     ## digests name. Each outcome is traced.
     portableLookedUp.incl(id)
+    portableLookupTooEarly = false
     let weak = portableWeakOf(action)
-    let resolver = makeResolver(ancestors, action, diskIdentities)
+    let resolver = makeResolver(ancestors, action, diskIdentities, walks)
     var hit = none(PortableMemoRecord)
     var source = "local"
     if config.portableNixStore != nil and
@@ -29189,6 +29638,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         config.portableNixStore)
     except CatchableError as err:
       runResult.trace(id, "portable-lookup-failed", err.msg)
+    if hit.isNone and portableLookupTooEarly and prepass:
+      # Made again at dispatch: nothing to ask a remote cache or explain yet.
+      runResult.trace(id, "portable-lookup-deferred", "weak=" & weak)
+      return none(PortableMemoRecord)
     if hit.isNone and config.portableMemoLookup != nil:
       source = "remote"
       # A cache that could not be asked is reported apart from a cache
@@ -29343,17 +29796,6 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     runResult.results[idx].portableStrongHex = record.strongHex
     runResult.results[idx].portableOutputs = record.outputs
 
-  proc ancestorClosure(id: string): HashSet[string] =
-    ## Every action ``id`` depends on, transitively (engine deps are
-    ## ordering edges, not per-file edges, so an executing action may read
-    ## any ancestor's output).
-    var stack = actionsById[id].deps
-    while stack.len > 0:
-      let dep = stack.pop()
-      if not result.containsOrIncl(dep):
-        for above in actionsById[dep].deps:
-          stack.add(above)
-
   proc runPortablePrepass() =
     # Cache-Scope P3.4: lookup without materialization.
     #
@@ -29373,8 +29815,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     # come from what the record's producer stored on this host (D6), then
     # from a remote restorer if one is configured. An output that cannot be
     # put in place un-resolves its action AND its descendants, whose records
-    # were keyed on bytes a re-execution need not reproduce; the walk then
-    # repeats until it is stable. What stays resolved completes as a cache
+    # were keyed on bytes a re-execution need not reproduce. The walk then
+    # goes on, so that actions which write in one place are put back in one
+    # pass, and repeats until it is stable. What stays resolved completes as
+    # a cache
     # hit without launching; what does not goes through the ordinary lookup
     # (and `latePortableLookup` when its dependencies have completed) and
     # execution below, unchanged.
@@ -29407,15 +29851,22 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       ## action), and the lookup loop writes nothing, so an entry's identity
       ## cannot change between two lookups in it; the materialization below
       ## does not consult it.
+    let walks = new(Table[string, PathResolution])
+      ## Where each such path leads, for the same reason.
+    for i, id in order:
+      portablePosition[id] = i
 
     for id in order:
-      let action = actionsById[id]
       var ancestors = initHashSet[string]()
-      for dep in action.deps:
+      for dep in actionsById[id].deps:
         ancestors.incl(dep)
         for above in ancestorsOf.getOrDefault(dep):
           ancestors.incl(above)
       ancestorsOf[id] = ancestors
+
+    for id in order:
+      let action = actionsById[id]
+      let ancestors = ancestorsOf[id]
       if not (action.cacheable or action.fixedOutput) or
           action.dynamicDepsFile.len > 0 or not portableEligible(action):
         continue
@@ -29442,12 +29893,21 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         portableLookedUp.incl(id)
         runResult.trace(id, "portable-record-refused", refusal)
         continue
-      let hit = portableLookupOne(id, action, ancestors, diskIdentities)
+      let unordered = unorderedWriter(id, ancestors)
+      if unordered.len > 0:
+        portableLookedUp.incl(id)
+        runResult.trace(id, "portable-record-refused",
+          unorderedWriterRefusal(unordered))
+        continue
+      let hit = portableLookupOne(id, action, ancestors, diskIdentities,
+        walks, prepass = true)
       if hit.isNone:
+        if portableLookupTooEarly:
+          portableLookedUp.excl(id)
         continue
       portableResolved[id] = hit.get()
       for output in hit.get().outputs:
-        portableProducedOutputs[output.path] = output
+        portableProducedOutputs[statedKey(id, output.path)] = output
 
     if portableResolved.len == 0:
       return
@@ -29463,57 +29923,77 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
       # something already stands at one of its output paths: then it must
       # be the record's bytes, so it is checked like a demanded output and
       # replaced, or its producer executes.
+      #
+      # Actions whose outputs overlap are put in place together, in their
+      # order: restoring a directory replaces all of it, a later action's
+      # file included, and leaves what an earlier one made there. So needing
+      # one needs the others, before it and after it, in the same pass.
       var demanded = initHashSet[string]()
       for i in countdown(order.high, 0):
         let id = order[i]
         if id notin portableResolved or id in demanded:
           for dep in actionsById[id].deps:
             demanded.incl(dep)
-      var failed = ""
-      for id in order:
+      var needed = initHashSet[string]()
+      for i in countdown(order.high, 0):
+        let id = order[i]
         if id notin portableResolved or id in materialized:
           continue
         let sink = dependents.getOrDefault(id).len == 0
         let namedTarget = actionsById[id].targetNames.len > 0 or
           actionsById[id].typedOutputs.len > 0
-        if not sink and id notin demanded and not namedTarget and
-            not anyOutputPresent(portableResolved[id]):
+        if not sink and id notin demanded and id notin needed and
+            not namedTarget and not anyOutputPresent(portableResolved[id]):
           continue
-        let how = materializeResolved(id)
+        needed.incl(id)
+      needed = resolvedBeside(toSeq(needed.items), proc (id: string): bool =
+        id in portableResolved and id notin materialized).toHashSet()
+      var dropped = false
+      # Never cut short: a round that stopped between two actions that write
+      # in one place would leave the later one to a round in which nothing
+      # asks for it any more.
+      for failed in order:
+        if failed notin needed or failed in materialized or
+            failed notin portableResolved:
+          continue
+        let how = materializeResolved(failed)
         if how.len > 0:
-          materialized[id] = how
+          materialized[failed] = how
           continue
-        failed = id
+        dropped = true
+        var drop = @[failed]
+        while drop.len > 0:
+          let id = drop.pop()
+          if id in portableResolved:
+            portableResolved.del(id)
+            materialized.del(id)
+            runResult.trace(id, "portable-unresolved",
+              if id == failed: "its outputs cannot be put in place"
+              else: "an upstream action will execute instead")
+            # An action dropped because an ancestor will execute is looked up
+            # again at dispatch, against what that ancestor then produces; the
+            # one whose outputs cannot be put in place is not.
+            if id != failed:
+              portableLookedUp.excl(id)
+            for dependent in dependents.getOrDefault(id):
+              drop.add(dependent)
+      if not dropped:
         break
-      if failed.len == 0:
-        break
-      var drop = @[failed]
-      while drop.len > 0:
-        let id = drop.pop()
-        if id in portableResolved:
-          portableResolved.del(id)
-          materialized.del(id)
-          runResult.trace(id, "portable-unresolved",
-            if id == failed: "its outputs cannot be put in place"
-            else: "an upstream action will execute instead")
-          # An action dropped because an ancestor will execute is looked up
-          # again at dispatch, against what that ancestor then produces; the
-          # one whose outputs cannot be put in place is not.
-          if id != failed:
-            portableLookedUp.excl(id)
-          for dependent in dependents.getOrDefault(id):
-            drop.add(dependent)
     # The produced-output table is rebuilt from what stayed resolved, so a
     # later lookup never identifies an input from a dropped record.
     portableProducedOutputs.clear()
     for id, record in portableResolved:
       for output in record.outputs:
-        portableProducedOutputs[output.path] = output
+        portableProducedOutputs[statedKey(id, output.path)] = output
       portableSatisfied[id] = materialized.getOrDefault(id,
         "portable-resolved")
       if id notin materialized:
         inc unmaterializedResolved
       markPortable(id)
+
+  var portableUnplaceable = initHashSet[string]()
+    ## Resolved actions whose outputs could not be put in place after the
+    ## pre-pass. Never tried again: another action may have written there.
 
   proc materializeResolvedAncestors(id: string): string =
     ## Before ``id`` runs or is looked up locally: put in place the outputs
@@ -29524,16 +30004,30 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     ## their absence.
     if unmaterializedResolved == 0:
       return ""
-    for dep in ancestorClosure(id):
-      if portableSatisfied.getOrDefault(dep) != "portable-resolved":
-        continue
-      let how = materializeResolved(dep)
+    # With them whatever else was to be put where one of them, or `id`
+    # itself, writes; the earlier one first.
+    proc waiting(id: string): bool =
+      portableSatisfied.getOrDefault(id) == "portable-resolved"
+    let ancestors = ancestorClosure(id)
+    var missing = resolvedBeside(toSeq(ancestors.items).filterIt(
+      waiting(it)) & @[id], waiting).filterIt(it != id)
+    missing.sort(proc (a, b: string): int =
+      cmp(portablePosition.getOrDefault(a), portablePosition.getOrDefault(b)))
+    for dep in missing:
+      let how =
+        if dep in portableUnplaceable: ""
+        else: materializeResolved(dep)
       if how.len == 0:
-        return "the outputs of " & dep & ", served from a portable record, " &
-          "cannot be put in place"
+        portableUnplaceable.incl(dep)
+        # One that `id` does not depend on it does not read, and nothing else
+        # asked for it. The rest is put in place either way: later it would
+        # go over what `id` makes.
+        if result.len == 0 and dep in ancestors:
+          result = "the outputs of " & dep & ", served from a portable " &
+            "record, cannot be put in place"
+        continue
       portableSatisfied[dep] = how
       dec unmaterializedResolved
-    ""
 
   proc latePortableLookup(id: string): bool =
     ## The portable lookup of an action the pre-pass did not resolve because
@@ -29557,9 +30051,33 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
     if refusal.len > 0:
       runResult.trace(id, "portable-record-refused", refusal)
       return false
-    let hit = portableLookupOne(id, action, ancestorClosure(id), nil)
+    let ancestors = ancestorClosure(id)
+    let unordered = unorderedWriter(id, ancestors)
+    if unordered.len > 0:
+      runResult.trace(id, "portable-record-refused",
+        unorderedWriterRefusal(unordered))
+      return false
+    proc look(): Option[PortableMemoRecord] =
+      portableLookupOne(id, action, ancestors,
+        new(Table[string, Option[string]]),
+        new(Table[string, PathResolution]), prepass = false)
+    var hit = look()
+    if hit.isNone and portableLookupTooEarly and unmaterializedResolved > 0:
+      # What it reads is made by an ancestor served without its outputs.
+      # They are needed now in any case: the action is looked up locally or
+      # runs next.
+      if materializeResolvedAncestors(id).len == 0:
+        hit = look()
     if hit.isNone:
       return false
+    if unmaterializedResolved > 0:
+      # An earlier action's outputs would be put over this one's.
+      for other in overlapping(id):
+        if portableSatisfied.getOrDefault(other) == "portable-resolved":
+          # One that cannot be put in place is never put there later either,
+          # so this action's record still holds.
+          discard materializeResolvedAncestors(id)
+          break
     portableResolved[id] = hit.get()
     let how = materializeResolved(id)
     if how.len == 0:
@@ -29568,7 +30086,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         "its outputs cannot be put in place")
       return false
     for output in hit.get().outputs:
-      portableProducedOutputs[output.path] = output
+      portableProducedOutputs[statedKey(id, output.path)] = output
     portableSatisfied[id] = how
     markPortable(id)
     true
@@ -30240,6 +30758,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # An ancestor the pre-pass resolved without putting its outputs in
         # place (nothing it knew of needed them) is materialized before this
         # action is looked up locally or runs: it may read them.
+        # What is recorded for it must not name a later action's files.
+        noteLeftInside(id)
         block ancestorsInPlace:
           let missing = materializeResolvedAncestors(id)
           if missing.len > 0:

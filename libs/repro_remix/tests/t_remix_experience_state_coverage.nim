@@ -10,7 +10,7 @@
 ## Exhaustiveness of the vocabulary mappings is also enforced at compile
 ## time by their `case` statements; this test checks what they return.
 
-import std/[sets, unittest]
+import std/[enumutils, sets, unittest]
 
 import repro_remix
 
@@ -23,17 +23,18 @@ suite "Remix Product Experience M0 — journey and state coverage":
     for s in withStalePolicy(deriveStates(ReleaseView())): seen.incl s
     for s in VisibleState:
       checkpoint $s
-      check s in seen
+      # Nothing in v1 leads to it: there are no claims yet.
+      check (s in seen) == (s != vsEmbargoedClaim)
 
   test "2. every record kind, statement kind, refusal and conflict class maps somewhere":
     for k in RecordKind:
       discard decisionForRecordKind(k)
     var stateful = 0
-    for k in StatementKind:
+    for k in enumutils.items(StatementKind):
       let (has, _) = stateForStatement(Statement(kind: k, subjectKind: sbRelease,
-        scope: @["block"]))
+        scope: @["warn"]))
       if has: inc stateful
-    check stateful >= 7
+    check stateful == 5
     for r in RemixRefusal:
       let s = stateForRefusal(r)
       checkpoint $r

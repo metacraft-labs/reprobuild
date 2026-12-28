@@ -54,14 +54,14 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | Command | `ct-test test discover --workspace <repo> --json` |
 | Ground truth | `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` (`staticCaseCount`) |
 | Catalogs returned | 5, from providers `assembly-fallback`, `nim-unittest`, `python-pytest`, `python-unittest` |
-| Items returned | 30,984 — 25,094 cases, 5,890 suites |
+| Items returned | 31,092 — 25,192 cases, 5,900 suites |
 | Response diagnostics | info: 1, warning: 33 (errors: 0) |
-| Tracked Nim suite sources | 3,745 |
-| …addressable through the surface | **3,737 (99.79%)** |
-| Tracked static case count | 24,176 |
-| …addressable through the surface | **23,754 (98.25%)** |
-| Per-source case-count agreement | 3,727 of 3,737 agree with the independent scanner |
-| Distinct case identities vs case items | 25,058 distinct for 25,094 items — **33** colliding identities |
+| Tracked Nim suite sources | 3,752 |
+| …addressable through the surface | **3,744 (99.79%)** |
+| Tracked static case count | 24,276 |
+| …addressable through the surface | **23,852 (98.25%)** |
+| Per-source case-count agreement | 3,733 of 3,744 agree with the independent scanner |
+| Distinct case identities vs case items | 25,156 distinct for 25,192 items — **33** colliding identities |
 
 ### The 8 sources the surface cannot see, by recorded reason
 
@@ -81,10 +81,11 @@ Rendered from `ct-test-surface-addressability.json` by the script that writes it
 | `tests/bundles/bundle_repro_peer_cache_pure_unit.nim` | `declares-no-cases-of-its-own` |
 | `tests/bundles/bundle_repro_solver_pure_unit.nim` | `declares-no-cases-of-its-own` |
 
-### The 10 per-source case-count disagreements
+### The 11 per-source case-count disagreements
 
 | Source | Inventory | Surface |
 |---|---|---|
+| `libs/repro_build_engine/tests/t_a_file_made_again_is_seen_under_every_name.nim` | 8 | 6 |
 | `libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim` | 24 | 19 |
 | `libs/repro_cli_support/tests/t_provider_compile_entry_points_publish_bootstrap_toolchain.nim` | 4 | 3 |
 | `libs/repro_dsl_stdlib/tests/t_link_orders_after_the_libraries_it_links.nim` | 5 | 3 |

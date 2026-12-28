@@ -52,7 +52,7 @@ proc yankAuthorized(s: SecurityState; env: Envelope; pos: uint64): bool =
   ## state. A yank that fails this has no effect of any kind: it withdraws
   ## nothing and displaces nothing, so a key stolen and later revoked
   ## cannot undo its owner's withdrawal.
-  let st = decodeStatement(env.body)
+  let st = committedStatement(env)
   if verifiedSigners(env) != @[st.issuer]: return false
   let (owned, principal) = s.ownerOf(st.issuer)
   if not owned: return false
@@ -63,9 +63,9 @@ proc effectiveStatements*(s: SecurityState): Effective =
   ## Apply supersession over the state's policy statements and yanks.
   var all: Table[Digest32, (Statement, Envelope, uint64)]
   for (env, pos) in s.policyStatements:
-    all[envelopeIdentity(env)] = (decodeStatement(env.body), env, pos)
+    all[envelopeIdentity(env)] = (committedStatement(env), env, pos)
   for (env, pos) in s.yanks:
-    all[envelopeIdentity(env)] = (decodeStatement(env.body), env, pos)
+    all[envelopeIdentity(env)] = (committedStatement(env), env, pos)
   result.trust = s.trust
   var displaced: Table[Digest32, bool]
   for id, (st, _, pos) in all:
@@ -75,7 +75,7 @@ proc effectiveStatements*(s: SecurityState): Effective =
        st.subject != target.subject or pos <= targetPos:
       continue
     let authorized =
-      if st.kind in {skVerdict, skRevocation, skModeration}:
+      if st.kind in PolicyKinds:
         # Both met this client's quorum (they are in the state); the
         # policy that issued the target must be the same or name S' as its
         # successor.
@@ -100,7 +100,7 @@ proc effectiveStatements*(s: SecurityState): Effective =
 proc inForce*(e: Effective; kind: StatementKind; subjectKind: SubjectKind;
               subject: Digest32): (bool, Statement) =
   let key = (kind, subjectKind, subject)
-  if key in e.inForce: (true, decodeStatement(e.inForce[key][0].body))
+  if key in e.inForce: (true, committedStatement(e.inForce[key][0]))
   else: (false, Statement())
 
 proc isDisplaced*(e: Effective; id: Digest32): bool = id in e.displaced
@@ -149,7 +149,7 @@ proc yanksOf*(e: Effective; s: SecurityState; release: Digest32;
   ## author keys, which was active as an author or maintainer at the
   ## yank's position in its principal's complete key state.
   for (env, pos) in e.yanks:
-    let st = decodeStatement(env.body)
+    let st = committedStatement(env)
     if st.subjectKind != sbRelease or st.subject != release: continue
     if st.issuer notin authors: continue
     if s.yankAuthorized(env, pos):

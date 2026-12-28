@@ -220,7 +220,7 @@ proc isCommittedRecord*(env: Envelope): bool =
   ## Whether a record belongs in the committed `policy` list.
   case env.recordKind
   of rkStatement:
-    decodeStatement(env.body).kind in {skVerdict, skRevocation, skModeration, skYank}
+    isCommittedKind(env.body)
   of rkKeyLogEntry:
     decodeKeyLogEntry(env.body).operation == klRevokeKey
   else: false
@@ -394,10 +394,13 @@ proc witnessCount*(cp: Envelope; witnesses: seq[Envelope]; req: WitnessRequireme
   var counted: seq[Digest32]
   for w in witnesses:
     if w.recordKind != rkStatement: continue
-    let st = decodeStatement(w.body)
+    let st = try: decodeStatement(w.body)
+             except RemixError: continue     # no effect, whoever made it
     if st.kind != skWitness or st.subject != cpId or req.scope notin st.scope: continue
     if st.issuer notin req.keys or st.issuer in counted: continue
-    if verifiedSigners(w) != @[st.issuer]: continue
+    let signers = try: verifiedSigners(w)
+                  except RemixError: continue
+    if signers != @[st.issuer]: continue
     counted.add st.issuer
   counted.len
 
@@ -504,6 +507,7 @@ proc verifySecurityState*(ev: SecurityEvidence; trust: TrustConfig): SecuritySta
       refuse(rrForbiddenContent, "a carried record is not in the committed list at its position")
     if not rec.includedAt(env.recordKind, id, cp):
       refuse(rrNotLogged, "a committed record's inclusion proof does not verify")
+    let s = if env.recordKind == rkStatement: committedStatement(env) else: Statement()
     if not isCommittedRecord(env):
       refuse(rrForbiddenContent, "the committed list names a record of another kind")
     carried[id] = true
@@ -511,9 +515,10 @@ proc verifySecurityState*(ev: SecurityEvidence; trust: TrustConfig): SecuritySta
     of rkKeyLogEntry:
       revokes[id] = rec.index
     else:
-      let s = decodeStatement(env.body)
       if s.kind == skYank:
-        discard verifiedSigners(env)
+        if verifiedSigners(env) != @[s.issuer]:
+          refuse(rrMissingAuthorSignature, "the committed yank " & toHex(id) &
+            " is not signed by its issuer alone")
         result.yanks.add (env, rec.index)
       elif env.meetsQuorum(trust):
         result.policy.add (env, rec.index)
