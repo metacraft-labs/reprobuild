@@ -159,8 +159,8 @@
   cliSpecSrc ? fetchFromGitHub {
     owner = "metacraft-labs";
     repo = "nim-cli-spec";
-    rev = "5817bafe7289d7da947120ad818ba78c74cd2ca6";
-    hash = "sha256-Cv2rB5pLLmZz8TgOZ1Psslk1KDd1Nr64n5ZUy1/OUWc=";
+    rev = "b194e06c86325f1216e8cd300f79eeeb0130a257";
+    hash = "sha256-W0dmb6DtBWfU+L6lTf5CkjmI/7vdpt/Tqopj14NaTz8=";
   },
   # Added after the `src` commit too: nim-entrypoints, the `entrypoints`
   # package (the declarative description of a program's entry points); the
