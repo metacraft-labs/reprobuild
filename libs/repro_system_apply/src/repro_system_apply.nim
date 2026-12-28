@@ -24,6 +24,8 @@ import repro_system_apply/types
 import repro_system_apply/errors
 import repro_system_apply/dsl
 import repro_system_apply/lower
+import repro_system_apply/booted
+import repro_system_apply/boot_files
 import repro_system_apply/pipeline
 import repro_system_apply/grub
 
@@ -31,5 +33,7 @@ export types
 export errors
 export dsl
 export lower
+export booted
+export boot_files
 export pipeline
 export grub

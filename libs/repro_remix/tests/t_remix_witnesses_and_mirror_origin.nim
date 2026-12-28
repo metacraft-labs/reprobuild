@@ -48,7 +48,7 @@ proc genesis(k: PeerKeypair; recovery: seq[PeerKeypair] = @[]): Envelope =
   var ids: seq[Digest32]
   for r in recovery: ids.add kid(r)
   entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-    publicKey: @(k.publicKey), roles: {roleAuthor}, recoveryKeys: ids,
+    publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}, recoveryKeys: ids,
     recoveryThreshold: uint8(ids.len)), @[k])
 
 proc blockOf(id: Digest32): Envelope =
@@ -113,7 +113,7 @@ suite "Remix — witnesses and projection witnesses":
     let w2p = newWitnessStatement(cp, w2, both)
     check verdict(@[]) == $rrMissingAuthorSignature
     check verdict(@[w1p]) == $rrMissingAuthorSignature
-    check verdict(@[w1p, newWitnessStatement(cp, w1, @["projection"])]) ==
+    check verdict(@[w1p, newWitnessStatement(cp, w1, @["append-only"])]) ==
       $rrMissingAuthorSignature                       # one key counts once
     check verdict(@[w1p, newWitnessStatement(cp, w2, @["append-only"])]) ==
       $rrMissingAuthorSignature                       # append-only is not projection
@@ -123,6 +123,10 @@ suite "Remix — witnesses and projection witnesses":
     check verdict(@[w1p, newWitnessStatement(cp, logKey, both)]) ==
       $rrMissingAuthorSignature                       # the registry is no witness
     check verdict(@[w1p, w2p]) == "accepted"
+    var broken = w2p                                  # counts not at all, and hides nobody
+    broken.signatures[0].value[^1] = broken.signatures[0].value[^1] xor 1
+    check verdict(@[w1p, broken]) == $rrMissingAuthorSignature
+    check verdict(@[broken, w1p, w2p]) == "accepted"
     check verdict(@[newWitnessStatement(cp, w2, @["append-only"])],
                   requiring("append-only")) == "accepted"
 

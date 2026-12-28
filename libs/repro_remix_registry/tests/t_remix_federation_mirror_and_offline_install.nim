@@ -11,7 +11,7 @@
 ## is signed with the real upstream log key, as a compromised or coerced
 ## upstream would.
 
-import std/[os, sequtils, tempfiles, times, unittest]
+import std/[os, sequtils, strutils, tempfiles, times, unittest]
 
 import repro_remix
 import repro_remix_registry
@@ -39,7 +39,7 @@ let liarTrust = TrustConfig(logKeys: @[kid(liarKey)], policyKeys: policyKeys,
 
 proc genesis(k: PeerKeypair): seq[byte] =
   encodeEnvelope(entrySigned(KeyLogEntry(operation: klGenesis,
-    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor}), @[k]))
+    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k]))
 
 proc manifest(name: string; k: PeerKeypair; parents: seq[Digest32] = @[]): (seq[byte], seq[byte]) =
   let blob = bytesOf("--- a/" & name & ".css\n+++ b/" & name & ".css\n@@ -1,1 +1,1 @@\n-a\n+b\n")
@@ -271,3 +271,162 @@ suite "Remix M7 — federation, mirrors and offline install":
     check verifyEquivocationEvidence(EquivocationEvidence(
       a: verifyCheckpoint(a, upstreamTrust.logKeys),
       b: verifyCheckpoint(b, upstreamTrust.logKeys)), upstreamTrust.logKeys)
+
+suite "Remix M7 — statements that only a newer version understands":
+  # No honest registry of this version logs one, so it is put into the log
+  # on disk and the registrar is started again over it.
+
+  proc strOf(b: seq[byte]): string =
+    for x in b: result.add char(x)
+  proc cfgOf(root: string): RegistrarConfig =
+    result = dirs(root)
+    result.policyKeys = policyKeys
+    result.policyThreshold = 2
+  proc front(root: string): Fetch =
+    let published = dirs(root).publishDir
+    result = proc (path: string): (int, seq[byte]) =
+      let (ok, rel) = routeToFile(path)
+      let file = published / "current" / rel
+      if not ok or not fileExists(file): return (404, @[])
+      (200, bytesOf(readFile(file)))
+  proc newer(st: Statement; by: seq[PeerKeypair]): Envelope =
+    ## `st` with a critical extension that nobody knows yet.
+    var with = st
+    with.extensions = @[Extension(id: "later", critical: false, payload: @[1'u8])]
+    var body = encodeStatement(with)
+    body[strOf(body).find("later") - 5] = 1
+    result = Envelope(schemaVersion: RemixSchemaVersion, recordKind: rkStatement, body: body)
+    for k in by: result.signEnvelope(k)
+    doAssert (try: (discard decodeStatement(body); "read") except RemixError as e: $e.reason) ==
+      $rrUnknownCriticalExtension
+  proc about(id: Digest32; kind: StatementKind; scope: seq[string] = @[];
+             issuer = default(Digest32); supersedes = default(Digest32)): Statement =
+    Statement(kind: kind, subjectKind: sbRelease, subject: id, scope: scope, issuer: issuer,
+              supersedes: supersedes)
+  proc planned(f: Fetch; id: Digest32; extra: seq[Envelope] = @[]): PlanResult =
+    let entries = readBundle(exportOffline(f, id, upstreamTrust)).entries.mapIt((it.kind, it.bytes)) &
+      extra.mapIt((bekStatementEnvelope, encodeEnvelope(it)))
+    planFromOffline(writeBundle(entries), id, upstreamTrust, getTime().toUnix, 3600,
+      newSecurityMemory(), d32(9), @[], admittedLicenses = @["MIT"])
+
+  let root = createTempDir("remix-newer-", "")
+  let alice = generateKeypair()
+  let (bytes, blob) = manifest("alice/one", alice)
+  let id = idOf(bytes)
+  proc started(name: string; injected: seq[Envelope]): Registrar =
+    ## A registry with one release, and `injected` in its log.
+    let cfg = cfgOf(root / name)
+    var reg = newRegistrar(cfg, upstreamKey)
+    let spool = initSpool(cfg.spoolDir)
+    for (kind, payload) in [(mtSubmitRelease, genesis(alice)), (mtSubmitBlob, blob),
+                            (mtSubmitRelease, bytes)]:
+      discard spool.deliver("i", encodeMessage(BoundaryMessage(msgType: kind, intake: "i",
+                                                               rateKey: "k", payload: payload)))
+    for o in reg.tick(): doAssert o.admitted, o.detail
+    for i, env in injected:
+      writeFile(cfg.dataDir / "log" / align($(reg.log.size + i), 12, '0'), strOf(encodeEnvelope(env)))
+    result = newRegistrar(cfg, upstreamKey)
+    discard result.tick()
+
+  test "a mirror stops before a block that it can't read":
+    discard started("block", @[newer(about(id, skVerdict, @["block"]), @[policyA, policyB])])
+    let f = front(root / "block")
+    check fetchAndAccept(f, id, upstreamTrust).decision.reason == rrBlockedByPolicy
+    let mirror = root / "mirror"
+    discard newRegistrar(cfgOf(mirror), mirrorKey)
+    let sync = newMirrorSync(f, upstreamTrust, mirror)
+    for _ in 1 .. 2:       # it doesn't take the checkpoint for done either
+      try:
+        discard sync.sync()
+        check false
+      except RemixError as e:
+        check e.reason == rrUnknownCriticalExtension
+        check "nothing is mirrored" in e.msg
+    check toSeq(walkDir(cfgOf(mirror).policyInbox)).len == 0
+    check initSpool(cfgOf(mirror).spoolDir).pending.len == 0
+
+  test "a mirror stops before a block whose signers it doesn't all know":
+    # The upstream has a third policy key since. Two keys that the mirror
+    # knows signed as well, so the block is in force at the upstream.
+    let third = generateKeypair()
+    var signed = newStatementEnvelope(about(id, skVerdict, @["block"]))
+    for k in [policyA, policyB, third]: signed.signEnvelope(k)
+    discard started("third", @[signed])
+    let f = front(root / "third")
+    check fetchAndAccept(f, id, upstreamTrust).decision.reason == rrBlockedByPolicy
+    let mirror = root / "mirror-third"
+    var cfg = cfgOf(mirror)
+    let old = newRegistrar(cfg, mirrorKey)
+    let sync = newMirrorSync(f, upstreamTrust, mirror)
+    for _ in 1 .. 2:
+      try:
+        discard sync.sync()
+        check false
+      except RemixError as e:
+        check e.reason == rrForbiddenContent
+        check "nothing is mirrored" in e.msg
+    check old.tick().len == 0
+    # With the third key it carries both.
+    cfg.policyKeys.add kid(third)
+    var trust = upstreamTrust
+    trust.policyKeys.add kid(third)
+    let now = newRegistrar(cfg, mirrorKey)
+    check newMirrorSync(f, trust, mirror).sync() == soSynced
+    check now.tick().allIt(it.admitted)
+    check policyCount(front(mirror)) == 1
+    check fetchAndAccept(front(mirror), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
+  test "a page shows a yank that it can't read, as the gate does":
+    discard started("yank", @[newer(about(id, skYank, issuer = kid(alice)), @[alice])])
+    let f = front(root / "yank")
+    check planned(f, id).refusals.mapIt(it.reason) == @[rrYanked]
+    let view = viewFor(f, id, upstreamTrust, "x86_64-linux")
+    check vsYanked in deriveStates(view)
+    check not isInstallable(deriveStates(view))
+    check view.notUnderstood == 1
+
+  test "a page shows a warning until it is lifted, as the gate does":
+    let reg = started("warning", @[])
+    let f = front(root / "warning")
+    proc decree(st: Statement): Digest32 =
+      var env = newStatementEnvelope(st)
+      for k in [policyA, policyB]: env.signEnvelope(k)
+      doAssert reg.addPolicyStatement(env)
+      discard reg.tick()
+      statementId(env)
+    proc shown(): (bool, int) =
+      (vsWarning in deriveStates(viewFor(f, id, upstreamTrust, "x86_64-linux")),
+       planned(f, id).warnings.len)
+    check shown() == (false, 0)
+    let first = decree(about(id, skVerdict, @["warn"]))
+    check shown() == (true, 1)
+    discard decree(about(id, skVerdict, supersedes = first))
+    check shown() == (false, 0)
+
+  test "a statement that nobody can read changes nothing for the others":
+    let reader = generateKeypair()
+    let unread = newer(about(id, skReview, @["files"], kid(reader)), @[reader])
+    discard started("strangers", @[])
+    let f = front(root / "strangers")
+    check planned(f, id).ok
+    check planned(f, id, @[unread]).ok
+    let cp = decodeEnvelope(f("/v1/checkpoint/latest")[1])
+    let odd = newer(Statement(kind: skWitness, subjectKind: sbStatement, issuer: kid(reader),
+      subject: envelopeIdentity(cp), scope: @["append-only"]), @[reader])
+    let good = newWitnessStatement(cp, policyA, @["append-only"])
+    let need = WitnessRequirement(log: kid(upstreamKey), keys: @[kid(policyA)],
+                                  scope: "append-only", threshold: 1)
+    check witnessCount(cp, @[odd, good], need) == 1
+    check witnessCount(cp, @[odd], need) == 0
+    check planned(f, id, @[odd]).ok
+    # The registry goes on taking statements about a release that has a
+    # block which it can't read.
+    let reg = started("blocked", @[newer(about(id, skVerdict, @["block"]), @[policyA, policyB])])
+    var yank = newStatementEnvelope(about(id, skYank, issuer = kid(alice)))
+    yank.signEnvelope(alice)
+    discard initSpool(cfgOf(root / "blocked").spoolDir).deliver("i", encodeMessage(
+      BoundaryMessage(msgType: mtSubmitRelease, intake: "i", rateKey: "k",
+                      payload: encodeEnvelope(yank))))
+    check reg.tick().mapIt(it.admitted) == @[true]
+
+  removeDir(root)

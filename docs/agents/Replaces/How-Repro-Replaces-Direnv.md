@@ -104,5 +104,7 @@ as the single source of truth ([Keep an existing Nix flake as the environment](.
   Nim imports, `config.nims`, `nim.cfg`, and the dev-env lock; `git pull`
   changes to any of them pause auto-activation until `repro allow` is run again.
   In disposable CI containers running trusted code, set `REPRO_DEV_ENV_AUTO_ALLOW=1`.
+  An activated environment can set it as well, which allows later directories
+  without a question.
 - **Declarative over arbitrary shell:** `devEnv:` is compile-time-checked Nim
   rather than an arbitrary bash script evaluated on `cd`.

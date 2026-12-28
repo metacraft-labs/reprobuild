@@ -12,7 +12,7 @@
 ## never rewrites history: a key's past signatures are judged at the
 ## position they were logged.
 
-import std/[algorithm, sequtils, tables]
+import std/[algorithm, sequtils, sets, tables]
 
 import ssz_serialization
 
@@ -36,8 +36,8 @@ type
     roleAttestedInference = 6
     rolePolicy = 7
     roleManage = 8
-      ## Writes the principal's own key-log entries and nothing else. The
-      ## genesis key holds it whether or not it lists it.
+      ## Writes the principal's own key-log entries and nothing else. A
+      ## genesis entry has to list it.
     roleWitness = 9
       ## Signs `witness` statements about logs it watches; nothing else.
 
@@ -150,6 +150,16 @@ proc encodeKeyLogEntry*(e: KeyLogEntry): seq[byte] =
     refuse(rrNonCanonical, "key fields on an operation that introduces no key")
   if introducesKey and e.publicKey.len != 65:
     refuse(rrMalformed, "an ECDSA-P256 key must be 65 bytes")
+  if e.operation == klGenesis and roleManage notin e.roles:
+    refuse(rrMalformed, "a genesis entry must list the manage role")
+  if (e.operation in {klRemoveKey, klRevokeKey}) == isZero(e.target):
+    refuse(rrNonCanonical, if isZero(e.target): "the operation names no key"
+                           else: "a target on an operation that uses none")
+  if e.operation != klRevokeKey and e.compromisedFrom != 0:
+    refuse(rrNonCanonical, "a compromise window on an operation that revokes no key")
+  if e.operation notin {klGenesis, klSetRecovery} and
+     (e.recoveryKeys.len > 0 or e.recoveryThreshold != 0):
+    refuse(rrNonCanonical, "recovery keys on an operation that sets none")
   SSZ.encode(KeyLogEntryW(principal: e.principal, sequence: e.sequence,
     previous: e.previous, operation: uint8(ord(e.operation)),
     algorithm: (if introducesKey: uint8(ord(e.algorithm)) else: 0'u8),
@@ -211,6 +221,94 @@ proc quorumOf(signers, keys: seq[Digest32]; threshold: int): bool =
     if s in keys: inc n
   n >= threshold
 
+proc windowStart(e: KeyLogEntry; pos: uint64): uint64 =
+  ## Where the window of a recovery-signed revocation at `pos` begins: in
+  ## the past if it says so, and never after the revocation itself.
+  min(e.compromisedFrom, pos)
+
+proc walk(checked: openArray[Checked]; windows: Table[Digest32, uint64];
+          kept: HashSet[uint64]): Principal =
+  ## The main pass: from genesis on, with the recovery windows in hand.
+  ## `kept`: the entries that the recovery pass found void, by sequence.
+  let g = checked[0].entry
+  let gkid = checked[0].signers[0]
+  result.id = gkid
+  result.keys[gkid] = KeyHistory(keyId: gkid, publicKey: g.publicKey,
+    roles: g.roles, addedAt: checked[0].pos, removedAt: NotRemoved,
+    windowStart: windows.getOrDefault(gkid, NotRemoved))
+  result.recoveryKeys = g.recoveryKeys
+  result.recoveryThreshold = int(g.recoveryThreshold)
+  for c in checked.toOpenArray(1, checked.high):
+    let e = c.entry
+    let pos = c.pos
+    let recoverySigned = quorumOf(c.signers, result.recoveryKeys, result.recoveryThreshold)
+    # An operational signature counts only from a key active with
+    # `manage` in the state so far, and before every window for it.
+    var managers: seq[Digest32]
+    for s in c.signers:
+      if s in result.keys and result.keys[s].activeAt(pos) and
+         roleManage in result.keys[s].roles:
+        managers.add s
+    let held = e.target in result.keys
+    var authorized =
+      case e.operation
+      of klGenesis: false
+      of klAddKey:
+        # Possession is required whoever authorizes the addition: without
+        # it a principal could claim someone else's key, or graft a key
+        # revoked elsewhere into its own log.
+        let kid = Digest32(keyId(e.algorithm, e.publicKey))
+        kid notin result.keys and kid in c.signers and
+          (recoverySigned or managers.len > 0)
+      of klRemoveKey:
+        # Retirement by the key itself, or the quorum; never another
+        # `manage` key, so a stolen one cannot lock the others out.
+        held and result.keys[e.target].removedAt == NotRemoved and
+          (recoverySigned or (e.target in c.signers and
+                              result.keys[e.target].activeAt(pos)))
+      of klRevokeKey:
+        held and (recoverySigned or managers.anyIt(it != e.target))
+      of klSetRecovery:
+        recoverySigned
+    let recoverable = if e.operation == klSetRecovery: e.recoveryThreshold > 0
+                      else: result.recoveryThreshold > 0
+    if authorized and e.operation in {klRemoveKey, klRevokeKey, klSetRecovery} and
+       not recoverable:
+      # A principal left with no `manage` key and no recovery set could
+      # never write another entry.
+      var remaining = false
+      for k, h in result.keys:
+        if k != e.target and roleManage in h.roles and h.removedAt == NotRemoved and
+           h.windowStart > pos:
+          remaining = true
+      authorized = remaining
+    # The recovery pass alone decides what happens to the recovery set. A
+    # later window can bring a `manage` key back, which would make the entry
+    # valid here and the revocation with that window void.
+    if e.sequence in kept: authorized = false
+    if not authorized:
+      result.voided.add e.sequence
+    else:
+      case e.operation
+      of klGenesis: discard
+      of klAddKey:
+        let kid = Digest32(keyId(e.algorithm, e.publicKey))
+        result.keys[kid] = KeyHistory(keyId: kid, publicKey: e.publicKey,
+          roles: e.roles, addedAt: pos, removedAt: NotRemoved,
+          windowStart: windows.getOrDefault(kid, NotRemoved))
+      of klRemoveKey:
+        result.keys[e.target].removedAt = pos
+      of klRevokeKey:
+        let start = if recoverySigned: e.windowStart(pos) else: pos
+        result.keys[e.target].revoked = true
+        result.revocations.add Revocation(target: e.target, byRecovery: recoverySigned,
+                                          compromisedFrom: start)
+        result.keys[e.target].removedAt = min(result.keys[e.target].removedAt, pos)
+        result.keys[e.target].windowStart = min(result.keys[e.target].windowStart, start)
+      of klSetRecovery:
+        result.recoveryKeys = e.recoveryKeys
+        result.recoveryThreshold = int(e.recoveryThreshold)
+
 proc replayKeyLog*(entries: openArray[(Envelope, uint64)]): Principal =
   ## Replay `(entry envelope, log position)` pairs in sequence order
   ## (spec §"Key logs", "Replay").
@@ -248,6 +346,8 @@ proc replayKeyLog*(entries: openArray[(Envelope, uint64)]): Principal =
       let kid = Digest32(keyId(e.algorithm, e.publicKey))
       if signers != @[kid]:
         refuse(rrMissingAuthorSignature, "genesis must be signed by its own key, alone")
+    elif e.operation == klGenesis:
+      refuse(rrMalformed, "a genesis entry after the first")
     elif e.principal != checked[0].signers[0] or e.previous != head:
       refuse(rrNonCanonical, "key-log entry does not extend this principal's chain")
     head = envelopeIdentity(env)
@@ -258,92 +358,29 @@ proc replayKeyLog*(entries: openArray[(Envelope, uint64)]): Principal =
   # which only the quorum in force may sign, so this chain is the fixed
   # point a stolen `manage` key cannot move.
   var windows: Table[Digest32, uint64]
+  var kept: HashSet[uint64]
   block:
     var keys = g.recoveryKeys
     var threshold = int(g.recoveryThreshold)
-    for c in checked.toOpenArray(1, checked.high):
+    for i, c in checked.toOpenArray(1, checked.high):
       if not quorumOf(c.signers, keys, threshold): continue
       case c.entry.operation
       of klRevokeKey:
         windows[c.entry.target] = min(windows.getOrDefault(c.entry.target, NotRemoved),
-                                      c.entry.compromisedFrom)
+                                      c.entry.windowStart(c.pos))
       of klSetRecovery:
+        # Void when nobody could write another entry after it. The entries
+        # and windows before it decide that, for both passes: if it holds,
+        # no quorum can add a window later.
+        if c.entry.recoveryThreshold == 0 and
+           c.entry.sequence in walk(checked.toOpenArray(0, i + 1), windows, kept).voided:
+          kept.incl c.entry.sequence
+          continue
         keys = c.entry.recoveryKeys
         threshold = int(c.entry.recoveryThreshold)
       else: discard
 
-  # Main pass.
-  let gkid = checked[0].signers[0]
-  result.id = gkid
-  result.keys[gkid] = KeyHistory(keyId: gkid, publicKey: g.publicKey,
-    roles: g.roles + {roleManage}, addedAt: checked[0].pos, removedAt: NotRemoved,
-    windowStart: windows.getOrDefault(gkid, NotRemoved))
-  result.recoveryKeys = g.recoveryKeys
-  result.recoveryThreshold = int(g.recoveryThreshold)
-  for c in checked.toOpenArray(1, checked.high):
-    let e = c.entry
-    let pos = c.pos
-    let recoverySigned = quorumOf(c.signers, result.recoveryKeys, result.recoveryThreshold)
-    # An operational signature counts only from a key active with
-    # `manage` in the state so far, and before every window for it.
-    var managers: seq[Digest32]
-    for s in c.signers:
-      if s in result.keys and result.keys[s].activeAt(pos) and
-         roleManage in result.keys[s].roles:
-        managers.add s
-    let held = e.target in result.keys
-    var authorized =
-      case e.operation
-      of klGenesis: false
-      of klAddKey:
-        # Possession is required whoever authorizes the addition: without
-        # it a principal could claim someone else's key, or graft a key
-        # revoked elsewhere into its own log.
-        let kid = Digest32(keyId(e.algorithm, e.publicKey))
-        kid notin result.keys and kid in c.signers and
-          (recoverySigned or managers.len > 0)
-      of klRemoveKey:
-        # Retirement by the key itself, or the quorum; never another
-        # `manage` key, so a stolen one cannot lock the others out.
-        held and result.keys[e.target].removedAt == NotRemoved and
-          (recoverySigned or (e.target in c.signers and
-                              result.keys[e.target].activeAt(pos)))
-      of klRevokeKey:
-        held and (recoverySigned or managers.anyIt(it != e.target))
-      of klSetRecovery:
-        recoverySigned
-    if authorized and e.operation in {klRemoveKey, klRevokeKey} and
-       result.recoveryThreshold == 0:
-      # A principal left with no `manage` key and no recovery set could
-      # never write another entry.
-      var remaining = false
-      for k, h in result.keys:
-        if k != e.target and roleManage in h.roles and h.removedAt == NotRemoved and
-           h.windowStart > pos:
-          remaining = true
-      authorized = remaining
-    if not authorized:
-      result.voided.add e.sequence
-    else:
-      case e.operation
-      of klGenesis: discard
-      of klAddKey:
-        let kid = Digest32(keyId(e.algorithm, e.publicKey))
-        result.keys[kid] = KeyHistory(keyId: kid, publicKey: e.publicKey,
-          roles: e.roles, addedAt: pos, removedAt: NotRemoved,
-          windowStart: windows.getOrDefault(kid, NotRemoved))
-      of klRemoveKey:
-        result.keys[e.target].removedAt = pos
-      of klRevokeKey:
-        let start = if recoverySigned: e.compromisedFrom else: pos
-        result.keys[e.target].revoked = true
-        result.revocations.add Revocation(target: e.target, byRecovery: recoverySigned,
-                                          compromisedFrom: start)
-        result.keys[e.target].removedAt = min(result.keys[e.target].removedAt, pos)
-        result.keys[e.target].windowStart = min(result.keys[e.target].windowStart, start)
-      of klSetRecovery:
-        result.recoveryKeys = e.recoveryKeys
-        result.recoveryThreshold = int(e.recoveryThreshold)
+  result = walk(checked, windows, kept)
   # A revocation the recovery pass found counts even where the main pass
   # voids the entry, as when it names a key added only later.
   for k in result.keys.mvalues:

@@ -22,7 +22,7 @@ proc frame(t: MessageType; payload: seq[byte]): seq[byte] =
 
 proc genesis(k: PeerKeypair): seq[byte] =
   encodeEnvelope(entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-    publicKey: @(k.publicKey), roles: {roleAuthor}), @[k]))
+    publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k]))
 
 proc manifest(name: string; k: PeerKeypair): (seq[byte], seq[byte]) =
   let blob = bytesOf("--- a/" & name & ".c\n+++ b/" & name & ".c\n@@ -1,1 +1,1 @@\n-a\n+b\n")

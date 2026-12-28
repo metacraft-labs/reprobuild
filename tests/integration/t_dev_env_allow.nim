@@ -82,7 +82,8 @@ suite "integration_dev_env_allow":
     check resExportBlocked.exitCode == 0
     check "repro: dev-env directory" in resExportBlocked.output
     check "is not allowed/trusted" in resExportBlocked.output
-    check "Run 'repro allow'" in resExportBlocked.output
+    # The shell evaluates this text, so the notice is one quoted word of it.
+    check "Run '\\''repro allow'\\'' to trust it" in resExportBlocked.output
 
     # 2. Allow the directory (without arguments, defaults to current directory)
     let resAllow = runRepro(reproBin, projectDir, @["allow"], env)

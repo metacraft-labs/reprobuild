@@ -108,13 +108,23 @@ never evaluates a recipe it is not pinned to. The rules:
   than looping or running the recipe with the wrong reprobuild.
 - A pinned version that is not in the store is refused with exit 70 and the
   `repro self install` command that would put it there.
+- The commands your shell runs for you (`shell hook`, `dev-env export`,
+  `dev-env deactivate`, `prompt`, `completion`) use the pins of a project you
+  allowed with `repro allow`. `dev-env export` is handed over with that project
+  as its working directory and its path arguments made absolute. The others
+  read no recipe: the running `repro` answers them itself, unless the pinned
+  release is known to decide the project in the same way.
+- The git hooks `repro hooks ensure --vcs` installs use a pinned compiler that
+  is installed, and never install one, in an allowed project too. Without it a
+  commit or a push stops and names a command that installs the compiler; after
+  a commit, a checkout or a merge the hook does nothing.
 - `repro self …` is always answered by the reprobuild you ran: it is how a
   missing version gets installed.
 - A daemon-hosted build of a project pinned to another reprobuild is
   declined by the daemon, and the client's engine hands over.
 
-The project is the one enclosing the working directory, as for the
-launcher.
+For a command you type, the project is the one enclosing the working
+directory, as for the launcher.
 
 ## Pinning the compiler that builds the provider
 
@@ -164,6 +174,12 @@ give an arbitrary Nim version. A version upstream never released (`nim
 ==2.2.9`) fails `repro lock refresh`, naming it.
 
 A pinned compiler lives in the store at `prefixes/nim/<version>-<hash>/`. The
+hash covers the version, the platform and the digest of the archive the lock
+pins, so two projects that pin one version to different archives each get
+their own compiler. The first command in a project provisions its compiler,
+from the archive already in the tool store when it is there. A compiler at
+another address is not used, and `repro store gc` removes it once no project
+holds it. The
 first command that needs it (any `repro` verb in the project except `self`,
 `--version` and help) provisions it there: the archive is downloaded into the
 tool store, checked against the lock's digest, unpacked (and, for a source
@@ -180,6 +196,10 @@ no archive for), install a Nim distribution directory (it must contain
 ```sh
 repro self install --package=nim --from=<nim-dir> --version=2.2.14
 ```
+
+Run it inside the project. When the project's lock pins an archive for that
+version, the directory is installed as what that archive holds, and the
+command prints the digest; make sure it is the same distribution.
 
 A lock written before archive pins existed carries no archive; re-run
 `repro lock refresh` to add one. `repro self which --package=nim`, `repro self

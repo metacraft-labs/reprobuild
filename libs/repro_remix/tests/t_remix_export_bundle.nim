@@ -183,7 +183,7 @@ suite "Remix M1 — referenced manifests in a bundle":
     check refusal(proc () = discard readBundle(withReferenced(
       migrating("0.8.0", @[])))) == $rrForbiddenContent
     var other = newStatementEnvelope(Statement(kind: skReview, subjectKind: sbRelease,
-      subject: idOf(earlier)))
+      subject: idOf(earlier), issuer: idOf(earlier), scope: @["files"]))
     other.signEnvelope(alice)
     check refusal(proc () = discard readBundle(withReferenced(
       encodeEnvelope(other)))) == $rrUnknownRecordKind

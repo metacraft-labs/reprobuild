@@ -384,7 +384,7 @@ libs/repro_cli_support/tests/t_a_bare_selector_is_a_name_beside_a_same_named_pat
 libs/repro_cli_support/tests/t_a_composed_gitlink_source_is_its_producers_own_nim_package.nim	nim	1
 libs/repro_cli_support/tests/t_a_failing_producer_fetch_reports_why.nim	nim	1
 libs/repro_cli_support/tests/t_a_lock_rewrite_that_does_not_parse_is_refused.nim	nim	6
-libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim	nim	4
+libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim	nim	7
 libs/repro_cli_support/tests/t_a_producer_fetch_ignores_the_callers_loader_path.nim	nim	1
 libs/repro_cli_support/tests/t_a_read_only_lfs_store_realisation_verifies_on_every_use.nim	nim	4
 libs/repro_cli_support/tests/t_a_seed_suppressing_depfile_edge_runs_without_the_monitor.nim	nim	1
@@ -413,6 +413,7 @@ libs/repro_cli_support/tests/t_deploy_agent_operator_flags_cli.nim	nim	4
 libs/repro_cli_support/tests/t_deploy_agent_probe_refuses_without_a_c_compiler.nim	nim	4
 libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim	nim	24
 libs/repro_cli_support/tests/t_develop_override_records_the_identity_it_replaced.nim	nim	18
+libs/repro_cli_support/tests/t_directory_notice_is_plain_text.nim	nim	9
 libs/repro_cli_support/tests/t_direnv_stand_down.nim	nim	3
 libs/repro_cli_support/tests/t_dss10_early_attribute_read_refuses_by_name.nim	nim	8
 libs/repro_cli_support/tests/t_dss72_external_registrar_protocol.nim	nim	20
@@ -425,6 +426,7 @@ libs/repro_cli_support/tests/t_every_engine_config_declares_its_filesystem_roots
 libs/repro_cli_support/tests/t_every_refusal_reaches_the_sink.nim	nim	2
 libs/repro_cli_support/tests/t_f5_the_session_minted_record_merges_without_losing_rows.nim	nim	7
 libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim	nim	5
+libs/repro_cli_support/tests/t_git_hooks_install_no_pinned_compiler.nim	nim	9
 libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim	nim	4
 libs/repro_cli_support/tests/t_hcr_support_profile_follows_the_host.nim	nim	4
 libs/repro_cli_support/tests/t_home_export_ignores_host_local_lock.nim	nim	2
@@ -487,6 +489,7 @@ libs/repro_cli_support/tests/t_system_rollback_accept_booting.nim	nim	3
 libs/repro_cli_support/tests/t_test_counts_line.nim	nim	5
 libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim	nim	5
 libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim	nim	3
+libs/repro_cli_support/tests/t_unasked_commands_take_pins_only_from_an_allowed_project.nim	nim	21
 libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim	nim	2
 libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim	nim	5
 libs/repro_cli_support/tests/t_w2_dev_env_producer_pin_binding.nim	nim	9
@@ -647,7 +650,7 @@ libs/repro_dsl_stdlib/tests/t_cargo_edge_owns_its_target_dir.nim	nim	16
 libs/repro_dsl_stdlib/tests/t_cargo_package_bin_selectors.nim	nim	4
 libs/repro_dsl_stdlib/tests/t_cargo_package_cross_target.nim	nim	32
 libs/repro_dsl_stdlib/tests/t_cargo_test_no_default_features.nim	nim	2
-libs/repro_dsl_stdlib/tests/t_catalog_archive_arms_name_the_package_program.nim	nim	5
+libs/repro_dsl_stdlib/tests/t_catalog_archive_arms_name_the_package_program.nim	nim	6
 libs/repro_dsl_stdlib/tests/t_catalog_nim_fork_pin_matches_flake.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_catalog_nim_nix_arm_is_the_recipe_compiler_release.nim	nim	2
 libs/repro_dsl_stdlib/tests/t_certificate_policy_builder.nim	nim	17
@@ -1349,7 +1352,7 @@ libs/repro_project_dsl/tests/t_treject_composition_cross_project_undeclared_uses
 libs/repro_project_dsl/tests/test_depends_on_macro.nim	nim	3
 libs/repro_project_dsl/tests/test_library_macro.nim	nim	12
 libs/repro_remix/tests/t_malicious_remix_bundle_parser_bounds.nim	nim	12
-libs/repro_remix/tests/t_remix_blocking_supersession_and_yanks.nim	nim	18
+libs/repro_remix/tests/t_remix_blocking_supersession_and_yanks.nim	nim	19
 libs/repro_remix/tests/t_remix_bundle_lineage_and_patch_edges.nim	nim	16
 libs/repro_remix/tests/t_remix_complete_key_state_and_commitments.nim	nim	8
 libs/repro_remix/tests/t_remix_composition_conflict_classes.nim	nim	9
@@ -1364,16 +1367,19 @@ libs/repro_remix/tests/t_remix_manifest_canonical_roundtrip_and_identity.nim	nim
 libs/repro_remix/tests/t_remix_manifest_field_rules.nim	nim	20
 libs/repro_remix/tests/t_remix_negative_safety_blocks_all_install_paths.nim	nim	7
 libs/repro_remix/tests/t_remix_plan_states_and_rollback.nim	nim	19
+libs/repro_remix/tests/t_remix_protocol_vectors.nim	nim	2
 libs/repro_remix/tests/t_remix_resolution_authors_are_gated.nim	nim	6
 libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim	nim	14
-libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim	nim	10
+libs/repro_remix/tests/t_remix_statement_table.nim	nim	16
+libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim	nim	16
 libs/repro_remix/tests/t_remix_witnesses_and_mirror_origin.nim	nim	7
-libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim	nim	3
+libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim	nim	8
 libs/repro_remix_registry/tests/t_remix_fixture_ecosystem_states.nim	nim	1
+libs/repro_remix_registry/tests/t_remix_page_and_gate_agree_on_blocked.nim	nim	6
 libs/repro_remix_registry/tests/t_remix_registry_boundary_and_authorship.nim	nim	5
 libs/repro_remix_registry/tests/t_remix_registry_publish_search_fetch.nim	nim	5
 libs/repro_remix_registry/tests/t_remix_registry_restart.nim	nim	5
-libs/repro_remix_registry/tests/t_remix_registry_statements.nim	nim	7
+libs/repro_remix_registry/tests/t_remix_registry_statements.nim	nim	8
 libs/repro_resources/tests/t_a_contributions_record_depends_on_its_instance.nim	nim	2
 libs/repro_resources/tests/t_a_kept_record_keeps_what_it_depends_on.nim	nim	2
 libs/repro_resources/tests/t_a_process_without_the_daemon_never_reaps_a_service_instance.nim	nim	5
@@ -1498,9 +1504,9 @@ libs/repro_system_apply/tests/t_b1_dsl_surface_contract.nim	nim	23
 libs/repro_system_apply/tests/t_b1_lowering_contract.nim	nim	10
 libs/repro_system_apply/tests/t_b2_pipeline.nim	nim	15
 libs/repro_system_apply/tests/t_b2_plan_and_manifest_contract.nim	nim	13
-libs/repro_system_apply/tests/t_b2_state_dir_contract.nim	nim	17
+libs/repro_system_apply/tests/t_b2_state_dir_contract.nim	nim	29
 libs/repro_system_rollback/tests/t_b3_rollback_live_unit_restarts.nim	nim	4
-libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	45
+libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	73
 libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim	nim	6
 libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim	nim	40
 libs/repro_test_support/tests/t_home_apply_guard.nim	nim	9
@@ -1911,6 +1917,7 @@ tests/e2e/dev-env/t_e2e_dev_env_reextracts_interface_after_lib_source_change.nim
 tests/e2e/dev-env/t_e2e_dev_env_runquota_queue_is_loud_and_bounded.nim	nim	1
 tests/e2e/dev-env/t_e2e_develop_overrides_activity.nim	nim	2
 tests/e2e/dev-env/t_e2e_hooks_shell_direnv.nim	nim	3
+tests/e2e/dev-env/t_e2e_native_shell_hook_asks_before_activating.nim	nim	3
 tests/e2e/dev-env/t_e2e_native_shell_hooks.nim	nim	5
 tests/e2e/dev-env/t_e2e_nf4_flake_dev_shell.nim	nim	6
 tests/e2e/dev-env/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted.nim	nim	2
@@ -2955,6 +2962,7 @@ tests/integration/t_project_interface_artifact_import_modes.nim	nim	1
 tests/integration/t_projects_add_writes_and_pushes_manifest.nim	nim	2
 tests/integration/t_prompt_cache_is_its_own_file_and_marks_staleness.nim	nim	1
 tests/integration/t_prompt_prints_no_workspace_notices.nim	nim	1
+tests/integration/t_prompt_shows_the_branch_as_text.nim	nim	5
 tests/integration/t_protocol_document_survives_suite_body_echo.nim	nim	4
 tests/integration/t_provider_compile_follows_the_recipe.nim	nim	5
 tests/integration/t_provider_compile_key_ignores_the_callers_shell.nim	nim	1

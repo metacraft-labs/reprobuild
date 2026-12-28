@@ -44,9 +44,10 @@ const
   MaxPersonalPerIssuer* = 256
     ## Other personal statements of one kind by one issuer about one
     ## release. A builder makes one per platform and install lock.
-  MaxPersonalPerRelease* = MaxListedEnvelopes div 2
-    ## By everyone, yanks apart: a release's authors can always withdraw
-    ## it. The other half is kept for those and for policy statements.
+  MaxPersonalPerRelease* = MaxListedEnvelopes div 4
+    ## By everyone, yanks apart. As many again can come as withdrawals of
+    ## those; the other half of the list is kept for policy statements and
+    ## for yanks, so that a release's authors can always withdraw it.
   DefaultRatePerMinute* = 600
   ReservedNamespaces* = ["remix", "reproos", "metacraft"]
     ## Advertised reserved namespaces (canaries, EVID-4). A deployment adds
@@ -468,7 +469,8 @@ proc reload(r: Registrar) =
       for b in m.graphFragments: r.referenced[b.id] = true
       for b in m.assets: r.referenced[b.id] = true
     of rkStatement:
-      let st = decodeStatement(env.body)
+      let st = if isCommittedKind(env.body): committedStatement(env)
+               else: decodeStatement(env.body)
       if st.kind == skYank: inc r.yankCount
       case st.kind
       of skPublication:
@@ -479,9 +481,6 @@ proc reload(r: Registrar) =
             if ns notin r.namespaces and st.subject in r.manifests:
               let a = r.manifests[st.subject].authors[0]
               r.namespaces[ns] = r.keyOwner.getOrDefault(a, a)
-      of skVerdict, skRevocation, skModeration:
-        if st.subjectKind == sbRelease:
-          r.statements.mgetOrPut(st.subject, @[]).add pos
       else:
         if st.subjectKind == sbRelease:
           r.statements.mgetOrPut(st.subject, @[]).add pos
@@ -722,27 +721,39 @@ proc admitStatement(r: Registrar; env: Envelope; v: Verdict; o: var Outcome) =
         refuse(rrInactiveKey, "reviews need an active reviewer key")
       if principal in lineageAuthors:
         refuse(rrForbiddenContent, "authors cannot review their own lineage")
-    of skVulnerabilityClaim:
-      if not p.keyActiveAt(s, pos, {roleReviewer, roleVulnerabilityVerifier}):
-        refuse(rrInactiveKey, "claims need an active reviewer or verifier key")
     of skBuildEvidence, skTestEvidence:
       if not p.keyActiveAt(s, pos, {roleBuilder}):
         refuse(rrInactiveKey, "evidence needs an active builder key")
     of skAttestedInference:
       if not p.keyActiveAt(s, pos, {roleAttestedInference}):
         refuse(rrInactiveKey, "attested inference needs its role")
+      if principal in lineageAuthors:
+        refuse(rrForbiddenContent, "authors cannot attest a review of their own lineage")
     else:
       refuse(rrForbiddenContent, $kind & " is not submitted through the Boundary")
   # Every statement about a release is served with it and carried in its
   # bundle. Without a bound, a flood about one release would stop the
   # registry publishing at all, revocations included.
   requireListable(env)
+  # Whoever made a statement can also take it back: the first withdrawal of
+  # one that stands is not counted, so it never fails for want of room.
   var mine, personal = 0
+  var standing: Table[Digest32, (StatementKind, Digest32)]
+  proc takesBack(s: Statement): bool =
+    s.isWithdrawal and standing.getOrDefault(s.supersedes) == (s.kind, s.issuer)
   for j in r.statements.getOrDefault(v.subject):
-    let other = decodeStatement(decodeEnvelope(r.records[j]).body)
+    let otherEnv = decodeEnvelope(r.records[j])
+    let other = try: decodeStatement(otherEnv.body)
+                except RemixError: continue     # logged by another version
     if other.kind notin SubmittableStatements: continue
+    if other.takesBack:
+      standing.del other.supersedes
+      continue
+    if other.kind in {skReview, skVouch} and not other.isWithdrawal:
+      standing[envelopeIdentity(otherEnv)] = (other.kind, other.issuer)
     if other.kind != skYank: inc personal
     if other.kind == kind and other.issuer == st.issuer: inc mine
+  if st.takesBack: (mine, personal) = (0, 0)
   if mine >= (if kind == skYank: MaxYanksPerIssuer else: MaxPersonalPerIssuer):
     refuse(rrBound, "this issuer has made as many " & $kind & " statements about the release as the log allows")
   if kind != skYank and personal >= r.cfg.maxPersonalPerRelease:

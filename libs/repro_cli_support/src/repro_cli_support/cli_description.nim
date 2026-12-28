@@ -2941,7 +2941,11 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
     # `allow` and `deny` take one directory; a directory whose name starts
     # with `-` is written after `--`.
     subcmd "allow", help = "Trust a directory's development environment, " &
-        "so the shell hook activates it":
+        "so the shell hook activates it",
+        longHelp = "Allow only what you would run yourself: an activated " &
+          "environment sets variables in your shell. One that sets " &
+          "REPRO_DEV_ENV_AUTO_ALLOW=1 makes the shell hook activate every " &
+          "directory you enter afterwards without asking.":
       pos directory is string, required = false,
         help = "The directory to trust (default: the current directory)"
     subcmd "deny", help = "Revoke the trust `repro allow` recorded for a " &

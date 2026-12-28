@@ -514,6 +514,27 @@ proc storeAddressFor*(version, platform: string): string =
   ## names it, and so a test can assert the two agree.
   storeAddressFor(reprobuildPin(), version, platform)
 
+proc imageAddressFor*(pkg: PinnedPackage; version, platform: string;
+                      archive = LockedArchive()): string =
+  ## The address the image of ``pkg`` is installed at. For reprobuild it is
+  ## the address the lock records. The provider compiler's covers the archive
+  ## its bytes come from as well (``pinnedImageStoreHash``), so every archive
+  ## a lock pins has an address of its own. Images at other addresses are not
+  ## looked at; ``repro store gc`` collects them once no project holds them.
+  if pkg.name == ProviderNimPackageName:
+    pinnedImageStoreHash(pkg.name, version, platform, archive)
+  else:
+    storeAddressFor(pkg, version, platform)
+
+proc imageAddress*(pin: SelfPin): string =
+  ## Where the image ``pin`` names is installed. A pin that is not addressable
+  ## has none to compute, and keeps the address its lock records.
+  if pinnedPackageOf(pin).name == ProviderNimPackageName:
+    imageAddressFor(pinnedPackageOf(pin), pin.version, pin.platform,
+      pin.archive)
+  else:
+    pin.storeHash
+
 proc prefixIdFor*(pkg: PinnedPackage; version, storeHash: string):
     PrefixIdBytes =
   ## The store prefix id for a pinned ``pkg``. For reprobuild this is exactly
@@ -527,7 +548,7 @@ proc prefixIdFor*(version, storeHash: string): PrefixIdBytes =
   prefixIdFor(reprobuildPin(), version, storeHash)
 
 proc selfPrefixId*(pin: SelfPin): PrefixIdBytes =
-  prefixIdFor(pinnedPackageOf(pin), pin.version, pin.storeHash)
+  prefixIdFor(pinnedPackageOf(pin), pin.version, pin.imageAddress)
 
 proc prefixRelativePathFor*(pkg: PinnedPackage; version,
                             storeHash: string): string =
@@ -550,13 +571,13 @@ proc prefixRelativePathFor*(storeRoot: string; pkg: PinnedPackage; version,
 proc selfPrefixRelativePath*(pin: SelfPin): string =
   ## ``prefixes/<package>/<version>-<40 hex>``, from the store's own
   ## arithmetic: where the pin is placed. See ``selfPrefixAbsolutePath``.
-  prefixRelativePathFor(pinnedPackageOf(pin), pin.version, pin.storeHash)
+  prefixRelativePathFor(pinnedPackageOf(pin), pin.version, pin.imageAddress)
 
 proc selfPrefixRelativePath*(storeRoot: string; pin: SelfPin): string =
   ## Where the pin's prefix is on the store at ``storeRoot``
   ## (``prefixRelativePathFor``'s ``storeRoot`` overload).
   prefixRelativePathFor(storeRoot, pinnedPackageOf(pin), pin.version,
-                        pin.storeHash)
+                        pin.imageAddress)
 
 proc selfPrefixAbsolutePath*(storeRoot: string; pin: SelfPin): string =
   ## The pin's prefix on the store at ``storeRoot``, as the store itself

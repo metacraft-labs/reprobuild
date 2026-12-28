@@ -88,6 +88,8 @@ proc fastNoOpScript(shell: string): string =
 
 
 proc findDevEnvProjectRoot(startPath: string): string =
+  ## The nearest directory at or above ``startPath`` that holds a project
+  ## file; "" when there is none, or when one holds both spellings.
   var cursor = os.normalizedPath(absolutePath(startPath))
   if fileExists(cursor) and not dirExists(cursor):
     cursor = parentDir(cursor)
@@ -105,6 +107,62 @@ proc findDevEnvProjectRoot(startPath: string): string =
       break
     cursor = parent
   ""
+
+proc unaskedCommandProject*(args: openArray[string]; cwd: string):
+    tuple[unasked, readsRecipe: bool; projectRoot: string] =
+  ## Whether ``args`` is a command that shell start-up files, hooks and
+  ## prompts run, whether it reads the project's recipe (of these only
+  ## ``dev-env export`` does), and the project it concerns: the one
+  ## ``dev-env export`` names, else the one around ``cwd``.
+  ## ``projectRoot`` is "" where there is no project.
+  if args.len == 0:
+    return
+  let second = if args.len > 1: args[1] else: ""
+  case args[0]
+  of "prompt", "completion":
+    result.unasked = true
+  of "shell":
+    result.unasked = second == "hook"
+  of "dev-env":
+    result.unasked = second in ["export", "deactivate"]
+  else:
+    discard
+  if not result.unasked:
+    return
+  if second == "export" and args[0] == "dev-env":
+    result.readsRecipe = true
+    try:
+      let named = parseFastExportArgs(args.toOpenArray(2, args.high)).
+        projectRoot
+      if named.len > 0:
+        result.projectRoot = os.normalizedPath(absolutePath(named, cwd))
+        return
+    except CatchableError:
+      # A command line the command itself will refuse concerns no project.
+      return
+  if cwd.len > 0:
+    result.projectRoot = findDevEnvProjectRoot(cwd)
+
+proc exportArgsFrom*(args: openArray[string]; cwd: string): seq[string] =
+  ## The ``dev-env export`` command line ``args``, written so that it means
+  ## the same in every working directory: a relative path given to a flag is
+  ## resolved against ``cwd``, the directory it was written for.
+  result = @args
+  var i = 2
+  while i < result.len:
+    let at = i
+    var value = ""
+    if takeValue(result, i, ActivityFlag, value):
+      discard  # Not a path, whatever it looks like.
+    elif takeValue(result, i, ProjectRootFlag, value) or
+        takeValue(result, i, DevelopOverridesFlag, value) or
+        takeValue(result, i, PreActivationEnvFlag, value):
+      if value.len > 0:
+        let full = os.normalizedPath(absolutePath(value, cwd))
+        result[i] =
+          if i > at: full
+          else: result[i][0 ..< result[i].len - value.len] & full
+    inc i
 
 proc tryDevEnvExportFastPath*(args: openArray[string]): DevEnvFastPathResult =
   ## Handle only a confirmed ``dev-env export`` no-op. Usage errors, stale
@@ -133,13 +191,10 @@ proc tryDevEnvExportFastPath*(args: openArray[string]): DevEnvFastPathResult =
       return
   else:
     parsed.projectRoot = os.normalizedPath(absolutePath(parsed.projectRoot))
-  let trust = directoryTrustState(parsed.projectRoot)
-  var isAllowed = trust == dtTrusted
-
-  if getEnv("REPRO_DEV_ENV_AUTO_ALLOW") == "1":
-    isAllowed = true
-
-  if not isAllowed:
+  let allowed =
+    try: implicitActivationAllowed(parsed.projectRoot)
+    except CatchableError: return  # The complete CLI reports it.
+  if not allowed:
     proc samePath(a, b: string): bool =
       if a == b: return true
       if a.len == 0 or b.len == 0: return false

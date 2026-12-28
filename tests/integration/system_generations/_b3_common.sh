@@ -9,8 +9,15 @@
 #   BIN
 #   CONFIG_A          -- the sample config (the "from-source" baseline)
 #   make_workspace LABEL  -> echoes a fresh temp dir; sets STATE / BOOT / RUN
-#   apply_config FILE TS  -- run `reproos-rebuild apply --yes`
-#   confirm_state         -- run `reproos-rebuild confirm`
+#   apply_only FILE TS    -- run `reproos-rebuild apply --yes`
+#   plant_boot_files      -- replace the placeholders that apply records by
+#                            the least that counts as a kernel and an initramfs
+#   apply_config FILE TS  -- both of them
+#   boot_entry [ID]       -- simulate a reboot into GRUB entry ID (default:
+#                            the menu's own default entry)
+#   confirm_boot          -- run `reproos-rebuild confirm` in that boot
+#   confirm_state         -- reboot into the default entry and confirm
+#   expect_current N WHY  -- fail unless generation N is the confirmed one
 
 set -euo pipefail
 
@@ -42,7 +49,7 @@ make_workspace() {
   mkdir -p "$STATE" "$BOOT" "$RUN"
 }
 
-apply_config() {
+apply_only() {
   local cfg="$1"
   local ts="$2"
   "$BIN" apply \
@@ -54,8 +61,50 @@ apply_config() {
     --yes
 }
 
+plant_boot_files() {
+  local gen
+  for gen in "$STATE"/generations/*/; do
+    [[ -f "${gen}manifest.txt" ]] || continue
+    { head -c 510 /dev/zero; printf '\x55\xaa..HdrS'; } > "${gen}boot/vmlinuz"
+    printf '070701' > "${gen}boot/initrd.img"
+  done
+}
+
+apply_config() {
+  apply_only "$@"
+  plant_boot_files
+}
+
+boot_entry() {
+  # What the kernel gets from GRUB: the arguments of the entry's `linux`
+  # line. Each call is a new boot, so it has a new boot id.
+  local grub_cfg="$BOOT/grub/grub.cfg" id="${1:-}" args
+  if [[ -z "$id" ]]; then
+    id="$(sed -n 's/^set default="\(.*\)"$/\1/p' "$grub_cfg")"
+  fi
+  args="$(sed -n "/--id '$id'/,/^}/s/^ *linux  *[^ ]* //p" "$grub_cfg")"
+  [[ -n "$args" ]] || { echo "FAIL: no GRUB entry '$id' to boot"; exit 1; }
+  printf '%s\n' "$args" > "$WORK/cmdline"
+  BOOT_COUNT=$(( ${BOOT_COUNT:-0} + 1 ))
+  printf 'simulated-boot-%s\n' "$BOOT_COUNT" > "$WORK/boot-id"
+}
+
+confirm_boot() {
+  "$BIN" confirm --state-dir "$STATE" --boot-dir "$BOOT" \
+    --cmdline-file "$WORK/cmdline" --boot-id-file "$WORK/boot-id"
+}
+
 confirm_state() {
-  "$BIN" confirm --state-dir "$STATE"
+  boot_entry
+  confirm_boot || { echo "FAIL: confirm ended with $? after a boot of the default entry"; exit 1; }
+}
+
+expect_current() {
+  local now
+  now="$("$BIN" list --state-dir "$STATE" \
+    | sed -n 's/^ *\* *generation \([0-9]*\) .*/\1/p')"
+  [[ "$now" == "$1" ]] \
+    || { echo "FAIL: $2: confirmed generation is '${now:-none}', expected '${1:-none}'"; exit 1; }
 }
 
 # Service-only config B: same kernel + cmdline as A but enables

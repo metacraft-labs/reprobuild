@@ -115,6 +115,14 @@ asserts the current (wrong) behaviour.
 | before | 4 files | 124 | 21 | 103 | 3 | 16.9% | 17.4% |
 | after | 8 files | 124 | 121 | 3 | 3 | 97.6% | 100.0% |
 
+## Rows whose source text has changed
+
+The table below stays as measured on 2026-12-10. `confirmStagedGeneration`,
+the write of `staged-next` and GRUB's `linux` line were rewritten later,
+when `confirm` began to compare the staged generation with the one that
+booted. The text of `P29`, `P30`, `P39` and `G10` no longer matches the
+source, so those four rows cannot be re-measured from here.
+
 ## Every mutant
 
 Columns: the target file under `libs/repro_system_apply/src/repro_system_apply/`;

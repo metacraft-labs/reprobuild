@@ -9,6 +9,9 @@
 #   * the on-disk grub.cfg written by `reproos-rebuild apply` matches
 #     the standalone `reproos-rebuild grub` output (a sanity check
 #     that the two emission paths agree on the byte layout).
+#   * without --boot-dir, `apply` still succeeds, keeps the menu below the
+#     state directory, and warns that GRUB does not read it there. With
+#     --boot-dir it does not warn.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -77,7 +80,7 @@ EOF
 
 "$BIN" apply --config "$CONFIG_B" --state-dir "$STATE" \
   --boot-dir "$BOOT" --runtime-dir "$RUN" \
-  --activation-ts 1700001000 --yes >/dev/null
+  --activation-ts 1700001000 --yes >/dev/null 2>"$WORK/with-boot-dir.err"
 
 # Compare the on-disk grub.cfg with the standalone `grub` subcommand.
 ONDISK_GRUB="$BOOT/grub/grub.cfg"
@@ -111,5 +114,24 @@ BP_LINE=$(grep -n "reproos-boot-prev'" "$ONDISK_GRUB" | head -1 | cut -d: -f1)
 sed -n "${BP_LINE},/^}/p" "$ONDISK_GRUB" \
   | grep -qE '(generations/1/boot/vmlinuz|generations\\1\\boot\\vmlinuz)' \
   || { echo "FAIL: boot-prev entry does not reference generation 1's kernel"; exit 1; }
+
+# Without --boot-dir. This writes below $WORK only.
+if grep -q 'GRUB normally reads' "$WORK/with-boot-dir.err"; then
+  echo "FAIL: apply warns although --boot-dir was given"; exit 1
+fi
+if [[ "$(id -u)" == 0 ]]; then
+  # If apply ever wrote to /boot by default, root would change this host.
+  echo "not checked as root: apply without --boot-dir"
+else
+  rc=0
+  "$BIN" apply --config "$CONFIG_A" --state-dir "$WORK/state2" \
+    --runtime-dir "$RUN" --activation-ts 1700000000 --yes \
+    >/dev/null 2>"$WORK/default.err" || rc=$?
+  [[ "$rc" == 0 ]] || { echo "FAIL: apply without --boot-dir ended with $rc, expected 0"; exit 1; }
+  [[ -f "$WORK/state2/boot/grub/grub.cfg" ]] || { echo "FAIL: apply without --boot-dir left no menu below its state directory"; exit 1; }
+  WARNED="$(tr '\\' '/' <"$WORK/default.err")"
+  grep -qE 'GRUB normally reads .*/boot/grub/grub\.cfg, .*generation 1\.' <<<"$WARNED" \
+    || { echo "FAIL: apply does not say that GRUB does not read its menu"; exit 1; }
+fi
 
 echo "PASS: t_b2_grub_menu.sh"
