@@ -62,6 +62,21 @@ proc effectiveProject(explicit: string): string =
   let start = if explicit.len > 0: explicit else: getCurrentDir()
   findProjectRoot(start)
 
+proc pinToPlace(a: SelfArgs; pkg: PinnedPackage; platform: string): SelfPin =
+  ## The pin of ``pkg`` at ``a.version`` for ``platform``. When the enclosing
+  ## project's lock pins the compiler at exactly that version and platform it
+  ## is the lock's own pin, archive included, so what `install` and
+  ## `provision` place is what that project resolves.
+  let address = storeAddressFor(pkg, a.version, platform)
+  result = SelfPin(state: spsPinned, version: a.version, platform: platform,
+    storeHash: address, integrity: formatMultihash("blake3", address),
+    lockPath: "repro self", package: pkg.name)
+  if pkg.name == ProviderNimPackageName:
+    let projectPin = projectPinsFrom(effectiveProject(a.project)).providerNim
+    if projectPin.state == spsPinned and projectPin.version == a.version and
+        projectPin.platform == platform:
+      result = projectPin
+
 proc pinStateWord(state: SelfPinState): string =
   case state
   of spsNoProject: "no-project"
@@ -77,8 +92,9 @@ proc runSelfInstall*(a: SelfArgs): int =
     return 2
   let root = resolveStoreRoot(a.storeRoot)
   let platform = effectivePlatform(a.platform)
+  let pin = pinToPlace(a, pkgOf(a), platform)
   let res = selfinstall.installPinnedImage(pkgOf(a), root, a.version,
-    platform, a.fromDir)
+    platform, a.fromDir, pin.archive)
   if a.emitJson:
     echo $(%*{
       "storeRoot": root, "version": res.version, "platform": res.platform,
@@ -91,6 +107,9 @@ proc runSelfInstall*(a: SelfArgs): int =
     echo "repro self install: store-root=" & root
     echo "package: " & pkgOf(a).name
     echo "version: " & res.version & " (" & res.platform & ")"
+    if pin.archive.isPinned:
+      echo "as the archive " & pin.lockPath & " pins: sha256 " &
+        pin.archive.sha256
     echo "store address: " & res.storeAddress
     echo "prefix id: " & prefixIdHex(res.prefixId)
     echo "realized: " & res.relativePath &
@@ -118,8 +137,8 @@ proc runSelfProvision*(a: SelfArgs): int =
   let root = resolveStoreRoot(a.storeRoot)
   let platform = effectivePlatform(a.platform)
   let pkg = pkgOf(a)
-  let address = storeAddressFor(pkg, a.version, platform)
-  let relative = prefixRelativePathFor(root, pkg, a.version, address)
+  let pin = pinToPlace(a, pkg, platform)
+  let relative = selfPrefixRelativePath(root, pin)
   let absolute = root / relative
   if fileExists(pinnedExecutableIn(pkg, absolute)):
     echo "repro self provision: " & pkg.name & " " & a.version &
@@ -135,14 +154,6 @@ proc runSelfProvision*(a: SelfArgs): int =
     # otherwise this reprobuild's own bootstrap Nim, when it is the version
     # asked for. Nothing here resolves a version against the network: a
     # digest is trusted only when a committed lock carries it.
-    var pin = SelfPin(state: spsPinned, version: a.version,
-      platform: platform, storeHash: address,
-      integrity: formatMultihash("blake3", address),
-      lockPath: "repro self provision", package: pkg.name)
-    let projectPin = projectPinsFrom(effectiveProject(a.project)).providerNim
-    if projectPin.state == spsPinned and projectPin.version == a.version and
-        projectPin.platform == platform:
-      pin = projectPin
     try:
       let exe = realizePinnedProviderNim(root, pin)
       echo "repro self provision: " & pkg.name & " " & a.version &
@@ -153,7 +164,7 @@ proc runSelfProvision*(a: SelfArgs): int =
       stderr.writeLine("repro self provision: " & err.msg)
       return 1
   stderr.writeLine("repro self provision: " & SelfPackageName & " " &
-    a.version & " (" & platform & ", store address " & address &
+    a.version & " (" & platform & ", store address " & pin.imageAddress &
     ") is not resident in " & root & " and no local image was offered.")
   stderr.writeLine("  install it from a built tree:")
   stderr.writeLine("    repro self install --from=<dir> --version=" &
@@ -207,7 +218,8 @@ proc runSelfWhich*(a: SelfArgs): int =
       "lockPath": pin.lockPath,
       "version": pin.version,
       "platform": pin.platform,
-      "storeAddress": pin.storeHash,
+      "storeAddress": (if pin.state == spsPinned: pin.imageAddress
+                       else: pin.storeHash),
       "integrity": pin.integrity,
       "storeRoot": root,
       "relativePath": relative,
@@ -221,7 +233,7 @@ proc runSelfWhich*(a: SelfArgs): int =
     echo "lock: " & pin.lockPath
     if pin.state == spsPinned:
       echo "version: " & pin.version & " (" & pin.platform & ")"
-      echo "store address: " & pin.storeHash
+      echo "store address: " & pin.imageAddress
       echo "integrity: " & pin.integrity
       echo "store root: " & root
       echo "prefix: " & relative
