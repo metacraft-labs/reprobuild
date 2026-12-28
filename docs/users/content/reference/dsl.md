@@ -13,6 +13,7 @@ verifies:
     - libs/repro_project_dsl/tests/dsl_port/t_dsl_package_level_heads_refuse_extra_arguments.nim
     - tests/integration/t_sc_uses_import_resolves_workspace_project_schema.nim
     - tests/e2e/local-build-engine/t_e2e_repro_run_lists_tasks_and_edges.nim
+    - tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim
     - libs/repro_resources/tests/t_rp4_resource_type_macro.nim
     - libs/repro_project_dsl/tests/t_dsl_pinned_siblings.nim
 unverified:
@@ -597,6 +598,11 @@ compile error.
 | `scope <scope>` | `project`, `workspace`, `user` or `system` |
 | `` `type` ``, `execStart`, `restart`, `user`, `group`, `wantedBy`, `wants`, `requires`, `before`, `after` | The fields of the systemd unit, for a service installed as one |
 | `identity derived` or `identity stable "<id>"`, `compatibility <n>`, `instance:`, `converge <point>, ...` | For a service other projects share: how its instance is identified, its major compatibility version, the instance's own settings, and the points other projects contribute to |
+
+`readiness fileExists("<path>")` waits for the service to write that file.
+Only a file written after the service was started counts: one that an earlier
+run left there is ignored, not deleted, until the service writes it again. So
+a service must write its marker on every start, not only when it is missing.
 
 ```nim title="repro.nim"
 import reprobuild

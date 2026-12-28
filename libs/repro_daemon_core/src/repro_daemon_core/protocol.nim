@@ -1307,6 +1307,11 @@ type
       ## `sagUnknownProvenance` with a `detail` saying so. The opposite
       ## default would make the precondition vanish on a client/daemon
       ## revision skew.
+    readinessMarkerPath*: string
+      ## The absolute path of the service's `fileExists` readiness marker,
+      ## or "" when it declares another probe or none. The daemon records
+      ## which file is there before it starts the process, because only it
+      ## knows that moment; see `readinessPriorMarker` on the response.
 
   DaemonServiceConvergeResponse* = object
     ok*: bool
@@ -1359,6 +1364,14 @@ type
       ## built against an older protocol decodes to. It is not "unknown":
       ## a contribution against it is refused by name, which is the
       ## correct answer for an instance that declares none.
+    readinessPriorMarker*: string
+      ## The identity of the file that was at the readiness marker's path
+      ## before the RUNNING instance was started, as
+      ## `readinessMarkerIdentity` spells it; "" when there was none. The
+      ## client's probe ignores that file. Answered on an attach as well,
+      ## from the instance's record: a consumer can attach while the
+      ## instance is still starting. An older daemon records nothing and
+      ## sends nothing, which reads as "".
 
   DaemonServiceReleaseRequest* = object
     ## L7 (§4.5) `repro down`'s release request.
@@ -1424,6 +1437,7 @@ proc serviceConvergeRequestBody*(request: DaemonServiceConvergeRequest):
   # §4.3's precondition: appended at the END, so every field above keeps
   # its offset.
   result.writeString(request.generationJson)
+  result.writeString(request.readinessMarkerPath)
 
 proc parseServiceConvergeRequestBody*(body: openArray[byte]):
     DaemonServiceConvergeRequest =
@@ -1439,6 +1453,8 @@ proc parseServiceConvergeRequestBody*(body: openArray[byte]):
   result.force = body.readBool(pos)
   if pos < body.len:
     result.generationJson = body.readString(pos)
+  if pos < body.len:
+    result.readinessMarkerPath = body.readString(pos)
   # A body written before §4.3's precondition ends here, and
   # `generationJson` stays "". It is read as UNESTABLISHED, which
   # refuses -- never as fresh. See the field's own comment, and
@@ -1457,6 +1473,7 @@ proc serviceConvergeResponseBody*(response: DaemonServiceConvergeResponse):
   result.writeStringSeq(response.holders)
   # D-SS11: appended at the END, so every field above keeps its offset.
   result.writeStringSeq(response.contributionPoints)
+  result.writeString(response.readinessPriorMarker)
 
 proc parseServiceConvergeResponseBody*(body: openArray[byte]):
     DaemonServiceConvergeResponse =
@@ -1476,6 +1493,8 @@ proc parseServiceConvergeResponseBody*(body: openArray[byte]):
     # refusing the whole response over a trailing field would make a
     # newer client unable to talk to an older daemon at all.
     result.contributionPoints = body.readStringSeq(pos)
+  if pos < body.len:
+    result.readinessPriorMarker = body.readString(pos)
 
 proc serviceReleaseRequestBody*(request: DaemonServiceReleaseRequest):
     seq[byte] =

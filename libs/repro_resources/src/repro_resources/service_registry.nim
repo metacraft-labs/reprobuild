@@ -208,6 +208,13 @@ type
       ## find it from the record alone. EMPTY for a record written before
       ## the field existed, which decodes as "not known" rather than
       ## failing — such an instance's output was never captured.
+    readinessPriorMarker*: string
+      ## The identity of the file that was at the declared `fileExists`
+      ## readiness path before this process was started
+      ## (`readinessMarkerIdentity`); "" when there was none. Persisted
+      ## because a consumer that attaches later, or after a daemon restart,
+      ## must ignore the same file. "" too for a record written before the
+      ## field existed, whose instance started with nothing recorded.
 
   ServiceInstanceRecord* = object
     ## The persisted projection of one running instance.
@@ -551,7 +558,8 @@ proc encodeServiceInstanceAttrs*(record: ServiceInstanceRecord): string =
       "pid": record.process.pid,
       "processIdentity": record.process.processIdentity,
       "workingDir": record.process.workingDir,
-      "outputLog": record.process.outputLog},
+      "outputLog": record.process.outputLog,
+      "readinessPriorMarker": record.process.readinessPriorMarker},
     "startedByHolder": record.startedByHolder,
     "startedAtUnix": record.startedAtUnix}
   node["process"]["command"] = command
@@ -603,6 +611,8 @@ proc decodeServiceInstanceAttrs*(address, attrsTypeId, attrsJson: string):
     # empty, never as an error, so an older daemon's instances are still
     # recovered by the rebuild.
     result.process.outputLog = processNode{"outputLog"}.getStr("")
+    result.process.readinessPriorMarker =
+      processNode{"readinessPriorMarker"}.getStr("")
     let command = processNode{"command"}
     if not command.isNil and command.kind == JArray:
       for part in command:
