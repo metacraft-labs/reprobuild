@@ -13,7 +13,7 @@
 ## rewritten history or is showing this mirror a different view; the round
 ## stops and the evidence is kept.
 
-import std/[algorithm, os, tables]
+import std/[algorithm, os, sequtils, sets, strutils, tables]
 
 import repro_remix
 
@@ -34,6 +34,13 @@ type
     upstreamTrust*: TrustConfig
     spool: Spool
     policyInbox: string
+    logDir: string
+      ## The mirror's own log, as its registrar keeps it on disk.
+    loggedPolicy: seq[Digest32]
+    logRead: int
+      ## The policy statements among the first `logRead` records of it.
+    policySettled: bool
+      ## The mirror has logged every statement of the last checkpoint.
     curate*: proc (e: IndexEntry): bool
       ## Which releases to carry; nil = all. Curation drops releases, never
       ## policy statements.
@@ -56,6 +63,7 @@ proc newMirrorSync*(upstream: Fetch; upstreamTrust: TrustConfig;
   createDir(cfg.policyInbox)
   result = MirrorSync(upstream: upstream, upstreamTrust: upstreamTrust,
     spool: initSpool(cfg.spoolDir), policyInbox: cfg.policyInbox,
+    logDir: mirrorRoot / "interior" / "data" / "log",
     copyPolicy: true, statePath: mirrorRoot / "interior" / "mirror-upstream-checkpoint")
   if fileExists(result.statePath):
     let s = readFile(result.statePath)
@@ -74,6 +82,62 @@ proc must(f: Fetch; path: string): seq[byte] =
     refuse(rrMissingBlob, "upstream returned " & $status & " for " & path)
   body
 
+proc readLoggedPolicy(m: MirrorSync) =
+  ## Take in what the mirror's registrar has logged since the last look.
+  while true:
+    let path = m.logDir / align($m.logRead, 12, '0')
+    if not fileExists(path): return
+    let s = readFile(path)
+    var b = newSeq[byte](s.len)
+    for i, c in s: b[i] = byte(ord(c))
+    let env = decodeEnvelope(b)
+    if env.recordKind == rkStatement and isCommittedKind(env.body) and
+       committedStatement(env).kind in PolicyKinds:
+      m.loggedPolicy.add statementId(env)
+    inc m.logRead
+
+proc carryPolicy(m: MirrorSync; size: int) =
+  ## Hand the policy statements of the upstream's checkpoint at `size` to
+  ## the mirror's registrar, each with its position in the upstream's log.
+  ## Whether a later statement lifts a block depends on their order, so the
+  ## mirror's log must hold them in the upstream's: what it has logged has
+  ## to be the beginning of the upstream's list. If it isn't, nothing is
+  ## mirrored, because a log can't be put in order afterwards.
+  if not m.copyPolicy: return
+  # The snapshot is verified: each position is proven against the checkpoint.
+  let policy = committedPolicyAt(fetchPolicySnapshot(m.upstream, m.upstreamTrust, size))
+  # The registrar refuses what this version can't read and what its policy
+  # keys don't confirm, also when a key that it doesn't know signed besides
+  # enough known ones. Without this, such a block would be dropped on the
+  # way, and the mirror would offer what the upstream blocks.
+  for (p, _) in policy:
+    try: discard verifyQuorum(p, m.upstreamTrust.policyKeys, m.upstreamTrust.policyThreshold)
+    except RemixError as e:
+      refuse(e.reason, "this mirror can't confirm the upstream's committed statement " &
+        toHex(statementId(p)) & ", so nothing is mirrored; the upstream may have a newer " &
+        "version or newer policy keys: " & e.msg)
+  let order = policy.mapIt(statementId(it[0]))
+  # An earlier version named the files after the statement alone. Those are
+  # fetched again.
+  for id in order: removeFile(m.policyInbox / (toHex(id) & ".stmt"))
+  m.readLoggedPolicy()
+  # The mirror's operator can have logged statements of its own besides.
+  let upstreams = toHashSet(order)
+  let logged = m.loggedPolicy.filterIt(it in upstreams)
+  for i, id in logged:
+    if order[i] != id:
+      refuse(rrForbiddenContent, "the mirror's log doesn't hold the upstream's policy " &
+        "statements in the upstream's order, first at " & toHex(id) & ", so nothing is " &
+        "mirrored; the mirror has to be filled again from an empty log")
+  for (p, position) in policy[logged.len .. ^1]:
+    let bytes = encodeEnvelope(p)
+    var s = newString(bytes.len)
+    for i, b in bytes: s[i] = char(b)
+    let name = policyFileName(position, statementId(p))
+    writeFile(m.policyInbox / (name & ".tmp"), s)
+    moveFile(m.policyInbox / (name & ".tmp"), m.policyInbox / name)
+  m.policySettled = logged.len == policy.len
+
 proc sync*(m: MirrorSync): SyncOutcome =
   let cpEnv = decodeEnvelope(m.upstream.must("/v1/checkpoint/latest"))
   let cp = verifyCheckpoint(cpEnv, m.upstreamTrust.logKeys)
@@ -90,6 +154,9 @@ proc sync*(m: MirrorSync): SyncOutcome =
            committedState(decodeStatement(m.lastCheckpoint.body)):
         m.evidence.add (m.lastCheckpoint, cpEnv)
         return soSplitView
+      # The last round's statements may not be logged yet, or an earlier
+      # version may have left them without their places.
+      if not m.policySettled: m.carryPolicy(int(cp.treeSize))
       return soNothingNew
     let (status, body) = m.upstream("/v1/consistency/" & $last.treeSize & "/" & $cp.treeSize)
     var ok = false
@@ -101,28 +168,8 @@ proc sync*(m: MirrorSync): SyncOutcome =
       return soSplitView
   # Policy first: a mirror must never carry a release without the policy
   # that applies to it.
-  let policy = committedPolicy(fetchPolicySnapshot(m.upstream, m.upstreamTrust,
-                                                    int(cp.treeSize)))
-  # The registrar refuses what this version can't read and what its policy
-  # keys don't confirm, also when a key that it doesn't know signed besides
-  # enough known ones. Without this, such a block would be dropped on the
-  # way, and the mirror would offer what the upstream blocks.
-  if m.copyPolicy:
-    for p in policy:
-      try: discard verifyQuorum(p, m.upstreamTrust.policyKeys, m.upstreamTrust.policyThreshold)
-      except RemixError as e:
-        refuse(e.reason, "this mirror can't confirm the upstream's committed statement " &
-          toHex(statementId(p)) & ", so nothing is mirrored; the upstream may have a newer " &
-          "version or newer policy keys: " & e.msg)
-  for p in policy:
-    let id = statementId(p)
-    if id in m.delivered or not m.copyPolicy: continue
-    let bytes = encodeEnvelope(p)
-    var s = newString(bytes.len)
-    for i, b in bytes: s[i] = char(b)
-    writeFile(m.policyInbox / (toHex(id) & ".tmp"), s)
-    moveFile(m.policyInbox / (toHex(id) & ".tmp"), m.policyInbox / (toHex(id) & ".stmt"))
-    m.delivered[id] = true
+  m.policySettled = false
+  m.carryPolicy(int(cp.treeSize))
   let snapshot = decodeIndex(m.upstream.must("/v1/index/" & $cp.treeSize))
   for e in snapshot.entries:
     if e.release in m.delivered: continue

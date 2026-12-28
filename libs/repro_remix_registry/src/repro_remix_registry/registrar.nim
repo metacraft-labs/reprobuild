@@ -102,6 +102,8 @@ type
     logKey: PeerKeypair
     log*: MerkleLog
     records: seq[seq[byte]]
+    unplaced: seq[string]
+      ## Files in the policy inbox that were reported for having no place.
     kinds: seq[RecordKind]
     byIdentity: Table[Digest32, int]
     manifests: Table[Digest32, Manifest]
@@ -862,13 +864,38 @@ proc addPolicyStatement*(r: Registrar; env: Envelope): bool =
     r.statements.mgetOrPut(st.subject, @[]).add int(pos)
   true
 
+proc policyFileName*(place: uint64; id: Digest32): string =
+  ## How a statement's file in the policy inbox is named. The registrar logs
+  ## the files in the order of `place`: for a mirror, the position in the
+  ## upstream's log; for a policy service, any number that grows.
+  align($place, 20, '0') & "-" & toHex(id) & ".stmt"
+
+proc hasPlace*(name: string): bool =
+  ## Whether a file name says where in the order the statement belongs.
+  name.len == 20 + 1 + 64 + ".stmt".len and name.endsWith(".stmt") and name[20] == '-' and
+    name[0 ..< 20].allCharsInSet({'0'..'9'})
+
 proc drainPolicyInbox(r: Registrar) =
+  ## Log what is in the inbox, in the order that the file names give. A file
+  ## whose name gives none is left where it is and reported: whether a later
+  ## statement lifts a block depends on the order, so none is guessed. A
+  ## mirror's sync fetches such a statement again.
   if r.cfg.policyInbox.len == 0 or not dirExists(r.cfg.policyInbox): return
-  var names: seq[string]
-  for kind, path in walkDir(r.cfg.policyInbox):
-    if kind == pcFile and path.endsWith(".stmt"): names.add path
-  names.sort(cmp)
-  for path in names:
+  proc waiting(): seq[string] =
+    for kind, path in walkDir(r.cfg.policyInbox):
+      if kind != pcFile or not path.endsWith(".stmt"): continue
+      if path.extractFilename.hasPlace: result.add path
+      elif path notin r.unplaced:
+        r.unplaced.add path
+        r.capture("policy-without-place", path.extractFilename, bytesOf(readFile(path)))
+    result.sort(cmp)
+  # Files can appear while a listing runs, and it may then show a later one
+  # without an earlier one. A second listing has every file that came before
+  # the last one of the first.
+  let seen = waiting()
+  if seen.len == 0: return
+  for path in waiting():
+    if path > seen[^1]: break
     try:
       discard r.addPolicyStatement(decodeEnvelope(bytesOf(readFile(path))))
     except RemixError as e:

@@ -126,12 +126,18 @@ proc fetchPolicySnapshot*(fetch: Fetch; trust: TrustConfig; size = -1): Security
   result = fetchEvidence(fetch, cpSize, @[])
   discard verifySecurityState(result, trust)
 
-proc committedPolicy*(ev: SecurityEvidence): seq[Envelope] =
-  ## The quorum-kind policy statements among the committed records.
+proc committedPolicyAt*(ev: SecurityEvidence): seq[(Envelope, uint64)] =
+  ## The quorum-kind policy statements among the committed records, each
+  ## with its position in the log, in the order of the log.
   for rec in ev.committed:
     let env = decodeEnvelope(rec.envelopeBytes)
     if env.recordKind == rkStatement and committedStatement(env).kind in PolicyKinds:
-      result.add env
+      result.add (env, rec.index)
+  result.sort(proc (a, b: (Envelope, uint64)): int = cmp(a[1], b[1]))
+
+proc committedPolicy*(ev: SecurityEvidence): seq[Envelope] =
+  ## The same statements without their positions.
+  for (env, _) in ev.committedPolicyAt: result.add env
 
 proc exportOffline*(fetch: Fetch; release: Digest32; trust: TrustConfig): seq[byte] =
   ## One self-contained file with the evidence closure of the release

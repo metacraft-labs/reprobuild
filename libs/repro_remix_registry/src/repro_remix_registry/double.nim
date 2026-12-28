@@ -7,7 +7,7 @@
 ## thread owns its own async dispatcher, so callers — tests, the CLI, a UI
 ## under development — use ordinary blocking HTTP against the two ports.
 
-import std/[asyncdispatch, atomics, os]
+import std/[asyncdispatch, atomics, os, times]
 
 import repro_remix
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
@@ -87,6 +87,8 @@ proc startDouble*(root: string; logKey: PeerKeypair; tickMs = 20;
   result.intakePort = i
   result.readPort = r
 
+var lastPlace {.threadvar.}: uint64
+
 proc dropPolicy*(h: DoubleHandle; env: Envelope) =
   ## What the policy service does: drop a quorum-signed statement into the
   ## Interior-only inbox. Atomic: written aside, then renamed in.
@@ -95,9 +97,11 @@ proc dropPolicy*(h: DoubleHandle; env: Envelope) =
   let bytes = encodeEnvelope(env)
   var s = newString(bytes.len)
   for i, b in bytes: s[i] = char(b)
-  let name = toHex(statementId(env))
+  # Statements are logged in the order in which they were dropped.
+  lastPlace = max(lastPlace + 1, uint64(epochTime() * 1e6))
+  let name = policyFileName(lastPlace, statementId(env))
   writeFile(inbox / (name & ".tmp"), s)
-  moveFile(inbox / (name & ".tmp"), inbox / (name & ".stmt"))
+  moveFile(inbox / (name & ".tmp"), inbox / name)
 
 proc intakeBase*(h: DoubleHandle): string = "http://127.0.0.1:" & $h.intakePort
 proc readBase*(h: DoubleHandle): string = "http://127.0.0.1:" & $h.readPort

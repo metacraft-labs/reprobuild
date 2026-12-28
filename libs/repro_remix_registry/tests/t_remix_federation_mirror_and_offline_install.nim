@@ -403,6 +403,111 @@ suite "Remix M7 — statements that only a newer version understands":
     discard decree(about(id, skVerdict, supersedes = first))
     check shown() == (false, 0)
 
+  # A block, its withdrawal and a new block, once for each of the six orders
+  # that their identities can have. Only the time of issue varies.
+  proc decreed(st: Statement; at: int): Envelope =
+    var timed = st
+    timed.issuedAt = uint64(at)
+    result = newStatementEnvelope(timed)
+    for k in [policyA, policyB]: result.signEnvelope(k)
+  proc rank(three: seq[Envelope]): seq[int] =
+    let names = three.mapIt(toHex(statementId(it)))
+    for name in names: result.add names.countIt(it < name)
+  var orders: seq[(seq[int], seq[Envelope])]
+  block:
+    var at = 1_700_000_000
+    while orders.len < 6:
+      let first = decreed(about(id, skVerdict, @["block"]), at)
+      let lifted = decreed(about(id, skVerdict, supersedes = statementId(first)), at + 1)
+      let three = @[first, lifted, decreed(about(id, skVerdict, @["block"]), at + 2)]
+      at += 3
+      if orders.allIt(it[0] != rank(three)): orders.add (rank(three), three)
+  # Sorted by identity, these end with the withdrawal: no block would stand.
+  let misleading = orders.filterIt(it[0][1] == 2)[0][1]
+  proc ids(three: seq[Envelope]): seq[Digest32] = three.mapIt(statementId(it))
+  proc policyOf(f: Fetch; trust: TrustConfig): seq[Digest32] =
+    committedPolicy(fetchPolicySnapshot(f, trust)).ids
+  proc upstreamWith(name: string; three: seq[Envelope]): Fetch =
+    let reg = started(name, @[])
+    for env in three: doAssert reg.addPolicyStatement(env)
+    discard reg.tick()
+    result = front(root / name)
+    doAssert fetchAndAccept(result, id, upstreamTrust).decision.reason == rrBlockedByPolicy
+
+  test "a mirror, and a mirror of it, log policy statements in the upstream's order":
+    check orders.len == 6
+    for i, (order, three) in orders:
+      checkpoint "order of the identities: " & $order
+      let f = upstreamWith("order-" & $i, three)
+      var source = (f, upstreamTrust)
+      for (name, key, trust) in [("mirror", mirrorKey, mirrorTrust), ("second", liarKey, liarTrust)]:
+        checkpoint name
+        let at = root / ("order-" & name & $i)
+        let reg = newRegistrar(cfgOf(at), key)
+        check newMirrorSync(source[0], source[1], at).sync() == soSynced
+        check reg.tick().allIt(it.admitted)
+        let copy = front(at)
+        check policyOf(copy, trust) == three.ids
+        let decision = fetchAndAccept(copy, id, trust).decision
+        check not decision.accepted
+        check decision.reason == rrBlockedByPolicy
+        source = (copy, trust)
+
+  test "a mirror fetches statements again whose files lost their places":
+    # An earlier version named the files after the statements alone, and
+    # stopped or was replaced before its registrar took them.
+    let f = upstreamWith("lost", misleading)
+    let at = root / "lost-mirror"
+    let inbox = cfgOf(at).policyInbox
+    check newMirrorSync(f, upstreamTrust, at).sync() == soSynced
+    for path in toSeq(walkFiles(inbox / "*.stmt")):
+      moveFile(path, inbox / path.extractFilename[21 .. ^1])
+    check toSeq(walkFiles(inbox / "*.stmt")).len == 3
+    let reg = newRegistrar(cfgOf(at), mirrorKey)
+    discard reg.tick()
+    check policyOf(front(at), mirrorTrust).len == 0      # none in a guessed order
+    check capturedEvents(cfgOf(at).captureDir).countIt(it[1] == "policy-without-place") == 3
+    # The upstream has nothing new; the statements are fetched again anyway.
+    let again = newMirrorSync(f, upstreamTrust, at)
+    check again.sync() == soNothingNew
+    discard reg.tick()
+    check toSeq(walkFiles(inbox / "*.stmt")).len == 0
+    check policyOf(front(at), mirrorTrust) == misleading.ids
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+    check again.sync() == soNothingNew
+    check toSeq(walkFiles(inbox / "*.stmt")).len == 0
+
+  test "a mirror whose log has another order than the upstream's mirrors nothing more":
+    let f = upstreamWith("wrong", misleading)
+    proc filled(name: string; three: seq[Envelope]): (string, Registrar) =
+      ## A mirror that logged `three` before this version.
+      let reg = newRegistrar(cfgOf(root / name), mirrorKey)
+      for env in three: doAssert reg.addPolicyStatement(env)
+      (root / name, reg)
+    # In another order, and with one missing in between.
+    for (name, three) in [("wrong-order", @[misleading[0], misleading[2], misleading[1]]),
+                          ("wrong-gap", @[misleading[0], misleading[2]])]:
+      checkpoint name
+      let (at, _) = filled(name, three)
+      let sync = newMirrorSync(f, upstreamTrust, at)
+      for _ in 1 .. 2:       # it doesn't take the checkpoint for done either
+        try:
+          discard sync.sync()
+          check false
+        except RemixError as e:
+          check e.reason == rrForbiddenContent
+          check "nothing is mirrored" in e.msg
+      check toSeq(walkDir(cfgOf(at).policyInbox)).len == 0
+      check initSpool(cfgOf(at).spoolDir).pending.len == 0
+    # One that logged the beginning in the right order goes on, and a
+    # statement of its own operator in between doesn't disturb that.
+    let own = decreed(about(d32(200), skVerdict, @["warn"]), 1)
+    let (at, reg) = filled("right", @[misleading[0], own])
+    check newMirrorSync(f, upstreamTrust, at).sync() == soSynced
+    check reg.tick().allIt(it.admitted)
+    check policyOf(front(at), mirrorTrust) == @[misleading[0], own, misleading[1], misleading[2]].ids
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
   test "a statement that nobody can read changes nothing for the others":
     let reader = generateKeypair()
     let unread = newer(about(id, skReview, @["files"], kid(reader)), @[reader])
