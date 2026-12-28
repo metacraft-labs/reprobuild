@@ -11,17 +11,43 @@ Runs **after** `multi-user.target` has been reached. If a
 `<state>/staged-next` file is present, the unit calls
 `reproos-rebuild confirm`, which:
 
-1. Reads the staged generation number from `<state>/staged-next`.
-2. Atomically rotates `<state>/current` (symlink on POSIX,
-   `current.txt` on Windows) to point at the staged generation's
-   directory.
-3. Removes `<state>/staged-next`.
+1. Reads the staged generation number from `<state>/staged-next`, and the
+   number of the generation that booted from the kernel command line.
+   Every GRUB entry that `reproos-rebuild` writes carries
+   `reproos.generation=<N>`.
+2. If they are the same, atomically rotates `<state>/current` (symlink on
+   POSIX, `current.txt` on Windows) to point at the staged generation's
+   directory, and removes `<state>/staged-next`.
+
+If another generation booted, the staged one is never promoted. Usually it
+failed before userspace and GRUB fell back; somebody may also have picked
+another entry in the menu. `confirm` marks it
+(`<state>/generations/<N>/did-not-boot`, shown by `reproos-rebuild list`),
+points GRUB's default back at the confirmed generation, removes
+`staged-next` and exits with 7, so the unit shows as failed.
+`reproos-rebuild switch <N> --force-reboot` stages it for another try.
+
+These cases change nothing:
+
+- The system has not rebooted since the generation was staged
+  (`<state>/staged-next.boot-id` names the running boot): exit 0.
+- The boot menu does not start the staged generation by default, so it had
+  no chance to boot: exit 7. `confirm` reads the menu in `/boot` unless
+  `--boot-dir` names another folder. `apply` writes it to `<state>/boot`
+  unless `--boot-dir /boot` is given.
+- Nothing says which generation booted, or another one did and it is not
+  recorded in which boot the staging happened: exit 7. This is the first
+  boot after an upgrade, if a `reproos-rebuild` that wrote neither had staged
+  the generation.
+
+After an exit with 7, `switch <N> --force-reboot` writes everything anew.
 
 If the unit never runs (because the boot failed before
 `multi-user.target`), the staged-next file is left in place, and the
-next reboot loads the GRUB `boot-prev` entry — which references the
-previously-confirmed generation. This is the B3 P4 "boot-failure
-auto-rollback" contract.
+staged generation stays GRUB's default. GRUB's `boot-prev` entry takes
+over when the default entry cannot be loaded; it starts the newest other
+generation. For a boot that gets as far as systemd, the watchdog below
+restores the default.
 
 Install path: `/etc/systemd/system/reproos-confirm-generation.service`.
 

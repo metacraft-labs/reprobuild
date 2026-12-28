@@ -62,6 +62,12 @@ system reproosSampleConfig:
     mount "/boot", source = "LABEL=reproos-boot", fstype = "vfat", options = "umask=0077"
 """
 
+proc bootStaged(state: string): ConfirmResult =
+  ## What a later boot of the staged generation does.
+  let staged = stagedNextPathFor(state)
+  let n = if fileExists(staged): parseInt(readFile(staged).strip()) else: 0
+  confirmStagedGeneration(state, RunningBoot(generation: n, bootId: "a later boot"))
+
 proc applyConfirmed(state, configBody: string; ts: int64): int =
   let cfgPath =
     if configBody.len == 0: SampleConfigPath
@@ -77,7 +83,7 @@ proc applyConfirmed(state, configBody: string; ts: int64): int =
   opts.activationTimestamp = ts
   let rec = planApplyRecord(parseSystemConfigFile(cfgPath), opts)
   result = rec.manifest.generationNumber
-  discard confirmStagedGeneration(state)
+  discard bootStaged(state)
 
 proc switchOpts(state: string): SwitchOptions =
   result.stateDir = state

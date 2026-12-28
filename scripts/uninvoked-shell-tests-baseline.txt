@@ -52,6 +52,7 @@ tests/integration/system_generations/t_b2_apply_idempotent.sh
 tests/integration/system_generations/t_b2_boot_after_apply.sh
 tests/integration/system_generations/t_b3_boot_failure_auto_rollback.sh
 tests/integration/system_generations/t_b3_concurrent_apply_lock.sh
+tests/integration/system_generations/t_b3_fallback_boot_does_not_confirm.sh
 tests/integration/system_generations/t_b3_gc.sh
 tests/integration/system_generations/t_b3_repair.sh
 tests/integration/system_generations/t_b3_rollback.sh

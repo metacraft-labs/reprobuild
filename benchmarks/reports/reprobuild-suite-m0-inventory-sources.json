@@ -38288,8 +38288,8 @@
       "owner": "libs/repro_system_apply",
       "requiresReproBinary": false,
       "source": "libs/repro_system_apply/tests/t_b2_state_dir_contract.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 17,
+      "sourceSuiteCount": 6,
+      "staticCaseCount": 21,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -38319,13 +38319,14 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_system_apply",
-        "repro_system_rollback"
+        "repro_system_rollback",
+        "repro_test_support"
       ],
       "owner": "libs/repro_system_rollback",
       "requiresReproBinary": false,
       "source": "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
-      "sourceSuiteCount": 12,
-      "staticCaseCount": 45,
+      "sourceSuiteCount": 13,
+      "staticCaseCount": 61,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

@@ -28,6 +28,12 @@ proc optsFor(state: string; ts: int64 = 1_700_000_000): ApplyOptions =
   result.runtimeDir = state / "run"
   result.activationTimestamp = ts
 
+proc bootStaged(state: string): ConfirmResult =
+  ## What a later boot of the staged generation does.
+  let staged = stagedNextPathFor(state)
+  let n = if fileExists(staged): parseInt(readFile(staged).strip()) else: 0
+  confirmStagedGeneration(state, RunningBoot(generation: n, bootId: "a later boot"))
+
 const
   OneUser = "system s:\n  kernel = k\n  users:\n    user \"bob\":\n      shell = bash\n"
   TwoUsers = OneUser & "    user \"amy\":\n      shell = bash\n"
@@ -103,7 +109,7 @@ suite "B2 record: no-op applies and confirmation":
     let state = freshState("noop")
     let cfg = writeCfg(state / "cfg", OneUser)
     let rec1 = planApplyRecord(cfg, optsFor(state))
-    check confirmStagedGeneration(state).promoted
+    check bootStaged(state).promoted
     let rec2 = planApplyRecord(cfg, optsFor(state, 1_700_000_100))
     check rec2.manifest.generationNumber == 1
     check rec2.generationDir == rec1.generationDir
@@ -115,9 +121,9 @@ suite "B2 record: no-op applies and confirmation":
     let state = freshState("confirm-missing")
     let cfg = writeCfg(state / "cfg", OneUser)
     discard planApplyRecord(cfg, optsFor(state))
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     writeFile(stagedNextPathFor(state), "5\n")
-    let outcome = confirmStagedGeneration(state)
+    let outcome = bootStaged(state)
     check not outcome.promoted
     check readCurrentGeneration(state) == 1
     check not fileExists(stagedNextPathFor(state))
@@ -127,7 +133,7 @@ suite "B2 record: no-op applies and confirmation":
     let state = freshState("confirm-zero")
     createDir(generationDirFor(state, 0))
     writeFile(stagedNextPathFor(state), "0\n")
-    check not confirmStagedGeneration(state).promoted
+    check not bootStaged(state).promoted
     check readCurrentGeneration(state) == 0
     removeDir(state)
 
@@ -135,6 +141,43 @@ suite "B2 record: no-op applies and confirmation":
     let state = freshState("text-pointer")
     writeFile(currentPathFor(state), generationDirFor(state, 3) & "\n")
     check readCurrentGeneration(state) == 3
+    removeDir(state)
+
+suite "B2 record: which generation booted":
+
+  test "a command line names a generation only when it is unambiguous":
+    check generationFromCmdline("rw reproos.generation=12 quiet\n") == 12
+    check generationFromCmdline("reproos.generation=3 reproos.generation=3") == 3
+    check generationFromCmdline("") == 0
+    check generationFromCmdline("rw quiet") == 0
+    check generationFromCmdline("xreproos.generation=4 reproos.generations=4") == 0
+    check generationFromCmdline("reproos.generation=4x") == 0
+    check generationFromCmdline("reproos.generation=-4") == 0
+    check generationFromCmdline("reproos.generation=1 reproos.generation=2") == 0
+
+  test "the running boot is read from its two files":
+    let state = freshState("running-boot")
+    writeFile(state / "cmdline", "BOOT_IMAGE=/vmlinuz reproos.generation=7 rw\n")
+    writeFile(state / "boot-id", "one-boot\n")
+    check readRunningBoot(state / "cmdline", state / "boot-id") ==
+      RunningBoot(generation: 7, bootId: "one-boot")
+    check readRunningBoot(state / "none", state / "none") == RunningBoot()
+    removeDir(state)
+
+  test "an apply records the boot it staged the generation in":
+    let state = freshState("staged-boot-id")
+    discard planApplyRecord(writeCfg(state / "cfg", OneUser), optsFor(state))
+    check readStagedBootId(state) == readRunningBoot().bootId
+    when defined(linux):
+      check readStagedBootId(state).len > 0
+    removeDir(state)
+
+  test "the boot id is recorded before the flag":
+    let state = freshState("staged-order")
+    createDir(stagedNextPathFor(state))   # so that writing the flag fails
+    expect IOError:
+      writeStagedNext(state, 2, "this boot")
+    check readStagedBootId(state) == "this boot"
     removeDir(state)
 
 suite "B2 state dir: generations on disk and repair":
@@ -207,8 +250,9 @@ suite "B2 GRUB menu: titles and inputs":
     check "menuentry 'Custom generation 2' --id 'reproos-gen-2' {" in menu
     check "menuentry 'ReproOS generation 1 — 2023-11-14 22:13:20' --id 'reproos-gen-1' {" in menu
     check "menuentry 'ReproOS generation 1 — 2023-11-14 22:13:20 (boot-prev fallback)' --id 'reproos-boot-prev' {" in menu
-    check "    linux  /g1/vmlinuz rw quiet\n" in menu
-    check "    linux  /g2/vmlinuz rw\n" in menu
+    # Both entries of generation 1 name generation 1.
+    check menu.count("    linux  /g1/vmlinuz reproos.generation=1 rw quiet\n") == 2
+    check "    linux  /g2/vmlinuz reproos.generation=2 rw\n" in menu
 
   test "enumerateGenerations skips directories without a manifest":
     let state = freshState("enumerate")

@@ -1494,9 +1494,9 @@ libs/repro_system_apply/tests/t_b1_dsl_surface_contract.nim	nim	23
 libs/repro_system_apply/tests/t_b1_lowering_contract.nim	nim	10
 libs/repro_system_apply/tests/t_b2_pipeline.nim	nim	15
 libs/repro_system_apply/tests/t_b2_plan_and_manifest_contract.nim	nim	13
-libs/repro_system_apply/tests/t_b2_state_dir_contract.nim	nim	17
+libs/repro_system_apply/tests/t_b2_state_dir_contract.nim	nim	21
 libs/repro_system_rollback/tests/t_b3_rollback_live_unit_restarts.nim	nim	4
-libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	45
+libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	61
 libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim	nim	6
 libs/repro_test_support/tests/t_fresh_helper_binary_refuses_a_stale_build.nim	nim	40
 libs/repro_test_support/tests/t_home_apply_guard.nim	nim	9

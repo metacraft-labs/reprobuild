@@ -37,6 +37,7 @@
 
 import std/[algorithm, os, strutils, times]
 
+import ./booted
 import ./pipeline
 
 type
@@ -101,7 +102,12 @@ proc renderMenuentry(g: GrubGenerationInput;
     title.add " " & titleSuffix
   var lines: seq[string]
   lines.add "menuentry '" & title & "' --id '" & entryId & "' {"
-  lines.add "    linux  " & g.kernelPath & " " & g.cmdline
+  # The entry names its own generation, so the booted system can tell
+  # which one it is (see ``booted.nim``). It comes before the
+  # generation's own arguments because those may contain ``--``, and
+  # everything after that goes to init.
+  lines.add "    linux  " & g.kernelPath & " " &
+    generationParameterFor(g.number) & " " & g.cmdline
   lines.add "    initrd " & g.initrdPath
   lines.add "}"
   lines.join("\n") & "\n"
