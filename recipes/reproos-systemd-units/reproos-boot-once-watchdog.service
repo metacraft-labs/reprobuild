@@ -24,7 +24,9 @@ ExecStart=/bin/sh -c '\
     fi; \
     sleep 2; \
   done; \
-  /usr/local/bin/reproos-rebuild watchdog --deadline 60; \
+  # After a refusal the default is unchanged, and a reboot would repeat
+  # this boot, again and again while a generation is staged.
+  /usr/local/bin/reproos-rebuild watchdog --deadline 60 || exit 1; \
   # systemctl reboot is intentional: the next boot picks up the
   # rewritten grub.cfg default (= the previously-confirmed gen).
   /sbin/reboot \

@@ -68,6 +68,12 @@ proc bootStaged(state: string): ConfirmResult =
   let n = if fileExists(staged): parseInt(readFile(staged).strip()) else: 0
   confirmStagedGeneration(state, RunningBoot(generation: n, bootId: "a later boot"))
 
+proc plantBootFiles(rec: GenerationManifest) =
+  ## Put the least that counts as a kernel and an initramfs where `apply`
+  ## records placeholders.
+  writeFile(rec.kernelPath, repeat('\0', 0x1FE) & "\x55\xAA..HdrS")
+  writeFile(rec.initrdPath, "070701")
+
 proc applyConfirmed(state, configBody: string; ts: int64): int =
   let cfgPath =
     if configBody.len == 0: SampleConfigPath
@@ -82,6 +88,7 @@ proc applyConfirmed(state, configBody: string; ts: int64): int =
   opts.runtimeDir = state / "run"
   opts.activationTimestamp = ts
   let rec = planApplyRecord(parseSystemConfigFile(cfgPath), opts)
+  plantBootFiles(rec)
   result = rec.manifest.generationNumber
   discard bootStaged(state)
 

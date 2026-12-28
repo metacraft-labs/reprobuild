@@ -42,6 +42,9 @@ These cases change nothing:
   the generation.
 
 After an exit with 7, `switch <N> --force-reboot` writes everything anew.
+It refuses with 8 while a recorded generation has no real kernel or
+initramfs. `switch` to the confirmed generation drops the staged one and is
+never refused.
 
 If the unit never runs (because the boot failed before
 `multi-user.target`), the staged-next file is left in place, and the
@@ -64,6 +67,12 @@ If the target is not reached within the budget, the watchdog calls
    previously-confirmed generation.
 3. Triggers `/sbin/reboot`. The next boot loads the rolled-back
    generation.
+
+`watchdog` changes nothing and exits with 8 if the new menu would name a
+file that is no kernel or no initramfs. `apply` records placeholders
+instead of kernels today, so this is what happens for every generation it
+records. The unit reboots only if `watchdog` succeeds, otherwise it fails:
+after a refusal the menu is unchanged, and the same boot would follow.
 
 If `multi-user.target` reaches `active` before the deadline, the
 watchdog exits cleanly without invoking the rollback.

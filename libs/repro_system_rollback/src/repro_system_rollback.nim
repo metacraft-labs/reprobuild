@@ -275,6 +275,26 @@ proc grubDirFor(bootDir: string): string =
                        "/boot"
   bootDirAbs / "grub"
 
+proc refuseUnbootableMenu(stateDir: string) =
+  ## Raise ``EUnbootableMenu`` if a menu of the recorded generations would
+  ## have an entry that does not boot. ``switchGeneration`` and
+  ## ``bootFailureAutoRollback`` call it before their first write, because
+  ## the menu they replace may be one that boots. Giving a generation up in
+  ## ``confirmBootedGeneration`` does not: the menu there already has these
+  ## entries, and a refusal would keep the failed one as its default.
+  ## Nor does a switch back to the current generation, which only drops
+  ## what is staged.
+  let entries = unbootableEntries(enumerateGenerations(stateDir))
+  if entries.len > 0: raiseUnbootableMenu(entries)
+
+proc defaultMenuEntry(bootDir: string): string =
+  ## The entry GRUB boots by default, or ``""`` when there is no menu.
+  const Prefix = "set default=\""
+  let path = grubDirFor(bootDir) / "grub.cfg"
+  if not fileExists(extendedPath(path)): return ""
+  for line in readFile(extendedPath(path)).splitLines:
+    if line.startsWith(Prefix): return line[Prefix.len .. ^1].strip(chars = {'"'})
+
 proc rewriteGrubMenuFor(stateDir, bootDir: string;
                        defaultGeneration: int) =
   let inputs = enumerateGenerations(stateDir)
@@ -323,7 +343,10 @@ proc invokeSystemctl(args: openArray[string]; dryRun: bool): bool =
 
 proc switchGeneration*(targetGen: int;
                       opts: SwitchOptions): SwitchResult =
-  ## Activate generation ``targetGen``.
+  ## Activate generation ``targetGen``. Raises ``EUnbootableMenu``, and
+  ## changes nothing, if the new GRUB menu would have an entry that does
+  ## not boot; a dry run does the same. A switch to the current generation
+  ## drops a staged one and is not refused.
   let stateDir = resolveStateDir(opts.stateDir)
   let lockTimeout = lockSeconds(opts.lockTimeoutSeconds)
   var hostLock = acquireHostApplyLock("repro system rollback (state " &
@@ -348,6 +371,16 @@ proc switchGeneration*(targetGen: int;
     let rebootReason = rebootReasonFor(fromManifest, toManifest)
     let mustReboot = opts.forceReboot or
       (current > 0 and rebootReason.len > 0)
+    # Going back to ``current`` only drops what is staged. That works even
+    # when nothing recorded boots, or no command could undo a staging. The
+    # menu then stays as it is, unless it is the one that starts the staged
+    # generation.
+    let onlyDrops = current == targetGen and not mustReboot
+    let writesMenu = not onlyDrops or
+      unbootableEntries(enumerateGenerations(stateDir)).len == 0 or
+      defaultMenuEntry(opts.bootDir) ==
+        generationEntryId(readStagedNext(stateDir))
+    if not onlyDrops: refuseUnbootableMenu(stateDir)
     if not opts.dryRun:
       # A new try: what an earlier one did no longer counts.
       removeFile(extendedPath(didNotBootPathFor(stateDir, targetGen)))
@@ -370,11 +403,13 @@ proc switchGeneration*(targetGen: int;
     if not opts.dryRun:
       let genDir = generationDirFor(stateDir, targetGen)
       rotateCurrentPointer(stateDir, genDir, targetGen)
-      # Clear any stale staged-next pointing at the old target.
+      if writesMenu:
+        rewriteGrubMenuFor(stateDir, opts.bootDir, targetGen)
+      # Last: while the flag is there, a second try finishes an interrupted
+      # one. It also clears a stale flag that names the old target.
       let sp = stagedNextPathFor(stateDir)
       if fileExists(extendedPath(sp)):
         try: removeFile(extendedPath(sp)) except OSError: discard
-      rewriteGrubMenuFor(stateDir, opts.bootDir, targetGen)
     if not opts.skipUnitRestart and not opts.dryRun:
       if invokeSystemctl(["daemon-reload"], dryRun = false):
         result.daemonReloadInvoked = true
@@ -534,14 +569,6 @@ proc gcGenerations*(opts: GcOptions): GcResult =
 # Public: confirmBootedGeneration.
 # ---------------------------------------------------------------------------
 
-proc defaultMenuEntry(bootDir: string): string =
-  ## The entry GRUB boots by default, or ``""`` when there is no menu.
-  const Prefix = "set default=\""
-  let path = grubDirFor(bootDir) / "grub.cfg"
-  if not fileExists(extendedPath(path)): return ""
-  for line in readFile(extendedPath(path)).splitLines:
-    if line.startsWith(Prefix): return line[Prefix.len .. ^1].strip(chars = {'"'})
-
 proc confirmBootedGeneration*(opts: ConfirmOptions): ConfirmResult =
   ## Settle the staged generation after a boot that reached
   ## ``multi-user.target``. The generation that booted is promoted. If
@@ -593,7 +620,8 @@ proc bootFailureAutoRollback*(opts: AutoRollbackOptions): AutoRollbackResult =
   ## staged generation (if any) is rolled back: ``<state>/staged-next``
   ## is cleared, the GRUB menu's default flips back to the previously
   ## confirmed ``current`` generation. A subsequent reboot loads the
-  ## previous kernel.
+  ## previous kernel. Raises ``EUnbootableMenu`` like ``switchGeneration``,
+  ## and then the generation stays staged.
   let stateDir = resolveStateDir(opts.stateDir)
   let staged = readStagedNext(stateDir)
   if staged == 0:
@@ -603,6 +631,7 @@ proc bootFailureAutoRollback*(opts: AutoRollbackOptions): AutoRollbackResult =
   result.fromGeneration = staged
   result.toGeneration = current
   if opts.dryRun:
+    refuseUnbootableMenu(stateDir)
     result.triggered = true
     result.reason = "dry-run: would clear staged-next " & $staged
     return
@@ -611,6 +640,7 @@ proc bootFailureAutoRollback*(opts: AutoRollbackOptions): AutoRollbackResult =
   defer: hostLock.release()
   var lock = acquireApplyLock(stateDir, DefaultLockTimeoutSeconds)
   try:
+    refuseUnbootableMenu(stateDir)
     let sp = stagedNextPathFor(stateDir)
     if fileExists(extendedPath(sp)):
       try: removeFile(extendedPath(sp)) except OSError: discard

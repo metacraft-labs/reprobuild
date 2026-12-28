@@ -271,6 +271,43 @@ proc writeMenu(bootDir: string): string =
   createDir(result.parentDir)
   writeFile(result, "a menu")
 
+suite "B2 boot files":
+
+  proc problemOf(judge: proc (path: string): string {.nimcall.};
+                 content: string): string =
+    let state = freshState("boot-files")
+    writeFile(state / "file", content)
+    result = judge(state / "file")
+    removeDir(state)
+
+  test "a Linux kernel for x86_64 or arm64 is a kernel":
+    check problemOf(kernelProblem, repeat('\0', 0x1FE) & "\x55\xAA..HdrS") == ""
+    check problemOf(kernelProblem, repeat('\0', 0x38) & "ARM\x64") == ""
+
+  test "any other file is not a kernel":
+    for content in ["", "kernel-placeholder: reproosKernel\n",
+                    repeat('\0', 4096),
+                    repeat('\0', 0x1FE) & "\x55\xAA",
+                    repeat('\0', 0x202) & "HdrS"]:
+      check "is not a Linux kernel" in problemOf(kernelProblem, content)
+
+  test "every format that Linux unpacks is an initramfs":
+    for magic in ["070701", "070702", "\x1F\x8B", "\x1F\x9E", "BZh",
+                  "\x5D\x00\x00", "\xFD7zXZ", "\x89LZO", "\x02\x21\x4C\x18",
+                  "\x28\xB5\x2F\xFD"]:
+      check problemOf(initramfsProblem, magic & "...") == ""
+
+  test "any other file is not an initramfs":
+    for content in ["", "0707", "initrd-placeholder: reproosKernel\n"]:
+      check "is not an initramfs" in problemOf(initramfsProblem, content)
+
+  test "a file that cannot be read is neither":
+    let state = freshState("boot-files-unreadable")
+    for path in [state / "none", state]:
+      check kernelProblem(path) == "cannot be read"
+      check initramfsProblem(path) == "cannot be read"
+    removeDir(state)
+
 suite "B2 GRUB menu: where apply writes it":
 
   test "a menu that GRUB does not read is reported":

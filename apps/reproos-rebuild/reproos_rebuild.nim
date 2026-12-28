@@ -47,6 +47,8 @@
 ##   * 7: ``confirm`` found a staged generation and did not promote it,
 ##     because another generation booted or because nothing says which
 ##     one did.
+##   * 8: ``switch``, ``rollback`` or ``watchdog`` changed nothing, because
+##     the new boot menu would have an entry that does not boot.
 
 import std/[os, strutils, times]
 
@@ -72,6 +74,10 @@ Subcommands:
   gc          Drop generation manifests older than --older-than=<duration>.
   repair      Surface incomplete/malformed generations.
   watchdog    Boot-failure auto-rollback primitive (systemd-unit wiring).
+              When switch, rollback or watchdog would write the boot
+              menu while a recorded generation has no real kernel or
+              initramfs, it changes nothing and exits with 8. `apply`
+              records only placeholders today.
   help        Show this help text.
   version     Show the version string.
 
@@ -285,6 +291,28 @@ proc renderDiff(d: SystemConfigDiff2): string =
     lines.add renderTransitionLine(t)
   lines.join("\n") & "\n"
 
+proc resolveStateDirFor(args: ParsedArgs): string =
+  if args.stateDir.len > 0: return args.stateDir
+  when defined(windows):
+    let lad = getEnv("LOCALAPPDATA")
+    if lad.len > 0: lad / "reproos"
+    else: getHomeDir() / "reproos-state"
+  else:
+    "/var/lib/reproos"
+
+proc switchAdvice(purpose, stateDir: string; generation: int): string =
+  ## How to stage ``generation`` for the next boot, and whether that works.
+  result = purpose & ", run '" & ToolName & " switch " & $generation &
+    " --force-reboot' and reboot."
+  if unbootableEntries(enumerateGenerations(stateDir)).len > 0:
+    result.add " That is refused while a recorded generation has no real " &
+      "kernel and initramfs, as now."
+
+proc dropAdvice(confirmed: int): string =
+  ## How to undo a staging. Without a confirmed generation there is no way.
+  if confirmed > 0:
+    result = " To drop it, run '" & ToolName & " switch " & $confirmed & "'."
+
 proc cmdApply(args: ParsedArgs): int =
   let cp = resolveConfigPath(args)
   let cfg = try:
@@ -310,8 +338,8 @@ proc cmdApply(args: ParsedArgs): int =
     for s in listGenerations(args.stateDir):
       if s.number == ctx.previousManifest.generationNumber and
          s.marker == gmNone:
-        echo "It is neither confirmed nor staged. To boot it, run '" &
-          ToolName & " switch " & $s.number & " --force-reboot' and reboot."
+        echo "It is neither confirmed nor staged. " &
+          switchAdvice("To boot it", ctx.options.stateDir, s.number)
     return 0
   let diff = planTransitions(ctx.previousManifest, cfg)
   echo "Planned transitions:"
@@ -406,8 +434,13 @@ proc cmdConfirm(args: ParsedArgs): int =
       getCurrentExceptionMsg()
     return 4
   let staged = $outcome.generationNumber
-  let retry = "To try it again, run '" & ToolName & " switch " & staged &
-    " --force-reboot' and reboot."
+  # Templates, because only an exit with 7 needs them: reading the state
+  # again must not fail a promotion that is done.
+  template retry: string =
+    switchAdvice("To try it again", resolveStateDirFor(args),
+      outcome.generationNumber)
+  template drop: string =
+    dropAdvice(readCurrentGeneration(resolveStateDirFor(args)))
   case outcome.kind
   of ckPromoted:
     echo "confirmed generation " & staged
@@ -427,12 +460,12 @@ proc cmdConfirm(args: ParsedArgs): int =
   of ckNotOffered:
     stderr.writeLine ToolName & ": generation " & staged &
       " is staged, but the boot menu does not start it by default; " &
-      "generation " & $outcome.bootedGeneration & " is running. " & retry
+      "generation " & $outcome.bootedGeneration & " is running. " & retry & drop
     7
   of ckUnknownBoot:
     stderr.writeLine ToolName & ": generation " & staged &
       " is staged, but nothing says whether it was the one that booted; " &
-      "current pointer unchanged. " & retry
+      "current pointer unchanged. " & retry & drop
     7
 
 proc cmdGrub(args: ParsedArgs): int =
@@ -454,15 +487,6 @@ proc cmdGrub(args: ParsedArgs): int =
                  best
   stdout.write generateGrubMenu(inputs, target)
   0
-
-proc resolveStateDirFor(args: ParsedArgs): string =
-  if args.stateDir.len > 0: return args.stateDir
-  when defined(windows):
-    let lad = getEnv("LOCALAPPDATA")
-    if lad.len > 0: lad / "reproos"
-    else: getHomeDir() / "reproos-state"
-  else:
-    "/var/lib/reproos"
 
 proc parseDuration(raw: string): Duration =
   ## Accept ``<int>[s|m|h|d]``. Bare integers are seconds. ``0`` is
@@ -526,6 +550,9 @@ proc cmdSwitch(args: ParsedArgs): int =
   except ESystemApplyBusy as e:
     stderr.writeLine ToolName & ": " & e.msg
     return 6
+  except EUnbootableMenu as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 8
 
 proc cmdRollback(args: ParsedArgs): int =
   var ro: RollbackOptions
@@ -545,6 +572,9 @@ proc cmdRollback(args: ParsedArgs): int =
   except ESystemApplyBusy as e:
     stderr.writeLine ToolName & ": " & e.msg
     return 6
+  except EUnbootableMenu as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 8
 
 proc cmdGc(args: ParsedArgs): int =
   if args.olderThan.len == 0:
@@ -638,6 +668,9 @@ proc cmdWatchdog(args: ParsedArgs): int =
   except ESystemApplyBusy as e:
     stderr.writeLine ToolName & ": " & e.msg
     return 6
+  except EUnbootableMenu as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 8
 
 proc dispatch(): int =
   let args = parseArgs()

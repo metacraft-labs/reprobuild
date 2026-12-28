@@ -37,6 +37,7 @@
 
 import std/[algorithm, os, strutils, times]
 
+import ./boot_files
 import ./booted
 import ./pipeline
 from repro_core/paths import extendedPath
@@ -196,6 +197,17 @@ proc enumerateGenerations*(stateDir: string): seq[GrubGenerationInput] =
       initrdPath: path / "boot" / "initrd.img",
       cmdline: manifest.kernelCmdline.parts.join(" "))
     result.add input
+
+proc unbootableEntries*(generations: seq[GrubGenerationInput]): seq[string] =
+  ## One line for each file that the menu of ``generations`` would name
+  ## and that is no kernel or no initramfs, the oldest generation first.
+  var sorted = generations
+  sorted.sort(proc(a, b: GrubGenerationInput): int = cmp(a.number, b.number))
+  for g in sorted:
+    for (path, problem) in [(g.kernelPath, kernelProblem(g.kernelPath)),
+                            (g.initrdPath, initramfsProblem(g.initrdPath))]:
+      if problem.len > 0:
+        result.add "generation " & $g.number & ": " & path & " " & problem
 
 # ---------------------------------------------------------------------------
 # Where the menu goes.

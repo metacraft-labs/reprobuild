@@ -9,7 +9,10 @@
 #   BIN
 #   CONFIG_A          -- the sample config (the "from-source" baseline)
 #   make_workspace LABEL  -> echoes a fresh temp dir; sets STATE / BOOT / RUN
-#   apply_config FILE TS  -- run `reproos-rebuild apply --yes`
+#   apply_only FILE TS    -- run `reproos-rebuild apply --yes`
+#   plant_boot_files      -- replace the placeholders that apply records by
+#                            the least that counts as a kernel and an initramfs
+#   apply_config FILE TS  -- both of them
 #   boot_entry [ID]       -- simulate a reboot into GRUB entry ID (default:
 #                            the menu's own default entry)
 #   confirm_boot          -- run `reproos-rebuild confirm` in that boot
@@ -46,7 +49,7 @@ make_workspace() {
   mkdir -p "$STATE" "$BOOT" "$RUN"
 }
 
-apply_config() {
+apply_only() {
   local cfg="$1"
   local ts="$2"
   "$BIN" apply \
@@ -56,6 +59,20 @@ apply_config() {
     --runtime-dir "$RUN" \
     --activation-ts "$ts" \
     --yes
+}
+
+plant_boot_files() {
+  local gen
+  for gen in "$STATE"/generations/*/; do
+    [[ -f "${gen}manifest.txt" ]] || continue
+    { head -c 510 /dev/zero; printf '\x55\xaa..HdrS'; } > "${gen}boot/vmlinuz"
+    printf '070701' > "${gen}boot/initrd.img"
+  done
+}
+
+apply_config() {
+  apply_only "$@"
+  plant_boot_files
 }
 
 boot_entry() {
