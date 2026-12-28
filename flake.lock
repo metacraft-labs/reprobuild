@@ -1316,17 +1316,17 @@
     "nim-cli-spec-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1797104947,
-        "narHash": "sha256-Cv2rB5pLLmZz8TgOZ1Psslk1KDd1Nr64n5ZUy1/OUWc=",
+        "lastModified": 1798395852,
+        "narHash": "sha256-W0dmb6DtBWfU+L6lTf5CkjmI/7vdpt/Tqopj14NaTz8=",
         "owner": "metacraft-labs",
         "repo": "nim-cli-spec",
-        "rev": "5817bafe7289d7da947120ad818ba78c74cd2ca6",
+        "rev": "b194e06c86325f1216e8cd300f79eeeb0130a257",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "nim-cli-spec",
-        "rev": "5817bafe7289d7da947120ad818ba78c74cd2ca6",
+        "rev": "b194e06c86325f1216e8cd300f79eeeb0130a257",
         "type": "github"
       }
     },

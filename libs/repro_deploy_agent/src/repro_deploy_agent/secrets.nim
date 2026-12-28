@@ -256,6 +256,12 @@ proc decodeSecretFiles*(buf: openArray[byte]): seq[SecretFile] =
 # ECDH + HKDF.
 # ---------------------------------------------------------------------------
 
+type
+  # nim-bearssl declares the length of `EcImpl.xoff` as `var uint`, but C takes
+  # a `size_t *`, a different type on macOS, where Clang 23 rejects the call.
+  XoffProc = proc (curve: cint; len: var csize_t): csize_t {.
+    cdecl, gcsafe, raises: [].}
+
 proc ecdhSharedX(privateKey: peerAuth.PrivateKeyBytes;
                  peerPublicKey: peerAuth.PublicKeyBytes): array[SharedSecretLen, byte] =
   ## Raw ECDH: multiply the peer's public point by our scalar and return the X
@@ -280,8 +286,8 @@ proc ecdhSharedX(privateKey: peerAuth.PrivateKeyBytes;
     raise newException(SecretsError,
       "ECDH failed: recipient public key is not a valid P-256 point")
 
-  var xlen: uint
-  let xoff = int(impl.xoff(P256Curve, xlen))
+  var xlen: csize_t
+  let xoff = int(cast[XoffProc](impl.xoff)(P256Curve, xlen))
   if int(xlen) != SharedSecretLen:
     raise newException(SecretsError,
       "ECDH produced an X coordinate of " & $xlen & " bytes, expected " &
