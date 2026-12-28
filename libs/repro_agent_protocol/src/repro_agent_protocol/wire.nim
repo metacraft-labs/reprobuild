@@ -12,6 +12,14 @@ import cbor
 
 import ./[types, canonical, host]
 
+const RequestKinds* = [
+  ## Every request kind of §"Messages". `handleMessage` serves these and no
+  ## other, and the conformance corpus holds a request and a response of each.
+  "hello", "session.create", "session.attach", "session.revoke",
+  "grant.revoke", "context.capture", "context.fetch", "intent.capture",
+  "intent.feedback", "plan.submit", "plan.show", "plan.approve",
+  "plan.reject", "plan.execute", "plan.cancel", "evidence.show"]
+
 proc familiesItem(fs: set[Family]): CborItem =
   var items: seq[CborItem]
   for f in fs:
@@ -60,7 +68,8 @@ proc encodeEvent*(e: HostEvent): seq[byte] =
     encodeDeterministic(cMap(entries))
   of heIntentCaptured:
     encodeDeterministic(cMap([tp("kind", cText($e.kind)),
-      tp("intent", cDigest(e.intent)), tp("text", cText(e.text))]))
+      tp("intent", cDigest(e.intent)), tp("text", cText(e.text)),
+      tp("context", encodeContextEntries(e.context))]))
 
 proc requestKind*(request: openArray[byte]): string =
   ## The `kind` of a request, "" when it does not decode. The transport
@@ -84,6 +93,8 @@ proc handleMessage*(h: Host; conn: Connection;
     let kind = asText(req.field("kind"), "request kind")
     if kind != "hello" and not conn.helloDone:
       refuse(arMalformed, "the first message must be hello")
+    if kind notin RequestKinds:
+      refuse(arUnsupportedFamily, "unknown request kind " & kind.escape)
     case kind
     of "hello":
       let served = h.hello(conn, asUInt(req.field("protocol"), "protocol"),
@@ -92,7 +103,10 @@ proc handleMessage*(h: Host; conn: Connection;
     of "session.attach":
       h.attach(conn, asText(req.field("session"), "session"),
                asText(req.field("secret"), "secret"))
-      h.okResponse(rid, [])
+      var intents: seq[CborItem]
+      for i in h.attachedIntents(conn):
+        intents.add encodeIntentEntry(i)
+      h.okResponse(rid, [tp("intents", cArray(intents))])
     of "session.create":
       var grants: seq[Grant]
       for g in asArray(req.field("grants"), "grants", MaxGrantsPerSession):
@@ -101,12 +115,21 @@ proc handleMessage*(h: Host; conn: Connection;
         asText(req.field("provider"), "provider"), grants)
       h.okResponse(rid, [tp("session", cText(sid)), tp("secret", cText(secret)),
         tp("expiresAt", cUInt(uint64(max(h.session(sid).expiresAt, 0))))])
+    of "context.capture":
+      let item = h.captureContextFile(conn, asText(req.field("session"),
+        "session"), asText(req.field("path"), "path"),
+        asBytes(req.field("bytes"), "bytes").toBytes)
+      let e = contextEntryOf(item)
+      h.okResponse(rid, [tp("grant", encodeGrant(e.grant)),
+                         tp("item", cDigest(e.item)),
+                         tp("digest", cDigest(e.digest))])
+    of "context.fetch":
+      let item = h.fetchContextItem(conn, req)
+      h.okResponse(rid, [tp("bytes", cBytes(item.bytes)),
+                         tp("digest", cDigest(item.digest))])
     of "intent.capture":
-      var items: seq[Grant]
       let ctx = req.field("context")
-      if not ctx.isNil:
-        for g in asArray(ctx, "context", MaxGrantsPerSession):
-          items.add decodeGrant(g)
+      let items = if ctx.isNil: @[] else: decodeContextEntries(ctx)
       let intent = h.captureIntent(conn, asText(req.field("session"),
         "session"), asText(req.field("text"), "text"), items)
       h.okResponse(rid, [tp("intent", cDigest(intentId(intent)))])
@@ -168,7 +191,7 @@ proc handleMessage*(h: Host; conn: Connection;
       let state = h.cancel(conn, asText(req.field("plan"), "plan"))
       h.okResponse(rid, [tp("state", cText(state))])
     else:
-      refuse(arUnsupportedFamily, "unknown request kind " & kind.escape)
+      raiseAssert "request kind without a handler: " & kind
   except AgentRefusal as e:
     h.refusedResponse(rid, e)
 

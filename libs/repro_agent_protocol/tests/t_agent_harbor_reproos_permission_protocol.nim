@@ -647,10 +647,10 @@ suite "M0 — privilege escalation":
     let f = newFixture("context")
     let (sid, _, _) = f.session(@["context.selection"])
     refuses(arCapabilityNotHeld): discard f.host.captureIntent(f.consent, sid,
-      "x", @[g("context.file:/home/user/.ssh/id_ed25519")])
-    let ok = f.host.captureIntent(f.consent, sid, "x",
-                                  @[g("context.selection")])
-    check ok.contextItems == @[g("context.selection")]
+      "x", @[ContextEntry(grant: g("context.file:/home/user/.ssh/id_ed25519"))])
+    let entry = ContextEntry(grant: g("context.selection"))
+    let ok = f.host.captureIntent(f.consent, sid, "x", @[entry])
+    check ok.contextItems == @[entry]
 
   test "a context file is captured once, at selection, and delivered by id":
     let f = newFixture("context-file")
@@ -666,7 +666,7 @@ suite "M0 — privilege escalation":
     let (sid, secret, conn) = f.session(@["context.file:" & notes])
     # An intent cannot cite the file before the user selected it.
     refuses(arUnknownTarget): discard f.host.captureIntent(f.consent, sid,
-      "summarise", @[fileGrant])
+      "summarise", @[ContextEntry(grant: fileGrant)])
     # Only the consent surface captures, and only a granted path, exactly.
     refuses(arWrongChannel): discard f.host.captureContextFile(conn, sid,
       notes, "x".toBytes)
@@ -685,30 +685,51 @@ suite "M0 — privilege escalation":
     # The item is immutable: a second capture refuses.
     refuses(arImmutableTarget): discard f.host.captureContextFile(
       f.consent, sid, notes, "replaced".toBytes)
-    let intent = f.host.captureIntent(f.consent, sid, "summarise",
-                                      @[fileGrant])
-    check intent.contextItems == @[fileGrant]
+    let entry = contextEntryOf(item)
+    check entry == ContextEntry(grant: fileGrant, item: contextItemId(item),
+                                digest: item.digest)
+    # An intent cites exactly the captured item: another id or another
+    # digest under the same grant refuses, and so does a second entry.
+    var wrongItem = entry
+    wrongItem.item = default(Digest32)
+    refuses(arUnknownTarget): discard f.host.captureIntent(f.consent, sid,
+      "summarise", @[wrongItem])
+    var wrongDigest = entry
+    wrongDigest.digest = default(Digest32)
+    refuses(arUnknownTarget): discard f.host.captureIntent(f.consent, sid,
+      "summarise", @[wrongDigest])
+    refuses(arMalformed): discard f.host.captureIntent(f.consent, sid,
+      "summarise", @[entry, entry])
+    let intent = f.host.captureIntent(f.consent, sid, "summarise", @[entry])
+    check intent.contextItems == @[entry]
     # The file changes after selection; the provider still receives what
     # the user selected, and every delivery is recorded.
     writeFile(notes, "second version, written later")
-    check f.host.deliverContextItem(conn, itemId).bytes.toStr ==
+    check f.host.fetchContextItem(conn, sid, itemId).bytes.toStr ==
       "secret-free notes, first version"
-    refuses(arWrongChannel): discard f.host.deliverContextItem(f.consent,
-                                                               itemId)
-    refuses(arUnknownTarget): discard f.host.deliverContextItem(conn,
+    refuses(arWrongChannel): discard f.host.fetchContextItem(f.consent,
+                                                             sid, itemId)
+    refuses(arUnknownTarget): discard f.host.fetchContextItem(conn, sid,
       "00".repeat(32))
     # Another session cannot receive it, even by its id.
-    let (_, _, otherConn) = f.session(@["context.selection"])
-    refuses(arUnknownTarget): discard f.host.deliverContextItem(otherConn,
-                                                                itemId)
+    let (otherSid, _, otherConn) = f.session(@["context.selection"])
+    refuses(arUnknownTarget): discard f.host.fetchContextItem(otherConn,
+      otherSid, itemId)
+    refuses(arNotAttached): discard f.host.fetchContextItem(otherConn, sid,
+                                                            itemId)
+    # Not even one that holds a grant for the same file: it receives what
+    # the user selected for it, not what another session was given.
+    let (sameSid, _, sameConn) = f.session(@["context.file:" & notes])
+    refuses(arUnknownTarget): discard f.host.fetchContextItem(sameConn,
+      sameSid, itemId)
     # A provider that resumes after a disconnection receives the same item.
     f.host.disconnect(conn)
     let back = newConnection(chProvider)
     discard f.host.hello(back, ProtocolVersion, AllFamilies)
     f.host.attach(back, sid, secret)
-    check f.host.deliverContextItem(back, itemId).digest == item.digest
+    check f.host.fetchContextItem(back, sid, itemId).digest == item.digest
     let deliveries = f.host.audit.records.filterIt(
-      it.family == "context" and it.kind == "deliver")
+      it.family == "context" and it.kind == "fetch")
     check deliveries.countIt(it.decision == "allowed") == 2
     check deliveries.allIt(it.resultDigest.len == 0 or
                            it.resultDigest == item.digest.hex)
@@ -717,7 +738,7 @@ suite "M0 — privilege escalation":
                                              "audit.log")
     # Revoking the grant withdraws the item.
     f.host.revokeGrant(f.consent, sid, fileGrant)
-    refuses(arUnknownTarget): discard f.host.deliverContextItem(back, itemId)
+    refuses(arUnknownTarget): discard f.host.fetchContextItem(back, sid, itemId)
     check f.host.contextItemOf(sid, fileGrant) == ""
 
   test "a captured context file survives a host restart, and only it":
@@ -734,16 +755,68 @@ suite "M0 — privilege escalation":
     let item = h.captureContextFile(consent, sid, notes,
                                     readFile(notes).toBytes)
     let itemId = contextItemId(item).hex
+    # Captured in the same second: only the capture order tells them apart.
+    var asked: seq[string]
+    for text in ["first", "second", "third", "fourth", "fifth"]:
+      discard h.captureIntent(consent, sid, text,
+        if text == "second": @[contextEntryOf(item)] else: @[])
+      asked.add text
     check "as selected" notin readFile(dir / "state.cbor")
     writeFile(notes, "changed while the host was down")
     h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                 clock = testClock, statePath = dir / "state.cbor")
     let conn = newConnection(chProvider).tap(h)
     h.attach(conn, sid, secret)
-    check h.deliverContextItem(conn, itemId).bytes.toStr == "as selected"
+    # The provider recovers its intents, in order, with the same entry.
+    let intents = h.attachedIntents(conn)
+    check intents.mapIt(it.text) == asked
+    check intents[1].contextItems == @[contextEntryOf(item)]
+    check h.fetchContextItem(conn, sid, itemId).bytes.toStr == "as selected"
     # Revoking the session drops the stored bytes too.
     h.revokeSession(consent.tap(h), sid)
     check toSeq(walkDir(dir / "state.cbor.context")).len == 0
+
+  test "a host restarts over a long history and over an unreadable intent":
+    let dir = scratch / "long-history"
+    let statePath = dir / "state.cbor"
+    let backend = FixtureBackend(active: "gen-1")
+    createDir(dir)
+    var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                    clock = testClock, statePath = statePath)
+    let consent = newConnection(chConsent).tap(h)
+    let (sid, secret) = h.createSession(consent, "agent-harbor",
+                                        @[g("context.selection")])
+    discard h.captureIntent(consent, sid, "the first")
+    # Write into the state what more than a frame of captures leaves there,
+    # and an intent whose context has the form that listed grants as text.
+    var state = decodeItem(readFile(statePath).toBytes)
+    var ids, intents: seq[CborItem]
+    proc keep(bytes: seq[byte]) =
+      ids.add cText(id(IntentContext, bytes).hex)
+      intents.add cBytes(bytes)
+    keep encodeDeterministic(cMap([tp("session", cText(sid)),
+      tp("text", cText("unreadable")), tp("capturedAt", cUInt(1)),
+      tp("context", cArray([cText("context.selection")]))]))
+    let count = MaxFrameBytes div MaxIntentTextBytes + 8
+    for i in 0 ..< count:
+      keep encodeIntent(Intent(sessionId: sid, capturedAt: 2,
+        text: align($i, 8, '0') & "x".repeat(MaxIntentTextBytes - 8)))
+    state.field("sessions").elems[0].field("intents").elems.add ids
+    state.field("intents").elems.add intents
+    let bytes = encodeDeterministic(state)
+    check bytes.len > MaxFrameBytes
+    writeFile(statePath, bytes.toStr)
+    h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                clock = testClock, statePath = statePath)
+    let conn = newConnection(chProvider).tap(h)
+    h.attach(conn, sid, secret)
+    let got = h.attachedIntents(conn)
+    check got.len > 0
+    check got[^1].text.startsWith(align($(count - 1), 8, '0'))
+    check got.allIt(it.text != "unreadable")
+    # Another capture still works, and is the newest.
+    discard h.captureIntent(consent.tap(h), sid, "the last")
+    check h.attachedIntents(conn)[^1].text == "the last"
 
   test "unknown protocol versions, families and request kinds refuse":
     let f = newFixture("versions")

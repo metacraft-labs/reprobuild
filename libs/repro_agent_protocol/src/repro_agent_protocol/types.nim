@@ -28,8 +28,11 @@ const
   MaxFrameBytes* = 16 shl 20
   MaxContextItemBytes* = 8 shl 20
     ## The largest file a `context.file` item captures; half a frame, so an
-    ## item and its envelope always fit one. Provisional: the spec names no
-    ## bound for an item.
+    ## item and its envelope always fit one.
+  MaxAttachIntentsBytes* = 8 shl 20
+    ## The intents a `session.attach` response lists, encoded. The oldest
+    ## are left out beyond it, so the response always fits a frame and a
+    ## session with a long history can still be resumed.
   DefaultApprovalLifetimeSeconds* = 600'i64
   DefaultProvider* = "agent-harbor"
     ## The provider ReproOS curator policy selects by default (M7).
@@ -163,11 +166,21 @@ type
     args*: seq[OpArg]
       ## Sorted by name, names unique (checked by `canonicalize`).
 
+  ContextEntry* = object
+    ## §"Context items": what an intent cites, and all a message says about
+    ## captured content. `item` and `digest` name the captured item of a
+    ## `context.file` grant and are zero, and absent on the wire, for every
+    ## other grant.
+    grant*: Grant
+    item*: Digest32
+    digest*: Digest32
+
   Intent* = object
     ## §"Intent". Created only by the consent surface.
     sessionId*: string
     text*: string
-    contextItems*: seq[Grant]
+    contextItems*: seq[ContextEntry]
+      ## At most one per grant, in the order of the grants' text.
     capturedAt*: int64
 
   ContextItem* = object
