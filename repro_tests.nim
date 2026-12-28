@@ -18181,6 +18181,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_tool_profiles_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_tool_profiles/tests/t_nix_materialization_record_serves_the_second_resolve.nim",
+    binary: "build/test-bin/t_nix_materialization_record_serves_the_second_resolve",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_tool_profiles_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
     binary: "build/test-bin/t_nix_realise_receipt_names_only_the_derivation_outputs",
     defines: @[],

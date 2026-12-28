@@ -55,16 +55,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25081,
-      "suite": 5888
+      "case": 25084,
+      "suite": 5889
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29922,
+      "nim-unittest": 29926,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 30969,
+    "itemsTotal": 30973,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -583,21 +583,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.25,
-    "caseItemsInCatalog": 25081,
-    "casesAddressableThroughTheSurface": 23741,
+    "caseItemsInCatalog": 25084,
+    "casesAddressableThroughTheSurface": 23744,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25045,
+    "distinctCaseIdentities": 25048,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3726,
-      "compared": 3736,
+      "agree": 3727,
+      "compared": 3737,
       "disagree": 10
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3736,
+    "sourcesAddressableThroughTheSurface": 3737,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3744,
-    "trackedStaticCaseCount": 24163
+    "trackedNimSuiteSources": 3745,
+    "trackedStaticCaseCount": 24166
   },
   "schemaVersion": 2,
   "surface": {
@@ -2115,6 +2115,7 @@
     "libs/repro_tool_profiles/tests/t_installed_prefix_nim_route.nim",
     "libs/repro_tool_profiles/tests/t_n48_tool_profiles_tar_operands.nim",
     "libs/repro_tool_profiles/tests/t_native_and_target_outputs_are_disjoint.nim",
+    "libs/repro_tool_profiles/tests/t_nix_materialization_record_serves_the_second_resolve.nim",
     "libs/repro_tool_profiles/tests/t_nix_realise_receipt_names_only_the_derivation_outputs.nim",
     "libs/repro_tool_profiles/tests/t_one_tarball_realizer.nim",
     "libs/repro_tool_profiles/tests/t_path_mode_library_selection_is_not_a_host_program.nim",
