@@ -604,7 +604,7 @@
     "binary": "ct-test",
     "provenance": "",
     "resolvedBy": "PATH:ct-test",
-    "sha256": "66bdc42177074cc9f707987bc529137b3fd6408454771c7fd906c653613369b0"
+    "sha256": "5753598a3f730225b7f989858ee067db8a9e9e9138004a8d7fed6de547f2fe45"
   },
   "title": "Reprobuild case addressability through the canonical `ct test` surface",
   "trackedNimSources": [

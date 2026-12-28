@@ -983,9 +983,8 @@ proc linuxShimDefines(zigTriple: string): seq[string] =
   ##   (the per-thread Nim heaps return a cell through the TLS of a host
   ##   thread that may already have exited).
   ## * ``ioMonGlibcPrivateHeap``: on glibc, the shim's own
-  ##   malloc/calloc/realloc/free references bind to hidden aliases of a
-  ##   private allocator over anonymous ``mmap`` inside io-mon. No linker
-  ##   option is involved, so a zig cross link takes it too. Without it
+  ##   malloc/calloc/realloc/free references are linked (``--wrap``) to a
+  ##   private allocator over anonymous ``mmap`` inside io-mon. Without it
   ##   ``useMalloc`` takes them from WHATEVER allocator the host program
   ##   provides, and the shim's hooks run inside that allocator: jemalloc,
   ##   which rustc links statically, calls ``clock_gettime`` from

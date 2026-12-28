@@ -331,12 +331,7 @@ reprobuild-packages
 # shim's Nim runtime leaves its dynamic symbols, a monitored host takes over
 # the shim's terminating-signal handlers, and Windows enforces the capture
 # budget. 5693a90 is an ancestor.
-# Moved to 0bc2eb0 (2026-12-27), on io-mon's `agents`, with `io-mon-src` in
-# flake.nix and flake.lock: the Linux private heap binds without the linker's
-# --wrap, so a zig cross build links the shim, and the shim compiles, starts,
-# reads files and writes loss records correctly on 32-bit ARM. b6b4b79 is an
-# ancestor.
-io-mon=0bc2eb0462236b1818cc2fd30b495270212222c5
+io-mon=b6b4b79f9ea52f6c798cc8bab9e02caa471e986a
 # `release-pipeline.yml` overrides `nim-stackable-hooks-src` to THIS clone, so the
 # clone must be the revision the flake pins, or the release compiles the
 # monitor shim from different sources than every other build. Cloned at

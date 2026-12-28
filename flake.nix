@@ -506,17 +506,7 @@
       # over the shim's terminating-signal handlers, a host with no set of its
       # own drops an inherited REPRO_MONITOR_DEP_SHM, and Windows enforces the
       # capture budget on its fragment files. No exported Nim symbol changes.
-      # Moved b6b4b79 -> 0bc2eb0 (2026-12-27, on io-mon `agents`): with
-      # -d:ioMonGlibcPrivateHeap the shim binds malloc, calloc, realloc and
-      # free to hidden aliases of its private heap instead of through the
-      # linker's --wrap, which zig cc refuses, so the shim edge links for a
-      # zig glibc target such as armv7-unknown-linux-gnueabihf; and the shim
-      # compiles, starts, reads files and writes loss records correctly on
-      # 32-bit ARM. b6b4b79 is an ancestor. io-mon at 0bc2eb0 pins
-      # nim-shm-gset b87e0d7 and nim-stackable-hooks af4cc49, fast-forwards
-      # of this flake's d0bef92 and 88de09a; the shim compiles against this
-      # flake's two, which this move deliberately leaves where they are.
-      url = "github:metacraft-labs/io-mon/0bc2eb0462236b1818cc2fd30b495270212222c5";
+      url = "github:metacraft-labs/io-mon/b6b4b79f9ea52f6c798cc8bab9e02caa471e986a";
       flake = false;
     };
     nim-shm-gset-src = {

@@ -48,12 +48,10 @@
 ##      result must also need nothing of the C runtime but `libc.so.6` and the
 ##      loader, as io-mon's builder's shim does.
 ##   5. BEHAVIOUR: a real `ar` rewritten onto a C runtime of its own, found
-##      through its DT_RPATH, runs under `repro debug io monitor` and its
-##      reads are recorded. io-mon never trusts a C runtime the command brings
-##      along, so unlisted the capture is incomplete and names that runtime;
-##      run again with the runtime's files as `--exempt-image`, it is
-##      complete. A negative control proves the subject is what it claims:
-##      the same shim with a runpath added must make it fail to start.
+##      through its DT_RPATH, runs under `repro debug io monitor`, completes,
+##      and its reads are recorded. A negative control proves the subject is
+##      what it claims: the same shim with a runpath added must make it fail
+##      to start.
 ##   6. BEHAVIOUR: the same `ar` with its search path as DT_RUNPATH runs
 ##      under the shim the engine's edge links (replayed as in case 4). A
 ##      program's DT_RUNPATH applies only to its own direct dependencies,
@@ -111,9 +109,6 @@ const
     ## The loader's own wording when a DT_NEEDED entry is not found anywhere
     ## on the search path. Asserted beside the exit code because a nonzero
     ## exit alone does not say WHICH thing failed.
-  UnlistedRuntimeNeedle = "C runtime object not on the launcher's image list"
-    ## io-mon's event-loss detail for a C-runtime object the launcher did not
-    ## list (`--exempt-image`); the path of the object follows it.
   ShimFileName = "librepro_monitor_shim.so"
   CRuntimeSonames = ["libc.so.6", "libm.so.6", "librt.so.1", "libdl.so.2",
     "libpthread.so.0", "libanl.so.1", "libutil.so.1", "libresolv.so.2"]
@@ -315,15 +310,9 @@ proc fabricateForeignSubject(scratch, ar, interp: string;
     made.output
 
 proc runMonitored(subject: ForeignSubject; scratch, shim,
-                  depfile: string; listed: seq[string] = @[]): CmdResult =
-  ## `listed`: the files the launcher lists as the command's own C runtime
-  ## (io-mon's `--exempt-image`, repeated).
-  var flags: seq[string]
-  for f in listed:
-    flags.add("--exempt-image=" & f)
+                  depfile: string): CmdResult =
   runShell(shellCommand(@[reproBin(), "debug", "io", "monitor",
-    "--depfile=" & depfile] & flags & @["--", subject.subject, "t",
-    subject.archive],
+    "--depfile=" & depfile, "--", subject.subject, "t", subject.archive],
     @[("REPRO_MONITOR_SHIM_LIB", shim), ("REPRO_CACHE_DISABLE", "1"),
       ("REPRO_BINARY_CACHE_URL", "")]), scratch)
 
@@ -602,34 +591,7 @@ suite "the preloaded monitor shim carries no DT_RUNPATH":
             checkpoint("inspect:\n" & inspected.output)
           check readArchive
           check loadedForeignLoader
-          # io-mon trusts a C runtime by identity, and never one the command
-          # brings along (`defaultListedImages`): unless the launcher lists
-          # it, the capture is incomplete and names the unlisted runtime.
-          check "completeness=mcIncomplete" in inspected.output
-          check (UnlistedRuntimeNeedle & ": " & foreign.fab) in inspected.output
-
-        # ...and the same run, with the launcher listing the fabricated C
-        # runtime (its loader and libraries), is complete.
-        var runtimeFiles: seq[string]
-        for f in walkFiles(foreign.fab / "*"):
-          runtimeFiles.add(f)
-        require foreign.loader in runtimeFiles
-        let listedDepfile = scratch / "listed.iomon"
-        let listedRun = runMonitored(foreign, scratch, shimPath(),
-          listedDepfile, runtimeFiles)
-        checkpoint("published shim, runtime listed: exit " &
-          $listedRun.code & "\n" & listedRun.output)
-        check listedRun.code == 0
-        check "member.txt" in listedRun.output
-        check fileExists(listedDepfile)
-        if fileExists(listedDepfile):
-          let listedInspect = runShell(shellCommand(@[reproBin(), "debug",
-            "io", "monitor", "inspect", listedDepfile]))
-          check listedInspect.code == 0
-          if "completeness=mcComplete" notin listedInspect.output:
-            checkpoint("inspect (runtime listed):\n" & listedInspect.output)
-          check "completeness=mcComplete" in listedInspect.output
-          check UnlistedRuntimeNeedle notin listedInspect.output
+          check "completeness=mcComplete" in inspected.output
 
   test "a DT_RUNPATH program on its own C runtime runs under the engine-built shim":
     # A program's DT_RUNPATH serves only its own direct dependencies, never

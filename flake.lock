@@ -1213,17 +1213,17 @@
     "io-mon-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1798379254,
-        "narHash": "sha256-eFWGiXe9aAKVKv0OKPnbHIJWblDt5CsSMzV9D30FMKg=",
+        "lastModified": 1796847816,
+        "narHash": "sha256-gXSjMmORdrPAZ1wxsF6x7zxud+gkecpxECpfZQAFoW4=",
         "owner": "metacraft-labs",
         "repo": "io-mon",
-        "rev": "0bc2eb0462236b1818cc2fd30b495270212222c5",
+        "rev": "b6b4b79f9ea52f6c798cc8bab9e02caa471e986a",
         "type": "github"
       },
       "original": {
         "owner": "metacraft-labs",
         "repo": "io-mon",
-        "rev": "0bc2eb0462236b1818cc2fd30b495270212222c5",
+        "rev": "b6b4b79f9ea52f6c798cc8bab9e02caa471e986a",
         "type": "github"
       }
     },
