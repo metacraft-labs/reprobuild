@@ -49,7 +49,7 @@ type
     endpoint*: string
     storeRoot*: string
 
-  DevDaemonLock = object
+  DevDaemonLock* = object
     held: bool
     lockPath: string
     token: string
@@ -83,11 +83,16 @@ proc lockMetadata(config: DevDaemonConfig; token: string): string =
     "token=" & token & "\n" &
     "protocolVersion=" & $StoreDaemonProtocolVersion & "\n"
 
-proc acquireDevDaemonLock(config: DevDaemonConfig): DevDaemonLock =
+proc acquireDevDaemonLock*(config: DevDaemonConfig): DevDaemonLock =
   when defined(posix):
     createDir(config.storeRoot)
     let lockPath = devDaemonLockPath(config.storeRoot)
-    let fd = posix.open(lockPath.cstring, O_RDWR or O_CREAT, Mode(0o600))
+    # Close-on-exec: an flock belongs to the open file description, so a
+    # child that inherited this descriptor would keep the daemon lock
+    # after this daemon ended. The next start would then report that a
+    # live daemon holds the lock, although none is running.
+    let fd = posix.open(lockPath.cstring, O_RDWR or O_CREAT or O_CLOEXEC,
+      Mode(0o600))
     if fd < 0:
       raise newException(StoreDaemonRuntimeError,
         "failed to open daemon lockfile " & lockPath & ", errno=" & $errno)
@@ -158,7 +163,7 @@ proc acquireDevDaemonLock(config: DevDaemonConfig): DevDaemonLock =
   else:
     DevDaemonLock(held: false)
 
-proc releaseDevDaemonLock(lock: var DevDaemonLock) =
+proc releaseDevDaemonLock*(lock: var DevDaemonLock) =
   if not lock.held:
     return
   when defined(posix):
