@@ -12,7 +12,7 @@
 ## never rewrites history: a key's past signatures are judged at the
 ## position they were logged.
 
-import std/[algorithm, sequtils, tables]
+import std/[algorithm, sequtils, sets, tables]
 
 import ssz_serialization
 
@@ -221,8 +221,15 @@ proc quorumOf(signers, keys: seq[Digest32]; threshold: int): bool =
     if s in keys: inc n
   n >= threshold
 
-proc walk(checked: openArray[Checked]; windows: Table[Digest32, uint64]): Principal =
+proc windowStart(e: KeyLogEntry; pos: uint64): uint64 =
+  ## Where the window of a recovery-signed revocation at `pos` begins: in
+  ## the past if it says so, and never after the revocation itself.
+  min(e.compromisedFrom, pos)
+
+proc walk(checked: openArray[Checked]; windows: Table[Digest32, uint64];
+          kept: HashSet[uint64]): Principal =
   ## The main pass: from genesis on, with the recovery windows in hand.
+  ## `kept`: the entries that the recovery pass found void, by sequence.
   let g = checked[0].entry
   let gkid = checked[0].signers[0]
   result.id = gkid
@@ -275,6 +282,10 @@ proc walk(checked: openArray[Checked]; windows: Table[Digest32, uint64]): Princi
            h.windowStart > pos:
           remaining = true
       authorized = remaining
+    # The recovery pass alone decides what happens to the recovery set. A
+    # later window can bring a `manage` key back, which would make the entry
+    # valid here and the revocation with that window void.
+    if e.sequence in kept: authorized = false
     if not authorized:
       result.voided.add e.sequence
     else:
@@ -288,7 +299,7 @@ proc walk(checked: openArray[Checked]; windows: Table[Digest32, uint64]): Princi
       of klRemoveKey:
         result.keys[e.target].removedAt = pos
       of klRevokeKey:
-        let start = if recoverySigned: e.compromisedFrom else: pos
+        let start = if recoverySigned: e.windowStart(pos) else: pos
         result.keys[e.target].revoked = true
         result.revocations.add Revocation(target: e.target, byRecovery: recoverySigned,
                                           compromisedFrom: start)
@@ -347,6 +358,7 @@ proc replayKeyLog*(entries: openArray[(Envelope, uint64)]): Principal =
   # which only the quorum in force may sign, so this chain is the fixed
   # point a stolen `manage` key cannot move.
   var windows: Table[Digest32, uint64]
+  var kept: HashSet[uint64]
   block:
     var keys = g.recoveryKeys
     var threshold = int(g.recoveryThreshold)
@@ -355,19 +367,20 @@ proc replayKeyLog*(entries: openArray[(Envelope, uint64)]): Principal =
       case c.entry.operation
       of klRevokeKey:
         windows[c.entry.target] = min(windows.getOrDefault(c.entry.target, NotRemoved),
-                                      c.entry.compromisedFrom)
+                                      c.entry.windowStart(c.pos))
       of klSetRecovery:
-        # Void in the main pass when nobody could write another entry
-        # after it, so it must not change the set here either. The windows
-        # so far decide that: if it holds, no quorum can add one later.
+        # Void when nobody could write another entry after it. The entries
+        # and windows before it decide that, for both passes: if it holds,
+        # no quorum can add a window later.
         if c.entry.recoveryThreshold == 0 and
-           c.entry.sequence in walk(checked.toOpenArray(0, i + 1), windows).voided:
+           c.entry.sequence in walk(checked.toOpenArray(0, i + 1), windows, kept).voided:
+          kept.incl c.entry.sequence
           continue
         keys = c.entry.recoveryKeys
         threshold = int(c.entry.recoveryThreshold)
       else: discard
 
-  result = walk(checked, windows)
+  result = walk(checked, windows, kept)
   # A revocation the recovery pass found counts even where the main pass
   # voids the entry, as when it names a key added only later.
   for k in result.keys.mvalues:

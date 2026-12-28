@@ -10,7 +10,7 @@
 ##
 ## Real ECDSA keys, real key-log chains and the in-memory `MerkleLog`.
 
-import std/unittest
+import std/[sequtils, unittest]
 
 import repro_remix
 import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
@@ -291,6 +291,89 @@ suite "Remix key logs — activation, roles and re-adding keys":
     check p.keyActiveAt(kid(next), 5, {roleManage})
     check not p.keyActiveAt(kid(owner), 1, {roleAuthor})
     check p.keyActiveAt(kid(owner), 0, {roleAuthor})
+
+  test "a recovery set whose giving up was void stays, also when a later window brings a key back":
+    let (a, b, recovery) = (generateKeypair(), generateKeypair(), generateKeypair())
+    var chain: seq[(Envelope, uint64)]
+    proc add(e: KeyLogEntry; signers: seq[PeerKeypair]) =
+      var entry = e
+      if chain.len > 0:
+        entry.principal = kid(a)
+        entry.sequence = uint64(chain.len)
+        entry.previous = envelopeIdentity(chain[^1][0])
+      chain.add (entrySigned(entry, signers), uint64(chain.len))
+    proc state(): (seq[uint64], int, bool, bool) =
+      let p = replayKeyLog(chain)
+      (p.voided, p.recoveryThreshold, p.keyActiveAt(kid(a), 20, {roleManage}),
+       p.keyActiveAt(kid(b), 20, {roleManage}))
+    add(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256, publicKey: @(a.publicKey),
+      roles: {roleManage}, recoveryKeys: @[kid(recovery)], recoveryThreshold: 1), @[a])
+    add(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: @(b.publicKey),
+      roles: {roleManage}), @[a, b])
+    add(KeyLogEntry(operation: klRevokeKey, target: kid(a)), @[b])
+    add(KeyLogEntry(operation: klRemoveKey, target: kid(b)), @[b])
+    add(KeyLogEntry(operation: klSetRecovery), @[recovery])       # nobody would remain
+    check state() == (@[4'u64], 1, false, false)
+    # The window makes B's entries void, so A is back; the set stays.
+    add(KeyLogEntry(operation: klRevokeKey, target: kid(b), compromisedFrom: 1), @[recovery])
+    check state() == (@[2'u64, 3, 4], 1, true, false)
+    # With A removed as well, a second attempt is void like the first.
+    let before = chain
+    add(KeyLogEntry(operation: klRemoveKey, target: kid(a)), @[recovery])
+    add(KeyLogEntry(operation: klSetRecovery), @[recovery])
+    check state() == (@[2'u64, 3, 4, 7], 1, false, false)
+    chain = before
+    # Now that A can write, the set can be given up, and only once.
+    add(KeyLogEntry(operation: klSetRecovery), @[recovery])
+    check state() == (@[2'u64, 3, 4], 0, true, false)
+    add(KeyLogEntry(operation: klRevokeKey, target: kid(a), compromisedFrom: 0), @[recovery])
+    check state() == (@[2'u64, 3, 4, 7], 0, true, false)
+
+  test "a window never begins after its revocation, also for a key added later":
+    let (a, b, recovery) = (generateKeypair(), generateKeypair(), generateKeypair())
+    var chain = @[(entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
+      publicKey: @(a.publicKey), roles: {roleManage}, recoveryKeys: @[kid(recovery)],
+      recoveryThreshold: 1), @[a]), 0'u64)]
+    proc add(e: KeyLogEntry; signers: seq[PeerKeypair]) =
+      var entry = e
+      entry.principal = kid(a)
+      entry.sequence = uint64(chain.len)
+      entry.previous = envelopeIdentity(chain[^1][0])
+      chain.add (entrySigned(entry, signers), uint64(chain.len))
+    let start = chain
+    add(KeyLogEntry(operation: klRevokeKey, target: kid(b), compromisedFrom: 9), @[recovery])
+    add(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: @(b.publicKey),
+      roles: {roleManage}), @[a, b])
+    for pos in 0'u64 .. 10: check not replayKeyLog(chain).keyActiveAt(kid(b), pos, {roleManage})
+    # So B is nobody who could write after the set is given up.
+    add(KeyLogEntry(operation: klRemoveKey, target: kid(a)), @[a])
+    add(KeyLogEntry(operation: klSetRecovery), @[recovery])
+    check replayKeyLog(chain).voided == @[1'u64, 4]
+    check replayKeyLog(chain).recoveryThreshold == 1
+    # Of a key that is there, what it signed before the revocation counts.
+    chain = start
+    add(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: @(b.publicKey),
+      roles: {roleManage}), @[a, b])
+    add(KeyLogEntry(operation: klRevokeKey, target: kid(b), compromisedFrom: 9), @[recovery])
+    let p = replayKeyLog(chain)
+    check p.revocations.mapIt(it.compromisedFrom) == @[2'u64]
+    check p.keyActiveAt(kid(b), 1, {roleManage})
+    check not p.keyActiveAt(kid(b), 2, {roleManage})
+
+  test "a release after a recovery revocation is blocked, whatever later start it names":
+    var w: World
+    let (owner, recovery) = (generateKeypair(), generateKeypair())
+    let genesis = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
+      publicKey: @(owner.publicKey), roles: {roleAuthor, roleManage},
+      recoveryKeys: @[kid(recovery)], recoveryThreshold: 1), @[owner])
+    discard w.keyEntries(@[genesis])
+    let before = w.logRecord(release("before", owner))
+    discard w.keyEntries(@[entrySigned(KeyLogEntry(principal: kid(owner), sequence: 1,
+      previous: envelopeIdentity(genesis), operation: klRevokeKey, target: kid(owner),
+      compromisedFrom: 50), @[recovery])])
+    let after = w.logRecord(release("after", owner))
+    check w.decide(before).accepted
+    check (w.decide(after).accepted, w.decide(after).reason) == (false, rrRevokedKey)
 
   test "a key is active only in the roles it was given":
     var w: World

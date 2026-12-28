@@ -134,6 +134,44 @@ suite "Remix registry — role-checked statements":
     check not o[0].admitted
     check o[0].refusal == rrForbiddenContent
 
+  test "a recovery set that nobody could do without isn't given up, and still revokes":
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let cfg = dirs(root)
+    let reg = newRegistrar(cfg, logKey)
+    let spool = initSpool(cfg.spoolDir)
+    let (a, b, recovery) = (generateKeypair(), generateKeypair(), generateKeypair())
+    var logged: seq[(Envelope, uint64)]
+    proc add(e: KeyLogEntry; signers: seq[PeerKeypair]): bool =
+      ## Whether the registry logs it, after the last one that it logged.
+      var entry = e
+      if logged.len > 0:
+        entry.principal = kid(a)
+        entry.sequence = uint64(logged.len)
+        entry.previous = envelopeIdentity(logged[^1][0])
+      let env = entrySigned(entry, signers)
+      discard spool.deliver("i", frame(encodeEnvelope(env)))
+      for o in reg.tick():
+        if o.admitted and o.identity == envelopeIdentity(env):
+          logged.add (env, o.logIndex)
+          return true
+    let giveUp = KeyLogEntry(operation: klSetRecovery)
+    check add(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256, publicKey: @(a.publicKey),
+      roles: {roleManage}, recoveryKeys: @[kid(recovery)], recoveryThreshold: 1), @[a])
+    check add(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: @(b.publicKey),
+      roles: {roleManage}), @[a, b])
+    check add(KeyLogEntry(operation: klRevokeKey, target: kid(a)), @[b])
+    check add(KeyLogEntry(operation: klRemoveKey, target: kid(b)), @[b])
+    check not add(giveUp, @[recovery])       # waits, and is tried again
+    check add(KeyLogEntry(operation: klRevokeKey, target: kid(b),
+                          compromisedFrom: logged[1][1]), @[recovery])
+    for _ in 1 .. 20: check reg.tick().allIt(not it.admitted)
+    check reg.log.size == logged.len
+    let p = replayKeyLog(logged)
+    check p.recoveryThreshold == 1
+    check p.keyActiveAt(kid(a), 20, {roleManage})
+    check not p.keyActiveAt(kid(b), 20, {roleManage})
+
   test "no author can make the committed list unreadable":
     let root = createTempDir("remix-statements-", "")
     defer: removeDir(root)
