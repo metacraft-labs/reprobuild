@@ -3458,7 +3458,7 @@ tests/unit/t_a_source_path_is_never_asked_of_nix.nim	nim	5
 tests/unit/t_action_compatibility_key.nim	nim	5
 tests/unit/t_action_depfile_policy.nim	nim	7
 tests/unit/t_action_index_platform_arm.nim	nim	3
-tests/unit/t_agent_harbor_activity_module.nim	nim	5
+tests/unit/t_agent_harbor_activity_module.nim	nim	9
 tests/unit/t_atomic_fast_forward.nim	nim	11
 tests/unit/t_bearssl_probe_marker_is_the_imported_module.nim	nim	5
 tests/unit/t_binary_decoder_cli_counts.nim	nim	2

@@ -12,9 +12,21 @@
 ##   serves (absent in no-agent mode);
 ## - `agent-harbor.desktop`: the desktop surface.
 ##
-## and the host's policy file, which names the provider, where model
-## inference runs, the credential HANDLES the host may use on the
-## provider's behalf, and the host's limits.
+## and two files, one for each side of protocol §"The agentic harness":
+##
+## - the HOST's policy file: the provider it serves, the credential HANDLES
+##   it may use on the provider's behalf, and its limits. It holds no model,
+##   inference or sandbox setting, because the host enforces none;
+## - AGENT HARBOR's managed configuration file: the model services its LLM
+##   proxy may forward to (H2), a sandbox that shows the agent its
+##   workspace and the system's programs but not the user's files (H1), and
+##   no network but the proxy's (H3). It pins those settings (`enforced`),
+##   so neither a configuration file in the repository the agent works on
+##   nor the user's own changes them: they are changed in the profile. It is
+##   one file per account, because the sandbox takes the paths in it
+##   literally. The daemon's unit names it, so a variable of the user's
+##   session does not replace it there; an `ah` the user starts in a shell
+##   of their own follows that shell's `AH_MANAGED_CONFIG`.
 ##
 ## ## Typed configuration without a `config:` section
 ##
@@ -24,29 +36,32 @@
 ## `activity` macro has no `config:` or `validate:` section yet
 ## (Activity-Module-DSL AM1, AM4). The renderers are pure functions of the
 ## validated config, so a profile compile that accepts a configuration can
-## render every file, and one that refuses it never renders any.
+## render every file, and one that refuses it never renders any. Agent
+## Harbor's file also depends on the account, which `renderAgentConfig`
+## checks.
 ##
 ## ## Secrets
 ##
-## A secret never appears in anything this module renders, because the
-## configuration has nowhere to put one: credentials are HANDLES, names of
-## entries in the user's secret store that the host dereferences at use
-## (protocol §"Capabilities", `credentials.use`). A handle that looks like
-## a secret itself — a known token prefix, or a long high-entropy string —
-## is refused, so pasting a token where a handle belongs is a plan-time
-## error and not a token in a generation.
+## The configuration has no place for a secret: credentials are HANDLES,
+## names of entries in the user's secret store that the host dereferences
+## at use (protocol §"Capabilities", `credentials.use`). A handle, a model
+## service's name or a part of its address that looks like a secret itself
+## — a known token prefix, or a long random string — is refused, so pasting
+## a token there is a plan-time error and not a token in a generation. The
+## check knows the shapes of common tokens, not every secret.
 ##
 ## ## No-agent mode
 ##
 ## `provider = apNone` is a supported configuration, not a degraded one:
 ## the host still runs (other tools may be granted sessions through it)
-## and no agent daemon, desktop entry or model configuration is rendered.
+## and no agent daemon, desktop entry or Agent Harbor configuration is
+## rendered.
 ##
 ## ## Mocking
 ##
 ## None. Everything here is a pure function of the configuration.
 
-import std/[algorithm, strutils]
+import std/[algorithm, sequtils, strutils, unicode]
 
 import repro_profile
 
@@ -61,6 +76,13 @@ const
   HostUnitName* = "reproos-agent-host.service"
   AgentUnitName* = "agent-harbor.service"
   DesktopEntryName* = "agent-harbor.desktop"
+  AgentConfigDir* = "/etc/agent-harbor/users"
+    ## Where Agent Harbor looks for an account's managed configuration.
+  HostedModelServices* = ["anthropic", "openai", "google", "xai", "bedrock",
+    "vertex", "cursor", "github", "openrouter"]
+    ## The hosted services Agent Harbor's routing vocabulary names.
+  PinnedTables = ["llm-provider", "llm-providers", "llm-proxy", "network",
+    "repo.llm-policy", "sandbox", "sandbox-profiles", "sudo"]
   DefaultMaxSessions* = 4
   DefaultApprovalLifetimeSeconds* = 600
 
@@ -77,15 +99,35 @@ type
     apAgentHarbor = "agent-harbor"
     apNone = "none"
 
-  InferenceLocality* = enum
-    ilLocal = "local"
-    ilRemote = "remote"
+  ModelServiceApi* = enum
+    ## The protocol a self-hosted model service speaks.
+    msOpenaiCompatible = "openai-compatible"
+    msAnthropicCompatible = "anthropic-compatible"
+
+  ModelService* = object
+    ## One service the agent's model traffic may go to: a hosted one, by
+    ## Agent Harbor's name for it, or one the user runs, under a name of
+    ## their own, at `baseUrl`. Which of the two is said, never inferred: an
+    ## address left empty by mistake must not select a hosted service.
+    id*: string
+    selfHosted*: bool
+    baseUrl*: string
+    api*: ModelServiceApi
+
+  AgentAccount* = object
+    ## The account Agent Harbor's configuration is rendered for. Its paths
+    ## are absolute.
+    name*: string
+    home*: string
+    runtimeDir*: string
+      ## `$XDG_RUNTIME_DIR`, which holds the host's sockets.
+    generationStateDir*: string
 
   AgentHarborActivityConfig* = object
     provider*: AgentProvider
-    inference*: InferenceLocality
-    model*: string
-      ## The model identifier the provider uses; empty for its default.
+    modelServices*: seq[ModelService]
+      ## Every service the agent's model traffic may reach. None named
+      ## means none is reachable, never "any".
     credentialHandles*: seq[string]
       ## Secret-store entry names, never secret values.
     maxSessions*: int
@@ -93,15 +135,22 @@ type
     logLevel*: string
     updateChannel*: string
 
-proc agentHarborConfig*(provider = apAgentHarbor; inference = ilLocal;
-                        model = ""; credentialHandles: seq[string] = @[];
+proc hostedModel*(id: string): ModelService = ModelService(id: id)
+
+proc customModel*(id, baseUrl: string;
+                  api = msOpenaiCompatible): ModelService =
+  ModelService(id: id, selfHosted: true, baseUrl: baseUrl, api: api)
+
+proc agentHarborConfig*(provider = apAgentHarbor;
+                        modelServices: seq[ModelService] = @[];
+                        credentialHandles: seq[string] = @[];
                         maxSessions = DefaultMaxSessions;
                         approvalLifetimeSeconds = DefaultApprovalLifetimeSeconds;
                         logLevel = "info"; updateChannel = "stable"):
     AgentHarborActivityConfig =
-  AgentHarborActivityConfig(provider: provider, inference: inference,
-    model: model, credentialHandles: credentialHandles,
-    maxSessions: maxSessions, approvalLifetimeSeconds: approvalLifetimeSeconds,
+  AgentHarborActivityConfig(provider: provider, modelServices: modelServices,
+    credentialHandles: credentialHandles, maxSessions: maxSessions,
+    approvalLifetimeSeconds: approvalLifetimeSeconds,
     logLevel: logLevel, updateChannel: updateChannel)
 
 proc isHandle(s: string): bool =
@@ -116,7 +165,7 @@ proc isHandle(s: string): bool =
 
 proc looksLikeSecret*(s: string): bool =
   ## A known token prefix, or a long run with the character mix of a
-  ## random token (letters of both cases and digits).
+  ## random token (letters of both cases and digits, or hexadecimal).
   for p in SecretPrefixes:
     if s.startsWith(p):
       return true
@@ -128,7 +177,74 @@ proc looksLikeSecret*(s: string): bool =
       elif c in {'0'..'9'}: digit = true
     if lower and upper and digit:
       return true
+    if digit and (lower or upper) and s.allCharsInSet(HexDigits):
+      return true
   false
+
+proc holdsSecret(address: string): bool =
+  ## Whether any part of a service's address looks like a secret.
+  address.split({'/', ':', '~', '%', '[', ']'}).anyIt(looksLikeSecret(it))
+
+proc isPlainAbsolutePath(s: string): bool =
+  ## Absolute, valid UTF-8 (a TOML file is), with no `.`, `..` or empty
+  ## component, and no character a configuration file or a path list could
+  ## read as something else.
+  if s.len < 2 or s.len > 4096 or s[0] != '/' or validateUtf8(s) != -1:
+    return false
+  for c in s:
+    if ord(c) < 0x20 or ord(c) == 0x7f or c in {'"', '\\', ':', ';'}:
+      return false
+  for part in s[1 .. ^1].split('/'):
+    if part in ["", ".", ".."]:
+      return false
+  true
+
+proc isServiceUrl(s: string): bool =
+  ## `http://` or `https://`, a host, and at most a path: no credentials,
+  ## query or fragment.
+  let rest =
+    if s.startsWith("https://"): s[8 .. ^1]
+    elif s.startsWith("http://"): s[7 .. ^1]
+    else: return false
+  if s.len > 2048 or rest.len == 0 or rest[0] in {'/', ':'}:
+    return false
+  for c in rest:
+    if c notin {'a'..'z', 'A'..'Z', '0'..'9', '.', '-', '_', '~', ':', '/',
+                '[', ']', '%'}:
+      return false
+  true
+
+proc validateModelServices(services: seq[ModelService]) =
+  var seen: seq[string]
+  for s in services:
+    if looksLikeSecret(s.id) or holdsSecret(s.baseUrl):
+      raise newException(EConfigViolation,
+        "the agent-harbor activity was given a model service that looks " &
+        "like a secret VALUE. A service is a name and, for one you run " &
+        "yourself, a URL; its credential stays in the secret store.")
+    if s.id in seen:
+      raise newException(EConfigViolation,
+        "the agent-harbor activity names the model service " & s.id.escape &
+        " twice.")
+    seen.add s.id
+    if not s.selfHosted:
+      if s.baseUrl.len > 0 or s.id notin HostedModelServices:
+        raise newException(EConfigViolation,
+          s.id.escape & " is not a hosted model service Agent Harbor " &
+          "knows (" & HostedModelServices.join(", ") & "). Give a service " &
+          "you run yourself its base URL.")
+    else:
+      if s.id in HostedModelServices or not isHandle(s.id) or
+          '.' in s.id or '_' in s.id:
+        raise newException(EConfigViolation,
+          "a model service of your own needs a name of lowercase letters, " &
+          "digits and '-', starting with a letter, that is not a hosted " &
+          "service's, not " &
+          s.id.escape & ".")
+      if not isServiceUrl(s.baseUrl):
+        raise newException(EConfigViolation,
+          "the model service " & s.id.escape & " needs an http:// or " &
+          "https:// base URL without credentials, query or fragment.")
 
 proc validateAgentHarborConfig*(cfg: AgentHarborActivityConfig) =
   for h in cfg.credentialHandles:
@@ -145,11 +261,7 @@ proc validateAgentHarborConfig*(cfg: AgentHarborActivityConfig) =
         h.escape & "; a handle is the name of a secret-store entry: " &
         "lowercase letters, digits, '.', '_' or '-', at most 64, " &
         "starting with a letter.")
-  if cfg.model.len > 0 and (looksLikeSecret(cfg.model) or
-      cfg.model.len > 128 or ' ' in cfg.model or '\n' in cfg.model):
-    raise newException(EConfigViolation,
-      "the agent-harbor activity's model " & cfg.model.escape &
-      " is not a model identifier.")
+  validateModelServices(cfg.modelServices)
   if cfg.maxSessions < 1 or cfg.maxSessions > 16:
     raise newException(EConfigViolation,
       "the agent-harbor activity allows 1..16 concurrent sessions " &
@@ -164,11 +276,11 @@ proc validateAgentHarborConfig*(cfg: AgentHarborActivityConfig) =
   if cfg.updateChannel notin ["stable", "beta"]:
     raise newException(EConfigViolation,
       "unknown agent-harbor update channel " & cfg.updateChannel.escape & ".")
-  if cfg.provider == apNone and (cfg.model.len > 0 or
+  if cfg.provider == apNone and (cfg.modelServices.len > 0 or
       cfg.credentialHandles.len > 0):
     raise newException(EConfigViolation,
       "the agent-harbor activity is in no-agent mode, which runs no " &
-      "provider, but it was also given a model or credentials for one. " &
+      "provider, but it was also given settings for one. " &
       "Choose a provider, or drop the provider settings.")
 
 proc renderHostUnit*(cfg: AgentHarborActivityConfig; hostExe: string): string =
@@ -183,12 +295,15 @@ proc renderHostUnit*(cfg: AgentHarborActivityConfig; hostExe: string): string =
 proc renderAgentUnit*(cfg: AgentHarborActivityConfig; ahExe: string): string =
   ## The Agent Harbor daemon's USER unit, the same command its own
   ## home-manager module runs (agent-harbor `nix/home-manager-module.nix`).
+  ## It names the account's managed configuration (`%u` is the account's
+  ## name), so that no variable of the user's session names another file.
   ## Empty in no-agent mode.
   if cfg.provider == apNone:
     return ""
   "[Unit]\nDescription=Agent Harbor user daemon\n" &
     "After=" & HostUnitName & "\nWants=" & HostUnitName & "\n\n" &
-    "[Service]\nType=simple\nExecStart=" & ahExe &
+    "[Service]\nType=simple\nEnvironment=AH_MANAGED_CONFIG=" &
+    AgentConfigDir & "/%u.toml\nExecStart=" & ahExe &
     " server start --no-access-point-loop\nRestart=on-failure\n\n" &
     "[Install]\nWantedBy=default.target\n"
 
@@ -215,8 +330,6 @@ proc renderHostConfig*(cfg: AgentHarborActivityConfig): string =
   result = "# Rendered by the agent-harbor activity. Do not edit; change " &
     "the profile.\n" &
     "provider = " & tomlString($cfg.provider) & "\n" &
-    "inference = " & tomlString($cfg.inference) & "\n" &
-    "model = " & tomlString(cfg.model) & "\n" &
     "max_sessions = " & $cfg.maxSessions & "\n" &
     "approval_lifetime_seconds = " & $cfg.approvalLifetimeSeconds & "\n" &
     "log_level = " & tomlString(cfg.logLevel) & "\n" &
@@ -226,6 +339,69 @@ proc renderHostConfig*(cfg: AgentHarborActivityConfig): string =
     if i > 0: result.add ", "
     result.add tomlString(h)
   result.add "]\n"
+
+proc agentConfigPath*(account: AgentAccount): string =
+  ## Agent Harbor's managed configuration file of `account`.
+  AgentConfigDir & "/" & account.name & ".toml"
+
+proc hiddenPaths*(account: AgentAccount): seq[string] =
+  ## What the agent's sandbox hides by name (protocol §"The agentic
+  ## harness", H3): the socket that carries the user's consent, the ReproOS
+  ## configuration and the generation state.
+  @[account.runtimeDir & "/reproos-agent/consent.sock",
+    account.home & "/.config/reproos",
+    account.generationStateDir]
+
+proc renderAgentConfig*(cfg: AgentHarborActivityConfig;
+                        account: AgentAccount): string =
+  ## Agent Harbor's managed configuration of `account`. Empty in no-agent
+  ## mode. Services and paths are sorted, so one configuration renders one
+  ## file.
+  ##
+  ## - `profile = "default-tight"` shows the agent the system's programs and
+  ##   its workspace instead of the whole host (H1). An Agent Harbor that
+  ##   cannot enforce the profile refuses to start a session.
+  ## - `mode = "static"`: only that mode hides `blacklist-paths`.
+  ## - `rw-paths = []` is written although it is the default, so that the
+  ##   machine's own file adds none.
+  ## - `enforced` names whole tables, so that a setting this file leaves at
+  ##   its default is pinned there too. Beside its own tables these are the
+  ##   ones that could go round them: another address for an allowed service
+  ##   (`llm-provider`), another proxy (`llm-proxy`), another definition of
+  ##   the profile, network domains granted at run time, and `sudo`.
+  if cfg.provider == apNone:
+    return ""
+  validateAgentHarborConfig(cfg)
+  if account.name.len == 0 or account.name[0] in {'.', '-'} or
+      not account.name.allCharsInSet({'a'..'z', 'A'..'Z', '0'..'9', '.', '_',
+                                      '-'}):
+    raise newException(EConfigViolation,
+      "the agent-harbor activity cannot name a configuration file after " &
+      "the account " & account.name.escape & ".")
+  for p in [account.home, account.runtimeDir, account.generationStateDir]:
+    if not isPlainAbsolutePath(p):
+      raise newException(EConfigViolation,
+        "the account " & account.name.escape & " has the path " & p.escape &
+        "; Agent Harbor's sandbox needs plain absolute paths.")
+  proc list(items: seq[string]): string =
+    var quoted: seq[string]
+    for i in items.sorted: quoted.add tomlString(i)
+    "[" & quoted.join(", ") & "]"
+  var allowed: seq[string]
+  for s in cfg.modelServices:
+    allowed.add(if s.selfHosted: "custom:" & s.id else: s.id)
+  result = "# Rendered by the agent-harbor activity. Do not edit; change " &
+    "the profile.\n" &
+    "enforced = " & list(@PinnedTables) &
+    "\n\n[repo.llm-policy]\nallowed-providers = " & list(allowed) & "\n"
+  for s in cfg.modelServices.sortedByIt(it.id):
+    if s.selfHosted:
+      result.add "\n[llm-providers." & s.id & "]\n" &
+        "base-url = " & tomlString(s.baseUrl) & "\n" &
+        "api = " & tomlString($s.api) & "\n"
+  result.add "\n[sandbox]\nprofile = \"default-tight\"\n" &
+    "mode = \"static\"\nallow-network = false\nallow-escape = false\n" &
+    "rw-paths = []\nblacklist-paths = " & list(hiddenPaths(account)) & "\n"
 
 # The list sections are string LITERALS for the reason `attestation`
 # gives: the macro takes an identifier's own name. The static block keeps

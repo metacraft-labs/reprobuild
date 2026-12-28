@@ -2,8 +2,8 @@
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
     "nimTestBinaries": 3744,
-    "pureUnitConsolidationGroups": 110,
-    "pureUnitTests": 951,
+    "pureUnitConsolidationGroups": 109,
+    "pureUnitTests": 950,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
     "testEntries": 3810
   },
@@ -1678,19 +1678,6 @@
       "targetOs": "soAny"
     },
     {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "repro_dsl_stdlib"
-      ],
-      "owner": "tests/unit",
-      "sources": [
-        "tests/unit/t_agent_harbor_activity_module.nim",
-        "tests/unit/t_sibling_source_paths_are_spelled_relative.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
       "count": 11,
       "defines": [],
       "dependencyShape": [
@@ -2124,8 +2111,8 @@
     "classificationCounts": {
       "graph-fixture": 37,
       "integration": 2125,
-      "platform/destructive": 235,
-      "pure unit": 951,
+      "platform/destructive": 236,
+      "pure unit": 950,
       "unclassified": 462
     },
     "graphOwnedTestArtifacts": [
@@ -73778,8 +73765,8 @@
     },
     {
       "binary": "build/test-bin/t_agent_harbor_activity_module",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -73789,7 +73776,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_agent_harbor_activity_module.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

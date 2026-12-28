@@ -59,10 +59,9 @@ suite "M2 — the consent surface's states":
     let agent = newConnection(chProvider)
     discard h.hello(agent, ProtocolVersion, {low(Family) .. high(Family)})
     h.attach(agent, sid, secret)
-    let profile = ProviderProfile(model: "local-model", inference: "local")
     var seen = initHashSet[SurfaceState]()
     proc view(): SurfaceView =
-      result = surfaceViewOf(h, sid, profile)
+      result = surfaceViewOf(h, sid)
       seen.incl result.state
 
     check view().state == svIdle
@@ -115,7 +114,6 @@ suite "M2 — the consent surface's states":
     check v.pending[0].planId == staged.planId.hex
     check v.pending[0].operations == @["generation.stage"]
     check v.pending[0].capabilities == @["system.generation:stage"]
-    check v.profile.inference == "local"
 
     h.revokeSession(consent, sid)
     check not view().canRevoke

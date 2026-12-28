@@ -4,7 +4,7 @@
 ## Whatever draws the Agent Harbor pane — the UI stack is open decision
 ## AGT-OD-3 / Q2 — renders a `SurfaceView` and never recomputes one, so the
 ## pane cannot show a state the host is not in. The view names one of the
-## eight states M2 requires fixtures for, the provider and how it runs, the
+## eight states M2 requires fixtures for, the provider, the
 ## session's grants, the plans waiting for the user, what is running, and
 ## the actions the user can take right now.
 
@@ -28,16 +28,12 @@ type
     operations*: seq[string]   ## operation kinds, in plan order
     capabilities*: seq[string] ## what approving confers
 
-  ProviderProfile* = object
-    ## How the provider runs, as the activity configured it (M1).
-    model*: string
-    inference*: string         ## "local" or "remote"
-
   SurfaceView* = object
     state*: SurfaceState
     sessionId*: string
     provider*: string
-    profile*: ProviderProfile
+      ## Which model services it uses is not here: the harness enforces
+      ## that, and shows it (protocol §"The agentic harness", H2).
     sessionState*: SessionState
     grants*: seq[string]
     pending*: seq[PendingApproval]
@@ -51,14 +47,13 @@ proc isConflict(r: EvidenceRecord): bool =
     (r.kind == okRemixCompose and r.status == osFailed and
      ("patch" in r.detail or "conflict" in r.detail or "blocked" in r.detail))
 
-proc surfaceViewOf*(h: Host; sessionId: string;
-                    profile = ProviderProfile()): SurfaceView =
+proc surfaceViewOf*(h: Host; sessionId: string): SurfaceView =
   ## The view of `sessionId`. Precedence, highest first: running, consent,
   ## conflict, error, preview, completion, planning, idle — what needs the
   ## user most is what the pane shows.
   let s = h.session(sessionId)
   result = SurfaceView(sessionId: sessionId, provider: s.provider,
-    profile: profile, sessionState: s.state, running: s.running,
+    sessionState: s.state, running: s.running,
     canCancel: h.cancellable(sessionId),
     canRevoke: s.state in {ssRequested, ssActive, ssSuspended})
   for g in s.grants:
