@@ -116,8 +116,12 @@ proc tryAcquireOnce(lockPath: string): tuple[ok: bool; lock: SystemApplyLock] =
         "CreateFileW(" & lockPath & ") failed, GetLastError=" & $err)
     return (true, SystemApplyLock(held: true, lockPath: lockPath, handle: h))
   else:
+    # Close-on-exec: an flock belongs to the open file description, so a
+    # child that inherited this descriptor would keep `apply.lock` held
+    # after this process ended. A service started by the apply must not
+    # leave the next apply answering `ESystemApplyBusy`.
     let fd = posix.open(lockPath.cstring,
-      O_RDWR or O_CREAT, Mode(0o600))
+      O_RDWR or O_CREAT or O_CLOEXEC, Mode(0o600))
     if fd < 0:
       raise newException(IOError,
         "open(" & lockPath & ") failed, errno=" & $errno)

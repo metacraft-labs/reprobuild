@@ -814,6 +814,7 @@ libs/repro_home_apply/tests/test_m69_catalog_lookup.nim	nim	9
 libs/repro_home_apply/tests/test_m69_env_export.nim	nim	11
 libs/repro_home_apply/tests/test_m69_env_userpath_multi_package.nim	nim	4
 libs/repro_home_generations/tests/t_generation_markers_never_vanish_while_replaced.nim	nim	3
+libs/repro_home_generations/tests/t_home_apply_lock_ends_with_the_taker.nim	nim	1
 libs/repro_home_generations/tests/t_smoke_home_generations.nim	nim	8
 libs/repro_home_intent/tests/t_host_identity_resolver.nim	nim	7
 libs/repro_home_intent/tests/t_smoke_home_intent.nim	nim	37
@@ -1495,6 +1496,7 @@ libs/repro_system_apply/tests/t_b1_lowering_contract.nim	nim	10
 libs/repro_system_apply/tests/t_b2_pipeline.nim	nim	15
 libs/repro_system_apply/tests/t_b2_plan_and_manifest_contract.nim	nim	13
 libs/repro_system_apply/tests/t_b2_state_dir_contract.nim	nim	17
+libs/repro_system_apply/tests/t_system_apply_lock_ends_with_the_taker.nim	nim	1
 libs/repro_system_rollback/tests/t_b3_rollback_live_unit_restarts.nim	nim	4
 libs/repro_system_rollback/tests/t_b3_rollback_unit.nim	nim	45
 libs/repro_test_support/tests/t_a_fixture_child_inherits_no_callers_binary_cache_route.nim	nim	6
@@ -3719,6 +3721,7 @@ tests/unit/t_source_fetch_tool_metadata.nim	nim	8
 tests/unit/t_stale_artifact_names_what_changed.nim	nim	5
 tests/unit/t_stats_store_status_names_why_capture_is_off.nim	nim	8
 tests/unit/t_store_daemon_frames_paths_and_requests.nim	nim	27
+tests/unit/t_store_daemon_lock_ends_with_the_taker.nim	nim	1
 tests/unit/t_store_daemon_tarball_archive_detail_frame.nim	nim	10
 tests/unit/t_store_path_farm.nim	nim	4
 tests/unit/t_strip_edge_selects_the_strip_package.nim	nim	9

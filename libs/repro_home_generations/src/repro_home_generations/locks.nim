@@ -17,10 +17,15 @@
 ##            cross-platform symmetry, matches Git's index.lock-style
 ##            behavior).
 ##
-##   POSIX:   `open(lockPath, O_CREAT | O_RDWR, 0o600)` followed by
-##            `flock(fd, LOCK_EX | LOCK_NB)`. EWOULDBLOCK indicates
-##            contention. The fd is closed on `release` (which also
-##            drops the flock).
+##   POSIX:   `open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)`
+##            followed by `flock(fd, LOCK_EX | LOCK_NB)`. EWOULDBLOCK
+##            indicates contention. The fd is closed on `release`
+##            (which also drops the flock). Close-on-exec keeps a
+##            child started while the lock is held from carrying the
+##            flock after this process is gone: an flock belongs to
+##            the open file description, so an inherited descriptor
+##            would keep `apply.lock` busy for as long as that child
+##            lived.
 ##
 ## Acquisition strategy: try-acquire in a poll loop (200 ms interval)
 ## up to `timeoutSeconds` (default 30 s). The loop measures wall-clock
@@ -115,8 +120,9 @@ proc tryAcquireOnce(lockPath: string): tuple[ok: bool; lock: ApplyLock] =
         "CreateFileW(" & lockPath & ") failed, GetLastError=" & $err)
     return (true, ApplyLock(held: true, lockPath: lockPath, handle: h))
   else:
+    # Close-on-exec: see the POSIX note at the top of this module.
     let fd = posix.open(lockPath.cstring,
-      O_RDWR or O_CREAT, Mode(0o600))
+      O_RDWR or O_CREAT or O_CLOEXEC, Mode(0o600))
     if fd < 0:
       raise newException(IOError,
         "open(" & lockPath & ") failed, errno=" & $errno)

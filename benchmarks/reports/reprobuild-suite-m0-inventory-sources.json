@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3745,
+    "nimTestBinaries": 3748,
     "pureUnitConsolidationGroups": 109,
     "pureUnitTests": 950,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3811
+    "testEntries": 3814
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2110,7 +2110,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2126,
+      "integration": 2129,
       "platform/destructive": 236,
       "pure unit": 950,
       "unclassified": 462
@@ -2345,9 +2345,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3745,
+    "nimTestBinaryCount": 3748,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3811
+    "testEntryCount": 3814
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -25535,6 +25535,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_home_apply_lock_ends_with_the_taker",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_home_generations"
+      ],
+      "owner": "libs/repro_home_generations",
+      "requiresReproBinary": false,
+      "source": "libs/repro_home_generations/tests/t_home_apply_lock_ends_with_the_taker.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_smoke_home_generations",
       "class": "unclassified",
       "classificationReason": "mutates the process environment",
@@ -38290,6 +38307,23 @@
       "source": "libs/repro_system_apply/tests/t_b2_state_dir_contract.nim",
       "sourceSuiteCount": 5,
       "staticCaseCount": 17,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_system_apply_lock_ends_with_the_taker",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_system_apply"
+      ],
+      "owner": "libs/repro_system_apply",
+      "requiresReproBinary": false,
+      "source": "libs/repro_system_apply/tests/t_system_apply_lock_ends_with_the_taker.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -78524,6 +78558,23 @@
       "source": "tests/unit/t_store_daemon_frames_paths_and_requests.nim",
       "sourceSuiteCount": 4,
       "staticCaseCount": 27,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_store_daemon_lock_ends_with_the_taker",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_store_daemon"
+      ],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
+      "source": "tests/unit/t_store_daemon_lock_ends_with_the_taker.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
