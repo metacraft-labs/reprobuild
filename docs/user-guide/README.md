@@ -85,8 +85,9 @@ by how much you write by hand:
   cover everything else. This is the recommended default for new
   projects.
 
-Both modes coexist in the same workspace: you can have a Cargo crate
-sitting next to a Mode 3 Python tree under one `repro.nim` umbrella.
+*(Planned, not built yet: both modes coexist in the same workspace, for
+example a Cargo crate next to a Mode 3 Python tree under one `repro.nim`
+umbrella. Today one convention builds the whole workspace.)*
 
 ## Languages
 

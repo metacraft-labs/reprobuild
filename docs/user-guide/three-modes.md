@@ -216,10 +216,12 @@ includes the file, so it cannot be compiled until the file exists.
 **One additional rule:** if the convention doesn't fit (you have a
 custom code-generation step, or a non-stock build tool, or you need a
 specific compiler flag the convention doesn't thread), add an explicit
-`build:` block to the package. That graduates that one package to
+`build:` block to the package. That graduates the package to
 Tier 1 — fully imperative, exactly as expressive as a raw shell script.
-You don't lose any other automation; the rest of the workspace stays in
-its mode.
+Today the block applies to the whole project file: the conventions then
+build none of the packages in it, so the block has to declare the
+actions for all of them. *(Planned, not built yet: the other packages
+stay in their mode.)*
 
 ## Migration paths
 
@@ -239,14 +241,17 @@ performs this scan today, so write the `repro.nim` by hand.)*
 Add the ecosystem manifest (`Cargo.toml`, `pyproject.toml`, etc.) to
 the package's directory. The standard provider sees the manifest and
 switches that package over to Mode 2. You can keep the `repro.nim`
-entry — or even simplify it to the Mode 2 shim form — and the rest of
-the workspace is unaffected.
+entry — or even simplify it to the Mode 2 shim form. Today most conventions read the
+manifest only at the workspace root, so this works where the package is the whole
+workspace; see
+[Any direction is fine](#any-direction-is-fine) for what is planned.
 
 ### Mode 2 → escape hatch (Tier 1)
 
 Add a `build:` block to the package's `repro.nim` (or
 `repro.nim`). The standard provider stops trying to recognize the
-package and the `build:` block runs verbatim. Use this when you need
+package and the `build:` block runs verbatim. Today this holds for every
+package in the same project file. Use this when you need
 a feature the convention doesn't have — custom codegen, non-stock
 compilers, etc. — without abandoning reprobuild entirely.
 
@@ -254,6 +259,12 @@ compilers, etc. — without abandoning reprobuild entirely.
 
 You can move packages between modes one at a time, and the rest of the
 workspace doesn't notice. There is no "monorepo flag day" required.
+
+*(Not fully available yet: today one convention builds the whole workspace,
+and most conventions look for an ecosystem manifest at the workspace root
+only. So a package that needs another convention than the rest can't move on
+its own yet. A `build:` block also applies to the whole project file today:
+the conventions then build none of its packages.)*
 
 ## What about the `repro deps refresh` CLI?
 
