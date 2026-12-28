@@ -121,11 +121,12 @@ proc cmpDigest*(a, b: Digest32): int =
   0
 proc tp*(k: string; v: CborItem): CborPair = cPair(cText(k), v)
 
-proc decodeRecord*(bytes: openArray[byte]): CborItem =
+proc decodeRecord*(bytes: openArray[byte];
+                   maxBytes = MaxFrameBytes): CborItem =
   ## One deterministic CBOR item; a non-deterministic or ill-formed
   ## encoding is `malformed`.
-  if bytes.len > MaxFrameBytes:
-    refuse(arBoundsExceeded, "record larger than a frame")
+  if bytes.len > maxBytes:
+    refuse(arBoundsExceeded, "record larger than " & $maxBytes & " bytes")
   try:
     decodeItem(bytes, DeterministicCborOptions)
   except CborError as e:
@@ -150,6 +151,46 @@ proc decodeGrants*(v: CborItem; what: string; maxLen: int): seq[Grant] =
     result.add decodeGrant(e)
   if result != sortedUnique(result):
     refuse(arMalformed, what & " is not sorted and unique")
+
+proc hasItem*(e: ContextEntry): bool =
+  ## Whether the entry names a captured item (§"Context items").
+  e.grant.kind == ckContextFile
+
+proc encodeContextEntry*(e: ContextEntry): CborItem =
+  var entries = @[tp("grant", encodeGrant(e.grant))]
+  if e.hasItem:
+    entries.add tp("item", cDigest(e.item))
+    entries.add tp("digest", cDigest(e.digest))
+  cMap(entries)
+
+proc decodeContextEntry*(v: CborItem): ContextEntry =
+  ## `item` and `digest` are required for a `context.file` grant and
+  ## refused for any other.
+  result.grant = decodeGrant(v.need("grant"))
+  if result.hasItem:
+    v.requireOnlyKeys(["grant", "item", "digest"])
+    result.item = asDigest(v.need("item"), "context item")
+    result.digest = asDigest(v.need("digest"), "context digest")
+  else:
+    v.requireOnlyKeys(["grant"])
+
+proc sortedEntries*(es: seq[ContextEntry]): seq[ContextEntry] =
+  ## In the order of the grants' text; two entries for one grant refuse.
+  result = es
+  result.sort(proc (a, b: ContextEntry): int = cmp($a.grant, $b.grant))
+  for i in 1 ..< result.len:
+    if result[i].grant == result[i - 1].grant:
+      refuse(arMalformed, "two context entries for " & $result[i].grant)
+
+proc encodeContextEntries*(es: seq[ContextEntry]): CborItem =
+  var items: seq[CborItem]
+  for e in sortedEntries(es):
+    items.add encodeContextEntry(e)
+  cArray(items)
+
+proc decodeContextEntries*(v: CborItem): seq[ContextEntry] =
+  for e in asArray(v, "context", MaxGrantsPerSession):
+    result.add decodeContextEntry(e)
 
 proc encodeOperation*(op: Operation): CborItem =
   var args: seq[CborPair]
@@ -177,10 +218,15 @@ proc encodeIntent*(i: Intent): seq[byte] =
   encodeDeterministic(cMap([
     tp("session", cText(i.sessionId)),
     tp("text", cText(i.text)),
-    tp("context", encodeGrants(i.contextItems)),
+    tp("context", encodeContextEntries(i.contextItems)),
     tp("capturedAt", cUInt(uint64(max(i.capturedAt, 0))))]))
 
 proc intentId*(i: Intent): Digest32 = id(IntentContext, encodeIntent(i))
+
+proc encodeIntentEntry*(i: Intent): CborItem =
+  ## One of the `intents` a `session.attach` response lists.
+  cMap([tp("intent", cDigest(intentId(i))), tp("text", cText(i.text)),
+        tp("context", encodeContextEntries(i.contextItems))])
 
 proc decodeIntent*(bytes: openArray[byte]): Intent =
   let v = decodeRecord(bytes)
@@ -189,8 +235,9 @@ proc decodeIntent*(bytes: openArray[byte]): Intent =
   result.text = asText(v.need("text"), "intent text")
   if result.text.len > MaxIntentTextBytes:
     refuse(arBoundsExceeded, "intent text")
-  result.contextItems = decodeGrants(v.need("context"), "context",
-                                     MaxGrantsPerSession)
+  result.contextItems = decodeContextEntries(v.need("context"))
+  if result.contextItems != sortedEntries(result.contextItems):
+    refuse(arMalformed, "context is not sorted")
   result.capturedAt = int64(asUInt(v.need("capturedAt"), "capturedAt"))
 
 proc encodeContextItemHead(i: ContextItem): seq[byte] =

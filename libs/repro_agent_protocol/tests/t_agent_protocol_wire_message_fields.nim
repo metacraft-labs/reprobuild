@@ -251,4 +251,149 @@ suite "wire message fields":
     check nextEvents[].len == 1
     check nextEvents[0].text == "and green"
 
+  test "a context item crosses the wire by id, and a resume recovers it":
+    let dir = scratch / "home"
+    createDir(dir)
+    let notes = dir / "notes.txt"
+    writeFile(notes, "as selected")
+    let grant = "context.file:" & notes
+    let (sid, secret, provider, events) =
+      attachedSession(@[grant, "context.selection"])
+    proc ok(r: CborItem): CborItem =
+      check r.field("outcome").text == "ok"
+      r
+    proc reason(r: CborItem): string =
+      if r.field("reason").isNil: "none" else: r.field("reason").text
+    let captured = ok host.send(consent, [tp("kind", cText("context.capture")),
+      tp("session", cText(sid)), tp("path", cText(notes)),
+      tp("bytes", cBytes("as selected".toBytes))])
+    check captured.field("grant").text == grant
+    let item = captured.field("item")
+    let digest = captured.field("digest")
+    check digest.asDigest("digest") ==
+      id(ContextBytesContext, "as selected".toBytes)
+    # A provider cannot hand the host a file.
+    check host.send(provider, [tp("kind", cText("context.capture")),
+      tp("session", cText(sid)), tp("path", cText(notes)),
+      tp("bytes", cBytes("x".toBytes))]).reason == "wrong-channel"
+    let entry = cMap([tp("grant", cText(grant)), tp("item", item),
+                      tp("digest", digest)])
+    let selection = cMap([tp("grant", cText("context.selection"))])
+    proc cite(entries: openArray[CborItem]): CborItem =
+      host.send(consent, [tp("kind", cText("intent.capture")),
+        tp("session", cText(sid)), tp("text", cText("summarise")),
+        tp("context", cArray(entries))])
+    # Entries that do not have the specified shape, or name another item.
+    check cite([cText(grant)]).reason == "malformed"
+    check cite([cMap([tp("grant", cText(grant))])]).reason == "malformed"
+    check cite([cMap([tp("grant", cText("context.selection")),
+      tp("item", item), tp("digest", digest)])]).reason == "malformed"
+    check cite([cMap([tp("grant", cText(grant)), tp("item", digest),
+      tp("digest", digest)])]).reason == "unknown-target"
+    check cite([selection, selection]).reason == "malformed"
+    check events[].len == 0 # none of the refused ones reached the provider
+    # The order of a request's entries does not matter.
+    let iid = ok(cite([selection, entry])).field("intent").asDigest("intent")
+    let expected = encodeDeterministic(cArray([entry, selection]))
+    check events[].len == 1
+    let ev = decodeItem(encodeEvent(events[0]))
+    check encodeDeterministic(ev.field("context")) == expected
+    # The event carries a reference, never the contents.
+    check "as selected" notin encodeEvent(events[0]).toStr
+
+    proc fetch(c: Connection; session: string; item: CborItem): CborItem =
+      host.send(c, [tp("kind", cText("context.fetch")),
+                    tp("session", cText(session)), tp("item", item)])
+    proc fetches(): seq[AuditRecord] =
+      host.audit.records.filterIt(it.family == "context" and
+                                  it.kind == "fetch" and it.sessionId == sid)
+    writeFile(notes, "changed after the selection")
+    let got = ok fetch(provider, sid, item)
+    check got.field("bytes").asBytes("bytes") == "as selected"
+    check got.field("digest").asDigest("digest") == digest.asDigest("digest")
+    # The response cites the one record of this delivery.
+    check fetches().len == 1
+    check fetches()[0].seq == got.field("auditSeq").asUInt("auditSeq")
+    check fetches()[0].grant == grant
+    check fetches()[0].resultDigest == digest.asDigest("digest").hex
+    check fetch(provider, sid, digest).reason == "unknown-target"
+    # A malformed fetch is refused and recorded like any other, and its
+    # answer cites its own record.
+    for bad in [cText("x"), cBytes(newSeq[byte](31))]:
+      let before = fetches().len
+      let r = fetch(provider, sid, bad)
+      check r.reason == "malformed"
+      check fetches().len == before + 1
+      check fetches()[^1].decision == "refused"
+      check fetches()[^1].seq == r.field("auditSeq").asUInt("auditSeq")
+    check fetch(consent, sid, item).reason == "wrong-channel"
+    # Another session's provider learns nothing from the id.
+    let (otherSid, _, other, _) = attachedSession(@["context.selection"])
+    check fetch(other, otherSid, item).reason == "unknown-target"
+    check fetch(other, sid, item).reason == "not-attached"
+
+    # The provider comes back without its state.
+    host.disconnect(provider)
+    let back = host.helloed(chProvider)
+    let at = ok host.send(back, [tp("kind", cText("session.attach")),
+      tp("session", cText(sid)), tp("secret", cText(secret))])
+    let intents = at.field("intents").asArray("intents", 64)
+    check intents.len == 1
+    check intents[0].field("intent").asDigest("intent") == iid
+    check intents[0].field("text").text == "summarise"
+    check encodeDeterministic(intents[0].field("context")) == expected
+    let again = intents[0].field("context").elems[0].field("item")
+    check ok(fetch(back, sid, again)).field("bytes").asBytes("bytes") ==
+      "as selected"
+    check fetches().countIt(it.decision == "allowed") == 2
+    # Revoking the grant withdraws the item; the intent stays listed.
+    check host.send(consent, [tp("kind", cText("grant.revoke")),
+      tp("session", cText(sid)), tp("grant", cText(grant))]).
+      field("outcome").text == "ok"
+    check fetch(back, sid, item).reason == "unknown-target"
+    check host.attachedIntents(back).len == 1
+
+  test "an intent the audit log refused never reaches the provider":
+    let (sid, secret, provider, events) = attachedSession(@["context.selection"])
+    let before = host.audit.freeSpace
+    let reserve = host.audit.reserveBytes
+    host.audit.freeSpace = proc (dir: string): int64 {.gcsafe.} = reserve
+    let refused = host.send(consent, [tp("kind", cText("intent.capture")),
+      tp("session", cText(sid)), tp("text", cText("not accepted"))])
+    host.audit.freeSpace = before
+    check refused.field("reason").text == "bounds-exceeded"
+    check events[].len == 0
+    discard capture(sid, "accepted") # control: the next one is
+    host.disconnect(provider)
+    let back = host.helloed(chProvider)
+    let at = host.send(back, [tp("kind", cText("session.attach")),
+      tp("session", cText(sid)), tp("secret", cText(secret))])
+    check at.field("intents").elems.mapIt(it.field("text").text) ==
+      @["accepted"]
+
+  test "a session with a long history still resumes in one frame":
+    let (sid, secret, provider, _) = attachedSession(@["context.selection"])
+    let text = "x".repeat(MaxIntentTextBytes - 8)
+    let count = MaxFrameBytes div MaxIntentTextBytes + 8
+    for i in 0 ..< count:
+      discard capture(sid, align($i, 8, '0') & text)
+    host.disconnect(provider)
+    let back = host.helloed(chProvider)
+    let raw = host.handleMessage(back, encodeDeterministic(cMap([
+      tp("kind", cText("session.attach")), tp("session", cText(sid)),
+      tp("secret", cText(secret))])))
+    check raw.len <= MaxAttachIntentsBytes + 1024
+    let r = decodeItem(raw)
+    check r.field("outcome").text == "ok"
+    let intents = r.field("intents").elems
+    # The newest are kept, in order; the oldest are left out, and only
+    # because one more would not have fitted.
+    check intents.len < count
+    let listed = encodeDeterministic(r.field("intents")).len
+    check listed <= MaxAttachIntentsBytes
+    check listed + encodeDeterministic(intents[0]).len > MaxAttachIntentsBytes
+    for i, e in intents:
+      check e.field("text").text.startsWith(
+        align($(count - intents.len + i), 8, '0'))
+
 removeDir(scratch)

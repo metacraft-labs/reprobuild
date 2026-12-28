@@ -78,7 +78,7 @@ else:
       f.backend.activeAppPath = expandSymlink("/proc/" & $running.processID &
                                               "/exe")
       let located = f.host.captureIntent(f.consent, f.sid,
-        "make greeter say v2", @[parseGrant("context.active-app")])
+        "make greeter say v2", @[ContextEntry(grant: parseGrant("context.active-app"))])
       result = f.runPlan(located, @[op(okOwnershipResolve, ActiveAppTarget),
                                     op(okCheckoutCreate, "greeter")],
                          @["context.active-app", "workspace.create:greeter"])
