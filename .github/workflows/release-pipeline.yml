@@ -586,6 +586,15 @@ jobs:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
+          # setup-dev-env clones every repository of .github/sibling-repos with
+          # this token. All but two are public and need no grant to be read;
+          # the token names those two and this one, and nothing else.
+          # tests/unit/test_release_nix_steps_run_with_a_scoped_token.py holds
+          # the list to that.
+          repositories: |
+            reprobuild
+            codetracer-native-recorder
+            infra
 
       # Setup dev environment using the shared composite workflow.
       # Automatically clones all sibling repos defined in .github/sibling-repos.
@@ -634,6 +643,28 @@ jobs:
           publish-key: ${{ secrets.REPRO_PUBLISH_KEY }}
           publish-cert: ${{ secrets.REPRO_PUBLISH_CERT }}
 
+      # ── Every Nix step runs with a token of its own ─────────────────────────
+      #
+      # Nix sends the job's GitHub token on every fetch from github.com, and an
+      # App installation token lives one hour
+      # (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app),
+      # while this leg runs for many hours: the Linux bootstrap alone takes over
+      # two, and v0.2.8 (run 37941621127) and v0.2.37 (run 45709219393) failed
+      # their Nix fetches with "HTTP error 401" on an expired token. So every
+      # step below that runs Nix is a refresh-build-auth call with `run:` and a
+      # named `repositories:` list: the action mints a token for that command
+      # alone, hands it to the command's environment only (GH_TOKEN, a Git
+      # credential helper, Nix's access-tokens) and revokes it when the command
+      # ends. No process that holds the App key runs beside the command.
+      #
+      # `repositories: reprobuild`: every flake input, sibling source and
+      # nixpkgs tarball these steps fetch from github.com is public, so the
+      # token only makes the fetches authenticated, and the calling repository
+      # is the least the action accepts. A step that comes to read a private
+      # repository names it in its own list.
+      # tests/unit/test_release_nix_steps_run_with_a_scoped_token.py holds
+      # every POSIX Nix step of this job to that form. Windows legs run no Nix.
+      #
       # Build all release applications and monitor shims using repro.nim/repro.lock.
       # The build inherits REPRO_BINARY_CACHE_* from $GITHUB_ENV (set by the step
       # above) so reprobuild's engine publisher signs and POSTs the outputs.
@@ -651,39 +682,27 @@ jobs:
       # and the only way to get an engine binary in the first place.
       - name: Bootstrap (POSIX)
         if: matrix.os-name != 'windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dev-exec just bootstrap
-          # refresh-build-auth (next step) rewrites Nix's credentials with a
-          # Python helper, and runs outside the dev shell. The persistent macOS
-          # runners have no python3 on their own PATH (v0.2.9 run 37958588616:
-          # "python3: command not found", exit 127); hand it the dev shell's.
-          py=$(dev-exec bash -c 'command -v python3' | tail -n 1)
-          echo "REPROBUILD_BOOTSTRAP_PYTHON=${py}" >> "$GITHUB_ENV"
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            dev-exec just bootstrap
 
-      # The installation token minted at the top of the job lives one hour
-      # (https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
-      # The Linux bootstrap alone takes over two hours on the release lane, and
-      # the build below then fetches the pinned nixpkgs through Nix with that
-      # token: v0.2.8 run 37941621127 failed there with "unable to download
-      # 'https://api.github.com/repos/NixOS/nixpkgs/tarball/...': HTTP error
-      # 401". Re-mint it, and re-point Git's and Nix's job-scoped credentials
-      # at the new one, between the two phases.
-      - name: Refresh build authentication (POSIX)
+      - name: Build (POSIX)
         if: matrix.os-name != 'windows'
         uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
         with:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
-
-      - name: Build (POSIX)
-        if: matrix.os-name != 'windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          dev-exec ./build/bin/repro build --tool-provisioning=path --daemon=off --no-runquota .#release
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            dev-exec ./build/bin/repro build --tool-provisioning=path --daemon=off --no-runquota .#release
 
       # ── The release's managed-hook contract record ─────────────────────────
       #
@@ -699,12 +718,17 @@ jobs:
       # are rendered empty). Tag runs only; a proving run has no record.
       - name: Refuse a release whose managed-hook contract record is missing or wrong
         if: matrix.platform == 'linux' && matrix.arch == 'x86_64' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          dev-exec bash scripts/release/managed_hook_release_records.sh verify-tree "${TAG}"
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            dev-exec bash scripts/release/managed_hook_release_records.sh verify-tree "${TAG}"
 
       # The Nix package of this revision is published to the organisation
       # cache by the `publish-nix-cache` job, not by this leg: that push needs
@@ -977,73 +1001,78 @@ jobs:
       # naming drift becomes a hard failure rather than a mystery missing asset.
       - name: Package release assets (POSIX)
         if: matrix.os-name != 'windows'
-        shell: bash
         # On darwin the relocation re-signs every image with /usr/bin/codesign
         # and fails the step if codesign fails. Its test-only override of that
         # path is refused in a publishing run, which this variable marks.
         env:
           REPRO_RELEASE_PUBLISHING: ${{ startsWith(github.ref, 'refs/tags/') && '1' || '0' }}
-        run: |
-          dev-exec bash -c '
-            set -euo pipefail
-            version=$(grep "^version\s*=" reprobuild.nimble | sed -E "s/version\s*=\s*\"([^\"]+)\"/\1/")
-            pkg_name="reprobuild-${version}-${{ matrix.platform }}-${{ matrix.arch }}"
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            dev-exec bash -c '
+              set -euo pipefail
+              version=$(grep "^version\s*=" reprobuild.nimble | sed -E "s/version\s*=\s*\"([^\"]+)\"/\1/")
+              pkg_name="reprobuild-${version}-${{ matrix.platform }}-${{ matrix.arch }}"
 
-            mkdir -p "${pkg_name}/bin" "${pkg_name}/lib"
-            cp -a build/bin/* "${pkg_name}/bin/"
-            cp -a build/lib/* "${pkg_name}/lib/"
+              mkdir -p "${pkg_name}/bin" "${pkg_name}/lib"
+              cp -a build/bin/* "${pkg_name}/bin/"
+              cp -a build/lib/* "${pkg_name}/lib/"
 
-            # The shell completion scripts (share/repro/completions), printed
-            # by the binary this leg just built, BEFORE the relocation below
-            # rewrites it. Every native package installs its copies from here,
-            # and the tarball installer registers them per user.
-            bash scripts/release/stage_release_completions.sh "${pkg_name}"
+              # The shell completion scripts (share/repro/completions), printed
+              # by the binary this leg just built, BEFORE the relocation below
+              # rewrites it. Every native package installs its copies from here,
+              # and the tarball installer registers them per user.
+              bash scripts/release/stage_release_completions.sh "${pkg_name}"
 
-            # The sources an installed reprobuild compiles every project
-            # against (share/repro/source + share/repro/src). Without them
-            # the archive cannot run the first compile of ANY project:
-            # cannot open file: repro_interface_artifacts.
-            bash scripts/release/stage_release_sources.sh "${pkg_name}"
+              # The sources an installed reprobuild compiles every project
+              # against (share/repro/source + share/repro/src). Without them
+              # the archive cannot run the first compile of ANY project:
+              # cannot open file: repro_interface_artifacts.
+              bash scripts/release/stage_release_sources.sh "${pkg_name}"
 
-            # The RunQuota daemon and CLI, at the revision flake.lock pins.
-            # Under --tool-provisioning=tarball or nix the engine will not run
-            # an action without a lease, and up to v0.2.12 no archive carried
-            # a daemon to take one from. Staged BEFORE the relocation below,
-            # which bundles their runtime closure and wraps them like every
-            # other image in bin/.
-            bash scripts/release/stage_release_runquota.sh "${pkg_name}"
+              # The RunQuota daemon and CLI, at the revision flake.lock pins.
+              # Under --tool-provisioning=tarball or nix the engine will not run
+              # an action without a lease, and up to v0.2.12 no archive carried
+              # a daemon to take one from. Staged BEFORE the relocation below,
+              # which bundles their runtime closure and wraps them like every
+              # other image in bin/.
+              bash scripts/release/stage_release_runquota.sh "${pkg_name}"
 
-            # Make the tree run OFF nix: raw-copied release binaries carry a
-            # nix-store ELF interpreter (linux) / install names (darwin) and do
-            # not bundle their runtime libs, so the tarball fails the ubuntu
-            # smoke test in verify_release.sh. Relocate + bundle so it is
-            # portable. (No apostrophes/backticks in this block: it is inside a
-            # single-quoted dev-exec bash -c, where a stray quote truncates it.)
-            bash scripts/relocate_release_posix.sh "${pkg_name}"
+              # Make the tree run OFF nix: raw-copied release binaries carry a
+              # nix-store ELF interpreter (linux) / install names (darwin) and do
+              # not bundle their runtime libs, so the tarball fails the ubuntu
+              # smoke test in verify_release.sh. Relocate + bundle so it is
+              # portable. (No apostrophes/backticks in this block: it is inside a
+              # single-quoted dev-exec bash -c, where a stray quote truncates it.)
+              bash scripts/relocate_release_posix.sh "${pkg_name}"
 
-            # darwin: the non-SIP tools bundle, unchanged, at
-            # libexec/stackable-hooks-macos-tools (a no-op elsewhere).
-            bash scripts/release/stage_release_macos_tools.sh "${pkg_name}"
+              # darwin: the non-SIP tools bundle, unchanged, at
+              # libexec/stackable-hooks-macos-tools (a no-op elsewhere).
+              bash scripts/release/stage_release_macos_tools.sh "${pkg_name}"
 
-            tar -czf "${pkg_name}.tar.gz" "${pkg_name}"
+              tar -czf "${pkg_name}.tar.gz" "${pkg_name}"
 
-            # Fail here, minutes after the build, rather than an hour later in
-            # the native-package step: the archive must carry the bash
-            # completion script the packages install. v0.2.30 shipped an
-            # archive without it, because a later stager cleared share/repro.
-            completion="${pkg_name}/share/repro/completions/repro.bash"
-            # Read into a variable, not piped to grep -q: an early grep exit
-            # would kill tar with SIGPIPE, and pipefail would report that.
-            script=$(tar -xzOf "${pkg_name}.tar.gz" "${completion}" 2>/dev/null || true)
-            if [[ "${script}" != *__complete* ]]; then
-              echo "::error::${pkg_name}.tar.gz has no non-empty ${completion}"
-              exit 1
-            fi
+              # Fail here, minutes after the build, rather than an hour later in
+              # the native-package step: the archive must carry the bash
+              # completion script the packages install. v0.2.30 shipped an
+              # archive without it, because a later stager cleared share/repro.
+              completion="${pkg_name}/share/repro/completions/repro.bash"
+              # Read into a variable, not piped to grep -q: an early grep exit
+              # would kill tar with SIGPIPE, and pipefail would report that.
+              script=$(tar -xzOf "${pkg_name}.tar.gz" "${completion}" 2>/dev/null || true)
+              if [[ "${script}" != *__complete* ]]; then
+                echo "::error::${pkg_name}.tar.gz has no non-empty ${completion}"
+                exit 1
+              fi
 
-            echo "ASSET_PATH=${pkg_name}.tar.gz" >> "$GITHUB_ENV"
-            echo "ASSET_NAME=${pkg_name}.tar.gz" >> "$GITHUB_ENV"
-            echo "PKG_NAME=${pkg_name}" >> "$GITHUB_ENV"
-          '
+              echo "ASSET_PATH=${pkg_name}.tar.gz" >> "$GITHUB_ENV"
+              echo "ASSET_NAME=${pkg_name}.tar.gz" >> "$GITHUB_ENV"
+              echo "PKG_NAME=${pkg_name}" >> "$GITHUB_ENV"
+            '
 
       # ONE script assembles the Windows archive: it re-stages the runtime DLLs
       # into build\bin (`.#release` rewrites build\bin, so the DLLs staged
@@ -1085,29 +1114,40 @@ jobs:
       # relocate step in packaging. The flag is a no-op on macOS/Windows (the
       # sweep is Linux-only).
       - name: Verify release assets
+        if: matrix.os-name != 'macos'
         shell: bash
         env:
           REPRO_VERIFY_REQUIRE_DOCKER: "1"
         run: |
-          # macOS runs this under `dev-exec` so the nix dev shell supplies the
-          # POSIX userland the script shells out to (find, coreutils, ...). The
-          # static nix-darwin runners do NOT carry `find` on the bare step PATH
-          # -- unlike the ephemeral image, whose system /usr/bin leaked in -- so
-          # a bare `bash scripts/verify_release.sh` dies at the first `find` with
-          # `find: command not found` (exit 127) even though the archive built,
-          # packaged, and re-signed cleanly. This mirrors the POSIX packaging
-          # step above, which already runs under `dev-exec` for the same reason.
-          #
-          # Linux stays BARE on purpose: its verify runs the multi-distro Docker
-          # sweep (REPRO_VERIFY_REQUIRE_DOCKER=1), and the host `docker` CLI is
-          # not in the nix dev shell -- routing it through `dev-exec` would turn
-          # a green leg red. Windows stays bare too (Git-for-Windows bash already
-          # supplies find/grep/etc.; there is no `dev-exec` on windows-diy).
-          if [ "${{ matrix.os-name }}" = "macos" ]; then
+          bash scripts/verify_release.sh "${{ env.ASSET_PATH }}"
+
+      # macOS runs the same script under `dev-exec`, so the nix dev shell
+      # supplies the POSIX userland it shells out to (find, coreutils, ...).
+      # The static nix-darwin runners do NOT carry `find` on the bare step PATH
+      # -- unlike the ephemeral image, whose system /usr/bin leaked in -- so a
+      # bare `bash scripts/verify_release.sh` dies at the first `find` with
+      # `find: command not found` (exit 127) even though the archive built,
+      # packaged, and re-signed cleanly. This mirrors the POSIX packaging step
+      # above, which runs under `dev-exec` for the same reason.
+      #
+      # Linux stays BARE on purpose (the step above): its verify runs the
+      # multi-distro Docker sweep (REPRO_VERIFY_REQUIRE_DOCKER=1), and the host
+      # `docker` CLI is not in the nix dev shell -- routing it through
+      # `dev-exec` would turn a green leg red. Windows stays bare too
+      # (Git-for-Windows bash already supplies find/grep/etc.; there is no
+      # `dev-exec` on windows-diy).
+      - name: Verify release assets (macOS)
+        if: matrix.os-name == 'macos'
+        env:
+          REPRO_VERIFY_REQUIRE_DOCKER: "1"
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
             dev-exec bash scripts/verify_release.sh "${{ env.ASSET_PATH }}"
-          else
-            bash scripts/verify_release.sh "${{ env.ASSET_PATH }}"
-          fi
 
       # The checks above prove the archive STARTS. This proves it can do the
       # first thing every consumer asks of it: compile a project's recipe and
@@ -1121,36 +1161,46 @@ jobs:
       #
       # POSIX runs under `dev-exec` for the Nim compiler; Windows has it on
       # PATH from env.ps1.
-      - name: Verify the archive builds a project from its own sources
+      - name: Verify the archive builds a project from its own sources (Windows)
+        if: matrix.os-name == 'windows'
         shell: bash
         timeout-minutes: 60
         run: |
           set -euo pipefail
-          if [ "${{ matrix.os-name }}" = "windows" ]; then
-            bash scripts/release/check_release_source_closure.sh "${PKG_NAME}"
-            # The recipe compile needs a C compiler. Hand it the gcc env.ps1
-            # provisioned, exactly as the `.#release` build step above does
-            # and for the same reason: left unset, the engine provisions the
-            # pinned WinLibs .7z itself, and the 7-Zip it needs for that is
-            # realized through `msiexec /a`, which exits 1601 on these
-            # service-account runners (measured on this step's first run).
-            # That is a property of the runner, not of the archive under test.
-            gcc_exe=$(command -v gcc.exe || command -v gcc || true)
-            if [ -z "${gcc_exe}" ]; then
-              echo "::error::no gcc on PATH for the Windows smoke test (env.ps1 should have provisioned it)"
-              exit 1
-            fi
-            REPRO_BOOTSTRAP_CC=$(cygpath -w "${gcc_exe}")
-            export REPRO_BOOTSTRAP_CC
-            echo "smoke: REPRO_BOOTSTRAP_CC=${REPRO_BOOTSTRAP_CC}"
-            bash scripts/release/smoke_release_dev_exec.sh "${PKG_NAME}"
-          else
-            # ONE dev-exec for both: each entry re-evaluates the flake through
-            # the nix daemon, and a dropped daemon socket on the macOS runners
-            # ("writing to file: Socket is not connected") failed the second
-            # entry of an otherwise green step.
-            dev-exec bash -c 'bash scripts/release/check_release_source_closure.sh "$1" && bash scripts/release/smoke_release_dev_exec.sh "$1"' _ "${PKG_NAME}"
+          bash scripts/release/check_release_source_closure.sh "${PKG_NAME}"
+          # The recipe compile needs a C compiler. Hand it the gcc env.ps1
+          # provisioned, exactly as the `.#release` build step above does
+          # and for the same reason: left unset, the engine provisions the
+          # pinned WinLibs .7z itself, and the 7-Zip it needs for that is
+          # realized through `msiexec /a`, which exits 1601 on these
+          # service-account runners (measured on this step's first run).
+          # That is a property of the runner, not of the archive under test.
+          gcc_exe=$(command -v gcc.exe || command -v gcc || true)
+          if [ -z "${gcc_exe}" ]; then
+            echo "::error::no gcc on PATH for the Windows smoke test (env.ps1 should have provisioned it)"
+            exit 1
           fi
+          REPRO_BOOTSTRAP_CC=$(cygpath -w "${gcc_exe}")
+          export REPRO_BOOTSTRAP_CC
+          echo "smoke: REPRO_BOOTSTRAP_CC=${REPRO_BOOTSTRAP_CC}"
+          bash scripts/release/smoke_release_dev_exec.sh "${PKG_NAME}"
+
+      # ONE dev-exec for both: each entry re-evaluates the flake through the
+      # nix daemon, and a dropped daemon socket on the macOS runners ("writing
+      # to file: Socket is not connected") failed the second entry of an
+      # otherwise green step.
+      - name: Verify the archive builds a project from its own sources (POSIX)
+        if: matrix.os-name != 'windows'
+        timeout-minutes: 60
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            dev-exec bash -c 'bash scripts/release/check_release_source_closure.sh "$1" && bash scripts/release/smoke_release_dev_exec.sh "$1"' _ "${PKG_NAME}"
 
       # Checksum at the point of production. The publish job RE-computes this
       # from the downloaded artifact and compares, which is what makes the
@@ -1193,29 +1243,34 @@ jobs:
       # this step and the install check below.
       - name: Build native packages from this leg's archive
         if: matrix.native-packages
-        shell: bash
         env:
           PACKAGES: ${{ needs.plan.outputs.packages }}
           VERSION: ${{ needs.plan.outputs.version }}
-        run: |
-          set -euo pipefail
-          out="$(mktemp -d)"
-          while read -r ecosystem archive asset; do
-            [ -n "${ecosystem}" ] || continue
-            [ "${archive}" = "${ASSET_NAME}" ] || continue
-            platform_arch="${archive#"reprobuild-${VERSION}-"}"; platform_arch="${platform_arch%%.*}"
-            dev-exec nix shell nixpkgs#dpkg nixpkgs#rpm -c sh scripts/release/repro-build-packages.sh \
-              --version "${VERSION}" --tarball "${archive}" --out "${out}" \
-              --ecosystem "${ecosystem}" \
-              --platform "${platform_arch%-*}" --asset-arch "${platform_arch##*-}" < /dev/null
-            [ -f "${out}/${asset}" ] || {
-              echo "::error::repro-build-packages produced $(ls "${out}" | tr '\n' ' ')but not ${asset} as .github/release-platforms.json declares"
-              exit 1
-            }
-            mv "${out}/${asset}" .
-            sha256sum "${asset}" > "${asset}.sha256"
-            cat "${asset}.sha256"
-          done <<< "${PACKAGES}"
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            out="$(mktemp -d)"
+            while read -r ecosystem archive asset; do
+              [ -n "${ecosystem}" ] || continue
+              [ "${archive}" = "${ASSET_NAME}" ] || continue
+              platform_arch="${archive#"reprobuild-${VERSION}-"}"; platform_arch="${platform_arch%%.*}"
+              dev-exec nix shell nixpkgs#dpkg nixpkgs#rpm -c sh scripts/release/repro-build-packages.sh \
+                --version "${VERSION}" --tarball "${archive}" --out "${out}" \
+                --ecosystem "${ecosystem}" \
+                --platform "${platform_arch%-*}" --asset-arch "${platform_arch##*-}" < /dev/null
+              [ -f "${out}/${asset}" ] || {
+                echo "::error::repro-build-packages produced $(ls "${out}" | tr '\n' ' ')but not ${asset} as .github/release-platforms.json declares"
+                exit 1
+              }
+              mv "${out}/${asset}" .
+              sha256sum "${asset}" > "${asset}.sha256"
+              cat "${asset}.sha256"
+            done <<< "${PACKAGES}"
 
       # The native packages must install EXACTLY the archive's tree, and that
       # installed tree must build a project on its own. v0.2.3's .deb/.rpm
@@ -1225,65 +1280,70 @@ jobs:
       # package's file set is compared with the archive's, entry for entry.
       - name: Verify the native packages install the archive intact
         if: matrix.native-packages
-        shell: bash
         timeout-minutes: 60
         env:
           PACKAGES: ${{ needs.plan.outputs.packages }}
-        run: |
-          set -euo pipefail
-          # Every dev-exec resolves the flake from its working directory, so
-          # each one runs from the checkout explicitly, whatever the step's
-          # current directory happens to be.
-          checkout="${PWD}"
-          dx() { (cd "${checkout}" && dev-exec "$@"); }
-          ref="$(mktemp -d)"
-          tar -xzf "${ASSET_NAME}" -C "${ref}"
-          top="$(find "${ref}" -mindepth 1 -maxdepth 1 -type d | head -1)"
-          (cd "${top}" && find . -mindepth 1 | LC_ALL=C sort) > "${RUNNER_TEMP}/archive.list"
-          checked=0
-          while read -r ecosystem archive asset; do
-            [ -n "${ecosystem}" ] || continue
-            [ "${archive}" = "${ASSET_NAME}" ] || continue
-            root="$(mktemp -d)"
-            case "${ecosystem}" in
-              deb) dx nix shell nixpkgs#dpkg -c dpkg-deb -x "${checkout}/${asset}" "${root}" < /dev/null ;;
-              rpm) dx nix shell nixpkgs#rpm nixpkgs#cpio -c sh -c 'cd "$2" && rpm2cpio "$1" | cpio -idm --quiet' _ "${checkout}/${asset}" "${root}" < /dev/null ;;
-              *) echo "::error::no install check for ecosystem ${ecosystem}"; exit 1 ;;
-            esac
-            (cd "${root}/usr/lib/reprobuild" && find . -mindepth 1 | LC_ALL=C sort) > "${RUNNER_TEMP}/package.list"
-            if ! diff -u "${RUNNER_TEMP}/archive.list" "${RUNNER_TEMP}/package.list" > "${RUNNER_TEMP}/package.diff"; then
-              head -40 "${RUNNER_TEMP}/package.diff"
-              echo "::error::${asset} does not install ${ASSET_NAME}'s tree intact under /usr/lib/reprobuild"
-              exit 1
-            fi
-            echo "ok  ${asset}: $(wc -l < "${RUNNER_TEMP}/package.list") entries, identical to the archive"
-            # The completion files live OUTSIDE /usr/lib/reprobuild, where the
-            # shells look, so the comparison above does not see them. Each
-            # must be present and byte-identical to the archive copy it was
-            # made from. zsh reads Debian packages from vendor-completions and
-            # rpm packages from site-functions.
-            case "${ecosystem}" in
-              deb) zsh_dir=usr/share/zsh/vendor-completions ;;
-              *)   zsh_dir=usr/share/zsh/site-functions ;;
-            esac
-            for pair in \
-              "repro.bash:usr/share/bash-completion/completions/repro" \
-              "_repro:${zsh_dir}/_repro" \
-              "repro.fish:usr/share/fish/vendor_completions.d/repro.fish"; do
-              src="${top}/share/repro/completions/${pair%%:*}"
-              dst="${root}/${pair#*:}"
-              [ -s "${src}" ] || { echo "::error::${ASSET_NAME} carries no share/repro/completions/${pair%%:*}"; exit 1; }
-              cmp -s "${src}" "${dst}" || { echo "::error::${asset} does not install ${pair#*:} identical to the archive copy ${pair%%:*}"; exit 1; }
-            done
-            echo "ok  ${asset}: bash, zsh and fish completion identical to the archive"
-            if [ "${ecosystem}" = "deb" ]; then
-              # The same two halves as the archive gate, against the tree the
-              # .deb installs: it is the image a package user actually runs.
-              dx bash -c 'bash scripts/release/check_release_source_closure.sh "$1" && bash scripts/release/smoke_release_dev_exec.sh "$1"' _ "${root}/usr/lib/reprobuild" < /dev/null
-            fi
-            checked=$((checked + 1))
-          done <<< "${PACKAGES}"
-          [ "${checked}" -gt 0 ] || { echo "::error::no native package was checked for ${ASSET_NAME}"; exit 1; }
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            # Every dev-exec resolves the flake from its working directory, so
+            # each one runs from the checkout explicitly, whatever the step's
+            # current directory happens to be.
+            checkout="${PWD}"
+            dx() { (cd "${checkout}" && dev-exec "$@"); }
+            ref="$(mktemp -d)"
+            tar -xzf "${ASSET_NAME}" -C "${ref}"
+            top="$(find "${ref}" -mindepth 1 -maxdepth 1 -type d | head -1)"
+            (cd "${top}" && find . -mindepth 1 | LC_ALL=C sort) > "${RUNNER_TEMP}/archive.list"
+            checked=0
+            while read -r ecosystem archive asset; do
+              [ -n "${ecosystem}" ] || continue
+              [ "${archive}" = "${ASSET_NAME}" ] || continue
+              root="$(mktemp -d)"
+              case "${ecosystem}" in
+                deb) dx nix shell nixpkgs#dpkg -c dpkg-deb -x "${checkout}/${asset}" "${root}" < /dev/null ;;
+                rpm) dx nix shell nixpkgs#rpm nixpkgs#cpio -c sh -c 'cd "$2" && rpm2cpio "$1" | cpio -idm --quiet' _ "${checkout}/${asset}" "${root}" < /dev/null ;;
+                *) echo "::error::no install check for ecosystem ${ecosystem}"; exit 1 ;;
+              esac
+              (cd "${root}/usr/lib/reprobuild" && find . -mindepth 1 | LC_ALL=C sort) > "${RUNNER_TEMP}/package.list"
+              if ! diff -u "${RUNNER_TEMP}/archive.list" "${RUNNER_TEMP}/package.list" > "${RUNNER_TEMP}/package.diff"; then
+                head -40 "${RUNNER_TEMP}/package.diff"
+                echo "::error::${asset} does not install ${ASSET_NAME}'s tree intact under /usr/lib/reprobuild"
+                exit 1
+              fi
+              echo "ok  ${asset}: $(wc -l < "${RUNNER_TEMP}/package.list") entries, identical to the archive"
+              # The completion files live OUTSIDE /usr/lib/reprobuild, where the
+              # shells look, so the comparison above does not see them. Each
+              # must be present and byte-identical to the archive copy it was
+              # made from. zsh reads Debian packages from vendor-completions and
+              # rpm packages from site-functions.
+              case "${ecosystem}" in
+                deb) zsh_dir=usr/share/zsh/vendor-completions ;;
+                *)   zsh_dir=usr/share/zsh/site-functions ;;
+              esac
+              for pair in \
+                "repro.bash:usr/share/bash-completion/completions/repro" \
+                "_repro:${zsh_dir}/_repro" \
+                "repro.fish:usr/share/fish/vendor_completions.d/repro.fish"; do
+                src="${top}/share/repro/completions/${pair%%:*}"
+                dst="${root}/${pair#*:}"
+                [ -s "${src}" ] || { echo "::error::${ASSET_NAME} carries no share/repro/completions/${pair%%:*}"; exit 1; }
+                cmp -s "${src}" "${dst}" || { echo "::error::${asset} does not install ${pair#*:} identical to the archive copy ${pair%%:*}"; exit 1; }
+              done
+              echo "ok  ${asset}: bash, zsh and fish completion identical to the archive"
+              if [ "${ecosystem}" = "deb" ]; then
+                # The same two halves as the archive gate, against the tree the
+                # .deb installs: it is the image a package user actually runs.
+                dx bash -c 'bash scripts/release/check_release_source_closure.sh "$1" && bash scripts/release/smoke_release_dev_exec.sh "$1"' _ "${root}/usr/lib/reprobuild" < /dev/null
+              fi
+              checked=$((checked + 1))
+            done <<< "${PACKAGES}"
+            [ "${checked}" -gt 0 ] || { echo "::error::no native package was checked for ${ASSET_NAME}"; exit 1; }
 
       # ── The signed installers: the macOS .pkg and the Windows MSI ─────────
       #
@@ -1304,6 +1364,31 @@ jobs:
       # signer refuses a stand-in certificate on a tag
       # (REPRO_RELEASE_PUBLISHING=1), and `publish-release` refuses any
       # stand-in-signed asset (scripts/release/refuse_stand_in_signed_assets.sh).
+      - name: Realize the macOS installer's tools
+        if: matrix.platform == 'darwin' && (!startsWith(github.ref, 'refs/tags/') || matrix.signed-installer != '')
+        uses: metacraft-labs/metacraft-github-actions/refresh-build-auth@dev
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+          repositories: reprobuild
+          run: |
+            set -euo pipefail
+            # The tools land in GC roots under RUNNER_TEMP, so the next step
+            # finds them whatever Nix collects in between.
+            roots="${RUNNER_TEMP}/installer-tools"
+            mkdir -p "${roots}"
+            dev-exec nix build --out-link "${roots}/openssl" 'nixpkgs#openssl^bin' < /dev/null
+            dev-exec nix build --out-link "${roots}/python3" 'nixpkgs#python3' < /dev/null
+            dev-exec bash -c 'printf "%s\n" "$PATH"' > "${roots}/dev-shell.path" < /dev/null
+            for tool in openssl-bin/bin/openssl python3/bin/python3; do
+              [ -x "${roots}/${tool}" ] || { echo "::error::no ${roots}/${tool}"; ls -la "${roots}"; exit 1; }
+            done
+
+      # The signing and notary secrets are in this step only. It runs no Nix,
+      # so it needs no GitHub token, and the App key is in no step beside them:
+      # the tools come from the step above, through GC roots and the dev
+      # shell's PATH recorded there.
       - name: Build, sign and notarize the macOS installer package
         if: matrix.platform == 'darwin' && (!startsWith(github.ref, 'refs/tags/') || matrix.signed-installer != '')
         shell: bash
@@ -1318,11 +1403,10 @@ jobs:
           REPRO_NOTARY_API_ISSUER_ID: ${{ secrets.REPRO_NOTARY_API_ISSUER_ID }}
         run: |
           set -euo pipefail
-          # openssl and python3 from nixpkgs (macOS's own openssl is LibreSSL);
-          # pkgbuild, productsign, pkgutil, security, xcrun and spctl are the
-          # system's, which the scripts run by absolute path (this PATH has no
-          # /usr/sbin, where pkgutil and spctl live).
-          dev-exec nix shell nixpkgs#openssl nixpkgs#python3 -c sh scripts/release/build_signed_installer.sh \
+          roots="${RUNNER_TEMP}/installer-tools"
+          PATH="${roots}/openssl-bin/bin:${roots}/python3/bin:$(cat "${roots}/dev-shell.path")"
+          export PATH
+          sh scripts/release/build_signed_installer.sh \
             --ecosystem pkg --version "${VERSION}" --archive "${ASSET_NAME}" --out installer-out \
             --platform "${{ matrix.platform }}" --asset-arch "${{ matrix.arch }}" < /dev/null
 
@@ -1439,7 +1523,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # As in build-release: the dev environment clones private siblings.
+      # As in build-release: the dev environment clones private siblings,
+      # from the same .github/sibling-repos, so the token names the same two
+      # private repositories and this one, and nothing else.
+      # tests/unit/test_release_nix_steps_run_with_a_scoped_token.py holds
+      # both lists to that.
       - name: Mint installation token for cross-repo sibling clones
         id: ci_token
         uses: actions/create-github-app-token@v2
@@ -1447,6 +1535,10 @@ jobs:
           app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
+          repositories: |
+            reprobuild
+            codetracer-native-recorder
+            infra
 
       - name: Setup dev environment
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
