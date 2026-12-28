@@ -82453,9 +82453,24 @@ proc executeCheckPrePush(parsed: CheckArgs;
           "from this checkout); this checkout is not one the workspace " &
           "gates or locks"
       else:
-        "run `repro hooks ensure --vcs " &
-          remedyPathWord(parsed.currentRepo) & "` from a checkout declared by this workspace, or repair the " &
-          "workspace membership before retrying the push"
+        # No declared repository matches this checkout: usually the
+        # workspace does not declare it at all, sometimes it is a clone of a
+        # declared one whose remote cannot identify it (spec/CLI/check.md
+        # "A repository the workspace does not declare").
+        # Name the workspace whose membership was read, because the pusher
+        # often did not know the clone sits inside one, and offer only what
+        # can change the answer. `repro hooks ensure` is not offered: it
+        # installs hooks and cannot declare a repository.
+        "no repository declared by the workspace at " &
+          canonicalDiscoveredGitPath(parsed.workspaceRoot,
+            parsed.workspaceRoot) &
+          " matches this checkout: declare it there, or push from a " &
+          "clone outside this workspace (to declare it: `repro ws repos " &
+          "add <name> --remote=<url> --project=<project>`, or " &
+          "`repro ws enable <project>` when its project is disabled; for a " &
+          "clone of a declared repository, give it that repository's URL " &
+          "as its remote so the gate can name the declared checkout to " &
+          "push from)"
     result.failures.add(CheckFailure(
       repo: "",
       property: "current-repo-identity",

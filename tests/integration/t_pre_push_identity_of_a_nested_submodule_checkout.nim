@@ -281,6 +281,18 @@ suite "pre-push identity of a nested submodule checkout":
       "current-repo-identity"
     check "does not match a declared repo" in
       document["failures"][0]["evidence"].getStr()
+    # No step identifies it, so for this workspace it is an undeclared
+    # repository: the remedy names the workspace whose membership was read
+    # and offers only what can change the answer, never installing hooks.
+    let remediation = document["failures"][0]["remediation"].getStr()
+    checkpoint(remediation)
+    check ("no repository declared by the workspace at " &
+      expandFilename(fx.workspace) & " matches this checkout") in remediation
+    check "declare it there, or push from a clone outside this workspace" in
+      remediation
+    check "repro ws repos add" in remediation
+    check "hooks ensure" notin remediation
+    check "repro hooks ensure" notin dispatched.output
     # The diagnostics never carry a remote URL (credentials can live there).
     check "git.example.invalid" notin $document["failures"]
     check not dirExists(fx.lockStore / "locks")
