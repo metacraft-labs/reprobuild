@@ -40,7 +40,11 @@
 ##      ``toolIdentityRefs``.
 ##   3. Idempotence: emitting the script twice with the same inputs
 ##      still produces byte-identical output.
-##   4. Linux end-to-end: synthesize a tiny ELF + a tmp dir that
+##   4. A dir that the engine offers only on ``$LIBRARY_PATH`` (readline:
+##      its ``LD_LIBRARY_PATH`` entry could break the action's own shell)
+##      reaches the rpath under the same condition; a dir with a libc, a
+##      dir with a loader and a dir nothing needs do not.
+##   5. Linux end-to-end: synthesize a tiny ELF + a tmp dir that
 ##      pretends to be a nix-store output. Build the same RPATH the
 ##      script generates (existence-checked + LD_LIBRARY_PATH-derived),
 ##      run patchelf, and verify the readback DOES include the
@@ -146,6 +150,30 @@ suite "DSL-port M9.R.15q.5.1 — RPATH resolution for nix-stub deps":
         createDir(unrelatedDir)
         moveFile(scratch / "libfoo.so", realDir / "libfoo.so")
         writeFile(unrelatedDir / "libnotneeded.so", "unrelated")
+        # Offered for linking only, as the engine does for readline.
+        let linkOnlyDir = scratch / "nix-store-readline/lib"
+        let libcDir = scratch / "nix-store-libc/lib"
+        createDir(linkOnlyDir)
+        createDir(libcDir)
+        let loaderDir = scratch / "nix-store-loader/lib"
+        createDir(loaderDir)
+        writeFile(scratch / "bar.c", "int bar(void) { return 0; }\n")
+        writeFile(scratch / "tool.c",
+          "int bar(void); int main(void) { return bar(); }\n")
+        let compileBar = startProcess(ccPath,
+          args = ["-shared", "-fPIC", "-o", linkOnlyDir / "libbar.so",
+                  scratch / "bar.c"],
+          options = {poUsePath, poParentStreams})
+        check waitForExit(compileBar) == 0
+        let compileTool = startProcess(ccPath,
+          args = ["-o", scratch / "tool", scratch / "tool.c",
+                  "-L" & linkOnlyDir, "-lbar"],
+          options = {poUsePath, poParentStreams})
+        check waitForExit(compileTool) == 0
+        copyFile(linkOnlyDir / "libbar.so", libcDir / "libbar.so")
+        writeFile(libcDir / "libc.so.6", "not a real libc")
+        copyFile(linkOnlyDir / "libbar.so", loaderDir / "libbar.so")
+        writeFile(loaderDir / "ld-linux-demo.so.2", "not a real loader")
         let danglingDir = scratch / "recipes/libltdl/.repro/output/install/usr/lib"
         let mirrorUsr = scratch / "mirror/usr"
         createDir(mirrorUsr / "lib")
@@ -153,6 +181,7 @@ suite "DSL-port M9.R.15q.5.1 — RPATH resolution for nix-stub deps":
         # Move the synthesized main into the mirror's bin/ so the script
         # walks it.
         moveFile(scratch / "main", mirrorUsr / "bin" / "main")
+        copyFileWithPermissions(scratch / "tool", mirrorUsr / "bin" / "tool")
 
         # Generate the script with the dangling path declared as a dep
         # so the existence-check has a real target to skip.
@@ -163,6 +192,11 @@ suite "DSL-port M9.R.15q.5.1 — RPATH resolution for nix-stub deps":
         let oldLdp = getEnv("LD_LIBRARY_PATH")
         putEnv("LD_LIBRARY_PATH", unrelatedDir & ":" & realDir)
         defer: putEnv("LD_LIBRARY_PATH", oldLdp)
+        let oldLinkPath = getEnv("LIBRARY_PATH")
+        putEnv("LIBRARY_PATH", libcDir & ":" & loaderDir & ":" &
+          unrelatedDir & ":" & linkOnlyDir &
+          (if oldLinkPath.len > 0: ":" & oldLinkPath else: ""))
+        defer: putEnv("LIBRARY_PATH", oldLinkPath)
 
         let sh = startProcess("/bin/sh",
           args = ["-c", script],
@@ -185,6 +219,14 @@ suite "DSL-port M9.R.15q.5.1 — RPATH resolution for nix-stub deps":
         # Build-only library directories must not leak into the installed
         # RPATH when none of their SONAMEs are needed by the output.
         check not probeOutput.contains(unrelatedDir)
+        check probeOutput.contains(linkOnlyDir)
+        check not probeOutput.contains(libcDir)
+        check not probeOutput.contains(loaderDir)
+        # The installed program starts without any library variable.
+        putEnv("LD_LIBRARY_PATH", "")
+        let tool = startProcess(mirrorUsr / "bin" / "tool",
+          options = {poParentStreams})
+        check waitForExit(tool) == 0
         # $ORIGIN family must still be intact.
         check probeOutput.contains("$ORIGIN")
 

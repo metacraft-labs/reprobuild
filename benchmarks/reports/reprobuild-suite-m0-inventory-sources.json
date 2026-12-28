@@ -10245,12 +10245,13 @@
           "directExecutionLine": false,
           "executedVariables": [
             "ccPath",
+            "linkOnlyDir",
             "mirrorUsr",
             "patchelfPath",
             "scratch",
             "script"
           ],
-          "line": 115,
+          "line": 119,
           "path": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
           "patterns": [
             "cc"
@@ -10263,12 +10264,13 @@
           "directExecutionLine": false,
           "executedVariables": [
             "ccPath",
+            "linkOnlyDir",
             "mirrorUsr",
             "patchelfPath",
             "scratch",
             "script"
           ],
-          "line": 116,
+          "line": 120,
           "path": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
           "patterns": [
             "gcc"
@@ -10281,12 +10283,13 @@
           "directExecutionLine": true,
           "executedVariables": [
             "ccPath",
+            "linkOnlyDir",
             "mirrorUsr",
             "patchelfPath",
             "scratch",
             "script"
           ],
-          "line": 128,
+          "line": 132,
           "path": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
           "patterns": [
             "dynamic-c-compiler"
@@ -10299,17 +10302,56 @@
           "directExecutionLine": true,
           "executedVariables": [
             "ccPath",
+            "linkOnlyDir",
             "mirrorUsr",
             "patchelfPath",
             "scratch",
             "script"
           ],
-          "line": 133,
+          "line": 137,
           "path": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
           "patterns": [
             "dynamic-c-compiler"
           ],
           "snippet": "let compileExe = startProcess(ccPath,"
+        },
+        {
+          "assignedCommandVariable": "compileBar",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "ccPath",
+            "linkOnlyDir",
+            "mirrorUsr",
+            "patchelfPath",
+            "scratch",
+            "script"
+          ],
+          "line": 163,
+          "path": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
+          "patterns": [
+            "dynamic-c-compiler"
+          ],
+          "snippet": "let compileBar = startProcess(ccPath,"
+        },
+        {
+          "assignedCommandVariable": "compileTool",
+          "commandVariableExecuted": false,
+          "directExecutionLine": true,
+          "executedVariables": [
+            "ccPath",
+            "linkOnlyDir",
+            "mirrorUsr",
+            "patchelfPath",
+            "scratch",
+            "script"
+          ],
+          "line": 168,
+          "path": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim",
+          "patterns": [
+            "dynamic-c-compiler"
+          ],
+          "snippet": "let compileTool = startProcess(ccPath,"
         }
       ],
       "source": "tests/unit/t_m9r15q_5_rpath_nix_stub_deps.nim"

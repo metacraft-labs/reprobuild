@@ -285,6 +285,26 @@ proc m9r14fEmitRpathPatchScript*(escapedDstUsr: string;
   script.add("gcc_runtime_dir=$(dirname \"$gcc_runtime_file\"); ")
   script.add("case \":$rpath:\" in *\":$gcc_runtime_dir:\"*) ;; *) rpath=\"$rpath:$gcc_runtime_dir\";; esac; ")
   script.add("fi;; esac; fi; done; ")
+  # The engine keeps some library dirs out of LD_LIBRARY_PATH because they
+  # could replace a library of the shell or interpreter that runs the action
+  # (``isUnsafeRuntimeLibDir``: readline, for one). They stay on LIBRARY_PATH,
+  # so the output links against them and still needs their dir in its RPATH.
+  # Take from there what is unresolved until now. A dir with a libc is left to
+  # the loader selection below, which keeps loader and libc together.
+  script.add("m9r14f_ldpaths=${LIBRARY_PATH:-}; ")
+  script.add("while [ -n \"$m9r14f_ldpaths\" ]; do ")
+  script.add("ldp=${m9r14f_ldpaths%%:*}; ")
+  script.add("if [ \"$m9r14f_ldpaths\" = \"$ldp\" ]; then m9r14f_ldpaths=; ")
+  script.add("else m9r14f_ldpaths=${m9r14f_ldpaths#*:}; fi; ")
+  script.add("case \"$ldp\" in /*) ;; *) continue;; esac; ")
+  script.add("if ! [ -d \"$ldp\" ] || [ -e \"$ldp/libc.so.6\" ]; then continue; fi; ")
+  script.add("for candidate in \"$ldp\"/ld-linux-*.so.* \"$ldp\"/ld-musl-*.so.*; do ")
+  script.add("if [ -e \"$candidate\" ]; then continue 2; fi; done; ")
+  script.add("case \":$rpath:\" in *\":$ldp:\"*) continue;; esac; ")
+  script.add("for so in $needed_sonames; do ")
+  script.add("if ! m9r14f_soname_resolved \"$so\" && [ -e \"$ldp/$so\" ]; then ")
+  script.add("rpath=\"$rpath:$ldp\"; break; fi; done; ")
+  script.add("done; ")
   # DSL-port M9.R.26.5 — discover the recipe's OWN internal versioned
   # subdirs under lib/ + lib64/ (e.g. mutter-15/, qt6/plugins/, etc.)
   # and append each as an absolute path to the rpath. Without this,
