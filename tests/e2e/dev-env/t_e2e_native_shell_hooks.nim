@@ -1,6 +1,6 @@
 from repro_core/process_streams import drainStream
 import std/[hashes, json, os, osproc, sequtils, strtabs, streams, strutils,
-    tempfiles, unittest]
+    tempfiles, times, unittest]
 import repro_core/process_env
 
 import repro_core/cli_images
@@ -152,6 +152,20 @@ proc envFor(c: M6Case): StringTableRef =
     (if existsEnv("LD_LIBRARY_PATH"):
       $PathSep & getEnv("LD_LIBRARY_PATH") else: "")
   result["PATH"] = parentDir(c.reproBin) & $PathSep & getEnv("PATH")
+  # A NixOS host's own start-up files stay out. They set PATH anew, which
+  # takes direnv and this build's repro away again, and they can load another
+  # shell hook of repro's (`services.reprobuild.enableShellHook`), which then
+  # activates the project beside the hook under test. Each of these variables
+  # is the guard NixOS itself checks before it reads such a file:
+  # https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/programs/bash/bash.nix
+  # https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/programs/zsh/zsh.nix
+  # https://github.com/NixOS/nixpkgs/blob/master/nixos/modules/programs/fish.nix
+  # They mean nothing on other systems.
+  for guard in ["__NIXOS_SET_ENVIRONMENT_DONE", "__ETC_BASHRC_SOURCED",
+                "__ETC_ZSHENV_SOURCED", "__ETC_ZSHRC_SOURCED",
+                "__fish_nixos_general_config_sourced",
+                "__fish_nixos_interactive_config_sourced"]:
+    result[guard] = "1"
   createDir(result["XDG_CACHE_HOME"])
   createDir(result["XDG_DATA_HOME"])
   createDir(result["REPROBUILD_ACTION_CACHE_ROOT"])
@@ -604,15 +618,31 @@ proc direnvLoadedVars(c: M6Case; direnv, project: string):
   ## `DIRENV_FILE` and `DIRENV_WATCHES`, the two variables `direnv status`
   ## reads to describe the loaded RC (`LoadedRC` in direnv's
   ## `internal/cmd/config.go`). Read from `direnv export json`, stdout only
-  ## (the `.envrc`'s own diagnostics go to stderr).
-  var process = startProcess(direnv, args = @["export", "json"],
+  ## (the `.envrc`'s own diagnostics go to stderr). Both streams go to files:
+  ## this can be the project's first activation, whose progress lines would
+  ## fill a pipe that nobody reads and stop it. The limit is that of a shell
+  ## session of the start-up case.
+  let outPath = c.tempRoot / "direnv-export.json"
+  let errPath = c.tempRoot / "direnv-export.err"
+  var process = startProcess("sh", args = @["-c",
+      "exec \"$0\" export json > \"$1\" 2> \"$2\"", direnv, outPath, errPath],
     workingDir = project, env = c.direnvEnv(), options = {poUsePath})
-  let output = drainStream(process.outputStream)
-  let code = process.waitForExit()
+  let deadline = epochTime() + 1200
+  var code = process.peekExitCode()
+  while code == -1 and epochTime() < deadline:
+    sleep(100)
+    code = process.peekExitCode()
+  if code == -1:
+    process.kill()
+    discard process.waitForExit()
+    process.close()
+    raise newException(OSError, "direnv export json did not end within 20 " &
+      "minutes in " & project & ":\n" & readFile(errPath))
   process.close()
+  let output = readFile(outPath)
   if code != 0 or output.strip().len == 0:
     raise newException(OSError, "direnv export json failed in " & project &
-      " (exit " & $code & "):\n" & output)
+      " (exit " & $code & "):\n" & output & readFile(errPath))
   let exported = parseJson(output)
   for name in ["DIRENV_FILE", "DIRENV_WATCHES"]:
     if not exported.hasKey(name) or exported[name].kind != JString:
@@ -809,10 +839,14 @@ when isNixSupported:
     createDir(dataDirs)
     env["XDG_DATA_DIRS"] = dataDirs
     env["NIX_PROFILES"] = ""
+    # The first session of the case is the first activation of the project: it
+    # compiles the provider before the shell has a prompt, which takes minutes
+    # and, on a busy host, more than five. The limit leaves room for that. It
+    # is still a limit: an activation that never ends fails the case.
     let session = runOnTerminal(program, ["-i"], c.projectA,
       [(waitFor: StartPrompt, send: startProbe(shell)),
        (waitFor: "start-probe-done", send: "exit\n")],
-      env, timeoutMs = 300_000)
+      env, timeoutMs = 1_200_000)
     let label = shell & " " & order
     checkpoint(label & " start-up session:\n" & session.text)
     result = true

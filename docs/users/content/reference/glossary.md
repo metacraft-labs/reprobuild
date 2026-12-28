@@ -358,7 +358,9 @@ grants it for the current contents of the directory's [project file](#project-fi
 the local Nim modules it imports, `config.nims`, `nim.cfg` and the dev-env lock,
 and `repro deny` withdraws it. When any of those files changes, such as after
 `git pull`, trust stops applying until you review the change and run
-`repro allow` again.
+`repro allow` again. An activated environment can set
+`REPRO_DEV_ENV_AUTO_ALLOW=1`, which allows the directories you enter afterwards
+without a question.
 
 Do not use: allow-list, approval, whitelist.
 

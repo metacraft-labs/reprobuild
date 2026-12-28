@@ -333,8 +333,9 @@ suite "CS-M6: the development-environment command lines":
         (@["shell", "hook", "tcsh"], 2, "repro shell hook: unsupported shell"),
         (@["dev-env", "export", "tcsh"], 2,
           "repro dev-env export: unsupported shell: tcsh"),
+        # Fish gets the notice with every byte a locale could misread escaped.
         (@["dev-env", "export", "--project-root", s.cwd, "Fish"], 0,
-          "is not allowed/trusted"),
+          "is\\X20not\\X20allowed/trusted"),
         (@["dev-env", "deactivate", s.home / "absent.rollback.json",
           "--shell=pwsh"], 1, "repro dev-env deactivate:"),
         (@["dev-env", "deactivate", "m.rollback.json", "--shell=tcsh"], 2,

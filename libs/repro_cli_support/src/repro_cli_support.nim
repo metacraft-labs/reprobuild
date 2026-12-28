@@ -41,6 +41,7 @@ import repro_cli_support/repository_identities
 import repro_cli_support/first_party
 import repro_cli_support/health_progress
 import repro_cli_support/progress_heartbeat
+import repro_cli_support/prompt_text
 import repro_cli_support/store_bundle_cli
 import repro_cli_support/store_copy_cli
 import repro_cli_support/bundle_cli
@@ -21768,25 +21769,6 @@ proc artifactIdFingerprint(artifact: DevEnvArtifact): string =
   for b in artifact.artifactId:
     result.add(toHex(int(b), 2).toLowerAscii())
 
-proc emitDirectoryNotAllowedScript(shell: ShellKind; path: string): string =
-  let msg = "repro: dev-env directory " & path & " is not allowed/trusted.\n" &
-            "Run 'repro allow' to trust it and activate the environment."
-  case shell
-  of skBash, skZsh:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("export __REPRO_WARNED=\"" & path.replace("\"", "\\\"") & "\"\n")
-  of skFish:
-    result = "echo \"" & msg.replace("\"", "\\\"") & "\" >&2\n"
-    result.add("set -gx __REPRO_WARNED \"" & path.replace("\"", "\\\"") & "\"\n")
-  of skNushell:
-    # NUON operation list, like every nushell activation; see formatNushell.
-    result = nuonList(@[
-      nuonRecord({"op": "warn", "message": msg}),
-      nuonRecord({"op": "set", "name": "__REPRO_WARNED", "value": path})])
-  of skPwsh:
-    result = "[Console]::Error.WriteLine(\"" & msg.replace("\"", "\\\"") & "\")\n"
-    result.add("$env:__REPRO_WARNED = '" & path.replace("'", "''") & "'\n")
-
 proc emitWarnedResetScript(shell: ShellKind): string =
   case shell
   of skBash, skZsh: "unset __REPRO_WARNED\n"
@@ -21860,13 +21842,7 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
     parsed.projectRoot = os.normalizedPath(absolutePath(parsed.projectRoot))
 
   # Check if directory is allowed/trusted
-  let trust = directoryTrustState(parsed.projectRoot)
-  var isAllowed = trust == dtTrusted
-
-  if getEnv("REPRO_DEV_ENV_AUTO_ALLOW") == "1":
-    isAllowed = true
-
-  if not isAllowed:
+  if not implicitActivationAllowed(parsed.projectRoot):
     proc samePath(a, b: string): bool =
       if a == b: return true
       if a.len == 0 or b.len == 0: return false
@@ -21880,7 +21856,7 @@ proc runDevEnvExportCommand(conf: ReproCommandLineDevEnvExport;
 
     if samePath(getEnv("__REPRO_WARNED"), parsed.projectRoot):
       return 0
-    stdout.write(emitDirectoryNotAllowedScript(parsed.shell, parsed.projectRoot))
+    stdout.write(formatDirectoryNotAllowed(parsed.shell, parsed.projectRoot))
     return 0
 
   # M77 — cache-key fast path. BEFORE the project file is even
@@ -31122,6 +31098,13 @@ proc nativeShellActivationRequestOf[T](c: T): NativeShellActivationRequest =
   result.previousProjectRoot = c.previousProjectRoot
   result.statsPath = c.devEnvStats
 
+proc exportShellKind(shell: NativeShellKind): ShellKind =
+  case shell
+  of nskBash: skBash
+  of nskZsh: skZsh
+  of nskFish: skFish
+  of nskPowerShell: skPwsh
+
 proc runReproNativeShellActivationHelper(
     request: NativeShellActivationRequest; publicCliPath: string): int =
   let format = nativeShellFormat(request.shell)
@@ -31148,6 +31131,16 @@ proc runReproNativeShellActivationHelper(
     stdout.write(renderNativeShellTransition(request.previousArtifact,
       none(DevEnvArtifact), "", format))
     return 0
+  if not implicitActivationAllowed(projectRoot):
+    # The user changed directory and typed no repro command, so the project
+    # is asked about first, as `dev-env export` does: leave the previous
+    # environment, say so once, and read nothing of the project.
+    stdout.write(renderNativeShellTransition(request.previousArtifact,
+      none(DevEnvArtifact), "", format))
+    if getEnv("__REPRO_WARNED") != projectRoot:
+      stdout.write(formatDirectoryNotAllowed(exportShellKind(request.shell),
+        projectRoot))
+    return 0
   var selection = DevEnvCliSelection(
     selector: projectRoot,
     activity: "default",
@@ -31161,6 +31154,9 @@ proc runReproNativeShellActivationHelper(
     return 1
   stdout.write(renderNativeShellTransition(request.previousArtifact,
     some(artifact), edge.artifactPath, format))
+  if getEnv("__REPRO_WARNED").len > 0:
+    # Activated, so a later refusal of this project is news again.
+    stdout.write(emitWarnedResetScript(exportShellKind(request.shell)))
   return 0
 
 proc direnvActivationSelectionOf[T](c: T): DevEnvCliSelection =
@@ -110677,7 +110673,7 @@ proc segmentFields(state: PromptState): seq[(string, string)] =
   ## ``[ws:feat-x ●3 dev:2]``. The branch comes from workspace metadata and is
   ## therefore always current; only the cache-sourced drift count can be stale.
   if state.branch.len > 0:
-    result.add(("ws", "ws:" & state.branch))
+    result.add(("ws", "ws:" & promptText(state.branch)))
   if state.driftRepos > 0:
     result.add(("drift", "●" & $state.driftRepos & promptStaleMark(state)))
   if state.developCount > 0:
@@ -110721,14 +110717,15 @@ proc renderPromptJson(state: PromptState): string =
 proc renderPromptTemplate(state: PromptState; tmpl: string): string =
   ## Substitute documented ``{placeholder}`` tokens in a user format
   ## string. Unknown tokens are left verbatim. Documented placeholders:
-  ##   {branch}  active workspace branch ("" if unknown)
+  ##   {branch}  active workspace branch ("" if unknown), as ``promptText``
+  ##             shows it
   ##   {repos}   participating repo count from the prompt cache
   ##   {drift}   repos whose cached branch differs from the workspace branch
   ##   {develop} registered develop-mode (writable) dependency count
   ##   {stale}   "?" when the cache may no longer describe the workspace, else ""
   ##   {segment} the default plain segment string
   result = tmpl
-  result = result.replace("{branch}", state.branch)
+  result = result.replace("{branch}", promptText(state.branch))
   result = result.replace("{repos}", $state.repoCount)
   result = result.replace("{drift}", $state.driftRepos)
   result = result.replace("{develop}", $state.developCount)
