@@ -86,6 +86,9 @@ type
     validate*: proc (payload: seq[byte]): seq[byte]
       ## Runs the validator and returns its encoded verdict. In the double,
       ## an in-process call; in a hosted registry, a sandboxed guest.
+    betweenLooks*: proc ()
+      ## Called between a tick's looks at the spool and at the policy inbox.
+      ## Exists so that a test can let something arrive just then.
 
   Outcome* = object
     message*: string
@@ -908,12 +911,18 @@ proc tick*(r: Registrar): seq[Outcome] =
   ## messages; a release that only lacks blobs is deferred, not refused,
   ## until `MaxDeferTicks` pass.
   inc r.ticks
+  # The spool is looked at before the policy inbox: a mirror's sync hands
+  # over the policy first, so a release that is seen here has its block in
+  # the inbox already. The other way around, a release could be published
+  # one tick before the block that came with it.
+  let submitted = r.spool.pending
+  if r.cfg.betweenLooks != nil: r.cfg.betweenLooks()
   r.drainPolicyInbox()
   var waiting = r.deferred
   r.deferred = @[]
   var work: seq[(string, seq[byte], int)]
   var used = 0
-  for name in r.spool.pending:
+  for name in submitted:
     if work.len >= MaxTickMessages or used >= MaxTickBytes: break
     let bytes = r.spool.claim(name)
     used += bytes.len

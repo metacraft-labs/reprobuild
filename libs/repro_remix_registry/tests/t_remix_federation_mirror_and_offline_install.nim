@@ -508,6 +508,31 @@ suite "Remix M7 — statements that only a newer version understands":
     check policyOf(front(at), mirrorTrust) == @[misleading[0], own, misleading[1], misleading[2]].ids
     check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
 
+  test "a release is never published before a block that came with it":
+    # A mirror's sync hands over the policy first and then the releases.
+    # Both arrive here while the registrar's tick is between its two looks.
+    let reg = started("together", @[])
+    let f = front(root / "together")
+    let (second, patch) = manifest("alice/two", alice)
+    let blocked = decreed(about(idOf(second), skVerdict, @["block"]), 1)
+    var arrived = false
+    reg.cfg.betweenLooks = proc () =
+      if arrived: return
+      arrived = true
+      writeFile(reg.cfg.policyInbox / policyFileName(1, statementId(blocked)),
+                strOf(encodeEnvelope(blocked)))
+      for (kind, payload) in [(mtSubmitBlob, patch), (mtSubmitRelease, second)]:
+        discard initSpool(reg.cfg.spoolDir).deliver("i", encodeMessage(BoundaryMessage(
+          msgType: kind, intake: "i", rateKey: "k", payload: payload)))
+    for tick in 1 .. 3:
+      checkpoint "tick " & $tick
+      check reg.tick().allIt(it.admitted)
+      if f("/v1/release/" & toHex(idOf(second)))[0] == 200:
+        check fetchAndAccept(f, idOf(second), upstreamTrust).decision.reason == rrBlockedByPolicy
+      else:
+        check tick == 1
+    check arrived
+
   test "a statement that nobody can read changes nothing for the others":
     let reader = generateKeypair()
     let unread = newer(about(id, skReview, @["files"], kid(reader)), @[reader])
