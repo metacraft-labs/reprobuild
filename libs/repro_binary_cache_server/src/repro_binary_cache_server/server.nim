@@ -3,7 +3,10 @@
 ## REST surface per ``Binary-Caches.md`` + the A2 milestone spec:
 ##
 ##   * ``GET /cache-info``       — SSZ-encoded ``CacheInfoRecord``.
-##   * ``GET /manifests/<hex>``  — raw manifest envelope.
+##   * ``GET /manifests/<hex>``  — raw manifest envelope; 404 for an
+##                                 entry the soft-cap sweep evicted a
+##                                 payload of, naming the manifest kept
+##                                 (``X-Repro-Evicted-Manifest``).
 ##   * ``GET /payloads/<hex>``   — raw CAS payload bytes.
 ##   * ``POST /publish``         — signed multipart: manifest +
 ##                                 zero or more payload object bytes.
@@ -274,11 +277,39 @@ const BinaryCacheMutation {.strdefine: "reproAddonMutation".} = ""
   ## read, so an entry key protects no payload; ``bcache-skips-soft-cap``
   ## never sweeps after a publish.
 
-proc enforceSoftCap*(s: BinaryCacheServerState): LruEvictionReport =
-  ## Evicts the oldest unpinned CAS payloads until the footprint is back
-  ## under ``evictionPolicy.softCapBytes`` (``evictToSoftCap``), and
-  ## reconciles ``payloadFootprintBytes`` with what is left. A no-op when
-  ## the soft cap is disabled (``0``) or not exceeded.
+const PayloadUseResolutionSeconds* = 60'i64
+  ## How long after a payload's recorded use another one is recorded. The
+  ## store's own ``LastUseResolutionSeconds`` is a day, enough for a budget
+  ## GC that keeps days of history; a cache that takes in more than its soft
+  ## cap within a day would, at that resolution, record none of the uses that
+  ## should tell its payloads apart and evict in the order they were written.
+  ## At a minute, a payload read constantly costs one small index write per
+  ## minute. The index runs in WAL mode with ``synchronous = NORMAL``, where
+  ## only a checkpoint, not every commit, waits for the disk
+  ## (https://www.sqlite.org/pragma.html#pragma_synchronous).
+
+proc recordPayloadUse(s: BinaryCacheServerState; digest: PrefixIdBytes) =
+  ## A client read the payload, or a producer published it again. Best
+  ## effort, as every use record is: a failure is dropped, and a busy index
+  ## is never waited for.
+  discard s.store.touchCasBlob(digest,
+    resolutionSeconds = PayloadUseResolutionSeconds)
+
+proc enforceSoftCap*(s: BinaryCacheServerState;
+                     published: seq[PayloadObject] = @[]): LruEvictionReport =
+  ## Evicts the least recently used unpinned CAS payloads until the
+  ## footprint is back under ``evictionPolicy.softCapBytes``
+  ## (``evictToSoftCap``), and reconciles ``payloadFootprintBytes`` with
+  ## what is left. A no-op when the soft cap is disabled (``0``) or not
+  ## exceeded.
+  ##
+  ## ``published`` are the payloads of the entry whose publish runs this
+  ## sweep. They are kept as if pinned, for this sweep only: the producer is
+  ## about to be told the cache holds the entry. Their last use does not
+  ## protect them by itself, because an entry published again may have been
+  ## used too recently for another use to be recorded and still be the least
+  ## recently used. An entry larger than the soft cap therefore leaves the
+  ## cache over it until a later publish sweeps.
   ##
   ## The pins are re-read from ``pinListPath`` (when set) and resolved by
   ## ``resolvePins``: the pin list names binary-cache entry keys (a
@@ -313,12 +344,15 @@ proc enforceSoftCap*(s: BinaryCacheServerState): LruEvictionReport =
   var policy = s.evictionPolicy
   when BinaryCacheMutation != "bcache-pins-unresolved":
     policy.pins = resolvePins(s, s.evictionPolicy.pins)
+  for payload in published:
+    policy.pins.incl(payloadDigestHex(payload))
   result = evictToSoftCap(policy, s.store)
   s.payloadFootprintBytes = result.bytesAfter
   if result.evictedCount > 0 or result.bytesAfter > softCap:
     stderr.writeLine("repro-binary-cache: soft-cap sweep evicted " &
       $result.evictedCount & " payloads (" & $result.evictedBytes &
-      " bytes), kept " & $result.skippedPinned & " pinned; " &
+      " bytes), kept " & $result.skippedPinned & " pinned or just " &
+      "published; " &
       $result.bytesAfter & " of " & $softCap & " bytes")
 
 # ---------------------------------------------------------------------------
@@ -351,10 +385,23 @@ proc existingEntryDecision(s: BinaryCacheServerState;
   ##   names the BLAKE3 of the current envelope, the way an appliance
   ##   re-pin replaces its own build-action entry; then ``poReplaced``.
   ##
+  ## An entry the soft-cap sweep evicted (``entryEvicted``) is decided the
+  ## same way: its manifest is still here and still says whose the key is.
+  ## Its producer learns the digest to name from the 404 that
+  ## ``GET /manifests/<key>`` answers (``EvictedManifestHeader``), and names
+  ## it as ``evicted:<digest>`` (``EvictedManifestPrefix``). That name is
+  ## refused once the entry is served again. The digest alone would not do:
+  ## restoring an entry leaves its manifest as it was, so a publisher that
+  ## saw the entry gone could replace what another host was just told the
+  ## cache holds.
+  ##
   ## The server is one event loop and nothing between this decision and
   ## ``storeManifest`` yields, so no other publish can interleave.
   let hex = cacheEntryKeyHex(manifest.entryKey)
-  let wanted = req.replaceManifestDigestHex.strip().toLowerAscii()
+  var wanted = req.replaceManifestDigestHex.strip().toLowerAscii()
+  let onlyWhileEvicted = wanted.startsWith(EvictedManifestPrefix)
+  if onlyWhileEvicted:
+    wanted = wanted[EvictedManifestPrefix.len .. ^1]
   let named =
     if wanted.startsWith("blake3:"): wanted["blake3:".len .. ^1]
     else: wanted
@@ -390,6 +437,10 @@ proc existingEntryDecision(s: BinaryCacheServerState;
     raise newException(PublishConflictError,
       "publish refused: it names manifest blake3:" & named &
       " to replace, but entry " & hex & " holds blake3:" & currentDigest)
+  if onlyWhileEvicted and not entryEvicted(s, current):
+    raise newException(PublishConflictError,
+      "publish refused: it names manifest blake3:" & named &
+      " as evicted, but entry " & hex & " is served again")
   (poReplaced, previous)
 
 proc handlePublishWithOutcome*(s: BinaryCacheServerState;
@@ -419,8 +470,10 @@ proc handlePublishWithOutcome*(s: BinaryCacheServerState;
   ## a future milestone.
   ##
   ## Soft cap: once the manifest is stored, ``enforceSoftCap`` evicts the
-  ## oldest unpinned payloads until the footprint is back under
-  ## ``evictionPolicy.softCapBytes``.
+  ## least recently used payloads, never this entry's or a pinned one,
+  ## until the footprint is back under ``evictionPolicy.softCapBytes``. A
+  ## publish the hard cap would refuse runs the same sweep first, and is
+  ## refused only if it still does not fit.
   if req.manifestBytes.len == 0:
     raise newException(PublishError, "publish missing manifest part")
   let manifest = decodeManifest(req.manifestBytes)
@@ -453,11 +506,17 @@ proc handlePublishWithOutcome*(s: BinaryCacheServerState;
         pubKeyHex(manifest.producerPubKey) & ")")
       raise
   # Hard-cap projection — runs BEFORE any storeCasBlob call so a
-  # rejection leaves the on-disk footprint unchanged.
+  # rejected publish leaves nothing of its own on disk.
   if s.evictionPolicy.hardCapBytes > 0:
     var incoming: int64 = 0
     for blob in req.payloadBlocks:
       incoming += int64(blob.len)
+    # An entry larger than the soft cap leaves the cache over it
+    # (``enforceSoftCap``) for the next publish to sweep. That sweep comes
+    # before the refusal: after it, a cache whose caps are close would
+    # refuse every publish, and only a publish sweeps.
+    if willExceedHardCap(s.evictionPolicy, s.payloadFootprintBytes, incoming):
+      discard enforceSoftCap(s, manifest.payloads)
     let current = s.payloadFootprintBytes
     if willExceedHardCap(s.evictionPolicy, current, incoming):
       raise newException(PublishCapacityError,
@@ -472,6 +531,8 @@ proc handlePublishWithOutcome*(s: BinaryCacheServerState;
     let prefixDigest = stored.digest
     if stored.inserted:
       s.payloadFootprintBytes += int64(blob.len)
+    else:
+      s.recordPayloadUse(prefixDigest)
     var hash: Blake3Hash
     for i in 0 ..< 32:
       hash[i] = prefixDigest[i]
@@ -504,8 +565,9 @@ proc handlePublishWithOutcome*(s: BinaryCacheServerState;
     discard storeManifest(s, manifest)
   # Back under the soft cap before the next request is served. The sweep
   # runs after the manifest is stored, so an entry key pinned before its
-  # entry was published already protects the payloads just stored.
-  discard enforceSoftCap(s)
+  # entry was published already protects the payloads just stored; the
+  # entry's own payloads are kept by this sweep in any case.
+  discard enforceSoftCap(s, manifest.payloads)
   return (manifest, decision.outcome)
 
 proc handlePublish*(s: BinaryCacheServerState;
@@ -527,7 +589,8 @@ const
   RoutePrefixSentinel = "/sentinel/"
   ReplaceManifestHeader* = "x-repro-replace-manifest"
     ## On ``POST /publish``: the BLAKE3 hex of the manifest envelope the
-    ## publish replaces (its producer's own, ``existingEntryDecision``).
+    ## publish replaces (its producer's own, ``existingEntryDecision``);
+    ## after ``EvictedManifestPrefix``, only while the entry is evicted.
   PublishOutcomeHeader* = "X-Repro-Publish-Outcome"
     ## On a ``200`` from ``POST /publish``: ``stored``, ``unchanged`` or
     ## ``replaced``.
@@ -558,6 +621,18 @@ proc handleGetManifest(s: BinaryCacheServerState;
     await req.respond(Http404, "manifest not found")
     return
   let bytes = manifestRawBytes(s, hex)
+  # An entry whose payload the soft cap evicted is absent, not
+  # present-but-unreadable. A manifest that does not decode is served as it
+  # is: damage must not read as an absence.
+  let evicted =
+    try: entryEvicted(s, decodeManifest(bytes))
+    except BinaryCacheCodecError: false
+  if evicted:
+    var headers = newHttpHeaders()
+    headers[EvictedManifestHeader] = manifestEnvelopeDigestHex(bytes)
+    await req.respond(Http404, "manifest not found: the entry was evicted",
+                      headers)
+    return
   var headers = newHttpHeaders()
   headers["Content-Type"] = ManifestContentType
   await req.respond(Http200, cast[string](bytes), headers)
@@ -597,6 +672,7 @@ proc handleGetPayload(s: BinaryCacheServerState;
     await req.respond(Http404, "payload not found")
     return
   defer: f.close()
+  s.recordPayloadUse(prefixId)
   let totalBytes = getFileSize(f)
   # Build the response prefix: status line + headers + blank.
   var prefix = "HTTP/1.1 200 OK\c\L"

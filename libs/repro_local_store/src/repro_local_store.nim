@@ -8251,8 +8251,7 @@ proc runRetentionGc*(cache: ActionCache;
       return
 
   survivors.sort(proc (a, b: CacheEntryRef): int =
-    # Primary key is the `.rec` file's mtime, which is what the existing
-    # `evictToSoftCap` uses and therefore what "LRU" already means here.
+    # Primary key is the `.rec` file's mtime, when the entry was written.
     result = cmp(a.mtimeUnix, b.mtimeUnix)
     if result == 0 and a.meta.writeTimeUnix > 0 and b.meta.writeTimeUnix > 0:
       # Two entries written inside the same clock second tie on mtime, and

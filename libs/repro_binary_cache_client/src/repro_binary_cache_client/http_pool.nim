@@ -130,6 +130,8 @@ type
       ## otherwise. ``streamGet`` does not follow redirects itself (a
       ## redirect target is the caller's policy), so a caller that wants
       ## them loops on this.
+    headers*: seq[(string, string)]
+      ## Every response header, in order; read one with ``headerValue``.
 
 const
   DefaultMaxConnections = 16
@@ -653,7 +655,7 @@ proc readHeaders(sock: Socket; timeoutMs: int):
     let value = line[colon + 1 .. ^1].strip()
     result.headers.add((name, value))
 
-proc headerValue(headers: seq[(string, string)]; name: string): string =
+proc headerValue*(headers: seq[(string, string)]; name: string): string =
   let lname = name.toLowerAscii()
   for (k, v) in headers:
     if k == lname:
@@ -847,6 +849,7 @@ proc streamGet*(pool: HttpPool; url: string;
       readHeaders(conn.sock, pool.receiveTimeoutMs)
     resp.statusCode = statusCode
     resp.location = headerValue(headers, "location")
+    resp.headers = headers
 
     let teRaw = headerValue(headers, "transfer-encoding").toLowerAscii()
     let connHdr = headerValue(headers, "connection").toLowerAscii()
@@ -931,9 +934,10 @@ proc streamGet*(pool: HttpPool; url: string;
   pool.releaseConnection(conn, reusable = reusable)
   return resp
 
-proc getEntireBody*(pool: HttpPool; url: string;
-                    extraHeaders: seq[(string, string)] = @[]):
-                      tuple[statusCode: int; body: seq[byte]] =
+proc getEntireResponse*(pool: HttpPool; url: string;
+                        extraHeaders: seq[(string, string)] = @[]):
+                          tuple[statusCode: int; body: seq[byte];
+                                headers: seq[(string, string)]] =
   ## Convenience for callers that DO need the whole body in RAM —
   ## manifests, ``/cache-info``. NOT used on the payload hot path.
   var sink: seq[byte] = @[]
@@ -944,5 +948,11 @@ proc getEntireBody*(pool: HttpPool; url: string;
     if chunk.len > 0:
       copyMem(addr sink[startLen], unsafeAddr chunk[0], chunk.len)
   let resp = streamGet(pool, url, cb, buf, extraHeaders)
-  result.statusCode = resp.statusCode
-  result.body = sink
+  (resp.statusCode, sink, resp.headers)
+
+proc getEntireBody*(pool: HttpPool; url: string;
+                    extraHeaders: seq[(string, string)] = @[]):
+                      tuple[statusCode: int; body: seq[byte]] =
+  ## ``getEntireResponse`` for a caller that needs no header.
+  let resp = getEntireResponse(pool, url, extraHeaders)
+  (resp.statusCode, resp.body)

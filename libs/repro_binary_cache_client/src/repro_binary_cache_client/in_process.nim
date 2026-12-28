@@ -77,6 +77,11 @@ type
       ## endpoint failed in another way (transport, trust, verification, a
       ## broken closure), so a miss that is not known to be an absence is
       ## never read as one.
+    evictedManifestHex*: string
+      ## With ``rootAbsent``: an endpoint said it evicted the root's entry,
+      ## and this is the BLAKE3 hex of the manifest it still stores (the
+      ## first such endpoint's). The key serves nothing but is not free: it
+      ## is its producer's, who names this digest to replace the entry.
 
   PublishInProcessRequest* = object
     ## M9.L.4-refactor Step A. Self-contained request carrying every
@@ -120,7 +125,8 @@ type
     ## replaces, sent as ``X-Repro-Replace-Manifest``. The server replaces an
     ## entry's manifest only when its own producer names it this way; empty
     ## publishes a new entry, or confirms the same content already there,
-    ## and is refused (``409``) over anything else.
+    ## and is refused (``409``) over anything else. For an entry the cache
+    ## evicted, ``evictedManifestName`` of the digest its 404 gave.
     replaceManifestDigestHex*: string
 
   PublishInProcessResult* = object
@@ -820,6 +826,7 @@ proc substituteInProcess*(rootEntryKeyHex: string;
   let idx = openClientIndex(storeRoot)
 
   var absentEverywhere = true
+  var evicted = ""
   for endpoint in endpoints:
     try:
       let plan = planClosure(ctx, pool, endpoint, rootEntryKeyHex)
@@ -835,6 +842,11 @@ proc substituteInProcess*(rootEntryKeyHex: string;
           allOk = false
           if outcome.trustRejected:
             result.trustRejected = true
+          # The cache may have evicted the root after it served the manifest:
+          # then it is absent, as it would have been a moment later. A
+          # dependency evicted that way is a broken closure either way.
+          if outcome.payloadMissing and step.entryKeyHex == rootEntryKeyHex:
+            raiseIfEvicted(pool, endpoint, rootEntryKeyHex)
           break
       if allOk:
         result.ok = true
@@ -863,6 +875,8 @@ proc substituteInProcess*(rootEntryKeyHex: string;
       # Model").
       if absentEverywhere:
         result.reason = "endpoint " & endpoint.baseUrl & ": " & e.msg
+      if evicted.len == 0:
+        evicted = e.evictedManifestHex
       continue
     except CatchableError as e:
       absentEverywhere = false
@@ -870,6 +884,8 @@ proc substituteInProcess*(rootEntryKeyHex: string;
       continue
   # Fall-through: every endpoint failed.
   result.rootAbsent = absentEverywhere
+  if absentEverywhere:
+    result.evictedManifestHex = evicted
   if result.reason.len == 0:
     result.reason = "no endpoint produced a usable manifest"
 

@@ -28,6 +28,7 @@
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
+import repro_test_support/cache_relay
 import std/[algorithm, httpclient, net, options, os, osproc, strutils, times,
   unittest]
 
@@ -205,19 +206,30 @@ proc ensureServer() =
   doAssert waitForListener(srvProc, port), "binary cache server did not start"
   baseUrl = "http://127.0.0.1:" & $port
 
-proc startOtherServer(): tuple[process: Process, url: string] =
+proc startOtherServer(): tuple[process: Process, url, root: string] =
   ## A second cache server with a root of its own, for the cases where a
   ## producer trusts more than one cache.
   ensureServer()
   let port = pickPort()
+  result.root = TmpDir / ("other-server-" & $port)
   result.process = startProcess(absolutePath(ServerBinary),
-    args = @["--root=" & TmpDir / ("other-server-" & $port),
+    args = @["--root=" & result.root,
              "--listen=127.0.0.1:" & $port],
     options = {poStdErrToStdOut})
   if not waitForListener(result.process, port):
     stopServer(result.process)
     doAssert false, "second binary cache server did not start"
   result.url = "http://127.0.0.1:" & $port
+
+proc payloadFiles(serverRoot: string): seq[string] =
+  for path in walkDirRec(serverRoot / "store" / "cas" / "blake3"):
+    result.add(path)
+
+proc evict(payloads: seq[string]) =
+  ## Leaves the server as its soft-cap sweep does: the payload files gone,
+  ## the manifests kept.
+  doAssert payloads.len > 0
+  for path in payloads: removeFile(path)
 
 proc missed(trace, id: string): bool =
   ## Whether the portable lookup of action `id` was made and found nothing.
@@ -738,6 +750,114 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     # Only slot 0 was written: a consumer that trusts the key finds its
     # one path set, where every one of the sixteen slots used to be filled.
     check remoteCandidatePathSets(remote("untrusted-own-check"), weak).len == 1
+
+  test "a slot the cache evicted from another producer is passed over":
+    # The slot serves nothing, but it stays its producer's: the second
+    # producer cannot fill it, publishes to the next one, and a lookup walks
+    # past the evicted slot to find it.
+    let server = startOtherServer()
+    defer: stopServer(server.process)
+    let otherKp = peerAuth.generateKeypair()
+    proc on(label: string): MemoRemote =
+      result = remote(label)
+      result.endpoints = @[SubstituteEndpoint(baseUrl: server.url,
+        trustedSigners: @[kp.publicKey, otherKp.publicKey], priority: 30)]
+      result.publishEndpoint = server.url
+    let p = project("evicted-other", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "first")
+    let weak = repeat('5', 64)
+    let first = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    require publishMemo(on("evicted-other-1"), rootsOf(p), first).slot == 0
+    evict(payloadFiles(server.root))
+    writeFile(p / "src" / "main.h", "")
+    writeFile(p / "out" / "o.txt", "second")
+    let second = recordFor(p, weak, "out/o.txt",
+      reads = @["src/main.c", "src/main.h"])
+    var producer = on("evicted-other-2")
+    producer.keypair = otherKp
+    let published = publishMemo(producer, rootsOf(p), second)
+    checkpoint(published.reason)
+    check published.ok
+    check published.slot == 1
+    let found = lookupRemoteMemo(on("evicted-other-c"), rootsOf(p), weak)
+    checkpoint(found.reason)
+    check found.hit.isSome
+    if found.hit.isSome:   # `require` would end the program and hide later cases
+      check found.hit.get().strongHex == second.strongHex
+
+  test "a producer fills its own evicted slot again":
+    let server = startOtherServer()
+    defer: stopServer(server.process)
+    proc on(label: string): MemoRemote =
+      result = remote(label)
+      result.endpoints[0].baseUrl = server.url
+      result.publishEndpoint = server.url
+    let p = project("evicted-own", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "first")
+    let weak = repeat('6', 64)
+    let first = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    require publishMemo(on("evicted-own-1"), rootsOf(p), first).slot == 0
+    let firstPayloads = payloadFiles(server.root)
+    writeFile(p / "src" / "main.h", "")
+    writeFile(p / "out" / "o.txt", "second")
+    let second = recordFor(p, weak, "out/o.txt",
+      reads = @["src/main.c", "src/main.h"])
+    require publishMemo(on("evicted-own-2"), rootsOf(p), second).slot == 1
+    # Slot 0 evicted: a path set slot 1 holds already is not written again.
+    evict(firstPayloads)
+    check publishMemo(on("evicted-own-3"), rootsOf(p), second).slot == 1
+    check remoteCandidatePathSets(on("evicted-own-4"), weak).len == 1
+    # Both evicted: the first one takes another path set, by naming the
+    # manifest the cache kept.
+    evict(payloadFiles(server.root))
+    let again = publishMemo(on("evicted-own-5"), rootsOf(p), second)
+    checkpoint(again.reason)
+    check again.ok
+    check again.slot == 0
+    let found = lookupRemoteMemo(on("evicted-own-c"), rootsOf(p), weak)
+    checkpoint(found.reason)
+    check found.hit.isSome
+    if found.hit.isSome:   # `require` would end the program and hide later cases
+      check found.hit.get().strongHex == second.strongHex
+
+  test "an evicted slot filled again meanwhile is not written over":
+    # Another host with the same producer key restores slot 0, and is told it
+    # is its own, after this publisher read the slot as evicted and before its
+    # publish arrives.
+    let server = startOtherServer()
+    defer: stopServer(server.process)
+    proc on(label: string; url = server.url): MemoRemote =
+      result = remote(label)
+      result.endpoints[0].baseUrl = url
+      result.publishEndpoint = url
+    let p = project("evicted-race", "int main;\n")
+    createDir(p / "out")
+    writeFile(p / "out" / "o.txt", "first")
+    let weak = repeat('7', 64)
+    let first = recordFor(p, weak, "out/o.txt", reads = @["src/main.c"])
+    require publishMemo(on("evicted-race-1"), rootsOf(p), first).slot == 0
+    let firstPayloads = payloadFiles(server.root)
+    var moves: seq[tuple[source, dest: string]]
+    for i, path in firstPayloads:
+      let kept = TmpDir / ("evicted-race-" & $i)
+      copyFile(path, kept)
+      moves.add((source: kept, dest: path))
+    evict(firstPayloads)
+    writeFile(p / "src" / "main.h", "")
+    writeFile(p / "out" / "o.txt", "second")
+    let second = recordFor(p, weak, "out/o.txt",
+      reads = @["src/main.c", "src/main.h"])
+    let relay = startCacheRelay(server.url, rmBeforeFirstReplacement, moves)
+    let published = publishMemo(on("evicted-race-2", relay.url), rootsOf(p),
+      second)
+    checkpoint(published.reason)
+    check relay.fired
+    check published.ok
+    check published.slot == 1
+    # Both path sets are there; the restored one was not replaced.
+    check remoteCandidatePathSets(on("evicted-race-3"), weak).len == 2
 
   test "an occupied slot that cannot be read is not written over":
     # Slot 0 holds one producer's path set. A second producer, whose

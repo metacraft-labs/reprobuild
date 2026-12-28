@@ -414,19 +414,24 @@ proc cacheGenKey*(): int =
   echo pubHex
   return 0
 
-proc currentManifestDigestHex(baseUrl, hex: string): string =
+proc currentManifestDigestHex(baseUrl, hex: string):
+    tuple[digest: string, evicted: bool] =
   ## The BLAKE3 hex of the manifest envelope the cache at ``baseUrl`` holds
   ## for ``hex``, which a ``--replace`` publish names as the one it
-  ## replaces; empty when the cache holds none. Raises ``IOError`` when the
-  ## cache answers anything else.
+  ## replaces; empty when the cache holds none. An entry the cache evicted
+  ## answers 404 but still has its manifest, whose digest the answer carries
+  ## (``EvictedManifestHeader``). Raises ``IOError`` when the cache answers
+  ## anything else.
   let client = newCacheHttpClient(baseUrl, 15_000)
   defer: client.close()
   let resp = client.get(baseUrl & "/manifests/" & hex)
   case int(resp.code)
   of 200:
-    blake3.digest(resp.body).toHex()
+    (blake3.digest(resp.body).toHex(), false)
   of 404:
-    ""
+    let digest = evictedManifestDigest(
+      resp.headers.getOrDefault(EvictedManifestHeader))
+    (digest, digest.len > 0)
   else:
     raise newException(IOError, "publish --replace: reading the current " &
       "manifest of " & hex & " failed: HTTP " & $resp.code)
@@ -466,14 +471,16 @@ proc publish(args: PublishArgs): int =
       except CatchableError as e:
         stderr.writeLine(e.msg)
         return 1
-    else: ""
+    else: ("", false)
   let req = PublishInProcessRequest(
     entryKeyHex: args.entryKeyHex,
     prefixDir: args.prefixDir,
     identity: idy,
     endpoint: defaultCacheUrl(),
     keypair: kp,
-    replaceManifestDigestHex: replaced)
+    replaceManifestDigestHex:
+      (if replaced.evicted: evictedManifestName(replaced.digest)
+       else: replaced.digest))
   let res = publishInProcess(req)
   if not res.ok:
     stderr.writeLine(res.error)
@@ -490,7 +497,7 @@ proc publish(args: PublishArgs): int =
   if res.outcome == "unchanged":
     echo "unchanged: this producer had already published the same content"
   elif res.outcome == "replaced":
-    echo "replaced manifest blake3:", replaced
+    echo "replaced manifest blake3:", replaced.digest
   # What a substitute-only profile edge pins (`expectedOutputDigest`): the
   # raw archive's digest, printed so the producer never computes it by
   # hand and never hashes a near-identical archive from another packer.

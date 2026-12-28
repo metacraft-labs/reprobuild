@@ -14,8 +14,11 @@ The eviction policy enforces two caps:
 
   * **Soft cap (default 50 GiB).** After every successful publish,
     if the on-disk footprint exceeds this value the policy evicts
-    the oldest unpinned blobs (by mtime ascending) until the
-    footprint is back below cap. The sweep (`enforceSoftCap` in
+    the least recently used unpinned blobs (see "LRU ordering")
+    until the footprint is back below cap. The payloads of the entry
+    just published are never evicted by the sweep that publish runs,
+    so an entry larger than the soft cap leaves the cache over it
+    until a later publish. The sweep (`enforceSoftCap` in
     `libs/repro_binary_cache_server/src/repro_binary_cache_server/server.nim`)
     runs at the end of the publish, before its response, so the
     next request sees a cache back under the cap. It does not yield
@@ -24,11 +27,13 @@ The eviction policy enforces two caps:
     handler opens the blob before it answers.
   * **Hard cap (default 100 GiB).** Synchronous. The publish handler
     rejects an incoming write whose projected post-publish footprint
-    would exceed this value. The producer sees a structured `507
+    would exceed this value, after a soft-cap sweep if the cache was
+    over that cap. The producer sees a structured `507
     Insufficient Storage` response. The projection is conservative:
     the handler sums the byte sizes of the multipart `payload` parts
-    BEFORE any `storeCasBlob` call, so a rejection leaves the
-    on-disk footprint unchanged. The conservativeness double-counts
+    BEFORE any `storeCasBlob` call, so a rejected publish stores
+    nothing; the sweep that preceded the rejection may have evicted
+    other entries down to the soft cap. The conservativeness double-counts
     a duplicate payload that is already in the CAS — this is
     intentional, so an attacker can't trickle-publish duplicates to
     keep the daemon arbitrarily close to its hard cap without
@@ -52,15 +57,57 @@ this).
 
 ## LRU ordering
 
-The policy uses each CAS blob's filesystem **mtime** as the
-last-access proxy. This is deliberately conservative — atime is
-unreliable on Windows + on Linux mounted with `noatime` (a common
-SSD-life optimisation). On both platforms `mtime` is set when the
-blob is written, then refreshed by `touchBlob` whenever a successful
-substitute reads the blob. The eviction sweep walks the CAS shard
-directories once per call and sorts the per-blob list by mtime
-ascending; blobs are evicted from the head of the sorted list until
-the soft cap is met.
+Blobs are evicted in the order of their **last use**, least recent
+first. A blob's last use is the later of:
+
+  * the time it was written (its file's mtime), and
+  * its recorded use: a row in the `cas_use` table of the store index
+    (`<root>/store/index.db`), written by `touchCasBlob`.
+
+The server records a use when a client reads the blob
+(`GET /payloads/<digest>`) and when a producer publishes it again. It
+records at most one use per blob per minute
+(`PayloadUseResolutionSeconds` in `server.nim`), and a use that finds
+the index busy is dropped rather than delay the request. Reading a
+manifest is not a use of its payloads.
+
+File times do not carry uses. `atime` is unreliable on Windows and on
+Linux mounted with `noatime`, and a blob's `mtime` is never moved,
+because the store may share the file's inode with a build output whose
+times must not change.
+
+The sweep walks the CAS shard directories and reads the `cas_use` table
+once per call. Evicting a blob removes its row.
+
+## What the cache answers for an evicted entry
+
+Eviction removes payload blobs. An entry that names an evicted blob is
+**absent**: `GET /manifests/<key>` answers 404, as `GET
+/payloads/<digest>` does, so a client takes it for an ordinary miss and
+not for a damaged entry. When several entries share the evicted blob,
+all of them are absent. An entry that only depends on an evicted one
+(`depReferences`) stays served; pin an entry key to keep its whole
+closure.
+
+The manifest file stays under `manifests/`. It records which producer
+owns the entry key, and that outlasts the payload: another producer's
+publish of the key is still refused (409), so filling the cache is not a
+way to take over somebody's entry. The producer itself may publish the
+entry again:
+
+  * the same content restores it (`unchanged`);
+  * different content replaces it (`replaced`), as for an entry that is
+    served, only when the publish names the stored manifest. The 404
+    carries that manifest's digest in `X-Repro-Evicted-Manifest`, and
+    `repro cache publish --replace` sends it as `evicted:<digest>`. The
+    cache refuses that name when the entry has been restored in the
+    meantime. The old manifest is kept under `replaced/`.
+
+To give the key to another producer, remove the manifest file.
+
+The soft cap does not count manifests, and no sweep removes them, so
+`manifests/` grows with the number of entry keys ever published. A
+manifest is a few hundred bytes plus 32 per dependency.
 
 ## Pin protection
 
@@ -73,9 +120,9 @@ A line may also be a payload's BLAKE3 digest, which pins that blob
 alone. The daemon reads the pin list named by
 `REPRO_BINARY_CACHE_PIN_LIST` and resolves the closures
 (`resolvePins` in `index.nim`) at every sweep, and an eviction sweep
-never removes a blob in a pinned closure, even when it is the oldest
-blob in the store. An entry key pinned before its entry is published
-protects the entry from the first sweep after it is.
+never removes a blob in a pinned closure, even when it is the least
+recently used blob in the store. An entry key pinned before its entry is
+published protects the entry from the first sweep after it is.
 
 `REPRO_BINARY_CACHE_PIN_LIST` may name a directory instead of a file:
 every regular file in it whose name does not start with `.` is a pin
@@ -110,8 +157,8 @@ To pin a new entry:
      file by a rename, so a sweep never reads half of it.
 
 To unpin an entry: delete its line from `pinned-entries.txt`. The next
-eviction sweep may evict the entry if it is now the oldest unpinned
-blob and the cap is exceeded.
+eviction sweep may evict the entry if it is now the least recently used
+unpinned blob and the cap is exceeded.
 
 ## Monitoring
 
@@ -124,7 +171,7 @@ LruEvictionReport
   evictedCount      int
   evictedBytes      int64
   evictedKeys       seq[string]    # hex digests evicted (in order)
-  skippedPinned     int            # count of pinned-blob skips
+  skippedPinned     int            # pinned, or just published, and kept
 ```
 
 The daemon logs this report to stderr at INFO level after every
@@ -154,6 +201,9 @@ provisioning.
     the policy implementation.
   * `libs/repro_local_store/tests/t_a4_p4_eviction.nim` — the unit
     test gate.
+  * `libs/repro_binary_cache_server/tests/t_soft_cap_evicts_least_recently_used_whole_entries.nim`
+    — the order, and what is served and may be published after an
+    eviction, against a real server.
   * `tests/integration/binary_cache/t_a4_p5_parallel_closure.sh` —
     the integration gate for the parallel-build workload that the
     eviction policy keeps tractable in production.

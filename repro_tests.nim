@@ -2401,6 +2401,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "no other source shares its compile options"),
   TestSpec(
+    source: "libs/repro_binary_cache_server/tests/t_soft_cap_evicts_least_recently_used_whole_entries.nim",
+    binary: "build/test-bin/t_soft_cap_evicts_least_recently_used_whole_entries",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let root = suiteRoot(\"soft-cap-lru-\")"),
+  TestSpec(
     source: "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
     binary: "build/test-bin/t_start_binds_before_it_returns",
     defines: @[],

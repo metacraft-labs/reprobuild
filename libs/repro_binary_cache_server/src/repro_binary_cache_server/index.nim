@@ -87,9 +87,11 @@ type
       ## payload that would push the on-disk footprint past
       ## ``hardCapBytes`` is rejected with HTTP 507. Soft-cap
       ## eviction (``server.enforceSoftCap``) runs at the end of each
-      ## successful publish, before the next request is served. Both caps are zero-disabled when
-      ## ``softCapBytes`` / ``hardCapBytes`` is 0 (test harnesses
-      ## that don't want cap behaviour).
+      ## successful publish, before the next request is served, and before
+      ## a publish is refused for the hard cap; it evicts the least
+      ## recently used payloads first. Both caps are
+      ## zero-disabled when ``softCapBytes`` / ``hardCapBytes`` is 0 (test
+      ## harnesses that don't want cap behaviour).
     pinListPath*: string
       ## Optional pin source: a file, or a directory whose regular files
       ## are each a pin list (``loadPinSource``). When non-empty, the
@@ -566,6 +568,25 @@ proc payloadExists*(s: BinaryCacheServerState;
   ## Cheap presence check — used by ``GET /payloads/<hex>`` to map a
   ## missing payload to ``Http404``.
   result = fileExists(s.store.casPath(digest))
+
+proc entryEvicted*(s: BinaryCacheServerState;
+                   m: BinaryCacheManifest): bool =
+  ## True when a payload ``m`` names is gone, which is how the soft-cap sweep
+  ## leaves an entry: it cannot be served whole, so the cache answers for it
+  ## as for an entry it does not hold (``recipes/cache/EVICTION-POLICY.md``).
+  ## A payload file lost in any other way reads the same.
+  ##
+  ## The manifest file itself stays. It is the only record of which producer
+  ## owns the entry key, and an entry that lost it could be published by any
+  ## other allowed key -- which could bring that about by filling the cache.
+  ## Asked at each request rather than recorded by the sweep, so it needs no
+  ## map from payloads to the manifests naming them, holds for a payload
+  ## several entries share and for entries evicted before this rule existed,
+  ## and ends by itself when a publish restores the payload.
+  for payload in m.payloads:
+    if not fileExists(payloadCasPathFor(s, payload)):
+      return true
+  false
 
 proc payloadDigestFromHex*(hex: string): PrefixIdBytes =
   let d = hexToDigest(hex)
