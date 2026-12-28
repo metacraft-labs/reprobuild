@@ -151,7 +151,14 @@ when defined(linux):
   proc aclGrantsModify(fd: cint): bool = false
     ## Linux ACL entries are bounded by the mask (``hasAccessAcl``).
 elif defined(macosx):
-  type AclT = pointer
+  # The types of <sys/acl.h> by name: C gets their addresses, and Clang 23
+  # rejects a `void **` or an `int *` in their place.
+  type
+    AclT = pointer
+    AclEntry {.importc: "acl_entry_t", header: "<sys/acl.h>".} = distinct pointer
+    AclPermset {.importc: "acl_permset_t",
+                 header: "<sys/acl.h>".} = distinct pointer
+    AclTag {.importc: "acl_tag_t", header: "<sys/acl.h>".} = distinct cint
   var
     aclTypeExtended {.importc: "ACL_TYPE_EXTENDED", header: "<sys/acl.h>".}: cint
     aclFirstEntry {.importc: "ACL_FIRST_ENTRY", header: "<sys/acl.h>".}: cint
@@ -166,13 +173,13 @@ elif defined(macosx):
     aclChangeOwner {.importc: "ACL_CHANGE_OWNER", header: "<sys/acl.h>".}: cint
   proc c_acl_get_fd_np(fd: cint; kind: cint): AclT
     {.importc: "acl_get_fd_np", header: "<sys/acl.h>".}
-  proc c_acl_get_entry(acl: AclT; entryId: cint; entry: ptr pointer): cint
+  proc c_acl_get_entry(acl: AclT; entryId: cint; entry: ptr AclEntry): cint
     {.importc: "acl_get_entry", header: "<sys/acl.h>".}
-  proc c_acl_get_tag_type(entry: pointer; tag: ptr cint): cint
+  proc c_acl_get_tag_type(entry: AclEntry; tag: ptr AclTag): cint
     {.importc: "acl_get_tag_type", header: "<sys/acl.h>".}
-  proc c_acl_get_permset(entry: pointer; permset: ptr pointer): cint
+  proc c_acl_get_permset(entry: AclEntry; permset: ptr AclPermset): cint
     {.importc: "acl_get_permset", header: "<sys/acl.h>".}
-  proc c_acl_get_perm_np(permset: pointer; perm: cint): cint
+  proc c_acl_get_perm_np(permset: AclPermset; perm: cint): cint
     {.importc: "acl_get_perm_np", header: "<sys/acl.h>".}
   proc c_acl_free(obj: pointer): cint
     {.importc: "acl_free", header: "<sys/acl.h>".}
@@ -193,14 +200,15 @@ elif defined(macosx):
     if acl == nil:
       return false
     defer: discard c_acl_free(acl)
-    var entry: pointer
+    var entry: AclEntry
     var which = aclFirstEntry
     while c_acl_get_entry(acl, which, addr entry) == 0:
       which = aclNextEntry
-      var tag: cint
-      if c_acl_get_tag_type(entry, addr tag) != 0 or tag != aclExtendedAllow:
+      var tag: AclTag
+      if c_acl_get_tag_type(entry, addr tag) != 0 or
+          cint(tag) != aclExtendedAllow:
         continue
-      var perms: pointer
+      var perms: AclPermset
       if c_acl_get_permset(entry, addr perms) != 0:
         return true                  # unreadable: assume the worst
       for perm in [aclAddFile, aclAddSubdirectory, aclDeleteChild, aclDelete,
