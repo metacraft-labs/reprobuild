@@ -70,7 +70,7 @@ type
     state*: SessionState
     grants*: seq[Grant]
     epoch*: uint64
-    intents: HashSet[string] ## hex intent ids
+    intents: OrderedSet[string] ## hex intent ids, in capture order
     evidence: Table[string, EvidenceRecord]
       ## Results this session's executions produced, by hex result id. A
       ## plan may cite only these as evidence.
@@ -190,6 +190,7 @@ type
     of heIntentCaptured:
       intent*: Digest32
       text*: string
+      context*: seq[ContextEntry]
 
   PlanReceipt* = object
     planId*: Digest32
@@ -345,7 +346,9 @@ proc persistBestEffort(h: Host) =
     discard
 
 proc loadState(h: Host) =
-  let v = decodeRecord(readFile(h.statePath).toBytes)
+  # The state is this host's own file and grows with its sessions' history,
+  # so the bound of a frame does not apply to it.
+  let v = decodeRecord(readFile(h.statePath).toBytes, maxBytes = high(int))
   for e in asArray(v.field("sessions"), "sessions", MaxSessionsPerUser * 64):
     var s = Session(id: asText(e.field("id"), "id"),
       provider: asText(e.field("provider"), "provider"),
@@ -356,7 +359,7 @@ proc loadState(h: Host) =
       expiresAt: int64(asUInt(e.field("expires"), "expires")))
     for g in asArray(e.field("grants"), "grants", MaxGrantsPerSession):
       s.grants.add parseGrant(asText(g, "grant"))
-    for i in asArray(e.field("intents"), "intents", 1 shl 16):
+    for i in asArray(e.field("intents"), "intents", high(int)):
       s.intents.incl asText(i, "intent")
     let desktop = e.field("desktop")
     if not desktop.isNil:
@@ -383,9 +386,20 @@ proc loadState(h: Host) =
       package: asText(e.field("package"), "package"),
       root: asText(e.field("root"), "root"))
     h.workspaces[w.id] = w
-  for e in asArray(v.field("intents"), "intents", 1 shl 16):
-    let i = decodeIntent(asBytes(e, "intent").toBytes)
-    h.intentsById[intentId(i).hex] = i
+  for e in asArray(v.field("intents"), "intents", high(int)):
+    # An intent this host cannot read (one an earlier form of the protocol
+    # wrote) is not restored; a plan that cites it refuses.
+    try:
+      let i = decodeIntent(asBytes(e, "intent").toBytes)
+      h.intentsById[intentId(i).hex] = i
+    except AgentRefusal:
+      discard
+  for s in h.sessions.values:
+    var known: OrderedSet[string]
+    for hex in s.intents:
+      if h.intentsById.hasKey(hex):
+        known.incl hex
+    s.intents = known
   for p in asArray(v.field("admitted"), "admitted", 1024):
     h.admitted.incl asText(p, "provider")
   h.counter = int(asUInt(v.field("counter"), "counter"))
@@ -635,34 +649,47 @@ proc createSession*(h: Host; conn: Connection; provider: string;
     (sid, secret)
 
 proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
-                    contextItems: seq[Grant] = @[]): Intent =
-  ## The consent surface captured the user's request. Context items must
-  ## be grants the session holds: an intent cannot smuggle context.
+                    contextItems: seq[ContextEntry] = @[]): Intent =
+  ## The consent surface captured the user's request. Context entries must
+  ## name grants the session holds, and the item captured under a
+  ## `context.file` grant exactly: an intent cannot smuggle context, and
+  ## its identity binds the contents the user selected.
   h.audited(conn, "intent", "capture"):
     conn.requireChannel(chConsent, "intent capture")
     h.requireOwnDesktop(conn, sessionId)
     if text.len > MaxIntentTextBytes:
       refuse(arBoundsExceeded, "intent text")
     let s = h.requireLive(sessionId)
-    for g in contextItems:
-      validateGrant(g)
-      if not s.holds(g):
-        refuse(arCapabilityNotHeld, "context item " & $g)
-      if g.kind == ckContextFile and not s.items.hasKey($g):
-        refuse(arUnknownTarget, "the file of " & $g &
-          " was not captured when the user selected it")
+    if contextItems.len > MaxGrantsPerSession:
+      refuse(arBoundsExceeded, "too many context entries")
+    for e in contextItems:
+      validateGrant(e.grant)
+      if not s.holds(e.grant):
+        refuse(arCapabilityNotHeld, "context item " & $e.grant)
+      if e.hasItem:
+        let hex = s.items.getOrDefault($e.grant)
+        if hex.len == 0:
+          refuse(arUnknownTarget, "the file of " & $e.grant &
+            " was not captured when the user selected it")
+        if e.item.hex != hex or e.digest != h.contextItems[hex].digest:
+          refuse(arUnknownTarget, "not the item captured under " & $e.grant)
+      elif e != ContextEntry(grant: e.grant):
+        refuse(arMalformed, "no item is captured under " & $e.grant)
     let intent = Intent(sessionId: sessionId, text: text,
-                        contextItems: sortedUnique(contextItems),
+                        contextItems: sortedEntries(contextItems),
                         capturedAt: h.clock())
     let iid = intentId(intent).hex
+    # Recorded first: an intent the log cannot take is refused, and must
+    # not reach the provider when it next attaches.
+    discard h.record(conn, "intent", "capture", "allowed", intent = iid)
     s.intents.incl iid
     s.lastIntent = iid
     s.plannedSinceIntent = false
     h.intentsById[iid] = intent
-    discard h.record(conn, "intent", "capture", "allowed", intent = iid)
     h.persist()
     h.emit(sessionId, HostEvent(kind: heIntentCaptured,
-                                intent: intentId(intent), text: text))
+                                intent: intentId(intent), text: text,
+                                context: intent.contextItems))
     intent
 
 proc canonicalContextPath(path: string): string =
@@ -722,23 +749,40 @@ proc contextItemOf*(h: Host; sessionId: string; grant: Grant): string =
   if h.sessions.hasKey(sessionId):
     result = h.sessions[sessionId].items.getOrDefault($grant)
 
-proc deliverContextItem*(h: Host; conn: Connection;
-                         itemIdHex: string): ContextItem =
+proc contextEntryOf*(i: ContextItem): ContextEntry =
+  ## The reference by which an intent cites a captured item.
+  ContextEntry(grant: i.grant, item: contextItemId(i), digest: i.digest)
+
+proc itemForFetch(h: Host; conn: Connection; sessionId,
+                  itemIdHex: string): ContextItem =
+  let s = h.attachedSession(conn)
+  if sessionId != s.id:
+    refuse(arNotAttached, "the connection is not attached to " & sessionId)
+  if not h.contextItems.hasKey(itemIdHex) or
+      h.contextItems[itemIdHex].sessionId != s.id or
+      not s.holds(h.contextItems[itemIdHex].grant):
+    refuse(arUnknownTarget, "no context item " & itemIdHex)
+  result = h.contextItems[itemIdHex]
+  discard h.record(conn, "context", "fetch", "allowed",
+                   grant = $result.grant, resultDigest = result.digest.hex)
+
+proc fetchContextItem*(h: Host; conn: Connection; sessionId,
+                       itemIdHex: string): ContextItem =
   ## Hand the attached provider one captured item, by id. Every delivery
   ## is audited; a resumed session receives the same item again. An item
-  ## of another session is unknown to this one, and one whose grant was
-  ## revoked is no longer held.
-  h.audited(conn, "context", "deliver"):
-    let s = h.attachedSession(conn)
-    if not h.contextItems.hasKey(itemIdHex) or
-        h.contextItems[itemIdHex].sessionId != s.id:
-      refuse(arUnknownTarget, "no context item " & itemIdHex)
-    let item = h.contextItems[itemIdHex]
-    if not s.holds(item.grant):
-      refuse(arCapabilityNotHeld, "context item " & $item.grant)
-    discard h.record(conn, "context", "deliver", "allowed",
-                     grant = $item.grant, resultDigest = item.digest.hex)
-    item
+  ## that does not exist, one of another session and one whose grant was
+  ## revoked are the same refusal, so an id tells a provider nothing about
+  ## other sessions.
+  h.audited(conn, "context", "fetch"):
+    h.itemForFetch(conn, sessionId, itemIdHex)
+
+proc fetchContextItem*(h: Host; conn: Connection;
+                       request: CborItem): ContextItem =
+  ## The same, from a `context.fetch` request. Its fields are read here, so
+  ## a malformed request is in the audit log like every other refused fetch.
+  h.audited(conn, "context", "fetch"):
+    h.itemForFetch(conn, asText(request.field("session"), "session"),
+                   asDigest(request.field("item"), "item").hex)
 
 proc showEvidence*(h: Host; conn: Connection; sessionId,
                    resultIdHex: string): EvidenceRecord =
@@ -940,6 +984,23 @@ proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
     discard h.record(conn, "session", "attach", "allowed",
                      reason = "attachment " & $s.attachGen)
     h.persist()
+
+proc attachedIntents*(h: Host; conn: Connection): seq[Intent] =
+  ## What a provider that just attached learns of its session: the intents,
+  ## in capture order, without the oldest when the list would exceed
+  ## `MaxAttachIntentsBytes`.
+  if not h.sessions.hasKey(conn.sessionId):
+    return
+  var room = MaxAttachIntentsBytes - 5 # the list's own header
+  for hex in h.sessions[conn.sessionId].intents:
+    result.add h.intentsById[hex]
+  var first = result.len
+  while first > 0:
+    room -= encodeDeterministic(encodeIntentEntry(result[first - 1])).len
+    if room < 0:
+      break
+    dec first
+  result = result[first .. ^1]
 
 proc submitPlan*(h: Host; conn: Connection; plan: Plan): PlanReceipt =
   h.audited(conn, "plan", "submit"):

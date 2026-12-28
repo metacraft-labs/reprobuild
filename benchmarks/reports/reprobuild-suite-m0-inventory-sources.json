@@ -2,8 +2,8 @@
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
     "nimTestBinaries": 3745,
-    "pureUnitConsolidationGroups": 111,
-    "pureUnitTests": 952,
+    "pureUnitConsolidationGroups": 109,
+    "pureUnitTests": 950,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
     "testEntries": 3811
   },
@@ -112,19 +112,6 @@
         "libs/repro_addon/tests/t_addon_engine_agent_tick_records.nim",
         "libs/repro_addon/tests/t_addon_late_recipient_key_pair.nim",
         "libs/repro_addon/tests/t_addon_operator_reviews_and_applies_an_agent_manifest.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "repro_agent_protocol"
-      ],
-      "owner": "libs/repro_agent_protocol",
-      "sources": [
-        "libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim",
-        "libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim"
       ],
       "targetOs": "soAny"
     },
@@ -1691,19 +1678,6 @@
       "targetOs": "soAny"
     },
     {
-      "count": 2,
-      "defines": [],
-      "dependencyShape": [
-        "repro_dsl_stdlib"
-      ],
-      "owner": "tests/unit",
-      "sources": [
-        "tests/unit/t_agent_harbor_activity_module.nim",
-        "tests/unit/t_sibling_source_paths_are_spelled_relative.nim"
-      ],
-      "targetOs": "soAny"
-    },
-    {
       "count": 11,
       "defines": [],
       "dependencyShape": [
@@ -2137,8 +2111,8 @@
     "classificationCounts": {
       "graph-fixture": 37,
       "integration": 2126,
-      "platform/destructive": 234,
-      "pure unit": 952,
+      "platform/destructive": 236,
+      "pure unit": 950,
       "unclassified": 462
     },
     "graphOwnedTestArtifacts": [
@@ -13233,7 +13207,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
       "sourceSuiteCount": 8,
-      "staticCaseCount": 28,
+      "staticCaseCount": 29,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13257,8 +13231,8 @@
     },
     {
       "binary": "build/test-bin/t_agent_protocol_conformance_vectors",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -13267,8 +13241,8 @@
       "owner": "libs/repro_agent_protocol",
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13302,7 +13276,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -73853,8 +73827,8 @@
     },
     {
       "binary": "build/test-bin/t_agent_harbor_activity_module",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -73864,7 +73838,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_agent_harbor_activity_module.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
