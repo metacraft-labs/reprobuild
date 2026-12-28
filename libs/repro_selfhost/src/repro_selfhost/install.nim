@@ -31,6 +31,7 @@ import std/[os, strutils]
 
 import repro_core/cli_images
 import repro_local_store
+import repro_lock
 
 import ../repro_selfhost
 
@@ -100,11 +101,11 @@ proc validateProviderNimTree(sourceDir: string) =
       "compile a provider; install the whole Nim distribution directory")
 
 proc realizePinnedTree(pkg: PinnedPackage;
-                       storeRoot, version, platform, sourceDir: string):
-    SelfInstallResult =
+                       storeRoot, version, platform, sourceDir: string;
+                       archive = LockedArchive()): SelfInstallResult =
   result.version = version
   result.platform = platform
-  result.storeAddress = storeAddressFor(pkg, version, platform)
+  result.storeAddress = imageAddressFor(pkg, version, platform, archive)
   let hint = pinnedStoreReceiptHint(pkg, version, result.storeAddress)
   let prefixId = prefixIdFor(pkg, version, result.storeAddress)
 
@@ -188,11 +189,13 @@ proc installSelfImage*(storeRoot, version, platform, sourceDir: string):
   realizePinnedTree(reprobuildPin(), storeRoot, version, platform, sourceDir)
 
 proc installPinnedImage*(pkg: PinnedPackage;
-                         storeRoot, version, platform, sourceDir: string):
-    SelfInstallResult =
+                         storeRoot, version, platform, sourceDir: string;
+                         archive = LockedArchive()): SelfInstallResult =
   ## Realize the image tree at ``sourceDir`` into the store as ``pkg``
   ## ``version`` for ``platform``, at the prefix a lock pinning exactly that
-  ## identity resolves to. Each package's tree is validated first.
+  ## identity resolves to. Each package's tree is validated first. For the
+  ## provider compiler, ``archive`` is the archive the lock pins the version
+  ## to: the caller states that the tree is what that archive holds.
   if pkg.name == SelfPackageName:
     return installSelfImage(storeRoot, version, platform, sourceDir)
   if version.len == 0:
@@ -204,7 +207,7 @@ proc installPinnedImage*(pkg: PinnedPackage;
       "repro self install: source tree does not exist: " & sourceDir)
   if pkg.name == ProviderNimPackageName:
     validateProviderNimTree(sourceDir)
-  realizePinnedTree(pkg, storeRoot, version, platform, sourceDir)
+  realizePinnedTree(pkg, storeRoot, version, platform, sourceDir, archive)
 
 proc attachPinRoot*(pkg: PinnedPackage; storeRoot, projectRoot: string;
                     prefixId: PrefixIdBytes): bool =
