@@ -80,7 +80,13 @@ Options (apply / plan):
                         /etc/reproos/configuration.nim
   --state-dir DIR       Override state directory. Default:
                         /var/lib/reproos (Linux), %LOCALAPPDATA%\\reproos (Windows)
-  --boot-dir DIR        Override the boot directory. Default: /boot
+  --boot-dir DIR        Write the boot menu to DIR/grub/grub.cfg. Default
+                        for apply: <state-dir>/boot, with a warning when
+                        GRUB does not read that menu. The kernels that
+                        apply records are placeholders, so do not name the
+                        /boot of a host that has to boot from it.
+                        Default for confirm, switch, rollback and watchdog:
+                        /boot (Linux), %LOCALAPPDATA%\reproos\boot (Windows)
   --runtime-dir DIR     Override the runtime directory. Default: /run/reproos
   --yes                 Skip the confirmation prompt.
   --activation-ts SECS  Override the activation timestamp (seconds since epoch).
@@ -329,9 +335,9 @@ proc cmdApply(args: ParsedArgs): int =
   echo "  manifest: " & recorded.manifestPath
   echo "  generation dir: " & recorded.generationDir
   echo "  staged-next flag: " & recorded.stagedNextPath
-  # Best-effort GRUB regen — write to a sibling dir under the
-  # configured boot-dir so test sandboxes see the menu produced. Real
-  # ReproOS apply also wires the file into /boot/grub/grub.cfg.
+  # Best-effort GRUB regen. Without --boot-dir the menu goes below the
+  # state directory, not to /boot: the recorded kernels are placeholders,
+  # and a menu made of them must not replace one that boots.
   let bootDir = if opts.bootDir.len > 0: opts.bootDir
                 else: recorded.generationDir / ".." / ".." / "boot"
   var grubCfgPath = bootDir / "grub" / "grub.cfg"
@@ -349,6 +355,10 @@ proc cmdApply(args: ParsedArgs): int =
     writeFile(grubCfgPath,
       generateGrubMenu(inputs, recorded.manifest.generationNumber))
     echo "  grub.cfg: " & grubCfgPath
+    if args.bootDir.len == 0:
+      let unread = unreadMenuWarning(grubCfgPath,
+        recorded.manifest.generationNumber)
+      if unread.len > 0: stderr.writeLine ToolName & ": " & unread
   except OSError as e:
     stderr.writeLine ToolName &
       ": warning: could not write grub.cfg at " & grubCfgPath &

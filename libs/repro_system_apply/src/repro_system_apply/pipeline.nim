@@ -218,7 +218,11 @@ type
                                         ## Tests override this to drop
                                         ## a generation tree under a
                                         ## sandbox.
-    bootDir*: string                    ## ``""`` -> ``/boot`` (Linux);
+    bootDir*: string                    ## ``""`` -> ``defaultBootDir()``.
+                                        ## The pipeline writes nothing
+                                        ## there; the caller writes the
+                                        ## menu, see
+                                        ## ``unreadMenuWarning``;
                                         ## tests override this to drop
                                         ## generated GRUB menus under a
                                         ## sandbox.
@@ -828,7 +832,8 @@ proc defaultStateDir(): string =
   else:
     "/var/lib/reproos"
 
-proc defaultBootDir(): string =
+proc defaultBootDir*(): string =
+  ## The folder in which GRUB normally finds ``grub/grub.cfg``.
   when defined(windows):
     let lad = getEnv("LOCALAPPDATA")
     if lad.len > 0: lad / "reproos" / "boot"

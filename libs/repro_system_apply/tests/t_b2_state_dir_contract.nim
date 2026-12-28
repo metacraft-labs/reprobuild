@@ -266,6 +266,40 @@ suite "B2 GRUB menu: titles and inputs":
     check gens[0].cmdline == "rw quiet"
     removeDir(state)
 
+proc writeMenu(bootDir: string): string =
+  result = bootDir / "grub" / "grub.cfg"
+  createDir(result.parentDir)
+  writeFile(result, "a menu")
+
+suite "B2 GRUB menu: where apply writes it":
+
+  test "a menu that GRUB does not read is reported":
+    let state = freshState("menu-elsewhere")
+    let written = writeMenu(state / "boot")
+    let read = writeMenu(state / "real-boot")
+    let warning = unreadMenuWarning(written, 7, state / "real-boot")
+    check ("written to " & written) in warning
+    check ("reads " & read) in warning
+    check "generation 7" in warning
+    check "placeholders" in warning
+    removeDir(state)
+
+  test "the menu that GRUB reads is not reported":
+    let state = freshState("menu-same")
+    let written = writeMenu(state / "boot")
+    check unreadMenuWarning(written, 7, state / "boot") == ""
+    # Nor under another spelling. `/` would resolve the "..", `&` does not.
+    let other = state & "/boot/../boot/grub/grub.cfg"
+    check other != written
+    check unreadMenuWarning(other, 7, state / "boot") == ""
+    removeDir(state)
+
+  test "a host on which GRUB has no menu gets the warning":
+    let state = freshState("menu-missing")
+    let written = writeMenu(state / "boot")
+    check unreadMenuWarning(written, 7, state / "none") != ""
+    removeDir(state)
+
 suite "B2 apply lock":
 
   test "a held lock makes a second acquisition time out with ESystemApplyBusy":

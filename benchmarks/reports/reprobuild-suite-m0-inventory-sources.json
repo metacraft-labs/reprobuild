@@ -38288,8 +38288,8 @@
       "owner": "libs/repro_system_apply",
       "requiresReproBinary": false,
       "source": "libs/repro_system_apply/tests/t_b2_state_dir_contract.nim",
-      "sourceSuiteCount": 6,
-      "staticCaseCount": 21,
+      "sourceSuiteCount": 7,
+      "staticCaseCount": 24,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

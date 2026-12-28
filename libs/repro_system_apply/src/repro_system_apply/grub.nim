@@ -39,6 +39,7 @@ import std/[algorithm, os, strutils, times]
 
 import ./booted
 import ./pipeline
+from repro_core/paths import extendedPath
 
 type
   GrubGenerationInput* = object
@@ -195,3 +196,22 @@ proc enumerateGenerations*(stateDir: string): seq[GrubGenerationInput] =
       initrdPath: path / "boot" / "initrd.img",
       cmdline: manifest.kernelCmdline.parts.join(" "))
     result.add input
+
+# ---------------------------------------------------------------------------
+# Where the menu goes.
+# ---------------------------------------------------------------------------
+
+proc unreadMenuWarning*(menuPath: string; generation: int;
+                        grubBootDir = defaultBootDir()): string =
+  ## What to tell the operator when the menu that offers ``generation``
+  ## was written to ``menuPath`` and GRUB reads the one below
+  ## ``grubBootDir``. ``""`` when both are the same file.
+  let grubPath = grubBootDir / "grub" / "grub.cfg"
+  let same = try: sameFile(extendedPath(menuPath), extendedPath(grubPath))
+             except OSError: false   # GRUB has no menu yet
+  if same: return ""
+  "warning: the boot menu was written to " & menuPath &
+    ". GRUB normally reads " & grubPath & ", which was not changed, so the " &
+    "next boot may not start generation " & $generation & ". Do not copy " &
+    "the menu there: the kernels that apply records are placeholders and " &
+    "do not boot."

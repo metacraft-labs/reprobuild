@@ -34,7 +34,8 @@ These cases change nothing:
 - The boot menu does not start the staged generation by default, so it had
   no chance to boot: exit 7. `confirm` reads the menu in `/boot` unless
   `--boot-dir` names another folder. `apply` writes it to `<state>/boot`
-  unless `--boot-dir /boot` is given.
+  unless `--boot-dir` names another folder, and warns that GRUB does not
+  read it there.
 - Nothing says which generation booted, or another one did and it is not
   recorded in which boot the staging happened: exit 7. This is the first
   boot after an upgrade, if a `reproos-rebuild` that wrote neither had staged
