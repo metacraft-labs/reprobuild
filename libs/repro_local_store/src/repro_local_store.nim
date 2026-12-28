@@ -382,6 +382,17 @@ type
       ## ``enforced-lossy`` or ``observed`` result (SRE-M3, M3-b and M3-w1).
       ## ``nelUnstated`` for a sidecar written before the field (versions 1
       ## to 4).
+    undeclaredWrites*: string
+      ## What the execution wrote and left on disk that a portable record of
+      ## it would not carry, as a short text naming the first path, or ""
+      ## (v6). Putting the declared outputs and write roots back does not
+      ## make such a file, so no portable record may stand for the execution,
+      ## also not one derived from a later local hit, which cannot see it.
+    undeclaredWritesUnknown*: bool
+      ## True for a sidecar written before `undeclaredWrites` (versions 1 to
+      ## 5): an empty text there must not be read as "none". No portable
+      ## record is derived from it; the action's next run records one. Not
+      ## stored; derived from the version when decoded.
 
   ActionResultRecord* = object
     weakFingerprint*: ContentDigest
@@ -499,8 +510,39 @@ type
     # back-compat.
     hotRoot: string
 
+  ObservedDirectory = object
+    real: string
+      ## Where the directory is once every link on the way is followed.
+    names: HashSet[string]
+    paths: HashSet[string]
+      ## The observed paths directly in it.
+
+  ObservedNames = object
+    ## By which names a change can reach the paths in `entries`
+    ## (`invalidate`). Built at the first change, so a build that changes
+    ## nothing pays nothing. Names are in lower case: two spellings may differ
+    ## in case only where the file system does not tell them apart. Nothing
+    ## inside a package-store output is in here: once published, nothing in
+    ## one changes.
+    built: bool
+    last: Table[string, HashSet[string]]
+      ## The paths by their last component, and for a link by every name it
+      ## leads through as well.
+    directories: Table[string, ObservedDirectory]
+      ## The directories of those paths, as the paths spell them.
+    onTheWay: Table[string, HashSet[string]]
+      ## The keys of `directories` by each name on the way there: the
+      ## components as spelled, and those of every link followed.
+    existing: Table[string, HashSet[string]]
+      ## Directories that were seen to exist when a change was made in them,
+      ## with each name on the way there. What was remembered as absent there
+      ## has been forgotten.
+    existingNames: HashSet[string]
+      ## At least the names in `existing`.
+
   FileMetadataCache* = object
     entries: Table[string, FileMetadata]
+    names: ObservedNames
     storeEntryValidity: Table[string, bool]
       ## Whether a package-store output path is registered VALID, looked up
       ## once per entry for the life of this cache rather than once per
@@ -2348,10 +2390,161 @@ proc initFileMetadataCache*(): FileMetadataCache =
 proc clear*(cache: var FileMetadataCache) =
   cache.entries.clear()
   cache.storeEntryValidity.clear()
+  cache.names = ObservedNames()
+
+proc linkTarget(path: string): string =
+  ## What the symbolic link `path` holds, or "" when it is not one. Links are
+  ## not followed on Windows, where making one needs a privilege.
+  when defined(posix):
+    var buffer: array[4096, char]
+    let length = readlink(path.cstring, cast[cstring](addr buffer[0]),
+      buffer.len)
+    if length > 0:
+      result = newString(length)
+      copyMem(addr result[0], addr buffer[0], length)
+
+proc follow(start, path: string; names: var HashSet[string]): string =
+  ## Where `path`, read from the directory `start`, leads once every link is
+  ## followed, collecting each name on the way.
+  const separators = {'/', '\\'}
+  var pending: seq[string] = @[]
+  proc add(path: string) =
+    let parts = path.split(separators)
+    for i in countdown(parts.high, 0):
+      pending.add(parts[i])
+  result = start
+  add(path)
+  var links = 0
+  while pending.len > 0:
+    let part = pending.pop()
+    if part.len == 0 or part == ".":
+      continue
+    if part == "..":
+      result = result[0 ..< max(result.rfind('/'), 0)]
+      continue
+    names.incl(part.toLowerAscii())
+    let next = result & "/" & part
+    let target = if links < 40: linkTarget(next) else: ""
+    if target.len == 0:
+      result = next
+      continue
+    inc links
+    if target[0] == '/':
+      result = ""
+    add(target)
+
+proc splitLast(path: string): (string, string) =
+  ## The directory and the last component, without a separator at the end.
+  var stop = path.high
+  while stop > 0 and path[stop] in {'/', '\\'}:
+    dec stop
+  var start = stop
+  while start >= 0 and path[start] notin {'/', '\\'}:
+    dec start
+  (path[0 ..< max(start, 0)], path[start + 1 .. stop])
+
+proc index(names: var ObservedNames; path: string) =
+  if immutableStoreOutputPath(path).len > 0:
+    return
+  let (dir, last) = splitLast(path)
+  if not names.directories.hasKey(dir):
+    var directory = ObservedDirectory()
+    directory.real = follow("", dir, directory.names)
+    for name in directory.names:
+      names.onTheWay.mgetOrPut(name, initHashSet[string]()).incl(dir)
+    names.directories[dir] = directory
+  var leading = initHashSet[string]()
+  names.directories.withValue(dir, directory):
+    directory.paths.incl(path)
+    leading.incl(splitLast(follow(directory.real, last, leading))[1].
+      toLowerAscii())
+  for name in leading:
+    names.last.mgetOrPut(name, initHashSet[string]()).incl(path)
+
+proc remember(cache: var FileMetadataCache; path: string;
+              metadata: FileMetadata) =
+  cache.entries[path] = metadata
+  if cache.names.built:
+    cache.names.index(path)
+
+proc forgetAbsent(cache: var FileMetadataCache; name: string) =
+  ## Forget the paths that were found absent and that end in `name` or have it
+  ## on their way.
+  template forget(paths: HashSet[string]) =
+    for observed in paths:
+      cache.entries.withValue(observed, metadata):
+        if metadata.kind in {ffkMissing, ffkUnresolvedSymlink}:
+          absent.add(observed)
+  var absent: seq[string] = @[]
+  cache.names.last.withValue(name, paths):
+    forget(paths[])
+  cache.names.onTheWay.withValue(name, passed):
+    for directory in passed[]:
+      cache.names.directories.withValue(directory, observed):
+        forget(observed.paths)
+  for observed in absent:
+    cache.entries.del(observed)
 
 proc invalidate*(cache: var FileMetadataCache; path: string) =
+  ## Forget what was observed of anything that a change of `path` can reach,
+  ## under every name it may have been observed by. `path` was written or
+  ## removed; it may be a directory or a link, which others were read through.
+  ##
+  ## An entry left behind would be taken for the file as it is now, and a
+  ## reader looked up later would keep its old result. One forgotten without
+  ## need costs a new look. So names are compared, not paths: a path that ends
+  ## like `path`, or has that name on its way, is forgotten.
+  ##
+  ## Not reached: another hard link to the same file; what was read through a
+  ## link on Windows, where links are not followed; a Windows short name, or
+  ## letters beyond A to Z that differ in case; a file remembered as missing
+  ## in a package-store output that is published afterwards.
+  template names: untyped = cache.names
   cache.entries.del(path)
   cache.storeEntryValidity.del(path)
+  if not names.built:
+    names.built = true
+    for observed in cache.entries.keys:
+      names.index(observed)
+  var (dir, last) = splitLast(path)
+  last = last.toLowerAscii()
+  var reached: HashSet[string]
+  if names.last.pop(last, reached):
+    for observed in reached:
+      cache.entries.del(observed)
+  if names.onTheWay.pop(last, reached):
+    for passed in reached:
+      var directory: ObservedDirectory
+      if names.directories.pop(passed, directory):
+        for observed in directory.paths:
+          cache.entries.del(observed)
+  if last in names.existingNames:
+    # A directory that was removed or replaced, or a link pointed elsewhere.
+    var changed: seq[string] = @[]
+    for directory, way in names.existing:
+      if last in way:
+        changed.add(directory)
+    for directory in changed:
+      names.existing.del(directory)
+  # The directories above may exist only since this change, made for it, with
+  # nothing else to tell of it.
+  while dir.len > 0 and not names.existing.hasKey(dir):
+    let (above, name) = splitLast(dir)
+    if dirExists(extendedPath(dir)):
+      var way = initHashSet[string]()
+      discard follow("", dir, way)
+      names.existingNames.incl(way)
+      names.existing[dir] = way
+      cache.forgetAbsent(name.toLowerAscii())
+    dir = above
+
+proc observedNameCount*(cache: FileMetadataCache): int =
+  ## How many names are kept for `invalidate`. A path forgotten and observed
+  ## again must not add to them.
+  for paths in cache.names.last.values:
+    result += paths.len
+  for directories in cache.names.onTheWay.values:
+    result += directories.len
 
 proc metadataStats*(cache: FileMetadataCache): FileMetadataCacheStats =
   cache.stats
@@ -2423,7 +2616,7 @@ proc fingerprintMetadataImpl(path: string;
       inc cache[].stats.warmUnchanged
     else:
       inc cache[].stats.warmChanged
-  cache[].entries[path] = result
+  cache[].remember(path, result)
   processWarmFileMetadataEntries[path] = result
 
 proc fingerprintMetadata(path: string;
@@ -2653,7 +2846,7 @@ proc fingerprintRecordedMetadataImpl(path: string; recorded: FileMetadata;
       # become present. Deliberately NOT written to
       # `processWarmFileMetadataEntries`, which records what a run actually
       # OBSERVED; this run observed nothing here.
-      cache[].entries[path] = recorded
+      cache[].remember(path, recorded)
       return recorded
   inc cache[].stats.warmEntries
   inc cache[].stats.warmRevalidated
@@ -2663,7 +2856,7 @@ proc fingerprintRecordedMetadataImpl(path: string; recorded: FileMetadata;
     inc cache[].stats.warmUnchanged
   else:
     inc cache[].stats.warmChanged
-  cache[].entries[path] = result
+  cache[].remember(path, result)
   processWarmFileMetadataEntries[path] = result
 
 proc fingerprintRecordedMetadata(path: string; recorded: FileMetadata;
@@ -3381,11 +3574,12 @@ proc observedExecutionNames(raw: openArray[byte];
 
 const
   InputAccessMagic = "RBIA"
-  InputAccessVersion = 5'u16
+  InputAccessVersion = 6'u16
     ## v2 (campaign M17 chunk 1) appends the evidence level; v3 (chunk 2) the
     ## evidence source after it; v4 the host-bound reason after that; v5
-    ## (SRE-M3) the network enforcement level, one byte, after that.
-    ## Versions 1 to 4 still decode, with what they lack unstated.
+    ## (SRE-M3) the network enforcement level, one byte, after that; v6 the
+    ## undeclared writes after that.
+    ## Versions 1 to 5 still decode, with what they lack unstated.
     ## v2 (campaign M17) appends the execution's evidence level. A v1
     ## sidecar still decodes, with `elUnstated`.
   InputAccessFileExt* = ".acc"
@@ -3456,6 +3650,7 @@ proc encodeInputAccesses*(strongHex: string;
   result.writeString($accesses.evidenceSource)
   result.writeString(accesses.hostBoundReason)
   result.add(byte(ord(accesses.networkLevel)))
+  result.writeString(accesses.undeclaredWrites)
 
 proc decodeInputAccesses*(raw: openArray[byte]; strongHex: string):
     Option[InputAccesses] =
@@ -3470,7 +3665,8 @@ proc decodeInputAccesses*(raw: openArray[byte]; strongHex: string):
   try:
     var pos = 4
     let version = readU16Le(raw, pos)
-    if version notin [1'u16, 2'u16, 3'u16, 4'u16, InputAccessVersion]:
+    if version notin [1'u16, 2'u16, 3'u16, 4'u16, 5'u16,
+        InputAccessVersion]:
       return none(InputAccesses)
     if readString(raw, pos) != strongHex:
       return none(InputAccesses)
@@ -3497,6 +3693,10 @@ proc decodeInputAccesses*(raw: openArray[byte]; strongHex: string):
         return none(InputAccesses)
       accesses.networkLevel = NetworkEnforcementLevel(raw[pos])
       inc pos
+    if version >= 6'u16:
+      accesses.undeclaredWrites = readString(raw, pos)
+    else:
+      accesses.undeclaredWritesUnknown = true
     if pos != raw.len:
       return none(InputAccesses)
     some(accesses)
