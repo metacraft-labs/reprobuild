@@ -30,8 +30,9 @@
 
 import repro_test_support
 import repro_test_support/binary_cache_route
+import repro_test_support/owned_processes
 import repro_test_support/reasoned_skip
-import std/[os, osproc, strtabs, strutils, tables, tempfiles, unittest]
+import std/[os, osproc, strtabs, strutils, tables, tempfiles, times, unittest]
 
 import repro_core/[ambient_execution, remedy_words, source_root]
 import repro_dev_env_engine/directory_trust
@@ -345,11 +346,19 @@ suite "pins and git hooks":
         repo = root / "repo"
         remote = root / "remote.git"
         logs = root / "cache"
-        settings = {"HOME": root / "home", "XDG_CONFIG_HOME": root / "config",
+        sessions = root / "sessions"
+        recorded = installSetsidRecorder(root / "recorder", sessions,
+          uncontrolledFindExe("setsid"))
+        settings = {"PATH": root / "recorder" & PathSep & getEnv("PATH"),
+          "HOME": root / "home", "XDG_CONFIG_HOME": root / "config",
           "XDG_CACHE_HOME": logs, "XDG_DATA_HOME": root / "data",
           "XDG_STATE_HOME": root / "state", "REPRO_STORE_ROOT": root / "store",
           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
           "REPRO_NIM_COMPILER": "", "REPROBUILD_REPRO": repro}
+      # A commit that goes through detaches `repro hooks cache-push`, which
+      # writes below `root` after `git commit` has returned. It has to end
+      # before `root` is removed.
+      defer: discard stopRecordedSessions(sessions, graceMs = 30_000)
       for dir in ["home", "config", "cache", "data", "state", "store"]:
         createDir(root / dir)
       proc run(args: varargs[string]): CmdResult =
@@ -416,4 +425,13 @@ suite "pins and git hooks":
         let named = pushed.output[at ..< pushed.output.find('`', at)]
         requireOk("/bin/sh", "-c", named)
         check storeFiles(root) > before
-        check Message notin run(git, "commit", "-m", "more").output
+        let more = run(git, "commit", "-m", "more")
+        check more.code == 0
+        check Message notin more.output
+        # The recorder notes the session just after it has started, possibly
+        # after the commit has returned: wait for the note.
+        if recorded and more.code == 0:
+          let noteBy = epochTime() + 30.0
+          while recordedSessions(sessions).len == 0 and epochTime() < noteBy:
+            sleep(20)
+          check recordedSessions(sessions).len > 0
