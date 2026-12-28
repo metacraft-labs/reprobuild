@@ -3,8 +3,9 @@ Description=ReproOS confirm generation (B3 boot-success hook)
 Documentation=https://github.com/metacraft-labs/reprobuild/blob/dev/recipes/reproos-systemd-units/README.md
 # Confirm-generation runs ONLY after multi-user.target has been
 # reached. If the boot fails before multi-user.target, this unit
-# never fires, <state>/staged-next is left untouched, and the next
-# reboot picks up the GRUB boot-prev fallback (B2 + B3 wiring).
+# never fires and <state>/staged-next is left untouched. If GRUB fell
+# back to an older generation, this unit runs there; `confirm` sees that
+# from the kernel command line and does not promote the staged one.
 After=multi-user.target
 Requires=multi-user.target
 # We deliberately want this unit to run AFTER the watchdog has had a
@@ -18,10 +19,14 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/reproos-rebuild confirm
 # Pinned exit codes:
-#   0 -> confirmed (staged-next removed; <state>/current rotated)
-#   non-zero -> staged-next left in place; the next reboot will load
-#               the GRUB boot-prev fallback (= the previous-newest
-#               recorded generation).
+#   0 -> confirmed (staged-next removed; <state>/current rotated), or
+#        nothing to confirm in this boot
+#   7 -> not confirmed: another generation booted, so the staged one is
+#        given up; or it cannot be told whether the staged one had its
+#        chance, and nothing is changed
+#   other -> the state directory or the boot directory could not be
+#        written, or another apply holds the lock; staged-next is left
+#        in place and the next boot tries again
 # We intentionally do NOT use Restart= here. A one-shot confirm
 # failure should NOT be retried — the failure surface (manifest gone,
 # permission denied, ...) is operator-facing and surfaces via

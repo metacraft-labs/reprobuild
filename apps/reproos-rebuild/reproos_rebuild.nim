@@ -17,9 +17,10 @@
 ##     Plans without applying — emits the diff against the most
 ##     recent recorded generation. Useful in CI gates.
 ##
-##   * ``reproos-rebuild confirm [--state-dir DIR]``
+##   * ``reproos-rebuild confirm [--state-dir DIR] [--boot-dir DIR]``
 ##     Promotes the staged-next generation to ``current`` and
-##     clears ``staged-next``. The
+##     clears ``staged-next`` if it is the generation that booted. If
+##     another one booted, the staged one is given up. The
 ##     ``reproos-confirm-generation.service`` systemd unit runs
 ##     this on a successful boot; the integration tests invoke it
 ##     directly to simulate the boot promotion without a real
@@ -39,9 +40,19 @@
 ##   * 2: usage error.
 ##   * 3: apply aborted by the operator at the confirmation prompt.
 ##   * 4: state-directory I/O error.
+##   * 5: unknown target generation.
+##   * 6: another apply, switch, rollback, gc or confirm holds the lock of
+##     this state directory; from ``confirm`` also when another apply
+##     holds the lock of the whole host.
+##   * 7: ``confirm`` found a staged generation and did not promote it,
+##     because another generation booted or because nothing says which
+##     one did.
+##   * 8: ``switch``, ``rollback`` or ``watchdog`` changed nothing, because
+##     the new boot menu would have an entry that does not boot.
 
 import std/[os, strutils, times]
 
+from repro_core/file_lock import ELockTimeout
 import repro_system_apply
 import repro_system_rollback
 
@@ -54,7 +65,8 @@ Subcommands:
   apply       Parse the configuration, plan, apply, record a new generation.
   plan        Plan only (no apply); emit the diff against the latest generation.
   list        List recorded generations with current/staged markers.
-  confirm     Promote the staged-next generation to current (post-boot hook).
+  confirm     Promote the staged-next generation to current if it is the
+              one that booted (post-boot hook).
   grub        Emit the grub.cfg content for the recorded generations.
   switch <N>  Switch to generation N (live where possible, otherwise
               stage-for-reboot).
@@ -62,6 +74,10 @@ Subcommands:
   gc          Drop generation manifests older than --older-than=<duration>.
   repair      Surface incomplete/malformed generations.
   watchdog    Boot-failure auto-rollback primitive (systemd-unit wiring).
+              When switch, rollback or watchdog would write the boot
+              menu while a recorded generation has no real kernel or
+              initramfs, it changes nothing and exits with 8. `apply`
+              records only placeholders today.
   help        Show this help text.
   version     Show the version string.
 
@@ -70,13 +86,26 @@ Options (apply / plan):
                         /etc/reproos/configuration.nim
   --state-dir DIR       Override state directory. Default:
                         /var/lib/reproos (Linux), %LOCALAPPDATA%\\reproos (Windows)
-  --boot-dir DIR        Override the boot directory. Default: /boot
+  --boot-dir DIR        Write the boot menu to DIR/grub/grub.cfg. Default
+                        for apply: <state-dir>/boot, with a warning when
+                        GRUB does not read that menu. The kernels that
+                        apply records are placeholders, so do not name the
+                        /boot of a host that has to boot from it.
+                        Default for confirm, switch, rollback and watchdog:
+                        /boot (Linux), %LOCALAPPDATA%\reproos\boot (Windows)
   --runtime-dir DIR     Override the runtime directory. Default: /run/reproos
   --yes                 Skip the confirmation prompt.
   --activation-ts SECS  Override the activation timestamp (seconds since epoch).
                         Tests use this to produce deterministic manifest bytes.
   --skip-realize        Do not write per-package placeholder files.
                         Tests use this to keep the on-disk tree small.
+
+Options (confirm):
+  --cmdline-file PATH   Read the kernel command line from PATH instead of
+                        /proc/cmdline.
+  --boot-id-file PATH   Read the boot id from PATH instead of
+                        /proc/sys/kernel/random/boot_id.
+                        Tests use both to simulate a boot.
 
 Options (switch / rollback):
   --steps K             Rollback step count (default 1).
@@ -107,6 +136,8 @@ type
     stateDir: string
     bootDir: string
     runtimeDir: string
+    cmdlineFile: string          ## ``confirm --cmdline-file``
+    bootIdFile: string           ## ``confirm --boot-id-file``
     autoYes: bool
     activationTs: int64
     skipRealize: bool
@@ -127,6 +158,8 @@ proc parseArgs(): ParsedArgs =
   result.sub = args[0]
   result.activationTs = 0
   result.deadlineSeconds = 60
+  result.cmdlineFile = KernelCmdlinePath
+  result.bootIdFile = KernelBootIdPath
   var i = 1
   # ``switch <N>`` takes a positional generation number; consume it
   # before flag parsing.
@@ -164,6 +197,18 @@ proc parseArgs(): ParsedArgs =
         stderr.writeLine "reproos-rebuild: --runtime-dir requires a path"
         quit(2)
       result.runtimeDir = args[i]
+    of "--cmdline-file":
+      inc i
+      if i >= args.len:
+        stderr.writeLine "reproos-rebuild: --cmdline-file requires a path"
+        quit(2)
+      result.cmdlineFile = args[i]
+    of "--boot-id-file":
+      inc i
+      if i >= args.len:
+        stderr.writeLine "reproos-rebuild: --boot-id-file requires a path"
+        quit(2)
+      result.bootIdFile = args[i]
     of "--yes", "-y":
       result.autoYes = true
     of "--skip-realize":
@@ -246,6 +291,28 @@ proc renderDiff(d: SystemConfigDiff2): string =
     lines.add renderTransitionLine(t)
   lines.join("\n") & "\n"
 
+proc resolveStateDirFor(args: ParsedArgs): string =
+  if args.stateDir.len > 0: return args.stateDir
+  when defined(windows):
+    let lad = getEnv("LOCALAPPDATA")
+    if lad.len > 0: lad / "reproos"
+    else: getHomeDir() / "reproos-state"
+  else:
+    "/var/lib/reproos"
+
+proc switchAdvice(purpose, stateDir: string; generation: int): string =
+  ## How to stage ``generation`` for the next boot, and whether that works.
+  result = purpose & ", run '" & ToolName & " switch " & $generation &
+    " --force-reboot' and reboot."
+  if unbootableEntries(enumerateGenerations(stateDir)).len > 0:
+    result.add " That is refused while a recorded generation has no real " &
+      "kernel and initramfs, as now."
+
+proc dropAdvice(confirmed: int): string =
+  ## How to undo a staging. Without a confirmed generation there is no way.
+  if confirmed > 0:
+    result = " To drop it, run '" & ToolName & " switch " & $confirmed & "'."
+
 proc cmdApply(args: ParsedArgs): int =
   let cp = resolveConfigPath(args)
   let cfg = try:
@@ -268,6 +335,11 @@ proc cmdApply(args: ParsedArgs): int =
   if manifestsAreEquivalent(ctx.previousManifest, desired):
     echo "no-op: generation " & $ctx.previousManifest.generationNumber &
       " already matches the desired configuration"
+    for s in listGenerations(args.stateDir):
+      if s.number == ctx.previousManifest.generationNumber and
+         s.marker == gmNone:
+        echo "It is neither confirmed nor staged. " &
+          switchAdvice("To boot it", ctx.options.stateDir, s.number)
     return 0
   let diff = planTransitions(ctx.previousManifest, cfg)
   echo "Planned transitions:"
@@ -291,9 +363,9 @@ proc cmdApply(args: ParsedArgs): int =
   echo "  manifest: " & recorded.manifestPath
   echo "  generation dir: " & recorded.generationDir
   echo "  staged-next flag: " & recorded.stagedNextPath
-  # Best-effort GRUB regen — write to a sibling dir under the
-  # configured boot-dir so test sandboxes see the menu produced. Real
-  # ReproOS apply also wires the file into /boot/grub/grub.cfg.
+  # Best-effort GRUB regen. Without --boot-dir the menu goes below the
+  # state directory, not to /boot: the recorded kernels are placeholders,
+  # and a menu made of them must not replace one that boots.
   let bootDir = if opts.bootDir.len > 0: opts.bootDir
                 else: recorded.generationDir / ".." / ".." / "boot"
   var grubCfgPath = bootDir / "grub" / "grub.cfg"
@@ -311,6 +383,10 @@ proc cmdApply(args: ParsedArgs): int =
     writeFile(grubCfgPath,
       generateGrubMenu(inputs, recorded.manifest.generationNumber))
     echo "  grub.cfg: " & grubCfgPath
+    if args.bootDir.len == 0:
+      let unread = unreadMenuWarning(grubCfgPath,
+        recorded.manifest.generationNumber)
+      if unread.len > 0: stderr.writeLine ToolName & ": " & unread
   except OSError as e:
     stderr.writeLine ToolName &
       ": warning: could not write grub.cfg at " & grubCfgPath &
@@ -341,20 +417,56 @@ proc cmdPlan(args: ParsedArgs): int =
   0
 
 proc cmdConfirm(args: ParsedArgs): int =
-  let stateDir = if args.stateDir.len > 0: args.stateDir
-                 else:
-                   when defined(windows):
-                     let lad = getEnv("LOCALAPPDATA")
-                     if lad.len > 0: lad / "reproos"
-                     else: getHomeDir() / "reproos-state"
-                   else:
-                     "/var/lib/reproos"
-  let outcome = confirmStagedGeneration(stateDir)
-  if outcome.promoted:
-    echo "confirmed generation " & $outcome.generationNumber
-    return 0
-  echo "no staged-next generation; current pointer unchanged"
-  0
+  var co: ConfirmOptions
+  co.stateDir = args.stateDir
+  co.bootDir = args.bootDir
+  co.boot = readRunningBoot(args.cmdlineFile, args.bootIdFile)
+  let outcome = try:
+    confirmBootedGeneration(co)
+  except ESystemApplyBusy as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 6
+  except ELockTimeout as e:   # an IOError: the lock of the whole host
+    stderr.writeLine ToolName & ": " & e.msg
+    return 6
+  except IOError, OSError:
+    stderr.writeLine ToolName & ": could not settle the staged generation: " &
+      getCurrentExceptionMsg()
+    return 4
+  let staged = $outcome.generationNumber
+  # Templates, because only an exit with 7 needs them: reading the state
+  # again must not fail a promotion that is done.
+  template retry: string =
+    switchAdvice("To try it again", resolveStateDirFor(args),
+      outcome.generationNumber)
+  template drop: string =
+    dropAdvice(readCurrentGeneration(resolveStateDirFor(args)))
+  case outcome.kind
+  of ckPromoted:
+    echo "confirmed generation " & staged
+    0
+  of ckNothingStaged:
+    echo "no staged-next generation; current pointer unchanged"
+    0
+  of ckNotRebooted:
+    echo "generation " & staged & " is staged, but the system has not " &
+      "rebooted since; nothing to confirm yet"
+    0
+  of ckOtherGeneration:
+    stderr.writeLine ToolName & ": generation " & staged &
+      " did not boot: generation " & $outcome.bootedGeneration &
+      " is running instead. It is no longer staged. " & retry
+    7
+  of ckNotOffered:
+    stderr.writeLine ToolName & ": generation " & staged &
+      " is staged, but the boot menu does not start it by default; " &
+      "generation " & $outcome.bootedGeneration & " is running. " & retry & drop
+    7
+  of ckUnknownBoot:
+    stderr.writeLine ToolName & ": generation " & staged &
+      " is staged, but nothing says whether it was the one that booted; " &
+      "current pointer unchanged. " & retry & drop
+    7
 
 proc cmdGrub(args: ParsedArgs): int =
   let stateDir = if args.stateDir.len > 0: args.stateDir
@@ -375,15 +487,6 @@ proc cmdGrub(args: ParsedArgs): int =
                  best
   stdout.write generateGrubMenu(inputs, target)
   0
-
-proc resolveStateDirFor(args: ParsedArgs): string =
-  if args.stateDir.len > 0: return args.stateDir
-  when defined(windows):
-    let lad = getEnv("LOCALAPPDATA")
-    if lad.len > 0: lad / "reproos"
-    else: getHomeDir() / "reproos-state"
-  else:
-    "/var/lib/reproos"
 
 proc parseDuration(raw: string): Duration =
   ## Accept ``<int>[s|m|h|d]``. Bare integers are seconds. ``0`` is
@@ -447,6 +550,9 @@ proc cmdSwitch(args: ParsedArgs): int =
   except ESystemApplyBusy as e:
     stderr.writeLine ToolName & ": " & e.msg
     return 6
+  except EUnbootableMenu as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 8
 
 proc cmdRollback(args: ParsedArgs): int =
   var ro: RollbackOptions
@@ -466,6 +572,9 @@ proc cmdRollback(args: ParsedArgs): int =
   except ESystemApplyBusy as e:
     stderr.writeLine ToolName & ": " & e.msg
     return 6
+  except EUnbootableMenu as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 8
 
 proc cmdGc(args: ParsedArgs): int =
   if args.olderThan.len == 0:
@@ -534,6 +643,7 @@ proc cmdList(args: ParsedArgs): int =
     line.add "  packages=" & $s.packageCount
     line.add " services=" & $s.serviceCount
     line.add " users=" & $s.userCount
+    if s.didNotBoot: line.add "  (did not boot)"
     echo line
   echo ""
   echo "legend: * = current  > = staged-next"
@@ -558,6 +668,9 @@ proc cmdWatchdog(args: ParsedArgs): int =
   except ESystemApplyBusy as e:
     stderr.writeLine ToolName & ": " & e.msg
     return 6
+  except EUnbootableMenu as e:
+    stderr.writeLine ToolName & ": " & e.msg
+    return 8
 
 proc dispatch(): int =
   let args = parseArgs()

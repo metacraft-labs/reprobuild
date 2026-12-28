@@ -87,6 +87,7 @@ import repro_core/host_apply_lock
 from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
 
+import ./booted
 import ./errors
 import ./locks
 import ./lower
@@ -110,6 +111,10 @@ const
     ## next-boot-target but not yet promoted. The
     ## ``reproos-confirm-generation.service`` unit clears it after a
     ## successful boot.
+  StagedBootIdFileName* = "staged-next.boot-id"
+    ## ``<state>/staged-next.boot-id`` records the boot during which
+    ## ``staged-next`` was written. Only a later boot can have tried the
+    ## staged generation.
   CurrentSymlinkName* = "current"
     ## ``<state>/current`` — symbolic link (POSIX) or text file
     ## (Windows) that points at the **confirmed** active generation
@@ -213,7 +218,11 @@ type
                                         ## Tests override this to drop
                                         ## a generation tree under a
                                         ## sandbox.
-    bootDir*: string                    ## ``""`` -> ``/boot`` (Linux);
+    bootDir*: string                    ## ``""`` -> ``defaultBootDir()``.
+                                        ## The pipeline writes nothing
+                                        ## there; the caller writes the
+                                        ## menu, see
+                                        ## ``unreadMenuWarning``;
                                         ## tests override this to drop
                                         ## generated GRUB menus under a
                                         ## sandbox.
@@ -823,7 +832,8 @@ proc defaultStateDir(): string =
   else:
     "/var/lib/reproos"
 
-proc defaultBootDir(): string =
+proc defaultBootDir*(): string =
+  ## The folder in which GRUB normally finds ``grub/grub.cfg``.
   when defined(windows):
     let lad = getEnv("LOCALAPPDATA")
     if lad.len > 0: lad / "reproos" / "boot"
@@ -847,6 +857,24 @@ proc generationDirFor*(stateDir: string; number: int): string =
 
 proc stagedNextPathFor*(stateDir: string): string =
   stateDir / StagedNextFileName
+
+proc stagedBootIdPathFor*(stateDir: string): string =
+  stateDir / StagedBootIdFileName
+
+proc writeStagedNext*(stateDir: string; number: int;
+                      bootId = readRunningBoot().bootId) =
+  ## Flag generation ``number`` as the next one to boot. The boot id goes
+  ## first: a crash between the two writes then leaves an older flag that
+  ## counts as not tried yet, never one that counts as failed.
+  writeFile(extendedPath(stagedBootIdPathFor(stateDir)), bootId & "\n")
+  writeFile(extendedPath(stagedNextPathFor(stateDir)), $number & "\n")
+
+proc readStagedBootId*(stateDir: string): string =
+  ## The boot during which ``staged-next`` was written; ``""`` when it is
+  ## not recorded.
+  let path = stagedBootIdPathFor(stateDir)
+  if fileExists(extendedPath(path)):
+    result = readFile(extendedPath(path)).strip()
 
 proc currentPathFor*(stateDir: string): string =
   stateDir / CurrentSymlinkName
@@ -1113,15 +1141,15 @@ proc recordGeneration*(applyResult: ApplyResult;
   writeFile(extendedPath(result.manifestPath),
     serializeManifest(applyResult.desiredManifest))
   ensureDir(ctx.options.stateDir)
-  writeFile(extendedPath(result.stagedNextPath),
-    $applyResult.desiredManifest.generationNumber & "\n")
+  writeStagedNext(ctx.options.stateDir,
+    applyResult.desiredManifest.generationNumber)
 
 # ---------------------------------------------------------------------------
 # Confirm-generation step — promotes the staged generation to
-# ``current`` and clears ``staged-next``. Called by the
-# ``reproos-confirm-generation.service`` systemd unit after a
-# successful boot. Exposed publicly so the integration tests can
-# simulate the boot promotion without a real reboot.
+# ``current`` and clears ``staged-next`` when it is the generation that
+# booted. The ``reproos-confirm-generation.service`` systemd unit reaches
+# it through ``confirmBootedGeneration`` in ``repro_system_rollback``.
+# The caller says which generation booted, so tests can simulate a boot.
 # ---------------------------------------------------------------------------
 
 proc rotateCurrentPointer*(stateDir: string; genDir: string;
@@ -1185,27 +1213,70 @@ proc rotateCurrentPointer*(stateDir: string; genDir: string;
       moveFile(extendedPath(tmpPath), extendedPath(curPath))
   discard generationNumber  # carried for diagnostics; no-op here.
 
-proc confirmStagedGeneration*(stateDir: string): tuple[
-    promoted: bool, generationNumber: int] =
+type
+  ConfirmKind* = enum
+    ckNothingStaged = "nothing-staged"
+    ckPromoted = "promoted"
+    ckNotRebooted = "not-rebooted"     ## the generation was staged during
+                                       ## the running boot, so it has not
+                                       ## been tried yet
+    ckUnknownBoot = "unknown-boot"     ## nothing says which generation is
+                                       ## running, or another one is and
+                                       ## nothing says whether there was a
+                                       ## boot since the staging
+    ckOtherGeneration = "other-generation"
+                                       ## another generation booted after
+                                       ## this one was staged
+    ckNotOffered = "not-offered"       ## as above, but the boot menu did
+                                       ## not have the staged generation as
+                                       ## its default
+                                       ## (``confirmBootedGeneration``)
+
+  ConfirmResult* = object
+    kind*: ConfirmKind
+    generationNumber*: int             ## the staged generation; ``0``
+                                       ## under ``ckNothingStaged``
+    bootedGeneration*: int             ## what the running system says it
+                                       ## is; ``0`` when it says nothing
+
+proc promoted*(r: ConfirmResult): bool = r.kind == ckPromoted
+
+proc confirmStagedGeneration*(stateDir: string;
+                              boot: RunningBoot): ConfirmResult =
   ## Flip ``<state>/current`` to the staged generation's directory and
-  ## clear ``<state>/staged-next``. If no staged generation is
-  ## flagged, this is a no-op.
+  ## clear ``<state>/staged-next``, but only when ``boot`` says that this
+  ## generation is the one running. If no staged generation is flagged,
+  ## this is a no-op. Every other outcome leaves both files as they are.
   let stagedPath = stagedNextPathFor(stateDir)
   if not fileExists(extendedPath(stagedPath)):
-    return (promoted: false, generationNumber: 0)
+    return
   let raw = readFile(extendedPath(stagedPath)).strip()
   let n = try: parseInt(raw)
           except ValueError: 0
   if n <= 0:
     removeFile(extendedPath(stagedPath))
-    return (promoted: false, generationNumber: 0)
+    return
   let genDir = generationDirFor(stateDir, n)
   if not dirExists(extendedPath(genDir)):
     removeFile(extendedPath(stagedPath))
-    return (promoted: false, generationNumber: 0)
+    return
+  result.generationNumber = n
+  result.bootedGeneration = boot.generation
+  let stagedDuring = readStagedBootId(stateDir)
+  let bothKnown = stagedDuring.len > 0 and boot.bootId.len > 0
+  if bothKnown and stagedDuring == boot.bootId:
+    result.kind = ckNotRebooted
+    return
+  if boot.generation <= 0:
+    result.kind = ckUnknownBoot
+    return
+  if boot.generation != n:
+    # The staged generation missed its boot only if there was one.
+    result.kind = if bothKnown: ckOtherGeneration else: ckUnknownBoot
+    return
   rotateCurrentPointer(stateDir, genDir, n)
   removeFile(extendedPath(stagedPath))
-  (promoted: true, generationNumber: n)
+  result.kind = ckPromoted
 
 type
   RepairKind* = enum
