@@ -24,7 +24,7 @@ proc frame(payload: seq[byte]): seq[byte] =
 
 proc genesis(k: PeerKeypair; roles: set[Role]): seq[byte] =
   encodeEnvelope(entrySigned(KeyLogEntry(operation: klGenesis,
-    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: roles), @[k]))
+    algorithm: saEcdsaP256, publicKey: @(k.publicKey), roles: roles + {roleManage}), @[k]))
 
 proc manifest(name: string; k: PeerKeypair; parents: seq[Digest32] = @[]): seq[byte] =
   var env = newManifestEnvelope(Manifest(remixName: name, version: "1.0.0",
@@ -40,7 +40,12 @@ proc manifest(name: string; k: PeerKeypair; parents: seq[Digest32] = @[]): seq[b
 
 proc statement(kind: StatementKind; subject: Digest32; k: PeerKeypair): seq[byte] =
   var env = newStatementEnvelope(Statement(kind: kind, subjectKind: sbRelease,
-                                           subject: subject, issuer: kid(k)))
+                                           subject: subject,
+    issuer: (if kind in PersonalKinds: kid(k) else: default(Digest32)),
+    scope: (case kind
+      of skReview, skVouch, skAttestedInference: @["files"]
+      of skBuildEvidence: @["lock:" & toHex(d32(3)), "platform:x86_64-linux"]
+      else: @[])))
   env.signEnvelope(k)
   encodeEnvelope(env)
 
@@ -55,7 +60,8 @@ suite "Remix registry — role-checked statements":
     let reviewer = generateKeypair()
     let builder = generateKeypair()
     let stranger = generateKeypair()
-    for (k, roles) in [(author, {roleAuthor, roleReviewer}), (reviewer, {roleReviewer}),
+    for (k, roles) in [(author, {roleAuthor, roleReviewer, roleBuilder, roleAttestedInference}),
+                       (reviewer, {roleReviewer, roleAttestedInference}),
                        (builder, {roleBuilder}), (stranger, {roleAuthor})]:
       discard spool.deliver("i", frame(genesis(k, roles)))
     discard reg.tick()
@@ -84,6 +90,13 @@ suite "Remix registry — role-checked statements":
     # neither their release nor a descendant someone else built on it.
     check submit(statement(skReview, parentId, author)).refusal == rrForbiddenContent
     check submit(statement(skReview, childId, author)).refusal == rrForbiddenContent
+    # The same for a vouch and an attested review; what they built, they can show.
+    for kind in [skVouch, skAttestedInference]:
+      for id in [parentId, childId]:
+        check submit(statement(kind, id, author)).refusal == rrForbiddenContent
+      check submit(statement(kind, childId, reviewer)).admitted
+    check submit(statement(skAttestedInference, parentId, builder)).refusal == rrInactiveKey
+    check submit(statement(skBuildEvidence, parentId, author)).admitted
     # Policy kinds never come through the Boundary.
     check submit(statement(skVerdict, parentId, reviewer)).refusal == rrForbiddenContent
     # Two reviewers' identical judgements are two statements, both logged.
@@ -93,7 +106,7 @@ suite "Remix registry — role-checked statements":
     check submit(statement(skReview, parentId, second)).admitted
     # Claiming another key as issuer is refused.
     var forged = newStatementEnvelope(Statement(kind: skReview, subjectKind: sbRelease,
-      subject: parentId, issuer: kid(reviewer)))
+      subject: parentId, issuer: kid(reviewer), scope: @["files"]))
     forged.signEnvelope(second)
     check submit(encodeEnvelope(forged)).refusal == rrForbiddenContent
     # A statement about a release the registry does not hold.
@@ -108,7 +121,7 @@ suite "Remix registry — role-checked statements":
     let thief = generateKeypair()
     let vg = genesis(victim, {roleAuthor})
     let tgEnv = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-      publicKey: @(thief.publicKey), roles: {roleAuthor}), @[thief])
+      publicKey: @(thief.publicKey), roles: {roleAuthor, roleManage}), @[thief])
     discard spool.deliver("i", frame(vg))
     discard spool.deliver("i", frame(encodeEnvelope(tgEnv)))
     discard reg.tick()
@@ -120,6 +133,44 @@ suite "Remix registry — role-checked statements":
     let o = reg.tick()
     check not o[0].admitted
     check o[0].refusal == rrForbiddenContent
+
+  test "a recovery set that nobody could do without isn't given up, and still revokes":
+    let root = createTempDir("remix-statements-", "")
+    defer: removeDir(root)
+    let cfg = dirs(root)
+    let reg = newRegistrar(cfg, logKey)
+    let spool = initSpool(cfg.spoolDir)
+    let (a, b, recovery) = (generateKeypair(), generateKeypair(), generateKeypair())
+    var logged: seq[(Envelope, uint64)]
+    proc add(e: KeyLogEntry; signers: seq[PeerKeypair]): bool =
+      ## Whether the registry logs it, after the last one that it logged.
+      var entry = e
+      if logged.len > 0:
+        entry.principal = kid(a)
+        entry.sequence = uint64(logged.len)
+        entry.previous = envelopeIdentity(logged[^1][0])
+      let env = entrySigned(entry, signers)
+      discard spool.deliver("i", frame(encodeEnvelope(env)))
+      for o in reg.tick():
+        if o.admitted and o.identity == envelopeIdentity(env):
+          logged.add (env, o.logIndex)
+          return true
+    let giveUp = KeyLogEntry(operation: klSetRecovery)
+    check add(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256, publicKey: @(a.publicKey),
+      roles: {roleManage}, recoveryKeys: @[kid(recovery)], recoveryThreshold: 1), @[a])
+    check add(KeyLogEntry(operation: klAddKey, algorithm: saEcdsaP256, publicKey: @(b.publicKey),
+      roles: {roleManage}), @[a, b])
+    check add(KeyLogEntry(operation: klRevokeKey, target: kid(a)), @[b])
+    check add(KeyLogEntry(operation: klRemoveKey, target: kid(b)), @[b])
+    check not add(giveUp, @[recovery])       # waits, and is tried again
+    check add(KeyLogEntry(operation: klRevokeKey, target: kid(b),
+                          compromisedFrom: logged[1][1]), @[recovery])
+    for _ in 1 .. 20: check reg.tick().allIt(not it.admitted)
+    check reg.log.size == logged.len
+    let p = replayKeyLog(logged)
+    check p.recoveryThreshold == 1
+    check p.keyActiveAt(kid(a), 20, {roleManage})
+    check not p.keyActiveAt(kid(b), 20, {roleManage})
 
   test "no author can make the committed list unreadable":
     let root = createTempDir("remix-statements-", "")
@@ -190,12 +241,26 @@ suite "Remix registry — role-checked statements":
     check submit(rel).admitted
     let relId = Digest32(decodeAndVerify(rel).id)
     var refusals: seq[RemixRefusal]
+    var reviewers: seq[PeerKeypair]
+    var reviews: seq[Digest32]
     for i in 0 ..< 3:
       let reviewer = generateKeypair()
       check submit(genesis(reviewer, {roleReviewer})).admitted
-      let o = submit(statement(skReview, relId, reviewer))
+      let review = statement(skReview, relId, reviewer)
+      reviewers.add reviewer
+      reviews.add statementId(decodeEnvelope(review))
+      let o = submit(review)
       if not o.admitted: refusals.add o.refusal
     check refusals == @[rrBound]
+    # A review can be taken back also when there is no room, once.
+    proc back(k: PeerKeypair; named: Digest32; at = 0'u64): Outcome =
+      var env = newStatementEnvelope(Statement(kind: skReview, subjectKind: sbRelease,
+        subject: relId, issuer: kid(k), supersedes: named, issuedAt: at))
+      env.signEnvelope(k)
+      submit(encodeEnvelope(env))
+    check back(reviewers[1], reviews[0]).refusal == rrBound     # not its own
+    check back(reviewers[0], reviews[0]).admitted
+    check back(reviewers[0], reviews[0], at = 1).refusal == rrBound
     # Strangers' statements never use up the author's right to withdraw.
     check submit(statement(skYank, relId, author)).admitted
     # Policy is never refused for want of room, and is served.

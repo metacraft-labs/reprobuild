@@ -7,11 +7,10 @@
 ## a burst is capped, the order-free policy commitment over positions, a
 ## withheld policy statement, a revocation (not only a verdict) that blocks,
 ## an author with no key log, a composition that is not ready, a retraction
-## whose eligibility does not verify, the one-review confidence rule, a
-## blocking moderation statement, and a patch blob whose bytes do not match
-## its digest. Keys, logs, proofs and quorum signatures are real.
+## whose eligibility does not verify, and a patch blob whose bytes do not
+## match its digest. Keys, logs, proofs and quorum signatures are real.
 
-import std/[os, sequtils, sets, strutils, tempfiles, unittest]
+import std/[enumutils, os, sequtils, sets, strutils, tempfiles, unittest]
 
 import repro_remix
 import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
@@ -65,7 +64,7 @@ let author = generateKeypair()
 let backup = generateKeypair() # the author's recovery key
 let stranger = generateKeypair() # signs releases, has no key log
 let genesis = entrySigned(KeyLogEntry(operation: klGenesis,
-  algorithm: saEcdsaP256, publicKey: @(author.publicKey), roles: {roleAuthor},
+  algorithm: saEcdsaP256, publicKey: @(author.publicKey), roles: {roleAuthor, roleManage},
   recoveryKeys: @[kid(backup)], recoveryThreshold: 1), @[author])
 discard w.append(genesis)
 let goodPos = w.append(release("good", author))
@@ -149,7 +148,7 @@ proc gatedPatchPlan(patch: seq[byte]): PlanResult =
   var lw = initLocalLog(logKey)
   let k = generateKeypair()
   let g = entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-    publicKey: @(k.publicKey), roles: {roleAuthor}), @[k])
+    publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}), @[k])
   discard lw.append(g)
   var env = newManifestEnvelope(Manifest(remixName: "a/patched",
     version: "1.0.0",
@@ -208,8 +207,7 @@ suite "Remix install gate, policy snapshot and event edges":
     check plan(srcCli, targetPos, @[revocation]).refusalReasons ==
           @[rrBlockedByPolicy]
     # A revocation that does not carry `block` does not refuse.
-    check w.accept(targetPos, @[policyStatement(skRevocation, targetId, @[
-        "warn"])]).accepted
+    check w.accept(targetPos, @[policyStatement(skRevocation, targetId, @[])]).accepted
 
   test "a composition that is not ready yields no plan":
     let r = plan(srcRegistry, goodPos, licenses = @[])
@@ -244,16 +242,12 @@ suite "Remix install gate, policy snapshot and event edges":
     let withheld = reasonOf:
       discard buildPolicySnapshot(short, trust, 600)
     check withheld == $rrDigestMismatch
-    # A checkpoint that commits to no security state at all is refused.
-    var bare = newStatementEnvelope(Statement(kind: skLogCheckpoint,
-      subjectKind: sbLog, subject: kid(logKey), treeSize: uint64(lp.size),
-      rootHash: lp.log.root(), issuedAt: 5000))
-    bare.signEnvelope(logKey)
-    var uncommittedEvidence = lp.evidence(cp)
-    uncommittedEvidence.checkpoint = bare
+    # A checkpoint that commits to no security state at all can't be made.
     let uncommitted = reasonOf:
-      discard buildPolicySnapshot(uncommittedEvidence, trust, 600)
-    check uncommitted == $rrForbiddenContent
+      discard newStatementEnvelope(Statement(kind: skLogCheckpoint,
+        subjectKind: sbLog, subject: kid(logKey), treeSize: uint64(lp.size),
+        rootHash: lp.log.root(), issuedAt: 5000))
+    check uncommitted == $rrMalformed
 
   test "an event on the last day of the window is counted; the day after is dropped":
     let s = installation(1)
@@ -294,25 +288,30 @@ suite "Remix install gate, policy snapshot and event edges":
       eligibility: victim, retracts: ekInterest)
     check interestOn(genuine)[0] == 3
 
-  test "one review is low confidence; two reviews are reviewed":
-    let review = Statement(kind: skReview, subjectKind: sbRelease)
-    let vouch = Statement(kind: skVouch, subjectKind: sbRelease)
-    let one = deriveStates(ReleaseView(statements: @[review]))
-    check vsLowConfidence in one
-    check vsReviewed notin one
-    let two = deriveStates(ReleaseView(statements: @[review, vouch]))
-    check vsReviewed in two
-    check vsLowConfidence notin two
+  test "a review and an attested one are shown, a vouch is low confidence; all of them warn":
+    proc shown(kinds: varargs[StatementKind]): seq[VisibleState] =
+      deriveStates(ReleaseView(statements: kinds.mapIt(Statement(kind: it,
+        subjectKind: sbRelease, scope: @["files"]))))
+    check shown() == @[vsUnknown]
+    check shown(skReview) == @[vsReviewed]
+    check shown(skReview, skReview) == @[vsReviewed]
+    check shown(skVouch) == @[vsLowConfidence]
+    check shown(skVouch, skVouch) == @[vsLowConfidence]
+    check shown(skAttestedInference) == @[vsCertifiedReview]
+    check shown(skVouch, skAttestedInference) == @[vsCertifiedReview]
+    check shown(skVouch, skReview) == @[vsReviewed]
+    for state in VisibleState:
+      if info(state).axis == axConfidence: check info(state).gate == gAllowWithWarning
 
-  test "a blocking moderation statement shows the release as blocked":
-    let blocking = Statement(kind: skModeration, subjectKind: sbRelease,
-        scope: @["block"])
-    check stateForStatement(blocking) == (true, vsBlocked)
-    let states = deriveStates(ReleaseView(statements: @[blocking]))
+  test "only the gate's refusal shows a release as blocked or revoked":
+    for kind in enumutils.items(StatementKind):
+      let blocking = Statement(kind: kind, subjectKind: sbRelease, scope: @["block"])
+      let states = deriveStates(ReleaseView(statements: @[blocking]))
+      check vsBlocked notin states
+      check vsRevoked notin states
+    let states = deriveStates(ReleaseView(refused: true, refusal: rrBlockedByPolicy))
     check states[0] == vsBlocked
     check not isInstallable(states)
-    let other = Statement(kind: skModeration, subjectKind: sbRelease, scope: @["note"])
-    check not stateForStatement(other)[0]
 
   test "a stale policy removes the install affordance":
     check not isInstallable([vsStalePolicy])

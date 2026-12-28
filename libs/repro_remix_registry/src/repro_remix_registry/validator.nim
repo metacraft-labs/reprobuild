@@ -62,8 +62,8 @@ const
   SubmittableStatements* = {skYank, skReview, skVouch,
                             skBuildEvidence, skTestEvidence, skAttestedInference}
     ## Statements an author, reviewer, builder or verifier submits through
-    ## the Boundary. Verdicts, revocations and moderation are policy and
-    ## arrive only through the Interior policy inbox. Vulnerability claims
+    ## the Boundary. Verdicts and revocations are policy and arrive
+    ## only through the Interior policy inbox. Vulnerability claims
     ## are refused until a protected claim vault exists: published here,
     ## an embargoed claim would be public (threat model T18).
 

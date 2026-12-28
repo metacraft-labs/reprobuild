@@ -54,7 +54,7 @@ proc genesis(k: PeerKeypair; recovery: seq[PeerKeypair] = @[]): Envelope =
   var ids: seq[Digest32]
   for r in recovery: ids.add kid(r)
   entrySigned(KeyLogEntry(operation: klGenesis, algorithm: saEcdsaP256,
-    publicKey: @(k.publicKey), roles: {roleAuthor}, recoveryKeys: ids,
+    publicKey: @(k.publicKey), roles: {roleAuthor, roleManage}, recoveryKeys: ids,
     recoveryThreshold: uint8(ids.len)), @[k])
 
 proc idAt(l: LocalLog; pos: uint64): Digest32 = Digest32(decodeAndVerify(l.records[pos]).id)

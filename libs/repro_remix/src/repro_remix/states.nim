@@ -9,7 +9,7 @@
 ## refusal code, statement kind or conflict class without deciding how a
 ## user sees it fails to compile — the mechanical half of the coverage rule.
 
-import std/algorithm
+import std/[algorithm, sequtils]
 
 import ./types
 import ./statements
@@ -77,13 +77,29 @@ type
     gate*: Gate
     explanation*: string
 
+  BlockCause* = enum
+    ## What a block on a release comes from (`Remix-Protocol.md`
+    ## §"Blocking"), for the safety page.
+    bcNone = "nothing"
+    bcRelease = "the release itself"
+    bcAuthorKey = "an author key"
+    bcAncestor = "an ancestor"
+
   ReleaseView* = object
     ## Everything a surface knows about one release when it renders it.
     ## Every field is protocol data or a gate result; none is a score the
     ## surface computed.
     refusal*: RemixRefusal
     refused*: bool
-      ## The install gate refused, with `refusal`.
+      ## The install gate refused the release or an ancestor, with `refusal`.
+      ## Nothing else shows a release as blocked or revoked.
+    cause*: BlockCause
+      ## Set when the refusal is a block.
+    ancestor*: Digest32
+      ## With `bcAncestor`: which one.
+    notUnderstood*: int
+      ## Statements about it that this version can't read; they have no
+      ## effect, except as the gate decides, and are shown as such.
     statements*: seq[Statement]
       ## Statements about this release (quorum and signatures verified by
       ## the caller).
@@ -102,16 +118,16 @@ proc info*(s: VisibleState): StateInfo =
     explanation: "Not enough evidence yet to judge this release.")
   of vsLowConfidence: StateInfo(axis: axConfidence, gate: gAllowWithWarning,
     explanation: "Some evidence, from few independent sources.")
-  of vsReviewed: StateInfo(axis: axConfidence, gate: gAllow,
-    explanation: "Reviewed within the stated scope by credible reviewers.")
-  of vsCertifiedReview: StateInfo(axis: axConfidence, gate: gAllow,
+  of vsReviewed: StateInfo(axis: axConfidence, gate: gAllowWithWarning,
+    explanation: "Someone other than its authors reviewed the stated scope; read what they found.")
+  of vsCertifiedReview: StateInfo(axis: axConfidence, gate: gAllowWithWarning,
     explanation: "Includes an attested automated review within its stated scope.")
   of vsWarning: StateInfo(axis: axSafety, gate: gAllowWithAcknowledgement,
     explanation: "Open concerns exist; read them before installing.")
   of vsBlocked: StateInfo(axis: axSafety, gate: gRefuseNoAffordance,
     explanation: "A safety verdict blocks this release.")
   of vsRevoked: StateInfo(axis: axAuthorship, gate: gRefuseNoAffordance,
-    explanation: "The author's key or this release was revoked.")
+    explanation: "A revocation invalidates this release.")
   of vsUnverifiable: StateInfo(axis: axAuthorship, gate: gRefuseNoAffordance,
     explanation: "This release failed verification and cannot be trusted.")
   of vsYanked: StateInfo(axis: axLifecycle, gate: gRefuseNewInstalls,
@@ -167,26 +183,32 @@ proc stateForRefusal*(r: RemixRefusal): VisibleState =
      rrUnknownCriticalExtension, rrDanglingReference, rrUnknownAlgorithm:
     vsUnverifiable
 
+proc stateForRefused*(v: ReleaseView): VisibleState =
+  ## The state of a release the gate refused. A block on an author key is
+  ## shown as revoked; one that comes from an ancestor, whatever its kind,
+  ## as blocked.
+  case v.cause
+  of bcNone: stateForRefusal(v.refusal)
+  of bcRelease, bcAncestor: vsBlocked
+  of bcAuthorKey: vsRevoked
+
 proc stateForStatement*(st: Statement): (bool, VisibleState) =
   ## The state a statement contributes, if any. Exhaustive over kinds.
   case st.kind
-  of skVerdict, skRevocation:
-    # Only a verdict warns: the gate asks for no acknowledgement of a
-    # revocation that does not block.
-    if "block" in st.scope: (true, vsBlocked)
-    elif st.kind == skVerdict and "warn" in st.scope: (true, vsWarning)
-    else: (false, vsUnknown)
+  of skVerdict:
+    if "warn" in st.scope: (true, vsWarning) else: (false, vsUnknown)
+  of skRevocation:
+    # Only a verdict warns: the gate asks for no acknowledgement of this.
+    # Whether a release is blocked or revoked depends on later statements,
+    # its log position and its ancestors too, so only the gate's refusal
+    # shows it (`stateForRefused`).
+    (false, vsUnknown)
   of skYank: (true, vsYanked)
   of skWitness: (false, vsUnknown)
-  of skKeyRevocation: (true, vsRevoked)
-  of skReview, skVouch: (true, vsReviewed)
+  of skReview: (not st.isWithdrawal, vsReviewed)
+  of skVouch: (not st.isWithdrawal, vsLowConfidence)
   of skAttestedInference: (true, vsCertifiedReview)
-  of skVulnerabilityClaim:
-    if "embargoed" in st.scope: (true, vsEmbargoedClaim) else: (true, vsWarning)
-  of skModeration:
-    if "block" in st.scope: (true, vsBlocked) else: (false, vsUnknown)
-  of skPublication, skBuildEvidence, skTestEvidence, skKeyRotation,
-     skLogCheckpoint:
+  of skPublication, skBuildEvidence, skTestEvidence, skLogCheckpoint:
     (false, vsUnknown)
 
 proc decisionForConflict*(c: ConflictClass): JourneyDecision =
@@ -202,26 +224,21 @@ proc decisionForConflict*(c: ConflictClass): JourneyDecision =
 proc deriveStates*(v: ReleaseView): seq[VisibleState] =
   ## All states that apply, most severe first, without duplicates.
   if v.refused:
-    result.add stateForRefusal(v.refusal)
-  var reviews = 0
+    result.add stateForRefused(v)
   for st in v.statements:
     let (has, s) = stateForStatement(st)
     if has:
-      if s == vsReviewed: inc reviews
       if s notin result: result.add s
   if v.incompatibleAxis.len > 0 and vsIncompatible notin result:
     result.add vsIncompatible
   if v.missingEvidence.len > 0 and vsEvidenceUnavailable notin result:
     result.add vsEvidenceUnavailable
   if v.superseded: result.add vsSuperseded
-  # Confidence: no review is `unknown`, one independent review is still
-  # `low-confidence`; `reviewed` needs two (Trust And Reputation will
-  # replace this rule with its credibility model).
-  if vsCertifiedReview notin result:
-    if reviews == 0: result.add vsUnknown
-    elif reviews == 1:
-      result.add vsLowConfidence
-      result.delete(result.find(vsReviewed))
+  # A review says what was looked at and a vouch may be anybody's, so no
+  # state of confidence ends the warning.
+  if vsReviewed in result or vsCertifiedReview in result:
+    result.keepItIf(it != vsLowConfidence)
+  elif vsLowConfidence notin result: result.add vsUnknown
   result.sort(proc (a, b: VisibleState): int = cmp(ord(a), ord(b)))
 
 proc decisionForRecordKind*(k: RecordKind): JourneyDecision =
@@ -237,18 +254,27 @@ proc fixtureViews*(): seq[(string, ReleaseView)] =
   ## are round-tripped through the real codec, so a fixture cannot carry a
   ## statement the protocol would refuse. Used by the coverage check and as
   ## the seed of the UI fixture dataset.
-  proc st(kind: StatementKind; scope: seq[string] = @[]): Statement =
-    let s = Statement(kind: kind, subjectKind: sbRelease, scope: scope)
+  proc st(kind: StatementKind; scope: seq[string] = @[]; by = 1'u8): Statement =
+    var s = Statement(kind: kind, subjectKind: sbRelease, scope: scope)
+    if kind in PersonalKinds: s.issuer[0] = by
     decodeStatement(encodeStatement(s))
   result = @[
     ("new release, no evidence", ReleaseView()),
-    ("one review", ReleaseView(statements: @[st(skReview)])),
-    ("two reviews", ReleaseView(statements: @[st(skReview), st(skVouch)])),
-    ("attested review", ReleaseView(statements: @[st(skAttestedInference)])),
+    ("one review", ReleaseView(statements: @[st(skReview, @["files"])])),
+    ("one vouch", ReleaseView(statements: @[st(skVouch, @["files"])])),
+    ("a review and a vouch", ReleaseView(statements: @[st(skReview, @["files"], 1),
+      st(skVouch, @["files"], 2)])),
+    ("attested review", ReleaseView(statements: @[st(skAttestedInference, @["files"])])),
     ("open concern", ReleaseView(statements: @[st(skVerdict, @["warn"])])),
     ("blocked by verdict", ReleaseView(refused: true, refusal: rrBlockedByPolicy,
+      cause: bcRelease,
       statements: @[st(skVerdict, @["block"])])),
-    ("author key revoked", ReleaseView(refused: true, refusal: rrRevokedKey)),
+    ("author key revoked", ReleaseView(refused: true, refusal: rrRevokedKey,
+      cause: bcAuthorKey)),
+    ("author key blocked", ReleaseView(refused: true, refusal: rrBlockedByPolicy,
+      cause: bcAuthorKey)),
+    ("built on a revoked release", ReleaseView(refused: true, refusal: rrRevokedKey,
+      cause: bcAncestor)),
     ("forged signature", ReleaseView(refused: true, refusal: rrBadSignature)),
     ("withdrawn by author", ReleaseView(statements: @[st(skYank)])),
     ("newer release exists", ReleaseView(superseded: true)),
@@ -256,7 +282,6 @@ proc fixtureViews*(): seq[(string, ReleaseView)] =
     ("ancestor missing", ReleaseView(refused: true, refusal: rrIncompleteLineage)),
     ("evidence unreachable", ReleaseView(missingEvidence: @["build report"],
       missingEvidenceGates: false)),
-    ("embargoed claim", ReleaseView(statements: @[st(skVulnerabilityClaim, @["embargoed"])])),
   ]
 
 proc withStalePolicy*(states: seq[VisibleState]): seq[VisibleState] =

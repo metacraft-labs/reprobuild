@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25155,
-      "suite": 5894
+      "case": 25192,
+      "suite": 5900
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30002,
+      "nim-unittest": 30045,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 31049,
+    "itemsTotal": 31092,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -588,21 +588,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.25,
-    "caseItemsInCatalog": 25155,
-    "casesAddressableThroughTheSurface": 23815,
+    "caseItemsInCatalog": 25192,
+    "casesAddressableThroughTheSurface": 23852,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25119,
+    "distinctCaseIdentities": 25156,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3730,
-      "compared": 3741,
+      "agree": 3733,
+      "compared": 3744,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3741,
+    "sourcesAddressableThroughTheSurface": 3744,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3749,
-    "trackedStaticCaseCount": 24239
+    "trackedNimSuiteSources": 3752,
+    "trackedStaticCaseCount": 24276
   },
   "schemaVersion": 2,
   "surface": {
@@ -1962,12 +1962,15 @@
     "libs/repro_remix/tests/t_remix_manifest_field_rules.nim",
     "libs/repro_remix/tests/t_remix_negative_safety_blocks_all_install_paths.nim",
     "libs/repro_remix/tests/t_remix_plan_states_and_rollback.nim",
+    "libs/repro_remix/tests/t_remix_protocol_vectors.nim",
     "libs/repro_remix/tests/t_remix_resolution_authors_are_gated.nim",
     "libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim",
+    "libs/repro_remix/tests/t_remix_statement_table.nim",
     "libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim",
     "libs/repro_remix/tests/t_remix_witnesses_and_mirror_origin.nim",
     "libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim",
     "libs/repro_remix_registry/tests/t_remix_fixture_ecosystem_states.nim",
+    "libs/repro_remix_registry/tests/t_remix_page_and_gate_agree_on_blocked.nim",
     "libs/repro_remix_registry/tests/t_remix_registry_boundary_and_authorship.nim",
     "libs/repro_remix_registry/tests/t_remix_registry_publish_search_fetch.nim",
     "libs/repro_remix_registry/tests/t_remix_registry_restart.nim",
