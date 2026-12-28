@@ -31,9 +31,9 @@ suite "Remix Product Experience M0 — journey and state coverage":
     var stateful = 0
     for k in StatementKind:
       let (has, _) = stateForStatement(Statement(kind: k, subjectKind: sbRelease,
-        scope: @["block"]))
+        scope: @["warn"]))
       if has: inc stateful
-    check stateful >= 7
+    check stateful == 6
     for r in RemixRefusal:
       let s = stateForRefusal(r)
       checkpoint $r

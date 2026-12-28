@@ -34,6 +34,10 @@ type
     id*: ReleaseId
     reason*: RemixRefusal
     detail*: string
+    blocked*: bool
+      ## Whether one of §"Blocking" rules 1 to 3 refused it.
+    byKey*: bool
+      ## Whether that was only for an author key.
 
 proc authorKeyAt*(s: SecurityState; author: Digest32; pos: uint64):
     (bool, RemixRefusal, string) =
@@ -73,7 +77,9 @@ proc acceptRelease*(input: AcceptanceInput): Decision =
   ## Never raises for a policy outcome: a refusal is a `Decision` with the
   ## reason, so callers can show why. Malformed input still raises.
   template deny(r: RemixRefusal; d: string) =
-    return Decision(accepted: false, id: result.id, reason: r, detail: d)
+    result.reason = r
+    result.detail = d
+    return
 
   let s = input.security
   if not s.verified:
@@ -91,14 +97,21 @@ proc acceptRelease*(input: AcceptanceInput): Decision =
   # 3 and 4. Each author key, looked up in the ownership map, is active in
   # the complete key state of its one principal, with no window starting
   # at or before the release's position.
+  let effective = effectiveStatements(s)
+  let itself = effective.policyBlocks(Digest32(v.id), @[]).len > 0
   for author in v.manifest.authors:
     let (ok, reason, detail) = s.authorKeyAt(author, pos)
-    if not ok: deny(reason, detail)
+    if not ok:
+      result.blocked = itself or reason == rrRevokedKey
+      result.byKey = result.blocked and not itself
+      deny(reason, detail)
 
   # 5. Not blocked (§"Blocking" rules 1 and 2), over the effective
   # statements: an in-force block on the release or on an author key.
-  let blocks = effectiveStatements(s).policyBlocks(Digest32(v.id), v.manifest.authors)
+  let blocks = effective.policyBlocks(Digest32(v.id), v.manifest.authors)
   if blocks.len > 0:
+    result.blocked = true
+    result.byKey = not itself
     deny(rrBlockedByPolicy, "an in-force quorum statement blocks " &
          (if blocks.len == 1: "this release" else: "this release or an author key"))
 

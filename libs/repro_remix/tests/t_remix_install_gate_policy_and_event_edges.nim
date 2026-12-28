@@ -304,15 +304,15 @@ suite "Remix install gate, policy snapshot and event edges":
     check vsReviewed in two
     check vsLowConfidence notin two
 
-  test "a blocking moderation statement shows the release as blocked":
-    let blocking = Statement(kind: skModeration, subjectKind: sbRelease,
-        scope: @["block"])
-    check stateForStatement(blocking) == (true, vsBlocked)
-    let states = deriveStates(ReleaseView(statements: @[blocking]))
+  test "only the gate's refusal shows a release as blocked or revoked":
+    for kind in StatementKind:
+      let blocking = Statement(kind: kind, subjectKind: sbRelease, scope: @["block"])
+      let states = deriveStates(ReleaseView(statements: @[blocking]))
+      check vsBlocked notin states
+      check vsRevoked notin states
+    let states = deriveStates(ReleaseView(refused: true, refusal: rrBlockedByPolicy))
     check states[0] == vsBlocked
     check not isInstallable(states)
-    let other = Statement(kind: skModeration, subjectKind: sbRelease, scope: @["note"])
-    check not stateForStatement(other)[0]
 
   test "a stale policy removes the install affordance":
     check not isInstallable([vsStalePolicy])

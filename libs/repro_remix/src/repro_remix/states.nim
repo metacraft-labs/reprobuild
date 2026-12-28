@@ -77,13 +77,26 @@ type
     gate*: Gate
     explanation*: string
 
+  BlockCause* = enum
+    ## What a block on a release comes from (`Remix-Protocol.md`
+    ## §"Blocking"), for the safety page.
+    bcNone = "nothing"
+    bcRelease = "the release itself"
+    bcAuthorKey = "an author key"
+    bcAncestor = "an ancestor"
+
   ReleaseView* = object
     ## Everything a surface knows about one release when it renders it.
     ## Every field is protocol data or a gate result; none is a score the
     ## surface computed.
     refusal*: RemixRefusal
     refused*: bool
-      ## The install gate refused, with `refusal`.
+      ## The install gate refused the release or an ancestor, with `refusal`.
+      ## Nothing else shows a release as blocked or revoked.
+    cause*: BlockCause
+      ## Set when the refusal is a block.
+    ancestor*: Digest32
+      ## With `bcAncestor`: which one.
     statements*: seq[Statement]
       ## Statements about this release (quorum and signatures verified by
       ## the caller).
@@ -111,7 +124,7 @@ proc info*(s: VisibleState): StateInfo =
   of vsBlocked: StateInfo(axis: axSafety, gate: gRefuseNoAffordance,
     explanation: "A safety verdict blocks this release.")
   of vsRevoked: StateInfo(axis: axAuthorship, gate: gRefuseNoAffordance,
-    explanation: "The author's key or this release was revoked.")
+    explanation: "A revocation invalidates this release.")
   of vsUnverifiable: StateInfo(axis: axAuthorship, gate: gRefuseNoAffordance,
     explanation: "This release failed verification and cannot be trusted.")
   of vsYanked: StateInfo(axis: axLifecycle, gate: gRefuseNewInstalls,
@@ -167,24 +180,32 @@ proc stateForRefusal*(r: RemixRefusal): VisibleState =
      rrUnknownCriticalExtension, rrDanglingReference, rrUnknownAlgorithm:
     vsUnverifiable
 
+proc stateForRefused*(v: ReleaseView): VisibleState =
+  ## The state of a release the gate refused. A block on an author key is
+  ## shown as revoked; one that comes from an ancestor, whatever its kind,
+  ## as blocked.
+  case v.cause
+  of bcNone: stateForRefusal(v.refusal)
+  of bcRelease, bcAncestor: vsBlocked
+  of bcAuthorKey: vsRevoked
+
 proc stateForStatement*(st: Statement): (bool, VisibleState) =
   ## The state a statement contributes, if any. Exhaustive over kinds.
   case st.kind
-  of skVerdict, skRevocation:
-    # Only a verdict warns: the gate asks for no acknowledgement of a
-    # revocation that does not block.
-    if "block" in st.scope: (true, vsBlocked)
-    elif st.kind == skVerdict and "warn" in st.scope: (true, vsWarning)
-    else: (false, vsUnknown)
+  of skVerdict:
+    if "warn" in st.scope: (true, vsWarning) else: (false, vsUnknown)
+  of skRevocation, skModeration, skKeyRevocation:
+    # Only a verdict warns: the gate asks for no acknowledgement of these.
+    # Whether a release is blocked or revoked depends on later statements,
+    # its log position and its ancestors too, so only the gate's refusal
+    # shows it (`stateForRefused`).
+    (false, vsUnknown)
   of skYank: (true, vsYanked)
   of skWitness: (false, vsUnknown)
-  of skKeyRevocation: (true, vsRevoked)
   of skReview, skVouch: (true, vsReviewed)
   of skAttestedInference: (true, vsCertifiedReview)
   of skVulnerabilityClaim:
     if "embargoed" in st.scope: (true, vsEmbargoedClaim) else: (true, vsWarning)
-  of skModeration:
-    if "block" in st.scope: (true, vsBlocked) else: (false, vsUnknown)
   of skPublication, skBuildEvidence, skTestEvidence, skKeyRotation,
      skLogCheckpoint:
     (false, vsUnknown)
@@ -202,7 +223,7 @@ proc decisionForConflict*(c: ConflictClass): JourneyDecision =
 proc deriveStates*(v: ReleaseView): seq[VisibleState] =
   ## All states that apply, most severe first, without duplicates.
   if v.refused:
-    result.add stateForRefusal(v.refusal)
+    result.add stateForRefused(v)
   var reviews = 0
   for st in v.statements:
     let (has, s) = stateForStatement(st)
@@ -247,8 +268,14 @@ proc fixtureViews*(): seq[(string, ReleaseView)] =
     ("attested review", ReleaseView(statements: @[st(skAttestedInference)])),
     ("open concern", ReleaseView(statements: @[st(skVerdict, @["warn"])])),
     ("blocked by verdict", ReleaseView(refused: true, refusal: rrBlockedByPolicy,
+      cause: bcRelease,
       statements: @[st(skVerdict, @["block"])])),
-    ("author key revoked", ReleaseView(refused: true, refusal: rrRevokedKey)),
+    ("author key revoked", ReleaseView(refused: true, refusal: rrRevokedKey,
+      cause: bcAuthorKey)),
+    ("author key blocked", ReleaseView(refused: true, refusal: rrBlockedByPolicy,
+      cause: bcAuthorKey)),
+    ("built on a revoked release", ReleaseView(refused: true, refusal: rrRevokedKey,
+      cause: bcAncestor)),
     ("forged signature", ReleaseView(refused: true, refusal: rrBadSignature)),
     ("withdrawn by author", ReleaseView(statements: @[st(skYank)])),
     ("newer release exists", ReleaseView(superseded: true)),

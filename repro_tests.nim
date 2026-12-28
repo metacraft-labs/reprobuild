@@ -16309,6 +16309,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "no other source shares its compile options"),
   TestSpec(
+    source: "libs/repro_remix_registry/tests/t_remix_page_and_gate_agree_on_blocked.nim",
+    binary: "build/test-bin/t_remix_page_and_gate_agree_on_blocked",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let logKey = generateKeypair()"),
+  TestSpec(
     source: "libs/repro_remix_registry/tests/t_remix_registry_boundary_and_authorship.nim",
     binary: "build/test-bin/t_remix_registry_boundary_and_authorship",
     defines: @[],

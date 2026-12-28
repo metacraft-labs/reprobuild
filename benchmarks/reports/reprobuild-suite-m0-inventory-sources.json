@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3745,
+    "nimTestBinaries": 3746,
     "pureUnitConsolidationGroups": 109,
-    "pureUnitTests": 950,
+    "pureUnitTests": 951,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3811
+    "testEntries": 3812
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2112,7 +2112,7 @@
       "graph-fixture": 37,
       "integration": 2126,
       "platform/destructive": 236,
-      "pure unit": 950,
+      "pure unit": 951,
       "unclassified": 462
     },
     "graphOwnedTestArtifacts": [
@@ -2345,9 +2345,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3745,
+    "nimTestBinaryCount": 3746,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3811
+    "testEntryCount": 3812
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -35707,6 +35707,25 @@
       "source": "libs/repro_remix_registry/tests/t_remix_fixture_ecosystem_states.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_remix_page_and_gate_agree_on_blocked",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_peer_cache",
+        "repro_remix",
+        "repro_remix_registry"
+      ],
+      "owner": "libs/repro_remix_registry",
+      "requiresReproBinary": false,
+      "source": "libs/repro_remix_registry/tests/t_remix_page_and_gate_agree_on_blocked.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

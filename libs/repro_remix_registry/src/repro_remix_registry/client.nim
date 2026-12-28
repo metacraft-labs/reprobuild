@@ -22,6 +22,8 @@ type
     manifest*: Manifest
     envelopeBytes*: seq[byte]
     bundle*: Bundle
+    treeSize*: uint64
+      ## The checkpoint the decision was made against.
 
 proc bytesOf(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -108,6 +110,7 @@ proc fetchAndAccept*(fetch: Fetch; release: Digest32; trust: TrustConfig): Accep
   result.manifest = v.manifest
   result.envelopeBytes = envBytes
   result.bundle = bundle
+  result.treeSize = treeSize
 
 # ---------------------------------------------------------------------------
 # Offline bundles (`Remix-Registry.md` §"Federation and mirrors (M7)").
@@ -279,16 +282,61 @@ proc planFromOffline*(bundleBytes: openArray[byte]; release: Digest32;
 # Release views: registry API data -> the shared visible-state input.
 # ---------------------------------------------------------------------------
 
+proc judgeAsGate(fetch: Fetch; accepted: AcceptedRelease; trust: TrustConfig;
+                 view: var ReleaseView) =
+  ## Whether the install gate refuses the release, judged as the gate does:
+  ## the release and each of its ancestors is accepted on its own. Of
+  ## several refusals the view shows one: a block before any other, and the
+  ## release's own before an ancestor's.
+  let release = Digest32(accepted.decision.id)
+  let size = accepted.treeSize
+  var manifests: seq[Manifest]
+  var parents: Table[Digest32, seq[Digest32]]
+  for v in accepted.bundle.manifests:
+    manifests.add v.manifest
+    parents[Digest32(v.id)] = v.manifest.parents
+  var best = high(int)
+  template offer(rank: int; body: untyped) =
+    if rank < best:
+      best = rank
+      view.refused = true
+      view.cause = bcNone
+      body
+  proc offer(view: var ReleaseView; id: Digest32; d: Decision) =
+    if d.accepted: return
+    let own = id == release
+    offer((if d.blocked: 0 else: 2) + (if own: 0 else: 1)):
+      view.refusal = d.reason
+      if d.blocked:
+        view.cause = if not own: bcAncestor elif d.byKey: bcAuthorKey else: bcRelease
+        if not own: view.ancestor = id
+  view.offer(release, accepted.decision)
+  let owners = decodeOwners(fetch.must("/v1/owners/" & $size))
+  let security = verifySecurityState(
+    fetchEvidence(fetch, size, authorPrincipals(owners, manifests)), trust)
+  for v in accepted.bundle.manifests:
+    if Digest32(v.id) == release: continue
+    let hex = toHex(Digest32(v.id))
+    let (index, treeSize, path) = decodeProof(fetch.must("/v1/release/" & hex & "/proof"))
+    if treeSize != size:
+      refuse(rrNotLogged, "the proofs of a release and its ancestors are not against one checkpoint")
+    view.offer(Digest32(v.id), acceptRelease(AcceptanceInput(security: security,
+      release: LoggedRecord(envelopeBytes: fetch.must("/v1/release/" & hex),
+                            index: index, proof: path))))
+  let lineage = walkLineage(accepted.decision.id,
+    proc (id: ReleaseId): (bool, seq[Digest32]) =
+      (Digest32(id) in parents, parents.getOrDefault(Digest32(id))))
+  if not lineage.isComplete:
+    offer(4): view.refusal = rrIncompleteLineage
+
 proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
               localPlatform: string): ReleaseView =
   ## Everything a surface needs to call `deriveStates` for one release:
-  ## the gate's verdict (acceptance plus quorum-checked policy), the
-  ## release's statements, supersession from its name's history, and
+  ## the gate's verdict on the release and its ancestors, the release's
+  ## statements, supersession from its name's history, and
   ## platform compatibility. Both desktop and web build views only here.
   let accepted = fetchAndAccept(fetch, release, trust)
-  if not accepted.decision.accepted:
-    result.refused = true
-    result.refusal = accepted.decision.reason
+  judgeAsGate(fetch, accepted, trust, result)
   for b in decodeEnvelopeList(fetch.must("/v1/release/" & toHex(release) & "/statements")):
     let env = decodeEnvelope(b)
     let st = decodeStatement(env.body)
@@ -299,9 +347,6 @@ proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
         if not env.meetsQuorum(trust): continue
       except RemixError:
         continue
-      if "block" in st.scope and not result.refused:
-        result.refused = true
-        result.refusal = rrBlockedByPolicy
     of skPublication, skLogCheckpoint, skWitness:
       continue
     else:
