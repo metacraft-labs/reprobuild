@@ -74,11 +74,11 @@ suite "input-access sidecar":
     require decoded.isSome
     check decoded.get().hostBoundReason == "/run/nscd/socket"
     check decoded.get() == accesses
-    # A version 3 sidecar is the current one without the trailing network
-    # level byte (v5) and the host-bound string before it (a u32 length and
-    # its bytes): its producer never recorded either.
+    # A version 3 sidecar is the current one without the undeclared writes
+    # (v6, a u32 length), the network level byte (v5) and the host-bound
+    # string before it (a u32 length): its producer never recorded them.
     var v3 = encodeInputAccesses("ab12", sample())
-    v3.setLen(v3.len - 5)
+    v3.setLen(v3.len - 9)
     # version-literal-ok: frozen historical sidecar version 3, the last one written before the host-bound reason; must not move with the current version
     v3[4] = 3'u8
     # version-literal-ok: high byte of the same frozen little-endian version 3
@@ -91,6 +91,7 @@ suite "input-access sidecar":
     # producer dropped every input under `/run` unrecorded, so the build
     # engine keeps such a record on this host (`hostBoundUnknown`).
     check older.get().hostBoundUnknown
+    check older.get().undeclaredWritesUnknown
     check not decoded.get().hostBoundUnknown
 
   test "the network level round-trips, and a version 4 sidecar decodes as unstated":
@@ -107,9 +108,10 @@ suite "input-access sidecar":
       require decoded.isSome
       check decoded.get().networkLevel == level
       check decoded.get() == accesses
-    # A version 4 sidecar is the current one without the trailing level byte.
+    # A version 4 sidecar is the current one without the level byte and the
+    # undeclared writes after it.
     var v4 = encodeInputAccesses("ab12", sample())
-    v4.setLen(v4.len - 1)
+    v4.setLen(v4.len - 5)
     # version-literal-ok: frozen historical sidecar version 4, the last one written before the network level; must not move with the current version
     v4[4] = 4'u8
     # version-literal-ok: high byte of the same frozen little-endian version 4
@@ -117,11 +119,35 @@ suite "input-access sidecar":
     let older = decodeInputAccesses(v4, "ab12")
     require older.isSome
     check older.get().networkLevel == nelUnstated
+    check older.get().undeclaredWritesUnknown
     check older.get().reads == sample().reads
     # A level byte this build does not know is a newer writer's: refused.
     var unknownLevel = encodeInputAccesses("ab12", sample())
-    unknownLevel[^1] = 0xff'u8
+    unknownLevel[^5] = 0xff'u8
     check decodeInputAccesses(unknownLevel, "ab12").isNone
+
+  test "the undeclared writes round-trip, and a version 5 sidecar decodes as unknown":
+    # The build engine derives no portable record from an execution that left
+    # files it does not declare: a hit could not make them.
+    var accesses = sample()
+    accesses.undeclaredWrites = "/work/out/extra.txt and 2 more"
+    let decoded = decodeInputAccesses(encodeInputAccesses("ab12", accesses),
+      "ab12")
+    require decoded.isSome
+    check decoded.get() == accesses
+    check not decoded.get().undeclaredWritesUnknown
+    # A version 5 sidecar is the current one without the trailing text.
+    var v5 = encodeInputAccesses("ab12", sample())
+    v5.setLen(v5.len - 4)
+    # version-literal-ok: frozen historical sidecar version 5, the last one written before the undeclared writes; must not move with the current version
+    v5[4] = 5'u8
+    # version-literal-ok: high byte of the same frozen little-endian version 5
+    v5[5] = 0'u8
+    let older = decodeInputAccesses(v5, "ab12")
+    require older.isSome
+    check older.get().undeclaredWrites == ""
+    check older.get().undeclaredWritesUnknown
+    check older.get().reads == sample().reads
 
   test "a sidecar for another record, version or shape is refused":
     let raw = encodeInputAccesses("ab12", sample())

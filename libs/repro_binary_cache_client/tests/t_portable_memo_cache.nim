@@ -219,6 +219,12 @@ proc startOtherServer(): tuple[process: Process, url: string] =
     doAssert false, "second binary cache server did not start"
   result.url = "http://127.0.0.1:" & $port
 
+proc missed(trace, id: string): bool =
+  ## Whether the portable lookup of action `id` was made and found nothing.
+  for line in trace.splitLines:
+    if "portable-miss" in line and id in line:
+      return true
+
 type ChainRun = object
   compile, link: ActionResult
   trace: string
@@ -868,7 +874,11 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     ## FIXED-OUTPUT one (its content verified against declared hashes) is
     ## still resolvable by its record, so nothing downstream has to wait for
     ## it — and it never runs when nothing needs its bytes.
-    proc fetchGraph(p: string; fixed: bool): seq[BuildAction] =
+    ##
+    ## A PLAIN one always runs. What reads its output is looked up when it has
+    ## run, with that output identified from disk: served when the bytes are
+    ## those of the record, executed when they are not.
+    proc fetchGraph(p: string; fixed: bool; bytes: string): seq[BuildAction] =
       createDir(p / "upstream" / "pkg")
       writeFile(p / "upstream" / "pkg" / "index.js", "module.exports=1\n")
       # The fetch's stand-in is a `write-text` builtin, a kind whose record
@@ -885,7 +895,7 @@ suite "Cache-Scope P3.4 — lookup without materialization":
         cwd: p, cacheable: false, fixedOutput: fixed,
         publishToBinaryCache: false, actionCachePolicy: ffpChecksum,
         weakFingerprint: fingerprintForPayload("t-pmc-fetch"),
-        builtinText: "module.exports=1\n")
+        builtinText: bytes)
       let build = BuildAction(
         governingLockIdentity: lockIdentityOutsideSolvedGraph(),
         kind: bakWriteText, id: "t-pmc-bundle", deps: @["t-pmc-fetch"],
@@ -899,7 +909,8 @@ suite "Cache-Scope P3.4 — lookup without materialization":
       @[fetch, build]
     proc run(p: string; fixed: bool; publisher: PortableMemoPublisher = nil;
              lookup: PortableMemoLookup = nil;
-             restorer: PortableMemoRestorer = nil):
+             restorer: PortableMemoRestorer = nil;
+             bytes: string):
         tuple[results: seq[ActionResult], trace: string] =
       var config = defaultBuildEngineConfig(p.parentDir / "cache")
       config.maxParallelism = 1
@@ -908,7 +919,7 @@ suite "Cache-Scope P3.4 — lookup without materialization":
       config.portableLookup = lookup != nil
       config.portableMemoLookup = lookup
       config.portableMemoRestorer = restorer
-      let built = runBuild(graph(fetchGraph(p, fixed), newSeq[BuildPool]()),
+      let built = runBuild(graph(fetchGraph(p, fixed, bytes), newSeq[BuildPool]()),
         config)
       for event in built.trace:
         result.trace.add($event & "\n")
@@ -916,22 +927,47 @@ suite "Cache-Scope P3.4 — lookup without materialization":
 
     for fixed in [true, false]:
       let tag = if fixed: "fixed" else: "plain"
+      # Bytes of its own: the consumer's fingerprint is the same in both
+      # rounds, so equal bytes would let one round's record serve the other.
+      let bytes = "module.exports=\"" & tag & "\"\n"
       let a = project("fetch-a-" & tag, "int main;\n")
-      let first = run(a, fixed, publisher = publisherFor(remote("fa" & tag)))
+      let first = run(a, fixed, publisher = publisherFor(remote("fa" & tag)),
+        bytes = bytes)
       for r in first.results:
         require r.status == asSucceeded
       let b = project("fetch-b-" & tag & "/elsewhere", "int main;\n")
       let served = run(b, fixed, lookup = lookupFor(remote("fb" & tag)),
-        restorer = restorerFor(remote("fb" & tag)))
+        restorer = restorerFor(remote("fb" & tag)), bytes = bytes)
       checkpoint(tag & "\n" & served.trace)
+      check served.results.len == 2
       for r in served.results:
-        if fixed:
-          check not r.launched
-        else:
+        if r.id == "t-pmc-fetch" and not fixed:
           check r.launched
+          check r.status == asSucceeded
+        else:
+          check not r.launched
+          check r.status == asCacheHit
+        if r.id == "t-pmc-bundle":
+          check r.reason == "portable-restored"
       check readFile(b / "bin" / "bundle.js") == "bundled\n"
       # Nothing downstream needed the fetched bytes, so they never came.
       check dirExists(b / "fetched") == not fixed
+
+    # A plain fetch that brings other bytes: the record is not for them,
+    # although the record's bytes lie there from an earlier build.
+    let c = project("fetch-c-plain/elsewhere", "int main;\n")
+    createDir(c / "fetched" / "pkg")
+    writeFile(c / "fetched" / "pkg" / "index.js",
+      "module.exports=\"plain\"\n")
+    let changed = run(c, false, lookup = lookupFor(remote("fcplain")),
+      restorer = restorerFor(remote("fcplain")), bytes = "module.exports=2\n")
+    checkpoint(changed.trace)
+    check missed(changed.trace, "t-pmc-bundle")
+    check "portable-lookup-failed" notin changed.trace
+    check changed.results.len == 2
+    for r in changed.results:
+      check r.launched
+      check r.status == asSucceeded
 
   test "a host-bound action is never offered to another host":
     let a = project("hostbound", "int main;\n")
@@ -955,20 +991,23 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     check "portable-memo-host-bound" in trace
     check "portable-memo-published" notin trace
 
-  test "a preserve-tree producer is not published, so a consumer runs it and its reader":
+  test "a preserve-tree producer is not published, so a consumer runs it, and its reader on other bytes":
     # Owner decision 2026-10-31 (Edge-Derived-Identities.md §10 decision 23
     # rider): a builtin publishes only when its kind reads exactly its
     # declared inputs. `preserve-tree` copies its sources' mode bits and
     # reads its previous manifest, so its record stays on its host. This
     # case used to assert that the reader of the produced tree was served on
-    # another checkout through the producer's published manifest; with the
-    # producer refused, the reader's input under `tree/` has no published
-    # identity, and both run. (The manifest-resolution path itself needs a
-    # publishable directory producer, which no allowed builtin kind is.)
-    proc treeGraph(p: string): seq[BuildAction] =
-      # The source tree the builtin copies from, identical on both hosts.
+    # another checkout through the producer's published manifest. With the
+    # producer refused, a host with a cache of its own runs the producer, and
+    # the reader is looked up after it with its inputs under `tree/`
+    # identified from disk: served when they are the record's, executed when
+    # they are not. (The manifest-resolution
+    # path itself needs a publishable directory producer, which no allowed
+    # builtin kind is.)
+    proc treeGraph(p, text: string): seq[BuildAction] =
+      # The source tree the builtin copies from.
       createDir(p / "tree-src" / "sub")
-      writeFile(p / "tree-src" / "a.txt", "A\n")
+      writeFile(p / "tree-src" / "a.txt", text)
       writeFile(p / "tree-src" / "sub" / "b.txt", "B\n")
       # Produces a directory; its only FILE output is its manifest, so a
       # read under `tree/` can only be identified through the directory's
@@ -997,7 +1036,7 @@ suite "Cache-Scope P3.4 — lookup without materialization":
       @[tree, use]
     proc run(p: string; publisher: PortableMemoPublisher = nil;
              lookup: PortableMemoLookup = nil;
-             restorer: PortableMemoRestorer = nil):
+             restorer: PortableMemoRestorer = nil; text = "A\n"):
         tuple[results: seq[ActionResult], trace: string] =
       var config = defaultBuildEngineConfig(p.parentDir / "cache")
       config.maxParallelism = 1
@@ -1006,7 +1045,7 @@ suite "Cache-Scope P3.4 — lookup without materialization":
       config.portableLookup = lookup != nil
       config.portableMemoLookup = lookup
       config.portableMemoRestorer = restorer
-      let built = runBuild(graph(treeGraph(p), newSeq[BuildPool]()), config)
+      let built = runBuild(graph(treeGraph(p, text), newSeq[BuildPool]()), config)
       for event in built.trace:
         result.trace.add($event & "\n")
       result.results = built.results
@@ -1023,11 +1062,26 @@ suite "Cache-Scope P3.4 — lookup without materialization":
     let served = run(b, lookup = lookupFor(remote("tree-b")),
       restorer = restorerFor(remote("tree-b")))
     checkpoint(served.trace)
+    check served.results.len == 2
     for r in served.results:
-      check r.launched
-      check r.status == asSucceeded
+      check r.launched == (r.id == "t-pmc-tree")
+      check r.status == (if r.id == "t-pmc-tree": asSucceeded else: asCacheHit)
+      if r.id == "t-pmc-use":
+        check r.reason == "portable-restored"
     check dirExists(b / "tree")
     check readFile(b / "bin" / "use") == "used the tree\n"
+
+    let c = project("tree-c/elsewhere", "int main;\n")
+    let changed = run(c, lookup = lookupFor(remote("tree-c")),
+      restorer = restorerFor(remote("tree-c")), text = "other\n")
+    checkpoint(changed.trace)
+    check missed(changed.trace, "t-pmc-use")
+    check "portable-lookup-failed" notin changed.trace
+    check changed.results.len == 2
+    for r in changed.results:
+      check r.launched
+      check r.status == asSucceeded
+    check readFile(c / "bin" / "use") == "used the tree\n"
 
   test "a cache that cannot be reached is reported, not taken for a miss":
     ## Binary-Caches.md §"Preferred Consumption Model": a lookup that could

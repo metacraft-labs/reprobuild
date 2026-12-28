@@ -1,6 +1,11 @@
 {
   "caseCountDisagreements": [
     {
+      "ctTestCaseCount": 6,
+      "inventoryStaticCaseCount": 8,
+      "source": "libs/repro_build_engine/tests/t_a_file_made_again_is_seen_under_every_name.nim"
+    },
+    {
       "ctTestCaseCount": 19,
       "inventoryStaticCaseCount": 24,
       "source": "libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim"
@@ -55,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25131,
-      "suite": 5896
+      "case": 25192,
+      "suite": 5900
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 29980,
+      "nim-unittest": 30045,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 31027,
+    "itemsTotal": 31092,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -582,22 +587,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.26,
-    "caseItemsInCatalog": 25131,
-    "casesAddressableThroughTheSurface": 23791,
+    "caseCoveragePercent": 98.25,
+    "caseItemsInCatalog": 25192,
+    "casesAddressableThroughTheSurface": 23852,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25095,
+    "distinctCaseIdentities": 25156,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3730,
-      "compared": 3740,
-      "disagree": 10
+      "agree": 3733,
+      "compared": 3744,
+      "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3740,
+    "sourcesAddressableThroughTheSurface": 3744,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3748,
-    "trackedStaticCaseCount": 24213
+    "trackedNimSuiteSources": 3752,
+    "trackedStaticCaseCount": 24276
   },
   "schemaVersion": 2,
   "surface": {
@@ -802,9 +807,11 @@
     "libs/repro_binary_cache_server/tests/t_repro_binary_cache_https_publish_authz.nim",
     "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
     "libs/repro_binary_cache_server/tests/t_store_manifest_replaces_atomically.nim",
+    "libs/repro_build_engine/tests/t_a_file_made_again_is_seen_under_every_name.nim",
     "libs/repro_build_engine/tests/t_a_level1_capture_is_never_published.nim",
     "libs/repro_build_engine/tests/t_a_portable_hit_restores_stored_outputs.nim",
     "libs/repro_build_engine/tests/t_a_run_records_the_class_of_the_edge_that_ran.nim",
+    "libs/repro_build_engine/tests/t_a_step_that_left_undeclared_files_has_no_portable_record.nim",
     "libs/repro_build_engine/tests/t_action_cache_output_integrity.nim",
     "libs/repro_build_engine/tests/t_an_input_kept_under_dev_shm_is_never_left_out_of_a_portable_key.nim",
     "libs/repro_build_engine/tests/t_an_interrupted_build_stops_its_running_actions.nim",
@@ -885,6 +892,7 @@
     "libs/repro_build_engine/tests/t_per_computation_outputs_are_shared.nim",
     "libs/repro_build_engine/tests/t_portable_fingerprint_engine.nim",
     "libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim",
+    "libs/repro_build_engine/tests/t_portable_lookup_reads_what_this_build_made.nim",
     "libs/repro_build_engine/tests/t_portable_memo_hybrid_hit_publishes_only_recorded_content.nim",
     "libs/repro_build_engine/tests/t_portable_nix_store_engine.nim",
     "libs/repro_build_engine/tests/t_portable_record_from_local_hit.nim",
@@ -1508,6 +1516,7 @@
     "libs/repro_layout_analysis/tests/t_section_roles_are_cross_format.nim",
     "libs/repro_layout_analysis/tests/t_test_groups_search_quality.nim",
     "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
+    "libs/repro_local_store/tests/t_a_change_is_forgotten_under_every_name.nim",
     "libs/repro_local_store/tests/t_a_prefix_an_older_build_named_is_found_where_it_lies.nim",
     "libs/repro_local_store/tests/t_absent_store_inputs_skip_revalidation.nim",
     "libs/repro_local_store/tests/t_action_output_sidecar.nim",

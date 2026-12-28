@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3748,
+    "nimTestBinaries": 3752,
     "pureUnitConsolidationGroups": 109,
-    "pureUnitTests": 953,
+    "pureUnitTests": 954,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3814
+    "testEntries": 3818
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -632,7 +632,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 9,
+      "count": 10,
       "defines": [],
       "dependencyShape": [
         "repro_local_store"
@@ -640,6 +640,7 @@
       "owner": "libs/repro_local_store",
       "sources": [
         "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
+        "libs/repro_local_store/tests/t_a_change_is_forgotten_under_every_name.nim",
         "libs/repro_local_store/tests/t_host_system_identity.nim",
         "libs/repro_local_store/tests/t_hot_metadata_dedupe_compares_executable_bit.nim",
         "libs/repro_local_store/tests/t_key_explanation_classifies_each_cause.nim",
@@ -2111,9 +2112,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2126,
+      "integration": 2129,
       "platform/destructive": 236,
-      "pure unit": 953,
+      "pure unit": 954,
       "unclassified": 462
     },
     "graphOwnedTestArtifacts": [
@@ -2346,9 +2347,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3748,
+    "nimTestBinaryCount": 3752,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3814
+    "testEntryCount": 3818
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13968,6 +13969,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_file_made_again_is_seen_under_every_name",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_a_file_made_again_is_seen_under_every_name.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_level1_capture_is_never_published",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -14026,6 +14048,26 @@
       "source": "libs/repro_build_engine/tests/t_a_run_records_the_class_of_the_edge_that_ran.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 4,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_a_step_that_left_undeclared_files_has_no_portable_record",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_hash",
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_a_step_that_left_undeclared_files_has_no_portable_record.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -15590,6 +15632,27 @@
       "source": "libs/repro_build_engine/tests/t_portable_host_system_identity_engine.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_portable_lookup_reads_what_this_build_made",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "io_mon",
+        "repro_build_engine",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_build_engine",
+      "requiresReproBinary": true,
+      "source": "libs/repro_build_engine/tests/t_portable_lookup_reads_what_this_build_made.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 32,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -27369,6 +27432,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_a_change_is_forgotten_under_every_name",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_local_store"
+      ],
+      "owner": "libs/repro_local_store",
+      "requiresReproBinary": false,
+      "source": "libs/repro_local_store/tests/t_a_change_is_forgotten_under_every_name.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 8,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_a_prefix_an_older_build_named_is_found_where_it_lies",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -27600,7 +27680,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_input_access_sidecar.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
