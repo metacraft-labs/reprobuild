@@ -106,6 +106,13 @@ package ghc:
       sha256 = "13b211eaacb85a3579e3523b0178ecc41a95486edd2fb7c82edcbb71981ffdc9",
       archiveType = "tar.xz",
       executablePath = "bin/ghc-9.12.1",
+      # The stable name, as the Nix arm's ``bin/ghc``. Without it this arm
+      # named ``ghc-9.12.1`` and the Nix arm ``ghc``, so path mode refused
+      # every ``uses: "ghc"`` on x86_64 Linux as naming two programs. After
+      # realize a ``bin/ghc`` sits beside the declared ELF: the archive's own
+      # file of that name if it has one, otherwise a copy realize makes, as
+      # for python3's Linux archive.
+      executableAlias = "ghc",
       # No ``bin/ghci-9.12.1``: see the layout note in the header. The
       # bindist has it only as an install-time template under ``wrappers/``,
       # so declaring it bound an exported executable the realization cannot
