@@ -20,16 +20,20 @@
 ## runtime at its exported functions; other libraries stay monitored.
 ##
 ## WHOSE GLIBC. Only one whose store entry carries a signature of the public
-## nixpkgs cache (`NixpkgsCacheKeyName`). A glibc that a project builds itself
+## nixpkgs cache that Nix verifies against that cache's public key
+## (`NixpkgsCachePublicKey`). A glibc that a project builds itself
 ## may behave differently, so it is not listed. Neither the file names nor "not
 ## built on this host" tells such a glibc apart: it may come from an
 ## organisation's own cache, whose key this host trusts for other reasons. A
 ## nixpkgs glibc compiled locally carries no signature and is not listed, which
-## costs reuse and nothing else. The signature is read by NAME from the local
-## Nix database, not verified again: this guards against an accident, not
-## against a user who may write that database.
+## costs reuse and nothing else. A content-addressed entry is not listed
+## either, signed or not: its name follows from its bytes, which says nothing
+## of who built them, and Nix verifies it without looking at a signature.
+##
+## The signature covers the entry's path, NAR hash, size and references as the
+## local Nix database states them. The entry's contents are not hashed again.
 
-import std/[json, monotimes, os, sets, strtabs, strutils, tables, times]
+import std/[json, monotimes, os, strtabs, strutils, tables, times]
 
 import ./host_nix_calls
 import ./nix_store_roots
@@ -41,6 +45,13 @@ const
   NixpkgsCacheKeyName* = "cache.nixos.org-1"
     ## The key the public nixpkgs cache signs with. Not a setting: the keys a
     ## host trusts to substitute from are not evidence of who built a glibc.
+  NixpkgsCachePublicKey* = NixpkgsCacheKeyName &
+    ":6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+    ## Its public half, Nix's own default for `trusted-public-keys`
+    ## (https://nix.dev/manual/nix/latest/command-ref/conf-file.html#conf-trusted-public-keys).
+  HostStore = "auto"
+    ## `--store`: this host's own store, through its daemon or directly,
+    ## whatever store a configuration names.
   RuntimeQueryLimit = initDuration(seconds = 20)
     ## A closure query is a database lookup (tens of milliseconds). One that
     ## takes longer is given up: the captures are then graded incomplete,
@@ -82,9 +93,9 @@ type ClosureAnswer = object
 
 var
   answers {.threadvar.}: Table[string, ClosureAnswer]
-    ## By `nix-store` and root. A store entry is immutable, so an answer
-    ## holds for the life of the process; a refusal (an entry the store does
-    ## not know, a glibc without a signature) is asked again after
+    ## By `nix-store`, store and root. A store entry is immutable, so an
+    ## answer holds for the life of the thread; a refusal (an entry the store
+    ## does not know, a glibc without a valid signature) is asked again after
     ## `RuntimeQueryRetryAfter`.
   silent {.threadvar.}: Table[string, MonoTime]
     ## When a `nix-store` last failed to start or to answer in time. Until
@@ -104,14 +115,22 @@ proc askNix(exe: string; args: openArray[string]): HostNixResult =
 
 proc nixpkgsSignedEntries*(pathInfo: string): seq[string] =
   ## The store entries that `pathInfo`, the output of `nix path-info --json`
-  ## keyed by path, states a signature of `NixpkgsCacheKeyName` for. Any
-  ## other shape of output states none.
+  ## keyed by path, states a signature of `NixpkgsCacheKeyName` for, and no
+  ## content address. Any other shape of output states none. What it states is
+  ## a claim: `signatureIsValid` verifies it.
   let node =
     try: parseJson(pathInfo)
     except CatchableError: return @[]
   if node.kind != JObject:
     return
   for path, info in node:
+    if info.kind != JObject:
+      continue
+    # Null for an entry that is not content-addressed; a Nix that leaves the
+    # field out then means the same.
+    let ca = info{"ca"}
+    if ca != nil and ca.kind != JNull:
+      continue
     for signature in info{"signatures"}.getElems():
       let parts = signature.getStr().split(':', maxsplit = 1)
       if parts.len == 2 and parts[0] == NixpkgsCacheKeyName and
@@ -119,40 +138,80 @@ proc nixpkgsSignedEntries*(pathInfo: string): seq[string] =
         result.add(path)
         break
 
-var signedEntries {.threadvar.}: HashSet[string]
-  ## Store entries a signature was found for. Only these are remembered: an
-  ## entry without one can be given it later (`nix store copy-sigs`).
+type SignatureAnswer = object
+  valid: bool
+  at: MonoTime
 
-proc askSignatures(entries: seq[string]) =
-  ## Adds to `signedEntries` those of `entries` that are signed. A Nix that
-  ## cannot be asked adds none.
+var signatures {.threadvar.}: Table[string, SignatureAnswer]
+  ## By store and store entry, so that an entry in the closures of many roots
+  ## is not verified for each of them. Kept per thread; the engine asks from
+  ## its scheduler's. A valid signature is remembered until that thread ends. A
+  ## refusal is asked again after `RuntimeQueryRetryAfter`, for an entry can be
+  ## given a signature later (`nix store copy-sigs`).
+
+proc signatureKey(store, entry: string): string =
+  store & "\n" & entry
+
+proc signatureIsValid(nix, store, entry: string): HostNixResult =
+  ## Asks Nix to verify the signatures of `entry` against
+  ## `NixpkgsCachePublicKey` and no other key; exit code 0 says that one is
+  ## valid. The caller has made sure that the entry is not content-addressed.
+  ##
+  ## `trusted-public-keys` replaces the host's list, `extra-` entries included.
+  ## `secret-key-files` is emptied because Nix trusts the public halves of a
+  ## host's own signing keys as well. No `--substituter` is named and
+  ## `--offline` is given: only what the store itself records is looked at.
+  askNix(nix, ["--extra-experimental-features", "nix-command",
+    "--store", store,
+    "--option", "trusted-public-keys", NixpkgsCachePublicKey,
+    "--option", "secret-key-files", "",
+    "store", "verify", "--offline", "--no-contents", "--sigs-needed", "1",
+    entry])
+
+proc askSignatures(store: string; entries: seq[string]): bool =
+  ## Records in `signatures` which of `entries` carry a valid signature. An
+  ## entry Nix cannot be asked about is recorded as a refusal. False when Nix
+  ## did not answer in time or could not be started.
+  for entry in entries:
+    signatures[signatureKey(store, entry)] =
+      SignatureAnswer(at: getMonoTime())
   let nix =
     try: hostNixExecutable(followSymlinks = false)
     except CatchableError: ""
   if nix.len == 0:
-    return
+    return false
   # The arguments `nix_store_identity.askBatch` explains; the second form is
   # for a Nix older than `--json-format`.
-  const base = @["--extra-experimental-features", "nix-command",
-    "--store", "auto", "path-info", "--offline", "--json"]
+  let base = @["--extra-experimental-features", "nix-command",
+    "--store", store, "path-info", "--offline", "--json"]
   for form in [base & @["--json-format", "1"], base]:
     let asked =
       try: askNix(nix, form & entries)
-      except CatchableError: return
+      except CatchableError: return false
     if asked.tripped != hnbNone:
-      return
+      return false
     if asked.exitCode == 0:
       for entry in nixpkgsSignedEntries(asked.output):
-        signedEntries.incl(entry)
-      return
+        if entry notin entries:
+          continue
+        # One entry per call: the exit code speaks for all that are named.
+        let verified =
+          try: signatureIsValid(nix, store, entry)
+          except CatchableError: return false
+        if verified.tripped != hnbNone:
+          return false
+        signatures[signatureKey(store, entry)] = SignatureAnswer(
+          valid: verified.exitCode == 0, at: getMonoTime())
+      return true
     if "--json-format" notin asked.errorOutput:
-      return
+      return true
+  true
 
-proc queryRuntimes(nixStore, root: string): ClosureAnswer =
+proc queryRuntimes(nixStore, store, root: string): ClosureAnswer =
   ## One root per query: a root the store does not know fails its own query
   ## and none of the others.
   let asked =
-    try: askNix(nixStore, ["-qR", root])
+    try: askNix(nixStore, ["--store", store, "-qR", root])
     except CatchableError:
       silent[nixStore] = getMonoTime()
       return ClosureAnswer(at: getMonoTime())
@@ -163,7 +222,7 @@ proc queryRuntimes(nixStore, root: string): ClosureAnswer =
   if asked.exitCode != 0:
     return
   var found: seq[tuple[entry: string; files: seq[string]]]
-  var unsigned: seq[string]
+  var unanswered: seq[string]
   for line in asked.output.splitLines():
     let entry = storeEntryOf(line.strip())
     if entry.len == 0:
@@ -171,26 +230,32 @@ proc queryRuntimes(nixStore, root: string): ClosureAnswer =
     let files = glibcRuntimeFiles(entry)
     if files.len > 0:
       found.add((entry, files))
-      if entry notin signedEntries:
-        unsigned.add(entry)
-  if unsigned.len > 0:
-    askSignatures(unsigned)
+      let known = signatures.getOrDefault(signatureKey(store, entry))
+      if not known.valid and
+          not (signatures.hasKey(signatureKey(store, entry)) and
+            known.at.recent):
+        unanswered.add(entry)
+  if unanswered.len > 0:
+    let answered = askSignatures(store, unanswered)
     result.at = getMonoTime()
+    if not answered:
+      silent[nixStore] = result.at
   result.answered = true
   for (entry, files) in found:
-    if entry in signedEntries:
+    if signatures.getOrDefault(signatureKey(store, entry)).valid:
       result.files.add(files)
     else:
       result.answered = false
 
 proc toolchainRuntimeFiles*(toolRoots: openArray[string];
-                            nixStore = ""): seq[string] =
+                            nixStore = ""; store = HostStore): seq[string] =
   ## The runtime files of every nixpkgs glibc in the closures of the Nix store
   ## entries among `toolRoots`, without repeats. EVERY ROOT MUST BE IN THE
   ## ACTION'S KEY: a runtime listed here makes a capture complete, and a
   ## complete capture is reused. Empty when there is no such root, no Nix, or
   ## no answer from it. `nixStore` is the `nix-store` to ask ("" is the
-  ## host's); only tests name another.
+  ## host's) and `store` the store it and `nix` are asked about; only tests
+  ## name others.
   when defined(linux) and defined(amd64):
     var exe = ""
     for path in toolRoots:
@@ -201,12 +266,12 @@ proc toolchainRuntimeFiles*(toolRoots: openArray[string];
         exe = resolveNixStoreExe(nixStore)
         if exe.len == 0:
           return
-      let key = exe & "\n" & root
+      let key = exe & "\n" & store & "\n" & root
       var known = answers.getOrDefault(key)
       if not known.answered and
           not (answers.hasKey(key) and known.at.recent) and
           not (silent.hasKey(exe) and silent.getOrDefault(exe).recent):
-        known = queryRuntimes(exe, root)
+        known = queryRuntimes(exe, store, root)
         answers[key] = known
       for file in known.files:
         if file notin result:
