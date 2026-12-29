@@ -554,6 +554,7 @@ libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim	nim	3
 libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim	nim	4
 libs/repro_core/tests/t_canonical_work_dir.nim	nim	26
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
+libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim	nim	2
 libs/repro_core/tests/t_engine_build_info.nim	nim	5
 libs/repro_core/tests/t_exit_status_is_not_narrowed.nim	nim	4
 libs/repro_core/tests/t_go_dep_scanner.nim	nim	13
@@ -3177,6 +3178,8 @@ tests/integration/t_shared_clone_uses_full_repo_url_for_base_remote.nim	nim	1
 tests/integration/t_shared_clones_sweep_repairs_every_bare_in_the_cache.nim	nim	4
 tests/integration/t_shell_entry_reports_drift_over_the_applied_overrides.nim	nim	1
 tests/integration/t_shell_non_tty_refusal_and_inline_command.nim	nim	10
+tests/integration/t_shell_rc_file_writes.nim	nim	43
+tests/integration/t_shell_rc_writes_through_completion_hooks.nim	nim	5
 tests/integration/t_shorthand_equals_to.nim	nim	1
 tests/integration/t_sibling_exact_pin_guidance.nim	nim	4
 tests/integration/t_signer_roster_rotation_and_revocation.nim	nim	22

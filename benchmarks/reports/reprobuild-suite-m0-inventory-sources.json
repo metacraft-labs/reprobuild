@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3758,
+    "nimTestBinaries": 3761,
     "pureUnitConsolidationGroups": 109,
     "pureUnitTests": 954,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3824
+    "testEntries": 3827
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2112,10 +2112,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2135,
-      "platform/destructive": 236,
+      "integration": 2136,
+      "platform/destructive": 237,
       "pure unit": 954,
-      "unclassified": 462
+      "unclassified": 463
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2347,9 +2347,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3758,
+    "nimTestBinaryCount": 3761,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3824
+    "testEntryCount": 3827
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20702,6 +20702,23 @@
       "source": "libs/repro_core/tests/t_deps_refresh_check.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_durable_replace_gives_the_mode_last",
+      "class": "unclassified",
+      "classificationReason": "imports `winlean`, which grants out-of-process reach (through `libs/repro_core/src/repro_core/durable_replace.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68729,6 +68746,43 @@
       "source": "tests/integration/t_shell_non_tty_refusal_and_inline_command.nim",
       "sourceSuiteCount": 2,
       "staticCaseCount": 10,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_shell_rc_file_writes",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_elevation",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_shell_rc_file_writes.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 43,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_shell_rc_writes_through_completion_hooks",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_shell_rc_writes_through_completion_hooks.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
