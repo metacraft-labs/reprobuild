@@ -20,11 +20,18 @@
 ##     right one replaces it and keeps the old envelope under `replaced/`;
 ##   * a publish that names a manifest to replace where the entry has none is
 ##     refused;
-##   * an entry whose stored manifest cannot be decoded is not replaced.
+##   * an entry whose stored manifest cannot be decoded is not replaced;
+##   * an evicted entry: a manifest that names its producer's key without
+##     that key's signature is refused; so is one not signed after the stored
+##     manifest, served or evicted; of two concurrent replacements one is
+##     stored; a key taken off the allowlist neither restores nor replaces it.
 ##
 ## Falsifier: drop the `existingEntryDecision` call from
 ## `handlePublishWithOutcome` (store every publish, as before) and the
-## refusal cases turn red: the other producer's manifest is stored.
+## refusal cases turn red: the other producer's manifest is stored. Drop the
+## signing-time check, the signature check, the allowlist check, or the
+## comparison with the current manifest, and the matching case of an evicted
+## entry does.
 ##
 ## Real files, a real server state, real ECDSA-signed manifests and, for the
 ## HTTP case, the real server on a loopback port; no mocks.
@@ -314,3 +321,181 @@ suite "a publish never replaces another producer's entry":
       check c5 == Http200
       check o5 == "replaced"
       check (waitFor getManifestBytes(base, hex)) != before
+
+suite "an evicted entry is replaced only by the key that owns it":
+
+  proc evict(s: BinaryCacheServerState; payload: openArray[byte]) =
+    ## What the soft-cap sweep does to an entry: its payload blob goes, its
+    ## manifest stays.
+    removeFile(s.store.casPath(digestOf(payload)))
+
+  proc evictedName(envelope: string): string =
+    "evicted:" & manifestEnvelopeDigestHex(
+      envelope.toOpenArrayByte(0, envelope.high))
+
+  test "naming the owner's key without its signature is refused":
+    withServer:
+      let a = peerAuth.generateKeypair()
+      let b = peerAuth.generateKeypair()
+      let first = payloadBytes(20)
+      let ma = signedManifest(a, first)
+      discard handlePublish(s, requestFor(ma, first))
+      let before = storedEnvelope(s, keyHex(ma))
+      s.evict(first)
+      let theirs = payloadBytes(21)
+      var claimed = signedManifest(b, theirs, createdAt = 1_750_000_100)
+      claimed.producerPubKey = a.publicKey
+      expect PublishError:
+        discard handlePublish(s, requestFor(claimed, theirs,
+          replace = evictedName(before)))
+      # Nor does the owner's signature over other content serve.
+      claimed.signature = ma.signature
+      expect PublishError:
+        discard handlePublish(s, requestFor(claimed, theirs,
+          replace = evictedName(before)))
+      check storedEnvelope(s, keyHex(ma)) == before
+      check not payloadExists(s, digestOf(theirs))
+
+  test "a manifest signed before the stored one does not replace it":
+    # To put earlier content back, its producer signs it again.
+    withServer:
+      let a = peerAuth.generateKeypair()
+      let old = payloadBytes(22)
+      let mOld = signedManifest(a, old)
+      discard handlePublish(s, requestFor(mOld, old))
+      let hex = keyHex(mOld)
+      let next = payloadBytes(23)
+      discard handlePublish(s, requestFor(
+        signedManifest(a, next, createdAt = 1_750_000_100), next,
+        replace = evictedName(storedEnvelope(s, hex))["evicted:".len .. ^1]))
+      let before = storedEnvelope(s, hex)
+      let name = evictedName(before)
+      # Neither while the entry is served, nor once it is evicted.
+      expect PublishConflictError:
+        discard handlePublish(s, requestFor(mOld, old,
+          replace = name["evicted:".len .. ^1]))
+      s.evict(next)
+      expect PublishConflictError:
+        discard handlePublish(s, requestFor(mOld, old, replace = name))
+      check storedEnvelope(s, hex) == before
+      # The same content signed again, later, is a new decision of its owner.
+      check handlePublishWithOutcome(s, requestFor(
+        signedManifest(a, old, createdAt = 1_750_000_200), old,
+        replace = name)).outcome == poReplaced
+
+  test "of two manifests signed in one second the stored one stays":
+    withServer:
+      let a = peerAuth.generateKeypair()
+      let first = payloadBytes(24)
+      let ma = signedManifest(a, first)
+      discard handlePublish(s, requestFor(ma, first))
+      let before = storedEnvelope(s, keyHex(ma))
+      let name = evictedName(before)
+      let other = payloadBytes(25)
+      let mOther = signedManifest(a, other)       # the same signing time
+      expect PublishConflictError:
+        discard handlePublish(s, requestFor(mOther, other,
+          replace = name["evicted:".len .. ^1]))
+      s.evict(first)
+      expect PublishConflictError:
+        discard handlePublish(s, requestFor(mOther, other, replace = name))
+      check storedEnvelope(s, keyHex(ma)) == before
+      check not payloadExists(s, digestOf(other))
+      # The same publish repeated is not a replacement: it restores the entry.
+      check handlePublishWithOutcome(s, requestFor(ma, first)).outcome ==
+        poUnchanged
+      check payloadExists(s, digestOf(first))
+      check storedEnvelope(s, keyHex(ma)) == before
+
+  test "of two concurrent replacements one is stored and one refused":
+    withServer:
+      let srv = newBinaryCacheHttpServer(s)
+      waitFor srv.start("127.0.0.1:0")
+      defer: close(srv)
+      let base = "http://127.0.0.1:" & $srv.listenPort.int
+      let a = peerAuth.generateKeypair()
+      for round in 0 ..< 10:
+        let seed = 30 + 3 * round
+        let at = 1_750_000_000'i64 + int64(round) * 100
+        let first = payloadBytes(seed)
+        let ma = signedManifest(a, first, createdAt = at)
+        let hex = keyHex(ma)
+        if round == 0:
+          discard handlePublish(s, requestFor(ma, first))
+        else:
+          let now = storedEnvelope(s, hex)
+          discard handlePublish(s, requestFor(ma, first,
+            replace = evictedName(now)["evicted:".len .. ^1]))
+        # Named as evicted, the loser is refused because the entry is served
+        # again; named by its digest, because another manifest is there.
+        var name = evictedName(storedEnvelope(s, hex))
+        if round mod 2 == 1: name = name["evicted:".len .. ^1]
+        s.evict(first)
+        let one = payloadBytes(seed + 1)
+        let two = payloadBytes(seed + 2)
+        let mOne = signedManifest(a, one, createdAt = at + 10)
+        # Signed later than the first, so when the first is stored the signing
+        # time does not refuse the second: only what is stored by then does.
+        let mTwo = signedManifest(a, two, createdAt = at + 20)
+        # Both requests are open before the server has answered either.
+        let f1 = postPublish(base, mOne, one, replace = name)
+        let f2 = postPublish(base, mTwo, two, replace = name)
+        let (c1, _, _) = waitFor f1
+        let (c2, _, _) = waitFor f2
+        check (c1 == Http200 and c2 == Http409) or
+          (c1 == Http409 and c2 == Http200)
+        let winner = if c1 == Http200: mOne else: mTwo
+        check loadManifest(s, hex).payloads[0].digest ==
+          winner.payloads[0].digest
+        check payloadExists(s, digestOf(if c1 == Http200: one else: two))
+        check not payloadExists(s, digestOf(if c1 == Http200: two else: one))
+
+  test "a key taken off the allowlist neither restores nor replaces it":
+    let root = createTempDir("rbc-revoked-", "")
+    defer: removeDir(root)
+    let a = peerAuth.generateKeypair()
+    let b = peerAuth.generateKeypair()
+    let payload = payloadBytes(70)
+    let ma = signedManifest(a, payload)
+    let next = payloadBytes(71)
+    let hex = keyHex(ma)
+    let signers = root / "signers.txt"
+    proc allow(keys: varargs[PeerKeypair]) =
+      var lines = ""
+      for kp in keys:
+        for b in kp.publicKey: lines.add(toHex(b).toLowerAscii())
+        lines.add("\n")
+      writeFile(signers, lines)
+    template opened(body: untyped) =
+      block:
+        let s {.inject.} = openBinaryCacheServer(root / "cache",
+          softCapBytes = 0, hardCapBytes = 0)
+        defer: close(s)
+        loadAllowedSignersFile(s, signers)
+        body
+    var before = ""
+    allow(a, b)
+    opened:
+      discard handlePublish(s, requestFor(ma, payload))
+      before = storedEnvelope(s, hex)
+      s.evict(payload)
+    allow(b)                         # a is revoked, b is its successor
+    opened:
+      expect BinaryCacheSignatureError:
+        discard handlePublish(s, requestFor(ma, payload))
+      expect BinaryCacheSignatureError:
+        discard handlePublish(s, requestFor(signedManifest(a, next,
+          createdAt = 1_750_000_100), next, replace = evictedName(before)))
+      # Its successor does not inherit the entry either.
+      expect PublishConflictError:
+        discard handlePublish(s, requestFor(signedManifest(b, next,
+          createdAt = 1_750_000_100), next, replace = evictedName(before)))
+      check storedEnvelope(s, hex) == before
+      check not payloadExists(s, digestOf(payload))
+      check not payloadExists(s, digestOf(next))
+      # Only the operator frees the key, by removing the manifest.
+      removeFile(manifestPathFor(s, hex))
+      expect BinaryCacheSignatureError:
+        discard handlePublish(s, requestFor(ma, payload))
+      check handlePublishWithOutcome(s, requestFor(signedManifest(b, next),
+        next)).outcome == poStored

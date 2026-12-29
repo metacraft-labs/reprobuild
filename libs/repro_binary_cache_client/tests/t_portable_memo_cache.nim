@@ -29,6 +29,7 @@
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
 import repro_test_support/binary_cache_route
 import repro_test_support/cache_relay
+import repro_test_support/next_second
 import std/[algorithm, httpclient, net, options, os, osproc, strutils, times,
   unittest]
 
@@ -516,6 +517,7 @@ suite "Cache-Scope P3.3 — remote memoization plane":
       let replaced =
         if current.code == Http200: blake3lib.digest(current.body).toHex()
         else: ""
+      if replaced.len > 0: waitForNextSecond()
       let res = publishInProcess(PublishInProcessRequest(
         entryKeyHex: key, prefixDir: stage, identity: id, endpoint: baseUrl,
         keypair: kp, replaceManifestDigestHex: replaced))
@@ -812,6 +814,7 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     # Both evicted: the first one takes another path set, by naming the
     # manifest the cache kept.
     evict(payloadFiles(server.root))
+    waitForNextSecond()
     let again = publishMemo(on("evicted-own-5"), rootsOf(p), second)
     checkpoint(again.reason)
     check again.ok
@@ -849,6 +852,7 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     writeFile(p / "out" / "o.txt", "second")
     let second = recordFor(p, weak, "out/o.txt",
       reads = @["src/main.c", "src/main.h"])
+    waitForNextSecond()
     let relay = startCacheRelay(server.url, rmBeforeFirstReplacement, moves)
     let published = publishMemo(on("evicted-race-2", relay.url), rootsOf(p),
       second)

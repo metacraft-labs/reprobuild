@@ -67,6 +67,7 @@ import ../../repro_binary_cache_client/src/repro_binary_cache_client/in_process
 import ../../repro_binary_cache_client/src/repro_binary_cache_client/types as clientTypes
 import ../../blake3/src/blake3
 import repro_test_support/cache_relay
+import repro_test_support/next_second
 
 const
   EntryBytes = 64 * 1024
@@ -153,6 +154,7 @@ proc tryPublish(c: Cache; kp: PeerKeypair; name: string; content: int;
   let stage = createTempDir("soft-cap-stage-", "")
   defer: removeDir(stage)
   stageContent(stage, content, bytes)
+  if replace.len > 0: waitForNextSecond()
   let idy = identity(name, deps)
   publishInProcess(PublishInProcessRequest(
     entryKeyHex: deriveCacheEntryKeyHex(idy), prefixDir: stage,
@@ -520,6 +522,7 @@ suite "what may be published over an evicted entry":
     let stage = createTempDir("soft-cap-cli-", "")
     defer: removeDir(stage)
     stageContent(stage, content)
+    waitForNextSecond()
     let idy = identity(name)
     cachePublish(gone.key, stage, CacheIdentityValues(
       packageName: idy.packageName, packageVersion: idy.packageVersion,

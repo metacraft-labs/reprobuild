@@ -77,8 +77,9 @@ type
   PublishConflictError* = object of CatchableError
     ## Raised by ``handlePublish`` when the entry already has a manifest the
     ## publish may not replace: another producer's, or the same producer's
-    ## with different content and no matching replacement digest. The HTTP
-    ## layer maps it to ``Http409``. Nothing is stored.
+    ## with different content and no matching replacement digest, or not
+    ## signed after the stored one. The HTTP layer maps it to ``Http409``.
+    ## Nothing is stored.
 
   PublishError* = object of CatchableError
     ## Raised on malformed multipart, missing manifest, or rejected
@@ -383,7 +384,8 @@ proc existingEntryDecision(s: BinaryCacheServerState;
   ##   the signature differ): ``poUnchanged``; the stored manifest stays.
   ## * The same producer, different content: refused unless the publish
   ##   names the BLAKE3 of the current envelope, the way an appliance
-  ##   re-pin replaces its own build-action entry; then ``poReplaced``.
+  ##   re-pin replaces its own build-action entry, and refused when it was
+  ##   not signed after the current manifest; else ``poReplaced``.
   ##
   ## An entry the soft-cap sweep evicted (``entryEvicted``) is decided the
   ## same way: its manifest is still here and still says whose the key is.
@@ -396,7 +398,8 @@ proc existingEntryDecision(s: BinaryCacheServerState;
   ## cache holds.
   ##
   ## The server is one event loop and nothing between this decision and
-  ## ``storeManifest`` yields, so no other publish can interleave.
+  ## ``storeManifest`` yields, so no other publish can interleave. Nor can
+  ## another server's: ``openBinaryCacheServer`` lets only one have the root.
   let hex = cacheEntryKeyHex(manifest.entryKey)
   var wanted = req.replaceManifestDigestHex.strip().toLowerAscii()
   let onlyWhileEvicted = wanted.startsWith(EvictedManifestPrefix)
@@ -441,6 +444,17 @@ proc existingEntryDecision(s: BinaryCacheServerState;
     raise newException(PublishConflictError,
       "publish refused: it names manifest blake3:" & named &
       " as evicted, but entry " & hex & " is served again")
+  # A replacement is newer than what it replaces: a producer that wants
+  # earlier content back signs it again. Times are whole seconds, so two
+  # manifests of one second have no order, and the stored one stays. The same
+  # publish repeated never gets here (``poUnchanged`` above).
+  if manifest.createdAtUnix <= current.createdAtUnix:
+    raise newException(PublishConflictError,
+      "publish refused: its manifest was signed at " &
+      $manifest.createdAtUnix & ", not after the one entry " & hex &
+      " holds (" & $current.createdAtUnix & "); sign it again, in a later " &
+      "second, to replace that one. If that is refused too, the publisher's " &
+      "clock is behind or the clock that signed the stored one was ahead")
   (poReplaced, previous)
 
 proc handlePublishWithOutcome*(s: BinaryCacheServerState;

@@ -101,7 +101,10 @@ entry again:
     carries that manifest's digest in `X-Repro-Evicted-Manifest`, and
     `repro cache publish --replace` sends it as `evicted:<digest>`. The
     cache refuses that name when the entry has been restored in the
-    meantime. The old manifest is kept under `replaced/`.
+    meantime. It also refuses a manifest that was not signed after the
+    stored one, evicted or not; to put earlier content back, sign it
+    again. Signing times are whole seconds, so a replacement has to wait
+    for the next one. The old manifest is kept under `replaced/`.
 
 To give the key to another producer, remove the manifest file.
 

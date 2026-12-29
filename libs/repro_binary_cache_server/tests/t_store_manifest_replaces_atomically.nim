@@ -87,7 +87,8 @@ suite "storeManifest":
     let path = s.storeManifest(sampleManifest(kp, "3"))
     let stale = parentDir(path) / ".manifest-crashed.tmp"
     writeFile(stale, "half a manifest")
-    discard openBinaryCacheServer(root)
+    close(s)
+    close(openBinaryCacheServer(root))
     check not fileExists(stale)
     check fileExists(path)
 

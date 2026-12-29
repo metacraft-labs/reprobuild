@@ -696,8 +696,9 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
         # wrote: into this slot after it read as free, or into the slot the
         # cache then evicted it from. It also refuses an evicted slot that was
         # filled again since it was read, by a publisher that was told the slot
-        # is its own. Read it back like any other write, and go on to the next
-        # slot if it is not ours.
+        # is its own, and one whose path set was not signed before ours (in
+        # the same second, or a clock is wrong). Read it back like any
+        # other write, and go on to the next slot if it is not ours.
         if not written.ok and written.status != 409:
           result.reason = "record published, path set not: " & written.reason
           return
@@ -727,7 +728,8 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
           return
     result.reason = "record published, but all " & $MaxPathSetSlots &
       " path-set slots for its weak fingerprint hold other path sets, or " &
-      "are evicted ones of other producers"
+      "are evicted ones this host may not replace: another producer's, or " &
+      "not signed earlier than this one"
   except CatchableError as err:
     result.ok = false
     result.reason = "publish error: " & err.msg

@@ -22,6 +22,7 @@
 ##   store/<cas-shards-managed-by-local-store>/    ## payload bytes
 ##   index/cache-info.bin                          ## CacheInfoRecord
 ##   trust/server-ecdsa-p256.{key,cert}            ## producer key
+##   server.lock                                   ## held by the running server
 ##
 ## The trust-anchor directory ``trust/anchors/`` is reserved for the
 ## set of accepted PRODUCER pubkeys (the cache server only signs with
@@ -35,6 +36,7 @@ else:
   import std/posix
 
 import blake3
+import repro_core/file_lock
 import repro_local_store
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 
@@ -50,8 +52,12 @@ const
   TrustAnchorsDir* = "trust/anchors"
   ManifestsSubdir* = "manifests"
   PayloadCasSubdir* = "store"
+  ServerLockFile* = "server.lock"
 
 type
+  CacheRootInUseError* = object of CatchableError
+    ## Raised by ``openBinaryCacheServer`` when another server has the root.
+
   IndexError* = object of CatchableError
     ## Raised on filesystem or content-addressing failures the HTTP
     ## layer wants to map to a structured response.
@@ -114,7 +120,10 @@ type
       ## plain-HTTP tests are unaffected. The daemon loads it from
       ## ``<root>/trust/allowed-signers`` (or ``REPRO_BINARY_CACHE_ALLOWED_SIGNERS``)
       ## at boot and always self-adds the server's own producer key so a
-      ## server can publish to itself.
+      ## server can publish to itself. It is not read again: a key added to
+      ## or taken off the file counts from the next start.
+    rootLock: ReproFileLock
+      ## Held from ``openBinaryCacheServer`` to ``close``.
 
 # ---------------------------------------------------------------------------
 # Filesystem helpers.
@@ -261,7 +270,21 @@ proc openBinaryCacheServer*(root: string;
   ## so the operator can refresh pins without restarting the daemon.
   ## Pass empty to disable file-based reload (in-memory pin set still
   ## respected).
+  ##
+  ## One server at a time has a root: it decides about a publish and stores
+  ## the result without looking for another writer, and it counts the payload
+  ## bytes itself. The root's lock is taken before anything in it is touched,
+  ## and ``CacheRootInUseError`` raised when another server holds it. It is
+  ## held until ``close``, or until the process ends in any way.
   createDir(root)
+  var rootLock: ReproFileLock
+  if not tryAcquireExclusiveFileLock(root / ServerLockFile, rootLock):
+    raise newException(CacheRootInUseError,
+      "another binary-cache server is running on " & root & " (it holds " &
+      root / ServerLockFile & "); stop it first, or use another root")
+  var opened = false
+  defer:
+    if not opened: releaseExclusiveFileLock(rootLock)
   createDir(root / ManifestsSubdir)
   # A `storeManifest` interrupted between writing its temporary file and
   # renaming it leaves `.manifest-*.tmp` beside the manifests. Nothing reads
@@ -297,9 +320,11 @@ proc openBinaryCacheServer*(root: string;
       hardCapBytes = hardCapBytes,
       pins = initialPins),
     pinListPath: pinListPath,
-    allowedSigners: peerAuth.newTrustAnchors())
+    allowedSigners: peerAuth.newTrustAnchors(),
+    rootLock: rootLock)
   ensureProducerKey(result)
   writeCacheInfo(result)
+  opened = true
 
 proc publishAllowlistEnforced*(s: BinaryCacheServerState): bool =
   ## True when the publish-authorization allowlist is CONFIGURED — i.e.
@@ -339,6 +364,7 @@ proc close*(s: BinaryCacheServerState) =
   if s.isNil:
     return
   close(s.store)
+  releaseExclusiveFileLock(s.rootLock)
 
 # ---------------------------------------------------------------------------
 # Manifest CRUD.
