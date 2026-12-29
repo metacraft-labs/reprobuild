@@ -24,15 +24,22 @@
  *   - the destination's path is a prefix at a segment boundary: "" or "/"
  *     grants every path, a path ending in "/" grants the paths under it, any
  *     other path grants itself and the paths under it ("/a/b" grants "/a/b"
- *     and "/a/b/c", never "/a/bc").
+ *     and "/a/b/c", never "/a/bc"); for a path-restricted destination (any
+ *     path but "" or "/"), the requested path past the prefix holds no
+ *     "%2F", "%5C", "%25", ";", encoded control character or encoded byte
+ *     of 0x80 and above, no segment there is one that a server may trim or cut
+ *     to "." or ".." ("..%20", "+..", `nd_hidden_dot_segment`), and the same
+ *     holds for a segment that normalization drops.
  * Both paths are normalized before comparison (RFC 3986 section 6.2.2,
  * https://www.rfc-editor.org/rfc/rfc3986#section-6.2.2): a percent-encoded
  * unreserved character is decoded (so "%2E%2E" is ".."), the hex digits of
  * the remaining percent-encodings are upper-cased, and "." and ".." segments
  * are removed (section 5.2.4). A backslash, which servers may read as a
- * separator, makes the URL unparsable. A forwarding proxy sends the
- * normalized path on (repro_net_url_request_target), never the raw one, so
- * what the server resolves is what was matched.
+ * separator, a raw non-ASCII byte, and encoded bytes of 0x80 and above that
+ * are not shortest-form UTF-8 (an overlong %C0%AF reads as '/' to a lenient
+ * decoder) make the URL unparsable. A forwarding proxy sends the normalized
+ * path on (repro_net_url_request_target), never the raw one, so what the
+ * server is sent is what was matched.
  * A requested URL's query and fragment are not part of the match.
  *
  * When the path is not visible (a CONNECT tunnel), the match is on scheme,
@@ -50,13 +57,24 @@ struct nd_url {
   int https;                 /* 1 https, 0 http */
   char host[ND_HOST_MAX];
   unsigned port;
-  char path[ND_PATH_MAX];
+  char path[ND_PATH_MAX];    /* normalized */
+  char raw[ND_PATH_MAX];     /* as written, up to the query */
 };
 
 static char nd_lower(char c) { return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c; }
 static char nd_upper(char c) { return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c; }
 static int nd_is_hex(char c) {
   return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+/* The byte that two hex digits encode. */
+static int nd_byte(char hi, char lo) {
+  hi = nd_upper(hi); lo = nd_upper(lo);
+  return ((hi <= '9' ? hi - '0' : hi - 'A' + 10) << 4) | (lo <= '9' ? lo - '0' : lo - 'A' + 10);
+}
+/* RFC 3986 section 2.3. */
+static int nd_is_unreserved(int v) {
+  return (v >= 'A' && v <= 'Z') || (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') ||
+         v == '-' || v == '.' || v == '_' || v == '~';
 }
 
 static int nd_prefix_ci(const char *s, const char *prefix) {
@@ -89,6 +107,23 @@ static void nd_remove_dot_segments(char *path) {
   }
   out[o] = 0;
   memcpy(path, out, o + 1);
+}
+
+/* Shortest-form UTF-8 (RFC 3629 section 4,
+   https://www.rfc-editor.org/rfc/rfc3629#section-4): the range the next
+   byte must fall in, given a lead byte. Returns the count of continuation
+   bytes, or -1 for a byte that cannot lead a well-formed sequence (an
+   overlong lead C0/C1, a continuation byte, F5..FF). */
+static int nd_utf8_lead(unsigned v, unsigned *lo, unsigned *hi) {
+  *lo = 0x80; *hi = 0xBF;
+  if (v >= 0xC2 && v <= 0xDF) return 1;
+  if (v == 0xE0) { *lo = 0xA0; return 2; }
+  if ((v >= 0xE1 && v <= 0xEC) || v == 0xEE || v == 0xEF) return 2;
+  if (v == 0xED) { *hi = 0x9F; return 2; }
+  if (v == 0xF0) { *lo = 0x90; return 3; }
+  if (v >= 0xF1 && v <= 0xF3) return 3;
+  if (v == 0xF4) { *hi = 0x8F; return 3; }
+  return -1;
 }
 
 /* Parse an absolute http(s) URL. `strict` refuses user information, a query
@@ -145,17 +180,31 @@ static int nd_parse(const char *s, int strict, struct nd_url *u) {
   if (strict && *pend) return 0;
   size_t pl = (size_t)(pend - p);
   if (pl + 2 >= ND_PATH_MAX) return 0;
+  memcpy(u->raw, p, pl);
+  u->raw[pl] = 0;
   if (pl == 0) { u->path[0] = '/'; u->path[1] = 0; }
   else {
     size_t o = 0;
+    /* Encoded bytes of 0x80 and above must be shortest-form UTF-8: a
+       lenient decoder reads an overlong form such as %C0%AF as '/'. `need`
+       continuation bytes are still owed, each in [ulo, uhi]. */
+    int need = 0;
+    unsigned ulo = 0x80, uhi = 0xBF;
     for (size_t i = 0; i < pl; i++) {
       char c = p[i];
       if (c == '%') {
         if (i + 2 >= pl || !nd_is_hex(p[i + 1]) || !nd_is_hex(p[i + 2])) return 0;
         char hi = nd_upper(p[i + 1]), lo = nd_upper(p[i + 2]);
-        int v = ((hi <= '9' ? hi - '0' : hi - 'A' + 10) << 4) | (lo <= '9' ? lo - '0' : lo - 'A' + 10);
-        if ((v >= 'A' && v <= 'Z') || (v >= 'a' && v <= 'z') || (v >= '0' && v <= '9') ||
-            v == '-' || v == '.' || v == '_' || v == '~') {
+        int v = nd_byte(hi, lo);
+        if (need > 0) {
+          if ((unsigned)v < ulo || (unsigned)v > uhi) return 0;
+          need--;
+          ulo = 0x80; uhi = 0xBF;
+        } else if (v >= 0x80) {
+          need = nd_utf8_lead((unsigned)v, &ulo, &uhi);
+          if (need < 0) return 0;
+        }
+        if (nd_is_unreserved(v)) {
           u->path[o++] = (char)v;    /* unreserved: decoded */
         } else {
           u->path[o++] = '%';
@@ -165,9 +214,13 @@ static int nd_parse(const char *s, int strict, struct nd_url *u) {
         i += 2;
         continue;
       }
+      /* A raw byte: never inside an encoded UTF-8 sequence, and ASCII only
+         (a raw non-ASCII byte makes the URL unparsable). */
+      if (need > 0) return 0;
       if ((unsigned char)c <= 0x20 || (unsigned char)c >= 0x7f || c == '\\') return 0;
       u->path[o++] = c;
     }
+    if (need > 0) return 0;                  /* a sequence cut short */
     u->path[o] = 0;
     nd_remove_dot_segments(u->path);
     if (u->path[0] != '/') {
@@ -192,12 +245,86 @@ int repro_net_dest_kind(const char *dest) {
   return ND_INVALID;
 }
 
-static int nd_path_granted(const char *dpath, const char *upath) {
+/* May a server read the segment at `s` as "." or ".."? One that decodes it,
+   trims blanks from it or cuts it at a special character may, when, after any
+   leading blanks, it begins with one or two dots and what follows them is the
+   end, a blank or an encoded character other than an unreserved one ("%20..",
+   "..+", "..%3Fx", "+..%3Fx"). "+" counts as a blank, since a form decoder
+   reads it as one. (A blank as it is makes a URL unparsable, and the other
+   encoded white space is a control character, refused everywhere.) A "." or
+   ".." and nothing else is not refused: normalization removes it as every
+   server does. "%2E" counts as a dot, since a path as written is not
+   normalized. */
+static int nd_hidden_dot_segment(const char *s) {
+  const char *at = s;
+  for (;;) {
+    if (*at == '+') at++;
+    else if (at[0] == '%' && at[1] == '2' && at[2] == '0') at += 3;
+    else if (at[0] == '%' && at[1] == '2' && nd_upper(at[2]) == 'B') at += 3;
+    else break;
+  }
+  const char *end = at;
+  int dots = 0;
+  for (;; dots++) {
+    if (*end == '.') end++;
+    else if (end[0] == '%' && end[1] == '2' && nd_upper(end[2]) == 'E') end += 3;
+    else break;
+  }
+  if (dots < 1 || dots > 2) return 0;
+  if (*end == 0 || *end == '/') return at != s;
+  if (*end == '+') return 1;
+  if (*end != '%' || !nd_is_hex(end[1]) || !nd_is_hex(end[2])) return 0;
+  return !nd_is_unreserved(nd_byte(end[1], end[2]));
+}
+
+/* Does `s` hold a sequence a path-restricted grant refuses past its prefix?
+   A server may decode %2F and %5C into separators, read ';' as the end of a
+   segment's name, decode twice (%25, so %252F is '/'), or fold a decoded
+   non-ASCII character to ASCII by Unicode compatibility normalization (NFKC:
+   U+FF0F to '/', U+FF0E to '.'), so any encoded byte of 0x80 or above is
+   refused too. It may also cut or trim a segment at a control character
+   (%00..%1F, %7F), or trim or cut one to a dot segment
+   (`nd_hidden_dot_segment`). Hex digits are compared in either case, since a
+   path as written is not normalized. `s` starts at a segment's start or at a
+   "/". */
+static int nd_refused_past_prefix(const char *s) {
+  if (nd_hidden_dot_segment(s)) return 1;
+  for (; *s; s++) {
+    if (*s == '/' && nd_hidden_dot_segment(s + 1)) return 1;
+    if (*s == ';') return 1;
+    if (*s != '%' || !nd_is_hex(s[1]) || !nd_is_hex(s[2])) continue;
+    char hi = nd_upper(s[1]), lo = nd_upper(s[2]);
+    if (hi == '2' && (lo == 'F' || lo == '5')) return 1;       /* %2F, %25 */
+    if (hi == '5' && lo == 'C') return 1;                       /* %5C */
+    if (hi >= '8') return 1;                                    /* %80..%FF */
+    if (hi <= '1' || (hi == '7' && lo == 'F')) return 1; /* %00..%1F, %7F */
+  }
+  return 0;
+}
+
+static size_t nd_slashes(const char *s) {
+  size_t n = 0;
+  for (; *s; s++) if (*s == '/') n++;
+  return n;
+}
+
+static int nd_path_granted(const char *dpath, const struct nd_url *u) {
   size_t dl = strlen(dpath);
   if (dl == 0 || (dl == 1 && dpath[0] == '/')) return 1;
+  const char *upath = u->path;
   if (strncmp(upath, dpath, dl) != 0) return 0;
-  if (dpath[dl - 1] == '/') return 1;
-  return upath[dl] == 0 || upath[dl] == '/';
+  if (dpath[dl - 1] != '/' && upath[dl] != 0 && upath[dl] != '/') return 0;
+  /* The granted prefix itself may hold a refused sequence (an API that
+     encodes a slash inside one segment's name). */
+  if (nd_refused_past_prefix(upath + dl)) return 0;
+  /* The path as the request wrote it holds the same sequences, except in a
+     segment that normalization dropped: a server that decodes first reads
+     "/a/b/x%2F/../c" and "/a/..%2Fz/../b/c" otherwise. A dropped segment may
+     stand before the prefix ends, so all of the written path counts then.
+     This also refuses a request with dot segments under a destination that
+     itself holds such a sequence; without dot segments it is granted. */
+  if (nd_slashes(u->raw) > nd_slashes(upath) && nd_refused_past_prefix(u->raw)) return 0;
+  return 1;
 }
 
 int repro_net_dest_matches(const char *const *dests, int n, const char *url,
@@ -208,7 +335,7 @@ int repro_net_dest_matches(const char *const *dests, int n, const char *url,
     struct nd_url d;
     if (!dests[i] || !nd_parse(dests[i], 1, &d)) continue;
     if (d.https != u.https || d.port != u.port || strcmp(d.host, u.host) != 0) continue;
-    if (!path_visible || nd_path_granted(d.path, u.path)) return 1;
+    if (!path_visible || nd_path_granted(d.path, &u)) return 1;
   }
   return 0;
 }

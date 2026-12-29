@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25368,
-      "suite": 5919
+      "case": 25408,
+      "suite": 5922
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30240,
+      "nim-unittest": 30283,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 31287,
+    "itemsTotal": 31330,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -588,21 +588,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.27,
-    "caseItemsInCatalog": 25368,
-    "casesAddressableThroughTheSurface": 24028,
+    "caseItemsInCatalog": 25408,
+    "casesAddressableThroughTheSurface": 24068,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25332,
+    "distinctCaseIdentities": 25372,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3742,
-      "compared": 3753,
+      "agree": 3744,
+      "compared": 3755,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3753,
+    "sourcesAddressableThroughTheSurface": 3755,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3761,
-    "trackedStaticCaseCount": 24452
+    "trackedNimSuiteSources": 3763,
+    "trackedStaticCaseCount": 24492
   },
   "schemaVersion": 2,
   "surface": {
@@ -1590,6 +1590,7 @@
     "libs/repro_lock_files/tests/t_declarations_are_emitted_eagerly.nim",
     "libs/repro_lock_files/tests/t_one_version_per_name_runtimes_inherit_forbidden.nim",
     "libs/repro_lock_gen/tests/t_a_pinned_nim_resolves_to_its_upstream_archive.nim",
+    "libs/repro_lock_gen/tests/t_a_redirected_digest_comes_only_from_named_hosts.nim",
     "libs/repro_lock_gen/tests/t_designation_propagates_to_closure.nim",
     "libs/repro_lock_gen/tests/t_develop_checkout_once_products_per_lock_file.nim",
     "libs/repro_lock_gen/tests/t_hidden_lock_shares_with_committed.nim",
@@ -1614,6 +1615,7 @@
     "libs/repro_lock_gen/tests/t_strategy_lowest_vs_lowest_direct.nim",
     "libs/repro_lock_gen/tests/t_strategy_without_candidates_is_reported.nim",
     "libs/repro_lock_gen/tests/t_targeted_repin_holds_every_unnamed_pin.nim",
+    "libs/repro_lock_gen/tests/t_the_insecure_switch_counts_for_the_binary_cache_only.nim",
     "libs/repro_lock_gen/tests/t_variant_conditioned_uses_over_approximated.nim",
     "libs/repro_lock_store/tests/t_store_trust_verifies_commits_on_read.nim",
     "libs/repro_multihash/tests/t_multihash_blake3_and_tree_hash.nim",

@@ -46,7 +46,10 @@ proc destinationGrants*(tracked: openArray[string]; url: string;
   ## Whether some network destination of ``tracked`` grants a request for
   ## ``url``. ``pathVisible = false`` compares scheme, host and port only:
   ## what a ``CONNECT`` tunnel shows. Local and delegated destinations
-  ## grant nothing here, and an unparsable URL is never granted.
+  ## grant nothing here, and an unparsable URL is never granted. Behind a
+  ## destination's path, ``%2F``, ``%5C``, ``%25``, ``;``, encoded control
+  ## characters, encoded non-ASCII and a segment such as ``..%20`` or
+  ## ``+..`` are refused: a server may read them as a way out of it.
   if tracked.len == 0:
     return false
   let arr = allocCStringArray(tracked)

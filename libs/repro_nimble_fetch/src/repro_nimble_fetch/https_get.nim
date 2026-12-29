@@ -52,6 +52,25 @@ when defined(ssl):
       refuse(erTimeout, u.url, "the answer took longer than " &
         $wallSeconds & " s")
 
+  const MaxChunkSizeLine = 4096
+    ## Characters in a chunk-size line, its extension included.
+
+  proc chunkSize(line: string): int64 =
+    ## The size a chunk-size line states, or -1 when it states none: one or
+    ## more hexadecimal digits, at most 15 after leading zeros, then blanks
+    ## and an extension after a `;` (RFC 9112 section 7.1,
+    ## https://www.rfc-editor.org/rfc/rfc9112#section-7.1). `parseHexInt` is
+    ## not used: it takes prefixes and signs, and more digits than fit wrap to
+    ## another size, a negative one included.
+    let digits = line.split(';')[0].strip(leading = false, chars = {' ', '\t'})
+    if digits.len == 0 or not digits.allCharsInSet(HexDigits):
+      return -1
+    let significant = digits.strip(trailing = false, chars = {'0'})
+    if significant.len > 15:
+      return -1
+    for c in significant:
+      result = result * 16 + int64(parseHexInt($c))
+
   proc readBody(sock: Socket; u: OriginUrl; contentLength: int64;
                 chunked: bool; maxBytes: int64; stallMs: int;
                 deadline: float; wallSeconds: int): string =
@@ -64,27 +83,30 @@ when defined(ssl):
       acc.add data
     if chunked:
       while true:
-        let sizeLine = sock.recvLine(timeout = stallMs).strip()
+        # `recvLine` returns a longer line cut off, and the rest of it would
+        # be read as the chunk.
+        let sizeLine = sock.recvLine(timeout = stallMs,
+          maxLength = MaxChunkSizeLine)
         if sizeLine.len == 0:
           raise newException(IOError, "truncated chunked body from " & u.url)
-        var n: int
-        try:
-          n = parseHexInt(sizeLine.split(';')[0])
-        except ValueError:
+        let n = chunkSize(sizeLine)
+        if n < 0 or sizeLine.len > MaxChunkSizeLine:
           raise newException(IOError, "bad chunk size from " & u.url)
         if n == 0:
           discard sock.recvLine(timeout = stallMs)
           break
-        if int64(result.len + n) > maxBytes:
+        if int64(result.len) + n > maxBytes:
           refuse(erSize, u.url, "the answer passed " & $maxBytes & " bytes")
-        var got = 0
+        var got = 0'i64
         while got < n:
-          let part = sock.recv(min(65536, n - got), timeout = stallMs)
+          let part = sock.recv(int(min(65536'i64, n - got)), timeout = stallMs)
           if part.len == 0:
             raise newException(IOError, "truncated chunk from " & u.url)
           result.grow(part)
           got += part.len
-        discard sock.recv(2, timeout = stallMs)
+        if sock.recv(2, timeout = stallMs) != "\r\n":
+          raise newException(IOError, "a chunk without its line end from " &
+            u.url)
     elif contentLength >= 0:
       if contentLength > maxBytes:
         refuse(erSize, u.url, "the answer declares " & $contentLength &

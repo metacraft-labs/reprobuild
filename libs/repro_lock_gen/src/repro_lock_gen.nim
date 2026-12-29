@@ -244,6 +244,10 @@ type
       ## metadata was fetched for an arm the solve may never select.
     url*: string
     destination*: string
+    redirectDestinations*: seq[string]
+      ## Where the server at ``destination`` may redirect this fetch to.
+      ## Declared by the edge beside ``destination``; empty for every kind but
+      ## `mokUpstreamArchive`, whose upstream is not a reprobuild repository.
     objectPath*: string
     actionId*: string
     version*: string
@@ -457,6 +461,7 @@ proc upstreamArchivePlan(req: LockGenerationRequest; digest: string):
   ## reprobuild repository, and this object comes from the package's
   ## upstream.
   let base = req.effectiveNimReleaseBase()
+  let destinations = nimReleaseDestinations(base)
   var names: seq[string]
   for p in req.packages:
     if parsePackageSource(p.source).kind == pskStore and
@@ -486,7 +491,8 @@ proc upstreamArchivePlan(req: LockGenerationRequest; digest: string):
         packageName: name,
         arms: @[],
         url: candidates[0].sha256Url,
-        destination: base.strip(leading = false, chars = {'/'}) & "/",
+        destination: destinations[0],
+        redirectDestinations: destinations[1 .. ^1],
         objectPath: req.workDir / "metadata" /
           metadataObjectFileName(mokUpstreamArchive, subject),
         actionId: "lockgen/" & digest & "/fetch/" & $mokUpstreamArchive &
@@ -642,7 +648,7 @@ proc generationWaveOne*(req: LockGenerationRequest): seq[BuildAction] =
   ## object, then the `bakSolveLock` rule-generator edge that consumes them.
   ##
   ## The fetch edges are `cacheable = true` and carry `netFetch` plus the
-  ## destination they may reach. §5.6 is explicit that cacheability here is
+  ## destinations they may reach. §5.6 is explicit that cacheability here is
   ## earned and not asserted — "the ordering is forced: **evidence first,
   ## cacheability second**" — and the evidence is the fetched object written to
   ## the edge's declared output plus the recorded destination set. These are
@@ -659,7 +665,7 @@ proc generationWaveOne*(req: LockGenerationRequest): seq[BuildAction] =
       cacheable = true,
       text = (if entry.requestText.len > 0: entry.requestText else: entry.url),
       networkMode = netFetch,
-      netDestinations = [entry.destination]))
+      netDestinations = @[entry.destination] & entry.redirectDestinations))
     deps.add(entry.actionId)
     inputs.add(entry.objectPath)
   # The solve edge itself is `netDenied`. It reads what the fetch edges
@@ -875,7 +881,8 @@ proc installGenerationExecutors*(req: LockGenerationRequest) =
       {.cast(gcsafe).}:
         retrieved =
           if isUpstreamArchiveRequest(action.builtinText):
-            resolveUpstreamArchive(action.builtinText)
+            resolveUpstreamArchive(action.builtinText,
+              action.netDestinations)
           else:
             fetchMetadataObject(action.builtinText)
       let outPath = action.outputs[0]

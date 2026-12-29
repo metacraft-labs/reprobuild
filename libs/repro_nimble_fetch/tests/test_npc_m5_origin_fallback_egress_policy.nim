@@ -24,6 +24,7 @@
 import repro_test_support/binary_cache_route
 import std/[os, strutils, tempfiles, times, unittest]
 
+import repro_nimble_fetch/https_get
 import ./fetch_fixtures
 
 suite "NPC-M5: the origin fallback obeys the egress policy":
@@ -119,3 +120,67 @@ suite "NPC-M5: the origin fallback obeys the egress policy":
     check forgeAttempt.outcome == aoRefused
     check forgeAttempt.rule == "timeout"
     check took < 15.0
+
+  type ChunkServer = tuple[f: Fixture, dir: string, mirror: ConcurrentMirror]
+
+  proc startChunkServer(): ChunkServer =
+    result.f = newFixture("fallback-chunks")
+    result.dir = createTempDir("npc-m5-chunks-dir-", "")
+    result.mirror = result.f.newConcurrentMirror(result.dir)
+
+  proc archiveOf(s: ChunkServer; framing: string; at = "framed";
+                 limits = DefaultLimits): string =
+    ## The archive the client makes of a chunked answer with ``framing``, of
+    ## at most 1000 bytes, or its error.
+    writeFile(s.dir / "answer", framing)
+    var steps: seq[RequestStep]
+    try:
+      result = fetchOriginArchive(s.f.testPolicy(limits), "https://" &
+        ForgeHost & ":" & $s.mirror.port & "/" & at & "/answer", 1000, steps)
+    except IOError, EgressError:
+      result = "refused: " & getCurrentExceptionMsg()
+
+  test "an archive whose chunk framing is malformed is refused":
+    let server = startChunkServer()
+    for size in ["5", "05", "5 ", "5;name=value", "5 \t;x", repeat('0', 40) & "5"]:
+      let got = server.archiveOf(size & "\r\nhello\r\n0\r\n\r\n")
+      checkpoint "size " & size & ": " & got
+      check got == "hello"
+    # Each comes after a good chunk. Sixteen F would be minus one, and
+    # seventeen digits would be the size of their last sixteen: 5.
+    for size in [repeat('F', 16), "1" & repeat('0', 15) & "5",
+        "7" & repeat('F', 15), "0x5", "#5", "-5", "+5", "_5", "5_",
+        " 5", "5 5", ";x", "zz", ""]:
+      let got = server.archiveOf("2\r\nab\r\n" & size & "\r\nhello\r\n0\r\n\r\n")
+      checkpoint "size " & size & ": " & got
+      check got.startsWith("refused: bad chunk size from ")
+    let glued = server.archiveOf("5\r\nhello!!0\r\n\r\n")
+    checkpoint "glued: " & glued
+    check glued.startsWith("refused: a chunk without its line end from ")
+    for (length, answer) in {4096: "hello", 4097: "refused: bad chunk size",
+        5002: "refused: bad chunk size"}:
+      let got = server.archiveOf("5;" & repeat('x', length - 2) &
+        "\r\nhello\r\n0\r\n\r\n")
+      checkpoint "a size line of " & $length & ": " & got
+      check got.startsWith(answer)
+    let cut = server.archiveOf("5\r\nhello\r\n0")
+    checkpoint "cut: " & cut
+    check cut.startsWith("refused: ")
+
+  test "a server that repeats a chunk for ever does not hold the client":
+    let server = startChunkServer()
+    var limits = DefaultLimits
+    limits.wallSeconds = 4
+    for (what, framing, reason) in [
+        ("sixteen F", repeat('F', 16) & "\r\n\r\n", "bad chunk size"),
+        ("a good chunk", "64\r\n" & repeat('x', 100) & "\r\n",
+          "passed 1000 bytes")]:
+      let started = epochTime()
+      let got = server.archiveOf(framing, "endless", limits)
+      let took = epochTime() - started
+      checkpoint what & ", repeated: " & got
+      check got.startsWith("refused: ")
+      check reason in got
+      # The server goes on for six seconds, or until the client is gone.
+      check took < 5.0
+    check server.mirror.idleWithin(8000)

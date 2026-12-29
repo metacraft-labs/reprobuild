@@ -106,7 +106,7 @@ proc fetchAptDebCopy*(endpoint: SubstituteEndpoint; d: AptLockedDeb;
   ## the reason it was not used (the cache holds none, or what it holds
   ## failed a check), and ``dest`` does not exist.
   let ownPool = pool.isNil
-  let p = if ownPool: newHttpPool() else: pool
+  let p = if ownPool: newHttpPool(forBinaryCache = true) else: pool
   defer:
     if ownPool: p.close()
   let key = aptDebCopyEntryKeyHex(d)
