@@ -36010,7 +36010,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g14",
+    group: "t_group_tests_integration_g13",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_record_store_push_guard_tolerates_disagreeing_destination_refs.nim",
@@ -36682,7 +36682,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g15",
+    group: "t_group_tests_integration_g14",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_repro_test_bare_name_runs_the_test_command.nim",
@@ -37474,7 +37474,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g16",
+    group: "t_group_tests_integration_g15",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_rqe_m9_dsl_width_reaches_grant.nim",
@@ -38434,7 +38434,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g17",
+    group: "t_group_tests_integration_g16",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_spi_submodule_borrowing_from_partial_pool_keeps_its_files.nim",
@@ -39274,7 +39274,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_tests_integration_g18",
+    group: "t_group_tests_integration_g17",
     singleReason: ""),
   TestSpec(
     source: "tests/integration/t_the_bootstrap_hands_over_to_the_pinned_reprobuild.nim",
@@ -39498,6 +39498,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     defines: @[],
     requiresReproBinary: true,
     requiresMonitorShim: true,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_integration_g18",
+    singleReason: ""),
+  TestSpec(
+    source: "tests/integration/t_toolchain_runtime_signature_is_verified.nim",
+    binary: "build/test-bin/t_toolchain_runtime_signature_is_verified",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
     extraPassC: @[],
     extraPassL: @[],
     targetOs: soAny,
