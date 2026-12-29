@@ -99,7 +99,8 @@ proc newDaemonSubstituteService*(config: ClientConfig):
   result = DaemonSubstituteService(
     ctx: newClientContext(config),
     pool: newHttpPool(maxConnections = config.maxConnectionsPerHost *
-                                       max(1, config.endpoints.len)),
+                                       max(1, config.endpoints.len),
+                      forBinaryCache = true),
     idx: openClientIndex(config.storeRoot),
     closed: false)
   initLock(result.lock)

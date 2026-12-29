@@ -59,7 +59,10 @@
 ## object, copies the record of the solved version into the lock entry. The
 ## digest comes from upstream's own ``.sha256`` file, fetched over the same
 ## in-process TLS path as every metadata object; the file must name the
-## archive it is for, or it is refused.
+## archive it is for, or it is refused. That fetch follows redirects only to
+## the places the edge declares (``nimReleaseDestinations``). The lock records
+## the archive's address at the release base, not the redirect's target: that
+## one is signed and expires.
 
 import std/[strutils]
 
@@ -70,6 +73,13 @@ import ./metadata_objects
 const
   NimReleaseBase* = "https://nim-lang.org/download"
     ## Where official Nim release archives and their ``.sha256`` files live.
+  NimReleaseRedirects* = [
+    "https://github.com/nim-lang/website/releases/download/",
+    "https://release-assets.githubusercontent.com/"]
+    ## Where ``NimReleaseBase`` hands its downloads to: the release of
+    ## upstream's own website repository, and the host GitHub serves release
+    ## files from (measured 2026-12-26). The digest fetched there becomes the
+    ## pin, so a redirect to any other place is refused.
 
   UpstreamArchiveTextSchema* = "reprobuild.upstream-archive-request.v1"
     ## First line of the ``builtinText`` of an upstream-archive fetch edge.
@@ -155,6 +165,16 @@ proc nimReleaseCandidates*(version, platform: string;
   else:
     result.add(source)
 
+proc nimReleaseDestinations*(base = NimReleaseBase): seq[string] =
+  ## The tracked destinations of an upstream-archive fetch edge: the release
+  ## base and, for the official one, the places it redirects to. A site's own
+  ## mirror is asked for the files and names no other place, so a redirect may
+  ## only stay under it.
+  let root = base.strip(leading = false, chars = {'/'})
+  result = @[root & "/"]
+  if root == NimReleaseBase:
+    result.add(NimReleaseRedirects)
+
 proc parseSha256File*(body, fileName: string): string =
   ## The digest in an upstream ``<file>.sha256`` body (``<hex>  <file>``, as
   ## ``sha256sum`` writes it). The file name, when present, must be
@@ -169,12 +189,12 @@ proc parseSha256File*(body, fileName: string): string =
   if hex.len != 64 or not hex.allCharsInSet(HexDigits):
     raise newException(UpstreamArchiveError,
       "the digest file for " & fileName & " does not start with a SHA-256 " &
-      "hex digest: " & line.splitLines()[0])
+      "hex digest: " & shownText(line.splitLines()[0]))
   if fields.len > 1:
     let named = fields[1].strip(chars = {'*'})
     if named != fileName:
       raise newException(UpstreamArchiveError,
-        "the digest file served for " & fileName & " names " & named)
+        "the digest file served for " & fileName & " names " & shownText(named))
   hex
 
 proc renderUpstreamArchiveRecord*(archive: LockedArchive;
@@ -219,11 +239,13 @@ proc renderUpstreamArchiveRequest*(packageName, version, platform,
 proc isUpstreamArchiveRequest*(text: string): bool =
   text.startsWith(UpstreamArchiveTextSchema & "\n")
 
-proc resolveUpstreamArchive*(text: string): RetrievedMetadata =
+proc resolveUpstreamArchive*(text: string; tracked: openArray[string]):
+    RetrievedMetadata =
   ## The executor body of an upstream-archive fetch edge: try each candidate
   ## in order, take the first whose ``.sha256`` upstream publishes, and
   ## return the record. A candidate upstream does not publish (HTTP 404) is
-  ## skipped; any other failure is a failure.
+  ## skipped; any other failure is a failure. ``tracked`` is the edge's
+  ## declared destinations: nothing outside them is requested.
   var packageName, version, platform, base: string
   for raw in text.splitLines()[1 .. ^1]:
     let eq = raw.find('=')
@@ -245,9 +267,11 @@ proc resolveUpstreamArchive*(text: string): RetrievedMetadata =
       "upstream publishes no nim archive for platform " & platform)
   var looked: seq[string]
   for c in candidates:
-    let fetched = fetchMetadataObjectIfPublished(c.sha256Url)
+    let fetched = fetchMetadataObjectIfPublished(c.sha256Url, tracked)
     if not fetched.published:
-      looked.add(c.sha256Url)
+      looked.add(c.sha256Url & (
+        if fetched.retrieved.url == c.sha256Url: ""
+        else: " (from " & fetched.retrieved.url & ")"))
       continue
     let archive = LockedArchive(url: c.url,
       sha256: parseSha256File(fetched.retrieved.body, c.fileName),

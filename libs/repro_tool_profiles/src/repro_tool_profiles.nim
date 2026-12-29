@@ -3805,8 +3805,11 @@ proc downloadUrlToFile(url, destination: string) =
     # and pointed at the URL. `-o` sends the body to `destination`, so the
     # merged stream carries nothing but diagnostics; it is read to EOF before
     # `waitForExit` so a chatty child cannot block on a full pipe.
+    # `-q`, which counts only as the first option: a proxy or a certificate
+    # authority comes from the environment, not from a curl configuration file
+    # (https://curl.se/docs/manpage.html#-q).
     let process = startProcess(curl,
-      args = ["-L", "--fail", "--silent", "--show-error", "-o",
+      args = ["-q", "-L", "--fail", "--silent", "--show-error", "-o",
         destination, url],
       env = systemToolEnv(),
       options = {poUsePath, poStdErrToStdOut})
