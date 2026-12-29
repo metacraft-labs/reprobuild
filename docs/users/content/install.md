@@ -140,7 +140,10 @@ who ran `sudo`, in that user's home directory, and as `root` with no other
 user for every user of the machine, under `/usr/local/share` (for Fish,
 `/etc/fish/completions`, which Fish always reads). `--uninstall`
 removes them again. To skip this, pass `--no-completion` or set
-`REPRO_NO_COMPLETION=1`.
+`REPRO_NO_COMPLETION=1`. On macOS, and on systems whose `passwd` or `group`
+lookups (`/etc/nsswitch.conf`) name anything other than `files` or `systemd`,
+group-writable folders are refused; `chmod g-w <folder>` makes such a folder
+writable by its owner alone.
 
 ## Windows: the installer
 

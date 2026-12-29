@@ -74,6 +74,13 @@
 # POSIX binding, and they are the headers the real Windows build uses. The
 # compiler is the dev shell's REPRO_WINDOWS_CC; outside the shell the gate
 # refuses rather than skipping the stage. About fifteen seconds.
+#
+# THE MACOS C STAGE. No macOS headers here, but one class of macOS-only C
+# error needs none: Nim's `uint` and C's `size_t` are one type on 64-bit
+# Linux and two on macOS, so a `size_t *` parameter declared as `var uint`
+# fails only there. scripts/check_macos_generated_c.py gives the integer
+# types their macOS definitions and compiles the generated C, syntax only,
+# with the dev shell's C compiler ($CC, else `cc`).
 set -euo pipefail
 
 cd -- "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -85,6 +92,10 @@ cd -- "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # than pass on an empty or unread dependency list.
 readonly ENTRY_POINT='apps/repro/repro.nim'
 readonly SENTINEL='libs/repro_cli_support/src/repro_cli_support/deploy_agent.nim'
+
+# The generated file the macOS C stage must have read: repro_peer_cache/tls.nim
+# calls C functions that take a `size_t *`. Nim writes `/` as `@s`.
+readonly MACOS_C_SENTINEL='repro_peer_cache@stls.nim.c'
 
 # Linux-only source roots, each with the reason it cannot cross. Add a row
 # when a library grows a Linux-only binding; do not add one to silence a
@@ -181,8 +192,15 @@ for target in "${targets[@]}"; do
     fi
   done
 
-  # The C stage, after the closure verdict: a Linux-only module would fail
+  # The C stages, after the closure verdict: a Linux-only module would fail
   # here too, but less legibly than the diagnostic above.
+  if [[ "${target}" == macosx ]]; then
+    printf 'check_portable_engine_closure: checking the --os:macosx C for pointer types\n'
+    if ! python3 ./scripts/check_macos_generated_c.py "${cache}" "${CC:-cc}" \
+         "${MACOS_C_SENTINEL}"; then
+      failures+=("--os:macosx: the generated C passes a pointer of a type that macOS rejects, or could not be checked; see the diagnostics above")
+    fi
+  fi
   if [[ "${target}" == windows ]]; then
     if [[ -z "${REPRO_WINDOWS_CC:-}" || ! -x "${REPRO_WINDOWS_CC}" ]]; then
       if [[ -n "${REPRO_WINDOWS_CC:-}" && "${REPRO_WINDOWS_CC}" == /nix/store/* && ! -e "${REPRO_WINDOWS_CC}" ]]; then

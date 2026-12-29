@@ -239,9 +239,11 @@ the action's behalf, so it cannot claim the record is complete.
 
 A few peers can nevertheless be accounted for, because of what they are:
 
-- `runquotad` grants and releases leases and accepts telemetry rows. It serves
-  no file content at all, so an action that talks to it has consumed nothing
-  the monitor failed to see.
+- `runquotad` grants and releases leases and accepts telemetry rows. An action
+  that uses it for that has consumed nothing the monitor failed to see. Keep
+  queries about past runs, such as `repro stats`, out of cached actions: their
+  answers are content. *(Planned, not built yet: the engine tells the two apart,
+  and an action that makes such a query counts as incomplete.)*
 - the **Nix daemon** and reprobuild's own **store daemon** serve
   content-addressed store paths, whose identity is already in the action key.
 
@@ -341,9 +343,10 @@ too. This is why `image`/`program` is mandatory — it is what makes the recorde
 fact a statement about a program rather than about whatever happens to be
 listening — and it is why each declarable daemon's entry in the fixed
 vocabulary has to be true of *every* channel that program serves, not just of
-the one you declared. All three admitted today are: `runquotad` speaks one
-lease/telemetry protocol wherever it binds, and the two store daemons serve
-content-addressed paths wherever they bind.
+the one you declared. The two store daemons serve content-addressed paths wherever
+they bind. `runquotad` speaks one protocol wherever it binds. Its lease and
+telemetry operations carry no content; its queries about past runs are the case
+described above.
 
 Every declaration is reported on every build, passed or failed, so a
 declaration for a daemon that has moved or stopped running is visible rather

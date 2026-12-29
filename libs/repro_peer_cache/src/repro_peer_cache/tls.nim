@@ -80,6 +80,21 @@ import ./pki
 import ./secret_key
 import ./types
 
+# nim-bearssl declares the length of these four as `var uint`, but C takes a
+# `size_t *`. On macOS those are different C types and Clang 23 rejects the
+# call. A `csize_t` variable alone does not help: Nim casts its address to the
+# declared parameter type.
+{.push importc, cdecl, gcsafe, raises: [], header: "bearssl_ssl.h".}
+proc br_ssl_engine_sendapp_buf(cc: var SslEngineContext;
+                               len: var csize_t): ptr byte
+proc br_ssl_engine_recvapp_buf(cc: var SslEngineContext;
+                               len: var csize_t): ptr byte
+proc br_ssl_engine_sendrec_buf(cc: var SslEngineContext;
+                               len: var csize_t): ptr byte
+proc br_ssl_engine_recvrec_buf(cc: var SslEngineContext;
+                               len: var csize_t): ptr byte
+{.pop.}
+
 var tlsDebug* = false
   ## Optional debug toggle — when true the server/client handshakes
   ## emit a one-line trace on every state transition (stderr). Off by
@@ -401,8 +416,8 @@ proc takePendingRecord(conn: TlsConn): bool =
   ## ack, so no other coroutine can see (and send) the same bytes. Returns
   ## whether anything was taken.
   let eng = conn.engineRef()
-  var sendLen: uint = 0
-  let sendBuf = sslEngineSendrecBuf(eng[], sendLen)
+  var sendLen: csize_t = 0
+  let sendBuf = br_ssl_engine_sendrec_buf(eng[], sendLen)
   if sendLen == 0'u or sendBuf.isNil:
     return false
   var chunk = newString(int(sendLen))
@@ -429,8 +444,8 @@ proc readIntoEngine(conn: TlsConn; deadlineMs: int64): Future[bool] {.async.} =
   ## destination is looked up AFTER the read completes, so a buffer pointer
   ## is never held across an `await`. Returns false on close/error/deadline.
   let eng = conn.engineRef()
-  var capLen: uint = 0
-  if sslEngineRecvrecBuf(eng[], capLen).isNil or capLen == 0'u:
+  var capLen: csize_t = 0
+  if br_ssl_engine_recvrec_buf(eng[], capLen).isNil or capLen == 0'u:
     await sleepAsync(0)
     return true
   conn.recvBusy = true
@@ -453,8 +468,8 @@ proc readIntoEngine(conn: TlsConn; deadlineMs: int64): Future[bool] {.async.} =
     return false
   var offset = 0
   while offset < chunk.len:
-    var room: uint = 0
-    let dst = sslEngineRecvrecBuf(eng[], room)
+    var room: csize_t = 0
+    let dst = br_ssl_engine_recvrec_buf(eng[], room)
     if dst.isNil or room == 0'u:
       return false
     let n = min(int(room), chunk.len - offset)
@@ -681,8 +696,8 @@ proc sendBytesLocked(conn: TlsConn; data: seq[byte]) {.async.} =
       raise newException(TlsHandshakeError, "send pump failed")
     let state = sslEngineCurrentState(eng[])
     if (state and SSL_SENDAPP) != 0'u:
-      var roomLen: uint = 0
-      let appBuf = sslEngineSendappBuf(eng[], roomLen)
+      var roomLen: csize_t = 0
+      let appBuf = br_ssl_engine_sendapp_buf(eng[], roomLen)
       if roomLen == 0'u or appBuf.isNil:
         await sleepAsync(0)
         continue
@@ -771,8 +786,8 @@ proc recv*(conn: TlsConn; size: int;
     if (state and SSL_RECVAPP) == 0'u:
       await sleepAsync(0)
       continue
-    var availLen: uint = 0
-    let appBuf = sslEngineRecvappBuf(eng[], availLen)
+    var availLen: csize_t = 0
+    let appBuf = br_ssl_engine_recvapp_buf(eng[], availLen)
     if availLen == 0'u or appBuf.isNil:
       await sleepAsync(0)
       continue

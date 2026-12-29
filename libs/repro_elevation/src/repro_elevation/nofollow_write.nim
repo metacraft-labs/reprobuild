@@ -39,6 +39,9 @@ const SkipsFsync = NoFollowMutation == "nofollow-write-skips-fsync"
 
 type
   NoFollowError* = object of CatchableError
+  ChownError* = object of OSError
+    ## ``writeTempBeside`` could not give its temporary file the owner or
+    ## group asked for; ``errorCode`` is the ``fchown(2)`` errno.
   SymlinkOnPath* = object of NoFollowError
     ## A component of the target path (the leaf included) is a symbolic
     ## link. ``link`` is that component's path.
@@ -140,18 +143,31 @@ when defined(linux):
   proc c_fgetxattr(fd: cint; name: cstring; value: pointer; size: csize_t): int
     {.importc: "fgetxattr", header: "<sys/xattr.h>".}
 
-  proc hasAccessAcl(fd: cint): bool =
+  proc hasAccessAcl*(fd: cint): bool =
     ## True when the directory carries a POSIX.1e access ACL
     ## (``system.posix_acl_access``, acl(5)). Its group permission bits
     ## are then the ACL *mask*, the upper bound of every named user and
     ## group entry, so a group-write bit no longer means only the owning
-    ## group can write.
-    c_fgetxattr(fd, "system.posix_acl_access", nil, 0) > 0
+    ## group can write. An ACL that cannot be read counts as one: only
+    ## "no such attribute" (`ENODATA`) or "no ACLs here" (`ENOTSUP`,
+    ## `EOPNOTSUPP`) mean none.
+    if c_fgetxattr(fd, "system.posix_acl_access", nil, 0) >= 0:
+      return true
+    let err = osLastError()
+    err != OSErrorCode(ENODATA) and err != OSErrorCode(ENOTSUP) and
+      err != OSErrorCode(EOPNOTSUPP)
 
-  proc aclGrantsModify(fd: cint): bool = false
+  proc aclGrantsModify*(fd: cint): bool = false
     ## Linux ACL entries are bounded by the mask (``hasAccessAcl``).
 elif defined(macosx):
-  type AclT = pointer
+  # The types of <sys/acl.h> by name: C gets their addresses, and Clang 23
+  # rejects a `void **` or an `int *` in their place.
+  type
+    AclT = pointer
+    AclEntry {.importc: "acl_entry_t", header: "<sys/acl.h>".} = distinct pointer
+    AclPermset {.importc: "acl_permset_t",
+                 header: "<sys/acl.h>".} = distinct pointer
+    AclTag {.importc: "acl_tag_t", header: "<sys/acl.h>".} = distinct cint
   var
     aclTypeExtended {.importc: "ACL_TYPE_EXTENDED", header: "<sys/acl.h>".}: cint
     aclFirstEntry {.importc: "ACL_FIRST_ENTRY", header: "<sys/acl.h>".}: cint
@@ -166,21 +182,21 @@ elif defined(macosx):
     aclChangeOwner {.importc: "ACL_CHANGE_OWNER", header: "<sys/acl.h>".}: cint
   proc c_acl_get_fd_np(fd: cint; kind: cint): AclT
     {.importc: "acl_get_fd_np", header: "<sys/acl.h>".}
-  proc c_acl_get_entry(acl: AclT; entryId: cint; entry: ptr pointer): cint
+  proc c_acl_get_entry(acl: AclT; entryId: cint; entry: ptr AclEntry): cint
     {.importc: "acl_get_entry", header: "<sys/acl.h>".}
-  proc c_acl_get_tag_type(entry: pointer; tag: ptr cint): cint
+  proc c_acl_get_tag_type(entry: AclEntry; tag: ptr AclTag): cint
     {.importc: "acl_get_tag_type", header: "<sys/acl.h>".}
-  proc c_acl_get_permset(entry: pointer; permset: ptr pointer): cint
+  proc c_acl_get_permset(entry: AclEntry; permset: ptr AclPermset): cint
     {.importc: "acl_get_permset", header: "<sys/acl.h>".}
-  proc c_acl_get_perm_np(permset: pointer; perm: cint): cint
+  proc c_acl_get_perm_np(permset: AclPermset; perm: cint): cint
     {.importc: "acl_get_perm_np", header: "<sys/acl.h>".}
   proc c_acl_free(obj: pointer): cint
     {.importc: "acl_free", header: "<sys/acl.h>".}
 
-  proc hasAccessAcl(fd: cint): bool = false
+  proc hasAccessAcl*(fd: cint): bool = false
     ## macOS mode bits carry no ACL mask; see ``aclGrantsModify``.
 
-  proc aclGrantsModify(fd: cint): bool =
+  proc aclGrantsModify*(fd: cint): bool =
     ## True when the directory's extended ACL (acl(3), ``ACL_TYPE_EXTENDED``)
     ## holds an allow entry granting any right that changes what is in the
     ## directory or who controls it: ``add_file``, ``add_subdirectory``,
@@ -188,29 +204,35 @@ elif defined(macosx):
     ## entries are not bounded by the mode bits. The entry's principal is
     ## not resolved, so an allow entry naming root itself counts as well:
     ## no directory the allowlist reaches carries one on a stock install,
-    ## and a refusal names the directory. Deny entries grant nothing.
+    ## and a refusal names the directory. Deny entries grant nothing. An
+    ## ACL that cannot be read counts as granting: only `ENOENT` from
+    ## `acl_get_fd_np` means none, and an entry whose tag or rights cannot
+    ## be read grants.
     let acl = c_acl_get_fd_np(fd, aclTypeExtended)
     if acl == nil:
-      return false
+      return osLastError() != OSErrorCode(ENOENT)
     defer: discard c_acl_free(acl)
-    var entry: pointer
+    var entry: AclEntry
     var which = aclFirstEntry
     while c_acl_get_entry(acl, which, addr entry) == 0:
       which = aclNextEntry
-      var tag: cint
-      if c_acl_get_tag_type(entry, addr tag) != 0 or tag != aclExtendedAllow:
+      var tag: AclTag
+      if c_acl_get_tag_type(entry, addr tag) != 0:
+        return true                  # unreadable: assume the worst
+      if cint(tag) != aclExtendedAllow:
         continue
-      var perms: pointer
+      var perms: AclPermset
       if c_acl_get_permset(entry, addr perms) != 0:
         return true                  # unreadable: assume the worst
       for perm in [aclAddFile, aclAddSubdirectory, aclDeleteChild, aclDelete,
                    aclWriteSecurity, aclChangeOwner]:
-        if c_acl_get_perm_np(perms, perm) == 1:
-          return true
-    false
+        if c_acl_get_perm_np(perms, perm) != 0:
+          return true                # set, or unreadable (-1)
+    # No more entries is `EINVAL`; anything else left some unread.
+    osLastError() != OSErrorCode(EINVAL)
 else:
-  proc hasAccessAcl(fd: cint): bool = false
-  proc aclGrantsModify(fd: cint): bool = false
+  proc hasAccessAcl*(fd: cint): bool = false
+  proc aclGrantsModify*(fd: cint): bool = false
 
 proc modeIsTrusted*(gid, mode: int; hasAcl: bool;
                     aclGrantsModify = false): bool =
@@ -411,11 +433,23 @@ proc syncDirNoFollow*(dir: string) =
   defer: discard posix.close(dirfd)
   if fsync(dirfd) != 0:
     raiseOSError(osLastError(), "fsync " & dir)
-proc writeTempBeside(dirfd: cint; leaf, path, content: string; mode: int;
-                     uid, gid: int; name = ""): string =
+proc writeTempBeside*(dirfd: cint; leaf, path, content: string; mode: int;
+                     uid, gid: int; name = "";
+                     afterWrite: proc () {.gcsafe.} = nil): string =
   ## ``content`` in a fresh temporary file beside ``leaf`` (in the
-  ## directory open at ``dirfd``), with its mode and owner, synced; its
-  ## name (``name``, else the leaf's ``tmpName``). Removed again if
+  ## directory open at ``dirfd``); its name (``name``, else the leaf's
+  ## ``tmpName``). In this order: created ``0600`` (``O_EXCL``), written in
+  ## full and synced, then given its owner and, last, its mode, and synced
+  ## again. Until it is complete the file is open to its creator alone: a
+  ## set-id bit root gives a file survives root's own ``write(2)``, so a
+  ## file given its final mode first would sit half-written, with that
+  ## mode, under its temporary name. A ``chown`` clears the set-id bits,
+  ## so the mode comes after it. The owner is changed only where it
+  ## differs from the new file's, so a file system that refuses every
+  ## ``chown`` still takes a write that keeps it; one that cannot be given
+  ## raises ``ChownError``. ``afterWrite``, when given, runs once the
+  ## content is written and synced, before the owner and the mode (a test
+  ## looks at the file then, or fails the write there). Removed again if
   ## anything fails.
   let tmp = if name.len > 0: name else: tmpName(leaf)
   # A leftover of a run that crashed between creating and renaming its
@@ -429,7 +463,7 @@ proc writeTempBeside(dirfd: cint; leaf, path, content: string; mode: int;
     discard c_unlinkat(dirfd, tmp.cstring, 0)
   let fd = c_openat(dirfd, tmp.cstring,
                     O_WRONLY or O_CREAT or O_EXCL or oNoFollow or oCloExec,
-                    Mode(mode))
+                    Mode(0o600))
   if fd < 0:
     raiseOSError(osLastError(), "create " & parentDir(path) / tmp)
   var done = false
@@ -443,11 +477,29 @@ proc writeTempBeside(dirfd: cint; leaf, path, content: string; mode: int;
       if n < 0:
         raiseOSError(osLastError(), "write " & path)
       off += n
+    when not SkipsFsync:
+      if fsync(fd) != 0:
+        raiseOSError(osLastError(), "fsync " & path)
+    if afterWrite != nil:
+      afterWrite()
+    if uid >= 0 or gid >= 0:
+      var st: Stat
+      if fstat(fd, st) != 0:
+        raiseOSError(osLastError(), "fstat " & path)
+      if (uid >= 0 and int(st.st_uid) != uid) or
+          (gid >= 0 and int(st.st_gid) != gid):
+        if fchown(fd, Uid(uid), Gid(gid)) != 0:
+          let err = osLastError()
+          var e = newException(ChownError, osErrorMsg(err) &
+            "\nAdditional info: fchown " & path)
+          e.errorCode = int32(err)
+          raise e
+    # The mode last of all (see above).
     if fchmod(fd, Mode(mode)) != 0:
       raiseOSError(osLastError(), "fchmod " & path)
-    if uid >= 0 or gid >= 0:
-      if fchown(fd, Uid(uid), Gid(gid)) != 0:
-        raiseOSError(osLastError(), "fchown " & path)
+    # The owner and the mode are metadata the first fsync did not cover:
+    # synced too, so that after a crash the name the rename gives the file
+    # does not hold it with 0600 and its creator's group.
     when not SkipsFsync:
       if fsync(fd) != 0:
         raiseOSError(osLastError(), "fsync " & path)

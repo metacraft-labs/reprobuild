@@ -64,6 +64,7 @@ import std/[locks, options, os, osproc, strutils, tables, times]
 import repro_core
 import repro_core/ambient_execution # uncontrolledStartProcess
 import repro_resources # StateStore / lease policy
+import repro_resources/readiness_marker
 import repro_resources/service_registry
 import repro_resources/service_identity
 
@@ -808,10 +809,14 @@ proc startForConverge(registry: ServiceInstanceRegistry;
   ## the caller must not register anything.
   try:
     let outputPath = serviceInstanceOutputLogPath(registry.storeRoot, key)
+    # Read before the spawn, and after a takeover has stopped the previous
+    # process: whatever marker is there now, this start did not write it.
+    let priorMarker = readinessMarkerIdentity(request.readinessMarkerPath)
     result.start = materialiseServiceInstanceProcess(request.command,
       (if request.workingDir.len > 0: request.workingDir
        else: getCurrentDir()),
       outputPath, startGraceMs)
+    result.start.process.readinessPriorMarker = priorMarker
   except CatchableError as err:
     result.failure = "the instance at `" & serviceInstanceAddress(key) &
       "` could not be started: " & err.msg
@@ -930,6 +935,7 @@ proc applyServiceConverge*(registry: var ServiceInstanceRegistry;
     let entry = recordMaterialisedInstance(registry, key, snapshot, process,
       request.holderId, policyFromTtlSeconds(request.ttlSeconds), now)
     result.pid = int32(process.pid)
+    result.readinessPriorMarker = process.readinessPriorMarker
     result.diagnostic = materialisedNotice(decision.address, process)
     result.holders = @[request.holderId]
     result.holderSetRecoverable = entry.holderRecovery == hrTotal
@@ -977,6 +983,7 @@ proc applyServiceConverge*(registry: var ServiceInstanceRegistry;
     discard recordMaterialisedInstance(registry, key, snapshot, process,
       request.holderId, policyFromTtlSeconds(request.ttlSeconds), now)
     result.pid = int32(process.pid)
+    result.readinessPriorMarker = process.readinessPriorMarker
     result.holders = @[request.holderId]
     result.diagnostic =
       (if result.diagnostic.len > 0: result.diagnostic & " " else: "") &
@@ -986,6 +993,8 @@ proc applyServiceConverge*(registry: var ServiceInstanceRegistry;
     let entry = registry.lookupServiceInstance(key)
     if entry.isSome:
       result.pid = int32(entry.get.record.process.pid)
+      result.readinessPriorMarker =
+        entry.get.record.process.readinessPriorMarker
       result.holders = @[]
       for holder in entry.get.instance.holders:
         result.holders.add(holder.consumerId)

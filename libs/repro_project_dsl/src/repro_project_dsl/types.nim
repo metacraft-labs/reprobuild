@@ -2496,6 +2496,11 @@ type
       ## ``readiness fileExists("<path>")``. Relative paths are resolved
       ## against the project root by the supervisor, exactly as the
       ## placeholder's ``readiness.path`` is -- one resolution, not two.
+      ##
+      ## Only a file written after the service was started counts. One an
+      ## earlier run left at the path is ignored, and never deleted, until
+      ## the service replaces it or writes it again, so a launcher need not
+      ## remove its own marker first.
     url*: string
       ## ``readiness httpGet(url = "<base>")``, or the ``http://
       ## 127.0.0.1:<port>`` base derived from ``port = <n>``.

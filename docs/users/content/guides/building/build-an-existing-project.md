@@ -112,7 +112,7 @@ result and runs no compiler.
 ## If the build does not match your manifest
 
 - Run `repro show-conventions` again and compare its targets with your manifest. The convention reads only the standard layout.
-- For a target that fits no convention, add a `build:` block to that target in `repro.nim`. The rest of the project stays on the convention.
+- For a target that fits no convention, write a `build:` block in `repro.nim`. Today the block replaces the convention for the whole project file, so describe the other targets in it too.
 
 ## Related
 

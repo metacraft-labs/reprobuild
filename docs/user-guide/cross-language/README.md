@@ -71,8 +71,9 @@ in-line and wires them into the language-native link.
 
 ## Pattern: which side owns the workspace?
 
-When two language conventions could both apply, one defers to the
-other. The general rule:
+Today one convention builds the whole workspace. When two language
+conventions could both apply, one defers to the other. The general
+rule:
 
 - **The downstream consumer wins.** If the C archive is consumed by a
   Rust binary, `rust-direct` owns the workspace. `c-cpp-direct`
@@ -83,6 +84,12 @@ other. The general rule:
 - **The reverse direction** (C binary consuming Rust library) is
   owned by `c-cpp-direct`. The upstream-language conventions
   contribute their archive actions but the link is C/C++'s.
+
+*(Planned, not built yet: every package is claimed by the convention of
+its own language and mode, and packages of different languages meet only
+where one links what the other builds. Then no convention has to own the
+whole workspace, and one C library can feed a Rust and a Nim program at
+once. A Cargo workspace is still built in one mode as a whole.)*
 
 ## Scanner limitations across the cross-language matrix
 

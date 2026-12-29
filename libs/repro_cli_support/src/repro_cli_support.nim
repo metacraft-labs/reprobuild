@@ -23133,6 +23133,7 @@ proc resolveSharedServiceReferences(parsed: ParsedDevSessionCommand;
       reference & ".shared()` " & outcomeWord(outcome) & " at " &
       response.address & " with " & $response.holders.len & " holder" &
       (if response.holders.len == 1: "" else: "s"))
+    readinessProbe.priorMarker = response.readinessPriorMarker
     if serviceCompletionRule(readinessProbe) == scrDeclaredReadiness:
       # Attachment takes a lease, but readiness is a separate completion
       # rule. Reconcile before depositing contributions or reading minted
@@ -23487,7 +23488,11 @@ proc convergeSharedServiceInstances(parsed: ParsedDevSessionCommand;
         # same stamp, rather than asserting it.
         generationJson: encodeServiceArtifactGenerationCheck(
           ownerArtifactGeneration(liftedCopy.path, liftedCopy.provenance,
-            projectRoot, snapshot.packageName, snapshot.projectName))))
+            projectRoot, snapshot.packageName, snapshot.projectName)),
+        readinessMarkerPath:
+          (if launch.readinessKind.toLowerAscii() == "fileexists":
+             launch.readinessPath
+           else: "")))
     let outcome =
       try:
         parseConvergeOutcome(response.outcome)
@@ -23574,7 +23579,8 @@ proc convergeSharedServiceInstances(parsed: ParsedDevSessionCommand;
           (if stored.contributions.len == 1: "" else: "s"))
     let readinessProbe = ServiceReadinessProbe(kind: launch.readinessKind,
       path: launch.readinessPath, url: launch.readinessUrl,
-      timeoutMs: launch.readinessTimeoutMs)
+      timeoutMs: launch.readinessTimeoutMs,
+      priorMarker: response.readinessPriorMarker)
     setServiceReadinessProber(
       proc (url: string): bool {.closure.} =
         readinessProbeSatisfied(url))
@@ -25066,18 +25072,17 @@ proc nativeShellHookContent(shell: NativeShellKind): string =
 
 proc ensureNativeShellHook(shell: NativeShellKind; reinstall = false) =
   let rcPath = nativeShellRcPath(shell)
-  let writePath = rcFileWritePath(rcPath)
+  let target = planRcWrite(rcPath)
   if reinstall:
-    destroyManagedBlockResource(writePath, nativeShellBlockId(shell))
-  discard applyManagedBlockResource(writePath, nativeShellBlockId(shell),
+    discard removeRcBlock(target, nativeShellBlockId(shell))
+  discard applyRcBlock(target, nativeShellBlockId(shell),
     nativeShellHookContent(shell))
   echo "repro hooks: ensured native " & shell.nativeShellName() &
     " shell block at " & rcPath
 
 proc uninstallNativeShellHook(shell: NativeShellKind) =
   let rcPath = nativeShellRcPath(shell)
-  let writePath = rcFileWritePath(rcPath)
-  destroyManagedBlockResource(writePath, nativeShellBlockId(shell))
+  discard removeRcBlock(planRcWrite(rcPath), nativeShellBlockId(shell))
   echo "repro hooks: removed native " & shell.nativeShellName() &
     " shell block from " & rcPath
 

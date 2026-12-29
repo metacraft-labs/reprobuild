@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3757,
+    "nimTestBinaries": 3761,
     "pureUnitConsolidationGroups": 109,
     "pureUnitTests": 954,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3823
+    "testEntries": 3827
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2112,10 +2112,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2134,
-      "platform/destructive": 236,
+      "integration": 2136,
+      "platform/destructive": 237,
       "pure unit": 954,
-      "unclassified": 462
+      "unclassified": 463
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2347,9 +2347,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3757,
+    "nimTestBinaryCount": 3761,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3823
+    "testEntryCount": 3827
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20706,6 +20706,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_durable_replace_gives_the_mode_last",
+      "class": "unclassified",
+      "classificationReason": "imports `winlean`, which grants out-of-process reach (through `libs/repro_core/src/repro_core/durable_replace.nim`)",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_engine_build_info",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -21762,7 +21779,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_daemon_core/tests/t_service_materialise_verifies_liveness.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36070,7 +36087,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_a_service_instance_record_survives_a_rebuild.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36158,8 +36175,8 @@
       "owner": "libs/repro_resources",
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_an_unusable_readiness_probe_is_never_ready.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 7,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36251,7 +36268,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_dss11_converge_response_carries_the_instances_points.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 7,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -45831,7 +45848,7 @@
       "requiresReproBinary": true,
       "source": "tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 30,
+      "staticCaseCount": 32,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -56379,7 +56396,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_dss11_cross_process_contribution_reaches_the_instance.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -60150,7 +60167,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_l7_repro_up_converges_on_one_shared_instance.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -68733,6 +68750,43 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_shell_rc_file_writes",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_elevation",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_shell_rc_file_writes.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 43,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_shell_rc_writes_through_completion_hooks",
+      "class": "platform/destructive",
+      "classificationReason": "platform path, target OS, VM, privileged, or host mutation signal",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_shell_rc_writes_through_completion_hooks.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_shorthand_equals_to",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -70891,6 +70945,27 @@
       "source": "tests/integration/t_tool_realize_cli.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 7,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_toolchain_on_its_own_glibc_is_reused",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_hash",
+        "repro_local_store",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_toolchain_on_its_own_glibc_is_reused.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

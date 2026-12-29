@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25283,
-      "suite": 5912
+      "case": 25368,
+      "suite": 5919
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30148,
+      "nim-unittest": 30240,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 31195,
+    "itemsTotal": 31287,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -587,22 +587,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.26,
-    "caseItemsInCatalog": 25283,
-    "casesAddressableThroughTheSurface": 23943,
+    "caseCoveragePercent": 98.27,
+    "caseItemsInCatalog": 25368,
+    "casesAddressableThroughTheSurface": 24028,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25247,
+    "distinctCaseIdentities": 25332,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3738,
-      "compared": 3749,
+      "agree": 3742,
+      "compared": 3753,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3749,
+    "sourcesAddressableThroughTheSurface": 3753,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3757,
-    "trackedStaticCaseCount": 24367
+    "trackedNimSuiteSources": 3761,
+    "trackedStaticCaseCount": 24452
   },
   "schemaVersion": 2,
   "surface": {
@@ -1152,6 +1152,7 @@
     "libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim",
     "libs/repro_core/tests/t_canonical_work_dir.nim",
     "libs/repro_core/tests/t_deps_refresh_check.nim",
+    "libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim",
     "libs/repro_core/tests/t_engine_build_info.nim",
     "libs/repro_core/tests/t_exit_status_is_not_narrowed.nim",
     "libs/repro_core/tests/t_go_dep_scanner.nim",
@@ -3775,6 +3776,8 @@
     "tests/integration/t_shared_clones_sweep_repairs_every_bare_in_the_cache.nim",
     "tests/integration/t_shell_entry_reports_drift_over_the_applied_overrides.nim",
     "tests/integration/t_shell_non_tty_refusal_and_inline_command.nim",
+    "tests/integration/t_shell_rc_file_writes.nim",
+    "tests/integration/t_shell_rc_writes_through_completion_hooks.nim",
     "tests/integration/t_shorthand_equals_to.nim",
     "tests/integration/t_sibling_exact_pin_guidance.nim",
     "tests/integration/t_signer_roster_rotation_and_revocation.nim",
@@ -3893,6 +3896,7 @@
     "tests/integration/t_tool_prefix_cache_round_trip_post_extract.nim",
     "tests/integration/t_tool_probe_stdin.nim",
     "tests/integration/t_tool_realize_cli.nim",
+    "tests/integration/t_toolchain_on_its_own_glibc_is_reused.nim",
     "tests/integration/t_top_level_sync_pull_shortcuts_match_workspace_forms.nim",
     "tests/integration/t_tpm2_codec_rejects_malformed.nim",
     "tests/integration/t_tpm2_driver_composes_and_refuses.nim",

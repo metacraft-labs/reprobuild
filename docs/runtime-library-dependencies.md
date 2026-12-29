@@ -25,11 +25,14 @@ and a per-platform **binding decision algorithm**:
 - **macOS** — `@rpath` with install-name rewriting at realization; else
   `@loader_path`-relative inside a projected image; else a generated launcher
   setting `DYLD_LIBRARY_PATH`, whose presence must be visible in the plan.
-- **Windows** — a **generated native launcher** that calls
-  `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_USER_DIRS)` and `AddDllDirectory`
-  once per `runtimeLibraryDirs` entry; **app-local DLL layout is fallback #2**,
-  for binaries that cannot tolerate indirection; projected runtime image is #3.
-  "`PATH` mutation is never the primary mechanism."
+- **Windows** *(planned, not built yet)* — the DLLs lie in a directory that
+  Windows searches before the system directories. The default is an
+  **app-local layout**: realization links or copies the DLLs that a program
+  needs into the program's own directory. A **projected
+  runtime image** is used instead when two programs in one directory need
+  different versions of a DLL, or when a program expects a bundle-like layout.
+  A generated native launcher sets the arguments, the environment and the working
+  directory, and binds no DLLs.
 
 The design also classifies a library load the monitor observes as a runtime
 tool or library dependency, when one is required. No monitor event for it
@@ -181,9 +184,8 @@ slice (see "How it fits together"). `library` is not that declaration: its
 | `repro.nim` Windows staging edge | `findExe` + `fs.copyFile` into `build/bin` |
 
 Each re-derives the same fact. Three of them are on the ambient-execution
-baseline (`docs/ambient-execution-linter.md`). All five are the "app-local DLL
-layout" strategy — the design's Windows *fallback #2* — applied because the
-primary strategy is unreachable.
+baseline (`docs/ambient-execution-linter.md`). The last three are app-local DLL
+layouts made by hand. In the planned Windows design, realization creates that layout.
 
 ## How it fits together
 
@@ -227,7 +229,8 @@ once (so a cycle ends), and keeps the first-seen order. When `someTool`
 needs `clingo` and `clingo` needs a library from a third prefix, the
 launcher lists both directories. The strategy-3 scripts and the Windows
 launcher hand their search path to the whole launched process, so the
-library `clingo` loads is found too.
+library `clingo` loads is found too. In the planned Windows design the same
+closure is laid out beside the program instead.
 
 **An unresolved dependency raises.** A package that declares a runtime library
 for this host but has no realized prefix is a planner bug, and omitting its
@@ -280,7 +283,8 @@ have created two ways to say the same thing.
    precisely where a naive `lib` would fail to find `clingo.dll`.
 3. **Let the existing binding algorithm act.** No new platform code should be
    needed for the common cases: `decideBinding()` and the launcher kinds are
-   already there and already consume `dependencyDirs`.
+   already there and already consume `dependencyDirs`. The planned Windows layout is
+   separate work.
 4. **Retire the hand-rolled staging** as each consumer moves over, removing the
    corresponding baseline entries.
 

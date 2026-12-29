@@ -1588,6 +1588,82 @@ suite "e2e_repro_dev_sessions":
         check cleaned{"status"}.getStr() == "failed"
         check cleaned["services"].allIt(not pidAlive(it{"pid"}.getInt()))
 
+    test "e2e_a_previous_runs_marker_does_not_make_a_restarted_service_ready":
+      # A `fileExists` marker is evidence about the start that wrote it. The
+      # service here leaves its marker behind when it stops, as any service
+      # killed before its cleanup does, and on its second start it writes
+      # the marker only once the test releases it.
+      let c = prepareCase("repro-stale-marker", writeFixture =
+        proc (dir: string) =
+          createDir(dir)
+          writeExecutable(dir / "scripts" / "gated.sh",
+            "#!/bin/sh\n" &
+              "mkdir -p state\n" &
+              "trap 'exit 0' TERM INT\n" &
+              "while [ ! -f state/release ]; do sleep 0.05; done\n" &
+              "echo ready > state/gated.ready\n" &
+              "while :; do sleep 1; done\n")
+          writeFile(dir / "reprobuild.nim", providerText([
+            (name: "gated", metadata: serviceJson(@["sh", "scripts/gated.sh"],
+              "state/gated.ready", readinessTimeoutMs = 600_000))])))
+      defer:
+        reapSession(c.projectRoot)
+        removeDir(c.tempRoot)
+      let marker = c.projectRoot / "state" / "gated.ready"
+      let release = c.projectRoot / "state" / "release"
+      let eventsPath = sessionMetadataPath(c.projectRoot).parentDir /
+        "events.jsonl"
+      createDir(release.parentDir)
+      writeFile(release, "")
+      discard requireRepro(c, @["up", c.projectRoot, "--http=127.0.0.1:0"])
+      discard requireRepro(c, @["down", c.projectRoot])
+      discard waitForStatus(sessionMetadataPath(c.projectRoot), "down")
+      # The precondition the case is about: the stopped run left its marker.
+      require fileExists(marker)
+      removeFile(release)
+      if fileExists(eventsPath): removeFile(eventsPath)
+
+      # The parent's own short budget returns while the service still waits.
+      let second = runRepro(c, @["up", c.projectRoot, "--http=127.0.0.1:0",
+        "--ready-timeout=2000"])
+      checkpoint(second.output)
+      check second.exitCode == 75
+      let starting = parseJson(readFile(sessionMetadataPath(c.projectRoot)))
+      check starting{"status"}.getStr() == "starting"
+      check not starting["services"][0]["ready"].getBool()
+      check not readFile(eventsPath).contains("service.ready")
+
+      # Rewriting the marker in place is evidence from this start.
+      writeFile(release, "")
+      let up = waitForStatus(sessionMetadataPath(c.projectRoot), "up",
+        timeoutMs = 60_000)
+      check up["services"][0]["ready"].getBool()
+      check readFile(eventsPath).contains("service.ready")
+
+    test "e2e_a_readiness_timeout_names_a_marker_left_by_an_earlier_run":
+      # A marker nothing rewrites never completes readiness, and the failure
+      # says so: "timed out" beside a file that visibly exists would send
+      # the reader looking in the wrong place.
+      let c = prepareCase("repro-stale-marker-timeout", writeFixture =
+        proc (dir: string) =
+          writeReadinessFixture(dir, sleepSeconds = 0,
+            readinessTimeoutMs = 1000, everReady = false)
+          createDir(dir / "state")
+          writeFile(dir / "state" / "slow.ready", "left by an earlier run\n"))
+      defer:
+        reapSession(c.projectRoot)
+        removeDir(c.tempRoot)
+      let res = runRepro(c, @["up", c.projectRoot, "--http=127.0.0.1:0"])
+      checkpoint(res.output)
+      check res.exitCode == 1
+      let failed = waitForStatus(sessionMetadataPath(c.projectRoot), "failed")
+      check failed{"failure"}.getStr().contains("service readiness timed out")
+      check failed{"failure"}.getStr().contains("slow.ready")
+      check failed{"failure"}.getStr().contains("before this start")
+      # Ignored, never deleted: the declared path may be the user's data.
+      check readFile(c.projectRoot / "state" / "slow.ready") ==
+        "left by an earlier run\n"
+
     test "e2e_down_cancels_file_readiness_without_publishing_up_or_failure":
       for mode in ["up", "dev"]:
         let c = prepareCase("repro-readiness-cancel", writeFixture =
@@ -1709,11 +1785,14 @@ suite "e2e_repro_dev_sessions":
       check failed["services"].allIt(not pidAlive(it{"pid"}.getInt()))
 
     test "e2e_zero_readiness_budget_still_checks_an_immediate_probe":
+      # A zero budget still probes once. `none` is satisfied by that probe.
+      # The `fileExists` marker was written before the start and the service
+      # never writes it again, so the same single probe must refuse it.
       for readinessKind in ["none", "fileExists"]:
         let c = prepareCase("repro-readiness-zero", writeFixture =
           proc (dir: string) =
             writeReadinessFixture(dir, sleepSeconds = 0,
-              readinessTimeoutMs = 0)
+              readinessTimeoutMs = 0, everReady = false)
             createDir(dir / "state")
             writeFile(dir / "state" / "slow.ready", "already ready\n")
             var metadata = parseJson(serviceJson(@["sh", "scripts/slow.sh"],
@@ -1726,10 +1805,16 @@ suite "e2e_repro_dev_sessions":
           removeDir(c.tempRoot)
         let up = runRepro(c, @["up", c.projectRoot, "--http=127.0.0.1:0"])
         checkpoint(up.output)
-        check up.exitCode == 0
-        let ready = waitForStatus(sessionMetadataPath(c.projectRoot), "up")
-        check ready["services"][0]["ready"].getBool()
-        check runRepro(c, @["down", c.projectRoot]).exitCode == 0
+        if readinessKind == "none":
+          check up.exitCode == 0
+          let ready = waitForStatus(sessionMetadataPath(c.projectRoot), "up")
+          check ready["services"][0]["ready"].getBool()
+          check runRepro(c, @["down", c.projectRoot]).exitCode == 0
+        else:
+          check up.exitCode == 1
+          let failed = waitForStatus(sessionMetadataPath(c.projectRoot),
+            "failed")
+          check failed{"failure"}.getStr().contains("before this start")
 
     test "e2e_repro_dev_session_flags_are_refused_when_they_cannot_act":
       # The unknown-flag refusal is not weakened by the new flag, and the
