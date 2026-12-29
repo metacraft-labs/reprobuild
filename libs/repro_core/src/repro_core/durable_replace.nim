@@ -117,14 +117,40 @@ proc syncExistingFileDurably*(path: string): bool =
     result = syncFd(fd)
     discard posix.close(fd)
 
-proc writeSyncedFile(path: string; data: pointer; len: int) =
+func permissionBits(mode: set[FilePermission]): int =
+  ## ``mode`` as POSIX permission bits.
+  const bits = [(fpUserRead, 0o400), (fpUserWrite, 0o200),
+                (fpUserExec, 0o100), (fpGroupRead, 0o40), (fpGroupWrite, 0o20),
+                (fpGroupExec, 0o10), (fpOthersRead, 0o4), (fpOthersWrite, 0o2),
+                (fpOthersExec, 0o1)]
+  for (p, b) in bits:
+    if p in mode: result = result or b
+
+proc writeSyncedFile(path: string; data: pointer; len: int;
+                     mode: set[FilePermission] = {};
+                     afterWrite: proc () {.gcsafe.} = nil) =
   ## Create ``path`` (a fresh temporary file), write the ``len`` bytes at
-  ## ``data``, flush and sync it. Raises on any failure.
+  ## ``data``, flush and sync it. ``mode``, when not empty, is the file's
+  ## final mode (POSIX), given in this order: ``0600`` while the file is
+  ## still empty, so the bytes never sit in a file more open than its
+  ## creator's, then the bytes, flushed and synced, then ``mode`` last of
+  ## all, synced again (as ``nofollow_write.writeTempBeside`` does: a
+  ## set-id bit given first would survive root's own ``write(2)``). Every
+  ## mode is set on the open file's descriptor, never by name.
+  ## ``afterWrite``, when given, runs once the bytes are synced and before
+  ## the final mode (a test looks at the file then, or fails it there).
+  ## Raises on any failure.
   var f: File
   if not open(f, extendedPath(path), fmWrite):
     raise newException(IOError, "cannot open '" & path & "' for writing: " &
       osErrorMsg(osLastError()))
   try:
+    when not defined(windows):
+      if mode != {}:
+        # Open to its creator alone until it is complete.
+        if posix.fchmod(cint(getFileHandle(f)), posix.Mode(0o600)) != 0:
+          raise newException(IOError, "cannot set the mode of '" & path &
+            "': " & osErrorMsg(osLastError()))
     if len > 0 and f.writeBuffer(data, len) != len:
       raise newException(IOError, "short write to '" & path & "'")
     f.flushFile()
@@ -136,6 +162,17 @@ proc writeSyncedFile(path: string; data: pointer; len: int) =
       if not syncFd(getFileHandle(f)):
         raise newException(IOError, "fsync of '" & path & "' failed: " &
           osErrorMsg(osLastError()))
+      if afterWrite != nil:
+        afterWrite()
+      if mode != {}:
+        # The final mode last, and synced: the first sync did not cover it.
+        let bits = posix.Mode(permissionBits(mode))
+        if posix.fchmod(cint(getFileHandle(f)), bits) != 0:
+          raise newException(IOError, "cannot set the mode of '" & path &
+            "': " & osErrorMsg(osLastError()))
+        if not syncFd(getFileHandle(f)):
+          raise newException(IOError, "fsync of '" & path & "' failed: " &
+            osErrorMsg(osLastError()))
   finally:
     f.close()
 
@@ -157,20 +194,22 @@ proc replaceFileDurablyImpl(dest: string; data: pointer; len: int;
                             mode: set[FilePermission]) =
   let tmp = if tmpPath.len > 0: tmpPath else: durableTempPath(dest)
   try:
-    writeSyncedFile(tmp, data, len)
-    if mode != {}:
-      # Set before the rename, so the file is never visible under ``dest``
-      # without the mode it is meant to have (an executable launcher that
-      # is briefly not executable). POSIX only: on Windows the permission
-      # set maps to the read-only attribute alone.
-      when not defined(windows):
-        setFilePermissions(extendedPath(tmp), mode)
-    elif keepMode and fileExists(extendedPath(dest)):
-      # The rename installs the temporary file's inode, whose mode came from
-      # the umask; a file the user made private (or executable) keeps its
-      # mode only if it is copied onto the new inode before it goes live.
-      setFilePermissions(extendedPath(tmp),
-        getFilePermissions(extendedPath(dest)))
+    # The mode the new file is meant to have, given to the temporary file
+    # before the rename, so the file is never visible under ``dest``
+    # without it (an executable launcher that is briefly not executable);
+    # until its bytes are written and synced it is ``0600``, so a file the
+    # user made private (``keepMode`` on a ``0600`` rc file) never has its
+    # text in a ``0644`` file beside it (``writeSyncedFile``). The rename
+    # installs the temporary file's inode, whose mode would otherwise come
+    # from the umask. POSIX only: on Windows the permission set maps to the
+    # read-only attribute alone.
+    var finalMode = mode
+    if finalMode == {} and keepMode and fileExists(extendedPath(dest)):
+      finalMode = getFilePermissions(extendedPath(dest))
+    writeSyncedFile(tmp, data, len, finalMode)
+    when defined(windows):
+      if finalMode != {} and mode == {}:
+        setFilePermissions(extendedPath(tmp), finalMode)
     renameOver(tmp, dest)
   except CatchableError:
     try: removeFile(extendedPath(tmp))

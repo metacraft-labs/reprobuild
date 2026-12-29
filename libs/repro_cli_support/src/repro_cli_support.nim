@@ -25072,18 +25072,17 @@ proc nativeShellHookContent(shell: NativeShellKind): string =
 
 proc ensureNativeShellHook(shell: NativeShellKind; reinstall = false) =
   let rcPath = nativeShellRcPath(shell)
-  let writePath = rcFileWritePath(rcPath)
+  let target = planRcWrite(rcPath)
   if reinstall:
-    destroyManagedBlockResource(writePath, nativeShellBlockId(shell))
-  discard applyManagedBlockResource(writePath, nativeShellBlockId(shell),
+    discard removeRcBlock(target, nativeShellBlockId(shell))
+  discard applyRcBlock(target, nativeShellBlockId(shell),
     nativeShellHookContent(shell))
   echo "repro hooks: ensured native " & shell.nativeShellName() &
     " shell block at " & rcPath
 
 proc uninstallNativeShellHook(shell: NativeShellKind) =
   let rcPath = nativeShellRcPath(shell)
-  let writePath = rcFileWritePath(rcPath)
-  destroyManagedBlockResource(writePath, nativeShellBlockId(shell))
+  discard removeRcBlock(planRcWrite(rcPath), nativeShellBlockId(shell))
   echo "repro hooks: removed native " & shell.nativeShellName() &
     " shell block from " & rcPath
 

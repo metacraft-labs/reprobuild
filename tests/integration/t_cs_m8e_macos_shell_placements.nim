@@ -111,7 +111,12 @@ type ShellRun = object
 proc runBash(s: Scratch; mode: string): ShellRun =
   ## Start the real bash as `bash <mode> -x -c ...` with the scratch HOME,
   ## then complete `repro wor` with the function `complete -p repro` names.
+  ## A login shell reads the host's /etc/profile, which may set PATH again,
+  ## so the built repro's directory is put first inside the probe, after
+  ## the profile was read: the completion asks the repro under test, never
+  ## one the host has installed.
   let probe = """
+PATH="$CSM8E_REPRO_DIR:$PATH"
 echo "CSM8E_EXPORTED:$(env | grep -c '^__clispec_completion_')"
 fn=$(complete -p repro 2>/dev/null | sed -n 's/.*-F \([^ ]*\) .*/\1/p')
 if [ -z "$fn" ]; then echo "CSM8E_NOCOMPLETE"; exit 0; fi
@@ -125,6 +130,7 @@ echo "CSM8E_REPLY:${COMPREPLY[*]}"
   env["HOME"] = s.home
   env["PATH"] = reproBinary().parentDir & PathSep & s.bin & PathSep &
     getEnv("PATH")
+  env["CSM8E_REPRO_DIR"] = reproBinary().parentDir
   env["TERM"] = "dumb"
   env["PS4"] = "+CSM8E "
   let p = startProcess(s.bin / "bash", workingDir = s.home,
