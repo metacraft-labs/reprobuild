@@ -24,7 +24,14 @@
 ##      not the bootstrap's own, is refused naming `repro lock refresh` and
 ##      `repro self install`. Catches an unpinned network resolution at use
 ##      time.
-##   4. A source archive pin whose bytes do not match is refused in the same
+##   4. Two locks that pin one version to different archives each get their
+##      own compiler, whichever is realized first. Catches an address that
+##      covers the version only.
+##   5. A compiler installed at the address of the version alone is not used,
+##      and is left where it is.
+##   6. A compiler installed by hand serves the lock whose archive it was
+##      installed as, and no other lock.
+##   7. A source archive pin whose bytes do not match is refused in the same
 ##      way BEFORE any build is attempted.
 ##
 ## Test-double policy: no mocks. The "release archive" is a real `.tar.gz`
@@ -43,6 +50,7 @@ import std/[os, osproc, strutils, tables, tempfiles, unittest]
 import repro_core/ambient_execution
 import repro_lock
 import repro_selfhost
+import repro_selfhost/install
 import repro_tool_profiles
 import repro_cli_support/project_pins
 
@@ -64,13 +72,14 @@ proc hostTar(): string =
 proc fileUrl(path: string): string =
   "file://" & path.replace('\\', '/')
 
-proc makeNimArchive(root: string): tuple[path, sha256: string] =
+proc makeNimArchive(root: string; content = "not a compiler\n"):
+    tuple[path, sha256: string] =
   ## `nim-<version>/bin/nim[.exe]` + `nim-<version>/lib/system.nim`, packed
   ## as upstream packs its archives: one top-level directory.
   let tree = root / "src" / ("nim-" & PinnedVersion)
   createDir(tree / "bin")
   createDir(tree / "lib")
-  writeFile(tree / "bin" / addFileExt("nim", ExeExt), "not a compiler\n")
+  writeFile(tree / "bin" / addFileExt("nim", ExeExt), content)
   # Executable, as upstream ships it: the tarball edge refuses a prefix whose
   # declared executable is not one ("extracted tarball declares executable
   # bin/nim, which is present but carries no execute permission"), so on POSIX
@@ -168,6 +177,65 @@ suite "a pinned Nim is realized only from bytes that match the lock":
     # archive gone.
     removeFile(s.archive.path)
     check realizePinnedProviderNim(s.store, pin) == exe
+
+  test "two archives of one version never share a prefix":
+    for firstIsOther in [false, true]:
+      let s = newScenario()
+      defer: s.cleanup()
+      let otherRoot = s.root / "other"
+      createDir(otherRoot)
+      let other = makeNimArchive(otherRoot, "another compiler\n")
+      check other.sha256 != s.archive.sha256
+      let otherProject = s.root / "other-project"
+      writePinnedLock(s.project, LockedArchive(url: fileUrl(s.archive.path),
+        sha256: s.archive.sha256, archiveType: "tar.gz",
+        build: LockedArchiveBinary))
+      writePinnedLock(otherProject, LockedArchive(url: fileUrl(other.path),
+        sha256: other.sha256, archiveType: "tar.gz",
+        build: LockedArchiveBinary))
+      let otherPin = projectPinsFor(otherProject).providerNim
+      check otherPin.state == spsPinned
+      if firstIsOther:
+        discard realizePinnedProviderNim(s.store, otherPin)
+      let exe = realizePinnedProviderNim(s.store, s.pin())
+      let otherExe = realizePinnedProviderNim(s.store, otherPin)
+      check readFile(exe) == "not a compiler\n"
+      check readFile(otherExe) == "another compiler\n"
+
+  test "a compiler at the address of the version alone is not used":
+    let s = newScenario()
+    defer: s.cleanup()
+    writePinnedLock(s.project, LockedArchive(url: fileUrl(s.archive.path),
+      sha256: s.archive.sha256, archiveType: "tar.gz",
+      build: LockedArchiveBinary))
+    let pin = s.pin()
+    let old = s.store / prefixRelativePathFor(providerNimPin(), pin.version,
+      pin.storeHash) / "bin" / addFileExt("nim", ExeExt)
+    createDir(old.parentDir)
+    writeFile(old, "from before\n")
+    let exe = realizePinnedProviderNim(s.store, pin)
+    check exe != old
+    check readFile(exe) == "not a compiler\n"
+    check readFile(old) == "from before\n"
+
+  test "a compiler installed by hand serves only the archive it stands for":
+    let s = newScenario()
+    defer: s.cleanup()
+    let archive = LockedArchive(url: fileUrl(s.archive.path),
+      sha256: s.archive.sha256, archiveType: "tar.gz",
+      build: LockedArchiveBinary)
+    writePinnedLock(s.project, archive)
+    let pin = s.pin()
+    let tree = s.root / "src" / ("nim-" & PinnedVersion)
+    # Offline: only what is in the store can serve the pin.
+    removeFile(s.archive.path)
+    discard installPinnedImage(providerNimPin(), s.store, pin.version,
+      pin.platform, tree)
+    expect ProviderNimPinError:
+      discard realizePinnedProviderNim(s.store, pin)
+    let byHand = installPinnedImage(providerNimPin(), s.store, pin.version,
+      pin.platform, tree, archive)
+    check realizePinnedProviderNim(s.store, pin) == byHand.executablePath
 
   test "a lock with no archive for a non-bootstrap version is refused":
     let s = newScenario()

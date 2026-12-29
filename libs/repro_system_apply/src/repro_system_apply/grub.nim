@@ -37,7 +37,10 @@
 
 import std/[algorithm, os, strutils, times]
 
+import ./boot_files
+import ./booted
 import ./pipeline
+from repro_core/paths import extendedPath
 
 type
   GrubGenerationInput* = object
@@ -101,7 +104,12 @@ proc renderMenuentry(g: GrubGenerationInput;
     title.add " " & titleSuffix
   var lines: seq[string]
   lines.add "menuentry '" & title & "' --id '" & entryId & "' {"
-  lines.add "    linux  " & g.kernelPath & " " & g.cmdline
+  # The entry names its own generation, so the booted system can tell
+  # which one it is (see ``booted.nim``). It comes before the
+  # generation's own arguments because those may contain ``--``, and
+  # everything after that goes to init.
+  lines.add "    linux  " & g.kernelPath & " " &
+    generationParameterFor(g.number) & " " & g.cmdline
   lines.add "    initrd " & g.initrdPath
   lines.add "}"
   lines.join("\n") & "\n"
@@ -189,3 +197,33 @@ proc enumerateGenerations*(stateDir: string): seq[GrubGenerationInput] =
       initrdPath: path / "boot" / "initrd.img",
       cmdline: manifest.kernelCmdline.parts.join(" "))
     result.add input
+
+proc unbootableEntries*(generations: seq[GrubGenerationInput]): seq[string] =
+  ## One line for each file that the menu of ``generations`` would name
+  ## and that is no kernel or no initramfs, the oldest generation first.
+  var sorted = generations
+  sorted.sort(proc(a, b: GrubGenerationInput): int = cmp(a.number, b.number))
+  for g in sorted:
+    for (path, problem) in [(g.kernelPath, kernelProblem(g.kernelPath)),
+                            (g.initrdPath, initramfsProblem(g.initrdPath))]:
+      if problem.len > 0:
+        result.add "generation " & $g.number & ": " & path & " " & problem
+
+# ---------------------------------------------------------------------------
+# Where the menu goes.
+# ---------------------------------------------------------------------------
+
+proc unreadMenuWarning*(menuPath: string; generation: int;
+                        grubBootDir = defaultBootDir()): string =
+  ## What to tell the operator when the menu that offers ``generation``
+  ## was written to ``menuPath`` and GRUB reads the one below
+  ## ``grubBootDir``. ``""`` when both are the same file.
+  let grubPath = grubBootDir / "grub" / "grub.cfg"
+  let same = try: sameFile(extendedPath(menuPath), extendedPath(grubPath))
+             except OSError: false   # GRUB has no menu yet
+  if same: return ""
+  "warning: the boot menu was written to " & menuPath &
+    ". GRUB normally reads " & grubPath & ", which was not changed, so the " &
+    "next boot may not start generation " & $generation & ". Do not copy " &
+    "the menu there: the kernels that apply records are placeholders and " &
+    "do not boot."

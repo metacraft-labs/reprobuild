@@ -102,6 +102,12 @@ type
     generationNumber*: int
     known*: seq[int]
 
+  EUnbootableMenu* = object of ESystemConfig
+    ## The GRUB menu was not written, because an entry would name a file
+    ## that is no kernel or no initramfs. ``entries`` has one line per
+    ## file.
+    entries*: seq[string]
+
 proc raiseUnstructured*(configPath: string; line, column: int;
                         seen, expected: string) {.noreturn.} =
   var msg = "unstructured config at " & configPath & ":" & $line
@@ -218,4 +224,20 @@ proc raiseUnknownGeneration*(n: int; known: seq[int]) {.noreturn.} =
   var e = newException(EUnknownGeneration, msg)
   e.generationNumber = n
   e.known = known
+  raise e
+
+proc raiseUnbootableMenu*(entries: seq[string]) {.noreturn.} =
+  var e = newException(EUnbootableMenu,
+    "refused, and nothing was changed: the new boot menu would have " &
+    "entries that do not boot.\n  " & entries.join("\n  ") &
+    "\nWhat to do instead: build the configuration with a real kernel and " &
+    "initramfs, `reproos-rebuild apply` it, and boot it. The `apply` of " &
+    "this version cannot do that yet: it records only placeholders, so " &
+    "what it records cannot be started. Keep the boot menu you have until " &
+    "it installs real files. Every recorded generation needs them, the " &
+    "current one too. If one of the files above was a real one, put it " &
+    "back. `reproos-rebuild switch` to the current generation still drops " &
+    "a staged one, and `reproos-rebuild gc` drops old ones, but never the " &
+    "current, the staged or the newest.")
+  e.entries = entries
   raise e

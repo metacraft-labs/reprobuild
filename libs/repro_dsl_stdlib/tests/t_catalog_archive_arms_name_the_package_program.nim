@@ -29,8 +29,8 @@
 ## made up, because they test the comparison itself.
 ##
 ## FALSIFYING MUTATIONS: giving stylus an archive or a Scoop arm that names `node`,
-## renaming the program of another package's arm, dropping python3's alias, and
-## repairing a listed package each fail a case.
+## renaming the program of another package's arm, dropping python3's or ghc's
+## alias, and repairing a listed package each fail a case.
 
 import std/[algorithm, sequtils, strutils, tables, unittest]
 
@@ -42,7 +42,6 @@ import repro_dsl_stdlib/packages/stylus
 
 const OtherProgramPackages = {
   "automake": "the Windows archive names aclocal",
-  "ghc": "the Linux archive names ghc-9.12.1",
   "libtoolize": "the Windows archive names libtool",
   "make": "the Windows archive names mingw32-make. Deliberate: that is what " &
     "the archive with a 64-bit GNU Make calls it",
@@ -179,6 +178,23 @@ suite "a package's archive arms name the program the package is about":
       var withNode = pkg
       withNode.tarballProvisioning = @[archive("any", "any", "bin/node")]
       check "name different programs (stylus, node)" in pathModeName(withNode)
+
+  test "path mode looks up ghc for `uses: \"ghc\"` on this host":
+    # ghc's Linux archive names its versioned ELF and declares `ghc` as the
+    # alias; without the alias this was refused as naming two programs. Only
+    # on x86_64 Linux is that archive one of this host's realizations, so
+    # elsewhere the line below compares nothing.
+    let pkg = registered("ghc")
+    check pathModeName(pkg) == "ghc"
+    when defined(linux) and defined(amd64):
+      # Control: the same arms without the alias are refused, so the line
+      # above does compare the Linux archive with the Nix arm.
+      var unaliased = pkg
+      for arm in unaliased.tarballProvisioning.mitems:
+        if arm.os == "linux":
+          arm.executableAlias = ""
+      check "name different programs (ghc, ghc-9.12.1)" in
+        pathModeName(unaliased)
 
   test "the comparison sees each kind of arm":
     const none: seq[string] = @[]

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3752,
+    "nimTestBinaries": 3757,
     "pureUnitConsolidationGroups": 109,
     "pureUnitTests": 954,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3819
+    "testEntries": 3824
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2112,7 +2112,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2129,
+      "integration": 2134,
       "platform/destructive": 236,
       "pure unit": 954,
       "unclassified": 463
@@ -2347,9 +2347,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3752,
+    "nimTestBinaryCount": 3757,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3819
+    "testEntryCount": 3824
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -17416,7 +17416,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_cli_support/tests/t_a_pinned_nim_archive_is_verified_against_the_lock.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -17954,6 +17954,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_directory_notice_is_plain_text",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": false,
+      "source": "libs/repro_cli_support/tests/t_directory_notice_is_plain_text.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_direnv_stand_down",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -18167,6 +18186,29 @@
       "source": "libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_git_hooks_install_no_pinned_compiler",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_dev_env_engine",
+        "repro_lock",
+        "repro_selfhost",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/t_git_hooks_install_no_pinned_compiler.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -19369,6 +19411,29 @@
       "source": "libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_unasked_commands_take_pins_only_from_an_allowed_project",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_dev_env_engine",
+        "repro_lock",
+        "repro_selfhost",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_cli_support",
+      "requiresReproBinary": true,
+      "source": "libs/repro_cli_support/tests/t_unasked_commands_take_pins_only_from_an_allowed_project.nim",
+      "sourceSuiteCount": 3,
+      "staticCaseCount": 21,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -21697,7 +21762,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_daemon_core/tests/t_service_materialise_verifies_liveness.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -22402,7 +22467,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_dsl_stdlib/tests/t_catalog_archive_arms_name_the_package_program.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36005,7 +36070,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_a_service_instance_record_survives_a_rebuild.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36093,8 +36158,8 @@
       "owner": "libs/repro_resources",
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_an_unusable_readiness_probe_is_never_ready.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 7,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -36186,7 +36251,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_resources/tests/t_dss11_converge_response_carries_the_instances_points.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 7,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -38423,8 +38488,8 @@
       "owner": "libs/repro_system_apply",
       "requiresReproBinary": false,
       "source": "libs/repro_system_apply/tests/t_b2_state_dir_contract.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 17,
+      "sourceSuiteCount": 8,
+      "staticCaseCount": 29,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -38454,13 +38519,14 @@
       "language": "nim",
       "localDependencyShape": [
         "repro_system_apply",
-        "repro_system_rollback"
+        "repro_system_rollback",
+        "repro_test_support"
       ],
       "owner": "libs/repro_system_rollback",
       "requiresReproBinary": false,
       "source": "libs/repro_system_rollback/tests/t_b3_rollback_unit.nim",
-      "sourceSuiteCount": 12,
-      "staticCaseCount": 45,
+      "sourceSuiteCount": 14,
+      "staticCaseCount": 73,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -45637,6 +45703,24 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_e2e_native_shell_hook_asks_before_activating",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/e2e",
+      "requiresReproBinary": true,
+      "source": "tests/e2e/dev-env/t_e2e_native_shell_hook_asks_before_activating.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 3,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_e2e_native_shell_hooks",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -45747,7 +45831,7 @@
       "requiresReproBinary": true,
       "source": "tests/e2e/dev-env/t_e2e_repro_dev_sessions.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 30,
+      "staticCaseCount": 32,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -56295,7 +56379,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_dss11_cross_process_contribution_reaches_the_instance.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -60066,7 +60150,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_l7_repro_up_converges_on_one_shared_instance.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -64696,6 +64780,25 @@
       "source": "tests/integration/t_prompt_prints_no_workspace_notices.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_prompt_shows_the_branch_as_text",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_cli_support",
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_prompt_shows_the_branch_as_text.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

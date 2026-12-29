@@ -116,7 +116,10 @@ activate environments without `repro allow`.
 :::danger
 With `REPRO_DEV_ENV_AUTO_ALLOW=1`, every directory with a project file is
 activated, including one you have never inspected. Set it only in a disposable
-environment that runs code you already trust.
+environment that runs code you already trust. An activated environment can set
+this variable too: the directories you enter afterwards in that shell are then
+activated without a question. Look for it when you read a project file before
+you run `repro allow`.
 :::
 
 ## Check that it worked

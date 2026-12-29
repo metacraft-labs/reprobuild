@@ -49,6 +49,7 @@ import std/[options, os, strutils, tables, times, unittest]
 import repro_daemon_core
 import repro_daemon_core/instance_registry
 import repro_resources
+import repro_resources/readiness_marker
 import repro_resources/service_attach      # freshLiftGeneration
 import repro_resources/service_identity
 import repro_resources/service_registry
@@ -95,7 +96,8 @@ proc expectedLogPath(storeRoot: string; key: ServiceInstanceKey): string =
 
 proc request(key: ServiceInstanceKey; holderId, workingDir: string;
              command: seq[string];
-             replace = false): DaemonServiceConvergeRequest =
+             replace = false;
+             readinessMarkerPath = ""): DaemonServiceConvergeRequest =
   ## The request the CLI sends, through the real encoders.
   DaemonServiceConvergeRequest(
     scope: dlsUser,
@@ -111,7 +113,8 @@ proc request(key: ServiceInstanceKey; holderId, workingDir: string;
     # about materialisation, not about the same-generation precondition.
     generationJson: encodeServiceArtifactGenerationCheck(
       freshLiftGeneration("<constructed in-process>", "matLivePkg",
-        "matlive", "same-generation-by-construction")))
+        "matlive", "same-generation-by-construction")),
+    readinessMarkerPath: readinessMarkerPath)
 
 var spawned: seq[ServiceInstanceProcess] = @[]
 
@@ -280,6 +283,73 @@ suite "§4.5 — materialisation is verified, and the output is kept":
     check "replacement-boom" in response.diagnostic
     check logPath in response.diagnostic
     registry.assertNotRegistered(storeRoot, key)
+
+  test "the marker an earlier run left is recorded for every later attach":
+    # What was at the readiness path before THIS process started, answered
+    # to the project that starts it, to one that attaches, and by a daemon
+    # that has restarted since. The instance writes the marker at once, so
+    # anything read after the spawn would name its own file instead.
+    let root = throwawayRoot("prior-marker")
+    let storeRoot = root / "store"
+    let marker = root / "ready"
+    let command = @["sh", "-c",
+      "echo ready > ready; while :; do sleep 1; done"]
+    writeFile(marker, "left by an earlier run")
+    setLastModificationTime(marker, getTime() - initDuration(hours = 1))
+    let earlier = readinessMarkerIdentity(marker)
+    doAssert earlier.len > 0
+    var registry = openServiceInstanceRegistry(storeRoot,
+      serviceInstanceLivenessProbe())
+    let key = keyFor(root, "com.example.matlive.prior-marker")
+    let first = applyServiceConverge(registry,
+      request(key, "holder:first", root, command,
+        readinessMarkerPath = marker), startGraceMs = TestStartGraceMs)
+    registry.remember()
+    checkpoint(first.diagnostic)
+    check first.ok
+    check first.readinessPriorMarker == earlier
+    check readFile(marker) == "ready\n"
+    check readinessMarkerIsFresh(marker, first.readinessPriorMarker)
+    # An attaching resolver names no marker and no command.
+    let attached = applyServiceConverge(registry,
+      request(key, "holder:second", root, @[]),
+      startGraceMs = TestStartGraceMs)
+    check attached.outcome == outcomeWord(scoAttachSilently)
+    check attached.readinessPriorMarker == earlier
+    var rebuilt = openServiceInstanceRegistry(storeRoot,
+      serviceInstanceLivenessProbe())
+    let recovered = applyServiceConverge(rebuilt,
+      request(key, "holder:third", root, @[]),
+      startGraceMs = TestStartGraceMs)
+    check recovered.outcome == outcomeWord(scoAttachSilently)
+    check recovered.readinessPriorMarker == earlier
+
+  test "a --replace records the marker of the instance it stopped":
+    let root = throwawayRoot("prior-marker-replace")
+    let marker = root / "ready"
+    var registry = openServiceInstanceRegistry(root / "store",
+      serviceInstanceLivenessProbe())
+    let key = keyFor(root, "com.example.matlive.prior-marker-replace")
+    let first = applyServiceConverge(registry,
+      request(key, "holder:replace", root,
+        @["sh", "-c", "echo ready > ready; while :; do sleep 1; done"],
+        readinessMarkerPath = marker), startGraceMs = TestStartGraceMs)
+    registry.remember()
+    doAssert first.ok, first.diagnostic
+    # Nothing was there before the first start, so its own marker counts.
+    check first.readinessPriorMarker == ""
+    check readinessMarkerIsFresh(marker, first.readinessPriorMarker)
+    let second = applyServiceConverge(registry,
+      request(key, "holder:replace", root,
+        @["sh", "-c", "while :; do sleep 1; done"], replace = true,
+        readinessMarkerPath = marker), startGraceMs = TestStartGraceMs)
+    registry.remember()
+    checkpoint(second.diagnostic)
+    check second.ok
+    check second.outcome == outcomeWord(scoReplace)
+    check second.readinessPriorMarker.len > 0
+    check fileExists(marker)
+    check not readinessMarkerIsFresh(marker, second.readinessPriorMarker)
 
   test "a command that daemonises itself (exit 0) is refused, and told why":
     # Exit status 0 inside the window is what a self-backgrounding command

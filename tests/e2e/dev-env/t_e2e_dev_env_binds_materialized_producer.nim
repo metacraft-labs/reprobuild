@@ -301,6 +301,10 @@ suite "e2e_dev_env_binds_materialized_producer":
     # who set up the hooks spends all day inside, and they were the LAST place
     # a declared pin could still go unmentioned: before this they emitted no
     # notice at all, bound pin or not.
+    # The hook activates only a project the user allowed.
+    let savedAllow = getEnv("REPRO_DEV_ENV_AUTO_ALLOW")
+    putEnv("REPRO_DEV_ENV_AUTO_ALLOW", "1")
+    defer: putEnv("REPRO_DEV_ENV_AUTO_ALLOW", savedAllow)
     let nativeArgs = @["__repro-native-shell-activate", consumerRoot,
       "--shell", "bash"]
     let direnvArgs = @["__repro-direnv-activate", consumerRoot]

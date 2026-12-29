@@ -676,3 +676,85 @@ suite "D-SS11 §4.6 — a consumer in another process contributes to the instanc
     ownerAppliesTheConsumersContribution()
     secondMemberLandsWithoutReminting()
     undeclaredPointIsRefused()
+
+  test "a previous run's marker does not complete a consumer's .shared() attach":
+    # The consumer only names the owner's service. It learns which marker
+    # file predates the instance from the converge answer, so this is the
+    # resolver's own path: an attach through the owner's declaration does
+    # not reach it. Both waits are held open by `release`, and the owner's
+    # declared timeout is raised so that a slow host cannot end them early.
+    let marker = c.ownerProject / "state" / "idp.ready"
+    let release = c.workspaceRoot / "release"
+    writeExecutable(c.ownerProject / "scripts" / "idp.sh",
+      "#!/bin/sh\nmkdir -p state\ntrap 'exit 0' TERM INT\n" &
+      "while [ ! -f ../release ]; do sleep 0.05; done\n" &
+      "echo ready > state/idp.ready\n" &
+      "while :; do sleep 1; done\n")
+    let recipePath = c.ownerProject / "repro.nim"
+    const Declared = "fileExists(\"state/idp.ready\", timeoutMs = 60000)"
+    let declared = readFile(recipePath)
+    doAssert declared.contains(Declared)
+    writeFile(recipePath, declared.replace(Declared,
+      Declared.replace("60000", "3600000")))
+
+    proc sessionEvents(project: string): string =
+      for path in walkDirRec(project / ".repro"):
+        if path.endsWith("events.jsonl"):
+          result.add(readFile(path))
+
+    # The previous run: it writes the marker, stops, and leaves the file.
+    writeFile(release, "")
+    let first = ownerUp(c)
+    checkpoint("previous run:\n" & first.output)
+    doAssert first.exitCode == 0
+    let down = c.runRepro(c.ownerProject,
+      @["down", "--activity=" & OwnerActivity])
+    checkpoint("previous run stopped:\n" & down.output)
+    doAssert down.exitCode == 0
+    doAssert fileExists(marker)
+    removeFile(release)
+    # Released however the case ends, so neither `up` outlives it.
+    defer: writeFile(release, "")
+    for path in walkDirRec(c.ownerProject / ".repro"):
+      if path.endsWith("events.jsonl"):
+        removeFile(path)
+
+    proc outputPath(activity: string): string =
+      c.tempRoot / (activity & ".out")
+    proc spawnUp(project, activity: string): owned(Process) =
+      startProcess("/bin/sh", args = @["-c", "exec " &
+        quoteShell(c.reproBin) & " up --activity=" & activity & " > " &
+        quoteShell(outputPath(activity)) & " 2>&1"],
+        workingDir = project, env = c.envFor(), options = {})
+    proc reachesTheWait(p: Process; project: string): bool =
+      ## True once the session reports that it waits on a readiness probe,
+      ## false when `up` ends without having waited.
+      while true:
+        let alive = p.running()
+        if sessionEvents(project).contains("service.readiness.waiting"):
+          return true
+        if not alive:
+          return false
+        sleep(50)
+
+    let owner = spawnUp(c.ownerProject, OwnerActivity)
+    let ownerWaited = reachesTheWait(owner, c.ownerProject)
+    let consumer = spawnUp(c.consumerProject, ConsumerActivity)
+    let consumerWaited = reachesTheWait(consumer, c.consumerProject)
+    let whileHeld = sessionEvents(c.consumerProject)
+    writeFile(release, "")
+    let ownerExit = owner.waitForExit()
+    let consumerExit = consumer.waitForExit()
+    owner.close()
+    consumer.close()
+    checkpoint("owner up:\n" & readFile(outputPath(OwnerActivity)))
+    let consumerOutput = readFile(outputPath(ConsumerActivity))
+    checkpoint("consumer up:\n" & consumerOutput)
+    check ownerWaited
+    check consumerWaited
+    check not whileHeld.contains("service.readiness.satisfied")
+    check not whileHeld.contains("session.up")
+    # The marker the new process writes does complete both.
+    check ownerExit == 0
+    check consumerExit == 0
+    check consumerOutput.contains(".shared()` AttachSilently")

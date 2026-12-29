@@ -5,10 +5,11 @@
 ## ``libs/repro_system_apply/tests/t_b2_pipeline.nim`` cover the apply
 ## side; this suite covers what B3 adds on top.
 
-import std/[os, strutils, times, unittest]
+import std/[algorithm, os, strutils, times, unittest]
 
 import repro_system_apply
 import repro_system_rollback
+import repro_test_support/reasoned_skip
 
 const SampleConfigPath =
   currentSourcePath.parentDir.parentDir.parentDir.parentDir /
@@ -98,7 +99,14 @@ system reproosSampleConfig:
     mount "/boot", source = "LABEL=reproos-boot", fstype = "vfat", options = "umask=0077"
 """
 
-proc applyConfig(state: string; configBody: string; ts: int64): int =
+proc plantBootFiles(rec: GenerationManifest) =
+  ## Put the least that counts as a kernel and an initramfs where `apply`
+  ## records placeholders.
+  writeFile(rec.kernelPath, repeat('\0', 0x1FE) & "\x55\xAA..HdrS")
+  writeFile(rec.initrdPath, "070701")
+
+proc applyConfig(state: string; configBody: string; ts: int64;
+                 bootable = true): int =
   let cfgPath = if configBody.len == 0: SampleConfigPath
                 else: writeTmpConfig(state / "cfg-" & $ts, configBody)
   let cfg = parseSystemConfigFile(cfgPath)
@@ -108,14 +116,21 @@ proc applyConfig(state: string; configBody: string; ts: int64): int =
   opts.runtimeDir = state / "run"
   opts.activationTimestamp = ts
   let rec = planApplyRecord(cfg, opts)
+  if bootable: plantBootFiles(rec)
   rec.manifest.generationNumber
+
+proc bootStaged(state: string): ConfirmResult =
+  ## What a later boot of the staged generation does.
+  let staged = stagedNextPathFor(state)
+  let n = if fileExists(staged): parseInt(readFile(staged).strip()) else: 0
+  confirmStagedGeneration(state, RunningBoot(generation: n, bootId: "a later boot"))
 
 suite "B3 P1: listGenerations":
 
   test "lists every recorded generation with current/staged markers":
     let state = freshStateDir("list-basic")
     let n1 = applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     let n2 = applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
     check n1 == 1
     check n2 == 2
@@ -131,9 +146,9 @@ suite "B3 P1: switchGeneration (live)":
   test "service-only diff is applied live, current pointer flips":
     let state = freshStateDir("switch-live")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     # Now switch from 2 back to 1 — only service state differs.
     var so: SwitchOptions
     so.stateDir = state
@@ -151,9 +166,9 @@ suite "B3 P1: switchGeneration (staged-for-reboot)":
   test "kernel change requires reboot; staged-next records target":
     let state = freshStateDir("switch-reboot")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, KernelChangedConfigBody, 1_700_001_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     # Switch back to gen 1 — kernel reverts; reboot required.
     var so: SwitchOptions
     so.stateDir = state
@@ -174,9 +189,9 @@ suite "B3 P1: rollbackGeneration":
   test "default rollback flips to immediately previous generation":
     let state = freshStateDir("rollback-1step")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     var ro: RollbackOptions
     ro.stateDir = state
     ro.bootDir = state / "boot"
@@ -188,7 +203,7 @@ suite "B3 P1: rollbackGeneration":
   test "rollback fails when only one generation is recorded":
     let state = freshStateDir("rollback-noprev")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     var ro: RollbackOptions
     ro.stateDir = state
     ro.bootDir = state / "boot"
@@ -202,11 +217,11 @@ suite "B3 P1: gcGenerations":
     let state = freshStateDir("gc-zero")
     # 3 generations, each ~1000 s apart.
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, KernelChangedConfigBody, 1_700_002_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     var go: GcOptions
     go.stateDir = state
     go.olderThan = initDuration(seconds = 0)
@@ -228,7 +243,7 @@ suite "B3 P1: gcGenerations":
   test "gc keeps the staged-next generation":
     let state = freshStateDir("gc-staged")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
     # Generation 2 is now staged-next (no confirm).
     var go: GcOptions
@@ -259,7 +274,7 @@ suite "B3 P2: risk fixes":
   test "risk #4: repairPartialApply drops half-written directories":
     let state = freshStateDir("repair-partial")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     # Simulate a crash mid-apply: create generations/2/ with no
     # manifest.txt + a dangling 'boot/' sub-tree.
     let bad = state / "generations" / "2"
@@ -276,7 +291,7 @@ suite "B3 P2: risk fixes":
   test "risk #4: applyTransitions is idempotent after repair":
     let state = freshStateDir("repair-recovery")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     # Crash a future gen 2.
     let bad = state / "generations" / "2"
     createDir(bad)
@@ -310,7 +325,7 @@ suite "B3 P2: risk fixes":
   test "risk #7: two-gen grub menu emits set fallback":
     let state = freshStateDir("grub-two-gen")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
     let inputs = enumerateGenerations(state)
     let menu = generateGrubMenu(inputs, 2)
@@ -321,7 +336,7 @@ suite "B3 P1: bootFailureAutoRollback":
   test "clears staged-next and flips GRUB default back to current":
     let state = freshStateDir("auto-rollback")
     discard applyConfig(state, "", 1_700_000_000)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
     check readCurrentGeneration(state) == 1
     check readFile(stagedNextPathFor(state)).strip == "2"
@@ -460,7 +475,7 @@ system reproosSampleConfig:
 
 proc applyConfirmed(state, configBody: string; ts: int64): int =
   result = applyConfig(state, configBody, ts)
-  discard confirmStagedGeneration(state)
+  discard bootStaged(state)
 
 proc switchOpts(state, bootDir: string): SwitchOptions =
   result.stateDir = state
@@ -906,3 +921,346 @@ suite "B3 contract: bootFailureAutoRollback":
     check not fileExists(stagedNextPathFor(state))
     check grubDefault(state / "boot-watchdog") ==
       "set default=\"reproos-gen-1\""
+
+proc withInstallerMenu(label: string; bootable: openArray[bool]): string =
+  ## Generations 1 and 2 confirmed, 3 staged, each with the boot files it
+  ## is said to have, and the menu of an installer in ``boot``.
+  result = freshStateDir(label)
+  for i, real in bootable:
+    discard applyConfig(result,
+      (if i mod 2 == 0: "" else: ServiceOnlyConfigBody),
+      1_700_000_000 + int64(i) * 1000, real)
+    if i < 2: discard bootStaged(result)
+  writeFile(didNotBootPathFor(result, 1), "")
+  createDir(result / "boot" / "grub")
+  writeFile(result / "boot" / "grub" / "grub.cfg", "the installer's menu\n")
+
+proc filesOf(state: string): seq[(string, string)] =
+  ## Every file with its content, but for the locks.
+  for path in walkDirRec(state, relative = true):
+    if not path.startsWith("locks"):
+      result.add (path, readFile(state / path))
+  result.add ("current", $readCurrentGeneration(state))
+  result.sort()
+
+suite "B3 contract: a menu that does not boot":
+
+  test "a switch is refused before anything changes":
+    let state = withInstallerMenu("c-refuse-switch", [false, false, false])
+    let before = filesOf(state)
+    for reboot in [false, true]:
+      var so = switchOpts(state, state / "boot")
+      so.forceReboot = reboot
+      expect EUnbootableMenu:
+        discard switchGeneration(1, so)
+      check filesOf(state) == before
+
+  test "going back to current drops what is staged and keeps the menu":
+    # Nothing recorded boots, so the installer's menu must stay. The flag
+    # must still go, or no command could undo a staging.
+    let state = withInstallerMenu("c-refuse-drop", [false, false, false])
+    var so = switchOpts(state, state / "boot")
+    so.forceReboot = true
+    expect EUnbootableMenu:
+      discard switchGeneration(2, so)
+    check readFile(stagedNextPathFor(state)).strip == "3"
+    so.forceReboot = false
+    check switchGeneration(2, so).toGeneration == 2
+    check not fileExists(stagedNextPathFor(state))
+    check readCurrentGeneration(state) == 2
+    check readFile(state / "boot" / "grub" / "grub.cfg") ==
+      "the installer's menu\n"
+
+  test "going back to current takes the staged generation out of the default":
+    # The menu has these entries already; only its default changes.
+    let state = withInstallerMenu("c-refuse-drop-default", [false, false, false])
+    writeFile(state / "boot" / "grub" / "grub.cfg",
+      generateGrubMenu(enumerateGenerations(state), 3))
+    check switchGeneration(2, switchOpts(state, state / "boot")).toGeneration == 2
+    check not fileExists(stagedNextPathFor(state))
+    check grubDefault(state / "boot") == "set default=\"reproos-gen-2\""
+
+  test "a drop that cannot write the menu keeps the generation staged":
+    # Without the flag a second try would find nothing to do, and GRUB
+    # would still start the staged generation.
+    let state = withInstallerMenu("c-refuse-drop-failed", [false, false, false])
+    let folder = state / "boot" / "grub"
+    writeFile(folder / "grub.cfg",
+      generateGrubMenu(enumerateGenerations(state), 3))
+    setFilePermissions(folder, {fpUserRead, fpUserExec})
+    defer: setFilePermissions(folder, {fpUserRead, fpUserWrite, fpUserExec})
+    var file: File
+    if open(file, folder / "probe", fmWrite):   # root, or Windows
+      close(file)
+      skip("this account can write to a read-only folder")
+    else:
+      expect IOError:
+        discard switchGeneration(2, switchOpts(state, state / "boot"))
+      check fileExists(stagedNextPathFor(state))
+
+  test "a dry-run switch is refused as well":
+    let state = withInstallerMenu("c-refuse-dry-switch", [false, false, false])
+    var so = switchOpts(state, state / "boot")
+    so.dryRun = true
+    expect EUnbootableMenu:
+      discard switchGeneration(1, so)
+
+  test "a rollback is refused before anything changes":
+    let state = withInstallerMenu("c-refuse-rollback", [false, false, false])
+    let before = filesOf(state)
+    var ro: RollbackOptions
+    ro.stateDir = state
+    ro.bootDir = state / "boot"
+    ro.skipUnitRestart = true
+    expect EUnbootableMenu:
+      discard rollbackGeneration(ro)
+    check filesOf(state) == before
+
+  test "a watchdog is refused and the generation stays staged":
+    let state = withInstallerMenu("c-refuse-watchdog", [false, false, false])
+    let before = filesOf(state)
+    var ao: AutoRollbackOptions
+    ao.stateDir = state
+    ao.bootDir = state / "boot"
+    expect EUnbootableMenu:
+      discard bootFailureAutoRollback(ao)
+    check filesOf(state) == before
+
+  test "a dry-run watchdog is refused as well":
+    let state = withInstallerMenu("c-refuse-dry-watchdog", [false, false, false])
+    var ao: AutoRollbackOptions
+    ao.stateDir = state
+    ao.bootDir = state / "boot"
+    ao.dryRun = true
+    expect EUnbootableMenu:
+      discard bootFailureAutoRollback(ao)
+
+  test "an entry that is not the target counts, and the refusal names it":
+    let state = withInstallerMenu("c-refuse-other", [false, true, true])
+    var refusal = ""
+    try: discard switchGeneration(3, switchOpts(state, state / "boot"))
+    except EUnbootableMenu as e: refusal = e.msg
+    let boot = "generation 1: " & generationDirFor(state, 1) / "boot"
+    check (boot / "vmlinuz is not a Linux kernel") in refusal
+    check (boot / "initrd.img is not an initramfs") in refusal
+    check "generation 2" notin refusal
+    check "build the configuration with a real kernel and initramfs" in refusal
+    check "Keep the boot menu you have" in refusal
+
+  test "a generation without a kernel is refused":
+    let state = withInstallerMenu("c-refuse-missing", [true, true, true])
+    removeFile(generationDirFor(state, 2) / "boot" / "vmlinuz")
+    var refusal = ""
+    try: discard switchGeneration(3, switchOpts(state, state / "boot"))
+    except EUnbootableMenu as e: refusal = e.msg
+    check "vmlinuz cannot be read" in refusal
+    check "build the configuration with a real kernel and initramfs" in refusal
+    check "Every recorded generation needs them, the current one too" in refusal
+
+  test "with real boot files the installer's menu is replaced":
+    let state = withInstallerMenu("c-refuse-control", [true, true, true])
+    check switchGeneration(3, switchOpts(state, state / "boot")).toGeneration == 3
+    check grubDefault(state / "boot") == "set default=\"reproos-gen-3\""
+
+  test "a boot of the fallback entry gives up a generation without a kernel":
+    # The menu has these entries already: a refusal would only keep the
+    # failed one as its default.
+    let state = withInstallerMenu("c-refuse-confirm", [true, true, false])
+    writeFile(state / "boot" / "grub" / "grub.cfg",
+      generateGrubMenu(enumerateGenerations(state), 3))
+    let r = confirmBootedGeneration(ConfirmOptions(stateDir: state,
+      bootDir: state / "boot",
+      boot: RunningBoot(generation: 2, bootId: "a later boot"),
+      lockTimeoutSeconds: 1))
+    check r.kind == ckOtherGeneration
+    check grubDefault(state / "boot") == "set default=\"reproos-gen-2\""
+
+proc confirmAs(state, bootDir: string; generation: int;
+               bootId = "a later boot"): ConfirmResult =
+  confirmBootedGeneration(ConfirmOptions(stateDir: state, bootDir: bootDir,
+    boot: RunningBoot(generation: generation, bootId: bootId),
+    lockTimeoutSeconds: 1))
+
+proc namedByEntry(state, entryId: string; staged: int): int =
+  ## The generation a boot of menu entry ``entryId`` names on its kernel
+  ## command line.
+  let menu = generateGrubMenu(enumerateGenerations(state), staged)
+  let entry = menu[menu.find("--id '" & entryId & "'") .. ^1]
+  for line in entry.splitLines:
+    if line.strip.startsWith("linux "): return generationFromCmdline(line)
+
+proc offer(state: string; generation: int) =
+  ## Write the boot menu with ``generation`` as its default.
+  createDir(state / "boot-confirm" / "grub")
+  writeFile(state / "boot-confirm" / "grub" / "grub.cfg",
+    generateGrubMenu(enumerateGenerations(state), generation))
+
+proc stagedSecond(label: string): string =
+  ## Generation 1 confirmed, generation 2 staged and offered by the menu.
+  result = freshStateDir(label)
+  discard applyConfirmed(result, "", 1_700_000_000)
+  discard applyConfig(result, ServiceOnlyConfigBody, 1_700_001_000)
+  offer(result, 2)
+
+proc stagedNumber(state: string): string =
+  if fileExists(stagedNextPathFor(state)):
+    readFile(stagedNextPathFor(state)).strip
+  else: "nothing"
+
+suite "B3 contract: confirmBootedGeneration":
+
+  test "a boot of the staged generation confirms it":
+    let state = stagedSecond("c-confirm-boot")
+    let r = confirmAs(state, state / "boot-confirm",
+      namedByEntry(state, "reproos-gen-2", 2))
+    check r.kind == ckPromoted
+    check r.generationNumber == 2
+    check readCurrentGeneration(state) == 2
+    check stagedNumber(state) == "nothing"
+    check not listGenerations(state)[1].didNotBoot
+
+  test "a boot of the fallback entry gives the staged generation up":
+    let state = stagedSecond("c-confirm-fallback")
+    let r = confirmAs(state, state / "boot-confirm",
+      namedByEntry(state, "reproos-boot-prev", 2))
+    check r.kind == ckOtherGeneration
+    check r.bootedGeneration == 1
+    check readCurrentGeneration(state) == 1
+    check stagedNumber(state) == "nothing"
+    let listed = listGenerations(state)
+    check listed[1].didNotBoot
+    check not listed[0].didNotBoot
+    check grubDefault(state / "boot-confirm") == "set default=\"reproos-gen-1\""
+
+  test "a boot that names no generation settles nothing":
+    let state = stagedSecond("c-confirm-unnamed")
+    check confirmAs(state, state / "boot-confirm", 0).kind == ckUnknownBoot
+    check readCurrentGeneration(state) == 1
+    check stagedNumber(state) == "2"
+    check not listGenerations(state)[1].didNotBoot
+
+  test "a confirm before any reboot settles nothing":
+    let state = stagedSecond("c-confirm-same-boot")
+    writeStagedNext(state, 2, "this boot")
+    for running in [1, 2]:
+      let r = confirmAs(state, state / "boot-confirm", running, "this boot")
+      check r.kind == ckNotRebooted
+      check readCurrentGeneration(state) == 1
+      check stagedNumber(state) == "2"
+
+  test "without a record of the staging boot nothing is given up":
+    let state = stagedSecond("c-confirm-no-record")
+    removeFile(stagedBootIdPathFor(state))
+    check confirmAs(state, state / "boot-confirm", 1).kind == ckUnknownBoot
+    check stagedNumber(state) == "2"
+    # The generation that is running can still be confirmed.
+    check confirmAs(state, state / "boot-confirm", 2).kind == ckPromoted
+
+  test "on a host without boot ids nothing is given up":
+    let state = stagedSecond("c-confirm-no-boot-id")
+    check confirmAs(state, state / "boot-confirm", 1, "").kind == ckUnknownBoot
+    writeStagedNext(state, 2, "")   # staged on such a host, too
+    check confirmAs(state, state / "boot-confirm", 1, "").kind == ckUnknownBoot
+    check stagedNumber(state) == "2"
+    check confirmAs(state, state / "boot-confirm", 2, "").kind == ckPromoted
+
+  test "a generation the menu did not start by default is not given up":
+    let state = stagedSecond("c-confirm-not-offered")
+    offer(state, 1)
+    check confirmAs(state, state / "boot-confirm", 1).kind == ckNotOffered
+    check stagedNumber(state) == "2"
+    check not listGenerations(state)[1].didNotBoot
+    # The same when there is no menu at all.
+    check confirmAs(state, state / "no-boot", 1).kind == ckNotOffered
+    check not fileExists(state / "no-boot" / "grub" / "grub.cfg")
+
+  test "an interrupted give-up is finished by the next boot":
+    let state = stagedSecond("c-confirm-interrupted")
+    offer(state, 1)
+    writeFile(didNotBootPathFor(state, 2), "")
+    check confirmAs(state, state / "boot-confirm", 1).kind == ckOtherGeneration
+    check stagedNumber(state) == "nothing"
+
+  test "a generation that boots after an interrupted give-up loses its mark":
+    let state = stagedSecond("c-confirm-late-boot")
+    writeFile(didNotBootPathFor(state, 2), "")
+    check confirmAs(state, state / "boot-confirm", 2).kind == ckPromoted
+    check not listGenerations(state)[1].didNotBoot
+
+  test "a new try clears the mark":
+    let state = stagedSecond("c-confirm-second-try")
+    var so = switchOpts(state, state / "boot-confirm")
+    for reboot in [true, false]:
+      writeFile(didNotBootPathFor(state, 2), "")
+      so.forceReboot = reboot
+      so.dryRun = true
+      discard switchGeneration(2, so)
+      check listGenerations(state)[1].didNotBoot
+      so.dryRun = false
+      check switchGeneration(2, so).mode == (if reboot: smStaged else: smLive)
+      check not listGenerations(state)[1].didNotBoot
+
+  test "a staged switch records the boot it happened in":
+    let state = stagedSecond("c-switch-boot-id")
+    writeStagedNext(state, 2, "an earlier boot")
+    var so = switchOpts(state, state / "boot-confirm")
+    so.forceReboot = true
+    check switchGeneration(2, so).mode == smStaged
+    check readStagedBootId(state) == readRunningBoot().bootId
+
+  test "with nothing confirmed the GRUB default goes to the generation that booted":
+    let state = freshStateDir("c-confirm-first")
+    discard applyConfig(state, "", 1_700_000_000)
+    discard applyConfig(state, ServiceOnlyConfigBody, 1_700_001_000)
+    offer(state, 2)
+    check confirmAs(state, state / "boot-confirm", 1).kind == ckOtherGeneration
+    check readCurrentGeneration(state) == 0
+    check grubDefault(state / "boot-confirm") == "set default=\"reproos-gen-1\""
+
+  test "a GRUB menu that cannot be written keeps the generation staged":
+    let state = stagedSecond("c-confirm-no-grub")
+    let menu = state / "boot-confirm" / "grub" / "grub.cfg"
+    let before = readFile(menu)
+    setFilePermissions(menu.parentDir, {fpUserRead, fpUserExec})
+    defer: setFilePermissions(menu.parentDir,
+      {fpUserRead, fpUserWrite, fpUserExec})
+    var file: File
+    if open(file, menu.parentDir / "probe", fmWrite):   # root, or Windows
+      close(file)
+      skip("this account can write to a read-only folder")
+    else:
+      expect IOError:
+        discard confirmAs(state, state / "boot-confirm", 1)
+      check stagedNumber(state) == "2"
+      check readFile(menu) == before
+
+  test "the GRUB menu is replaced as a whole, not written over":
+    # A boot that ends while the menu is written must find the old one or
+    # the new one. A second name of the old file shows that it stays whole.
+    let state = stagedSecond("c-confirm-whole-menu")
+    let menu = state / "boot-confirm" / "grub" / "grub.cfg"
+    let before = readFile(menu)
+    createHardlink(menu, state / "the-old-menu")
+    check confirmAs(state, state / "boot-confirm", 1).kind == ckOtherGeneration
+    check grubDefault(state / "boot-confirm") == "set default=\"reproos-gen-1\""
+    check readFile(state / "the-old-menu") == before
+
+  test "a GRUB menu that is a link stays one, and its target is written":
+    when defined(windows):
+      skip("making a link needs a privilege on Windows")
+    else:
+      let state = stagedSecond("c-confirm-linked-menu")
+      let menu = state / "boot-confirm" / "grub" / "grub.cfg"
+      moveFile(menu, state / "the-real-menu")
+      createSymlink(state / "the-real-menu", menu)
+      check confirmAs(state, state / "boot-confirm", 1).kind == ckOtherGeneration
+      check symlinkExists(menu)
+      check "set default=\"reproos-gen-1\"" in readFile(state / "the-real-menu")
+
+  test "a confirm does not run beside an apply":
+    let state = stagedSecond("c-confirm-lock")
+    var held = acquireApplyLock(state)
+    expect ESystemApplyBusy:
+      discard confirmAs(state, state / "boot-confirm", 2)
+    releaseApplyLock(held)
+    check readCurrentGeneration(state) == 1

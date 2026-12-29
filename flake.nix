@@ -585,7 +585,7 @@
       # declares ``main`` and writes the program's note only in a build that
       # holds ``main``, so a test-only build no longer carries the completion
       # protocol.
-      url = "github:metacraft-labs/nim-cli-spec/5817bafe7289d7da947120ad818ba78c74cd2ca6";
+      url = "github:metacraft-labs/nim-cli-spec/b194e06c86325f1216e8cd300f79eeeb0130a257";
       flake = false;
     };
     nim-entrypoints-src = {

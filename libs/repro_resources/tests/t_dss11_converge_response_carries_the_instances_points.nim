@@ -412,7 +412,8 @@ suite "D-SS11 §4.6 — the points survive the response frame":
       address: "service:dss11cv:probe", pid: 4242,
       hadInstance: true, holderSetRecoverable: true,
       holders: @["holder:one", "holder:two"],
-      contributionPoints: @[PointA, PointB])
+      contributionPoints: @[PointA, PointB],
+      readinessPriorMarker: "1:2:3.4/1:2:3.4")
     let decoded = parseServiceConvergeResponseBody(
       serviceConvergeResponseBody(original))
     # ORDER, not set membership: §4.6 says "declaration order", and the
@@ -428,6 +429,7 @@ suite "D-SS11 §4.6 — the points survive the response frame":
     check decoded.hadInstance == original.hadInstance
     check decoded.holderSetRecoverable == original.holderSetRecoverable
     check decoded.holders == original.holders
+    check decoded.readinessPriorMarker == original.readinessPriorMarker
 
   test "an EMPTY point list DECODES as an empty list":
     # TITLED FOR WHAT THE ONE ASSERTION BELOW MEASURES. It used to read
@@ -468,11 +470,12 @@ suite "D-SS11 §4.6 — the points survive the response frame":
         hadInstance: true, holderSetRecoverable: true,
         holders: @["holder:one"], contributionPoints: @[]))
     # The premise of the construction, asserted before it is relied on:
-    # an empty string seq is exactly a four-byte zero count, so removing
-    # four bytes removes exactly this field and nothing else.
-    check withEmpty.len > 4
-    check withEmpty[^4 .. ^1] == @[0'u8, 0'u8, 0'u8, 0'u8]
-    let olderBody = withEmpty[0 .. ^5]
+    # an empty string seq is exactly a four-byte zero count, and so is the
+    # empty `readinessPriorMarker` string after it, so removing eight bytes
+    # removes exactly these two fields and nothing else.
+    check withEmpty.len > 8
+    check withEmpty[^8 .. ^1] == newSeq[byte](8)
+    let olderBody = withEmpty[0 .. ^9]
     let decoded = parseServiceConvergeResponseBody(olderBody)
     check decoded.contributionPoints.len == 0
     # Everything the older daemon DID send is still read correctly --
@@ -485,3 +488,28 @@ suite "D-SS11 §4.6 — the points survive the response frame":
     check decoded.hadInstance
     check decoded.holderSetRecoverable
     check decoded.holders == @["holder:one"]
+
+  test "a body a daemon wrote before the prior marker parses without one":
+    let body = serviceConvergeResponseBody(DaemonServiceConvergeResponse(
+      ok: true, outcome: outcomeWord(scoAttachSilently),
+      address: "service:dss11cv:probe", holders: @["holder:one"],
+      contributionPoints: @[PointA]))
+    # The empty string this build appends is its four-byte zero length.
+    check body[^4 .. ^1] == newSeq[byte](4)
+    let decoded = parseServiceConvergeResponseBody(body[0 .. ^5])
+    check decoded.readinessPriorMarker == ""
+    check decoded.contributionPoints == @[PointA]
+
+  test "the request carries the marker path, and an older request none":
+    let original = DaemonServiceConvergeRequest(keyJson: "k",
+      snapshotJson: "s", holderId: "holder:one", command: @["sh"],
+      workingDir: "/w", generationJson: "g",
+      readinessMarkerPath: "/w/state/ready")
+    let body = serviceConvergeRequestBody(original)
+    let decoded = parseServiceConvergeRequestBody(body)
+    check decoded.readinessMarkerPath == "/w/state/ready"
+    check decoded.generationJson == "g"
+    let older = parseServiceConvergeRequestBody(
+      body[0 ..< body.len - 4 - "/w/state/ready".len])
+    check older.readinessMarkerPath == ""
+    check older.generationJson == "g"

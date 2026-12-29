@@ -984,9 +984,11 @@ lint:
     # home-switch at all was how we found out. Generates C for --os:macosx
     # and --os:windows and refuses a Linux-only module in either closure,
     # then compiles the Windows C (syntax only) with the dev shell's
-    # MinGW-w64 gcc, which is what rejects a POSIX-only binding; no macOS or
-    # Windows runner. A few minutes for both targets, nearly all of it Nim's
-    # codegen; the C stage is seconds. See the script header.
+    # MinGW-w64 gcc, which is what rejects a POSIX-only binding, and the
+    # macOS C with the host's compiler and macOS integer types, which is what
+    # rejects a `size_t *` declared as `var uint`; no macOS or Windows
+    # runner. A few minutes for both targets, most of it Nim's codegen;
+    # the C stages take longer on a loaded host. See the script header.
     bash ./scripts/check_portable_engine_closure.sh 2>&1 | tee -a test-logs/lint.log
     # The host-side counterpart: library code that no entry point reaches is
     # compiled to C only by the tests that call it, hours into `just test`.
