@@ -620,7 +620,7 @@ suite "Remix M7 — statements that only a newer version understands":
 
   test "a confirmation of another log confirms nothing":
     let at = earlier("strict-other", @[])
-    writeFile(cfgOf(at).mirrorDir / MirrorConfirmedFile, "1000")
+    writeFile(cfgOf(at).mirrorDir / MirrorConfirmedFile, "1000 " & $getTime().toUnix)
     discard newRegistrar(cfgOf(at), mirrorKey).tick()
     check at.isHeldBack
     writeFile(cfgOf(at).mirrorDir / MirrorConfirmedFile, "")
@@ -714,6 +714,321 @@ suite "Remix M7 — statements that only a newer version understands":
     check sync.evidence.len == 0
     gone = ""
     check sync.sync() == soSynced
+
+  # The age limit. `later` moves the clock of a mirror and its sync; the
+  # upstream signs its checkpoints `signedLater` than it did.
+  const hour = 3600'i64
+  var later, signedLater = 0'i64
+  let clock = proc (): int64 = getTime().toUnix + later
+  proc resigning(f: Fetch): Fetch =
+    result = proc (path: string): (int, seq[byte]) =
+      result = f(path)
+      if result[0] != 200 or not path.startsWith("/v1/checkpoint/"): return
+      var st = decodeStatement(decodeEnvelope(result[1]).body)
+      st.issuedAt = uint64(int64(st.issuedAt) + signedLater)
+      var env = newStatementEnvelope(st)
+      env.signEnvelope(upstreamKey)
+      result[1] = encodeEnvelope(env)
+  proc failingAt(f: Fetch; gone: ref string): Fetch =
+    result = proc (path: string): (int, seq[byte]) =
+      if gone[].len > 0 and gone[] in path: (503, @[]) else: f(path)
+  proc aging(at: string): RegistrarConfig =
+    result = asMirror(at)
+    result.clock = clock
+  proc aged(f: Fetch; at: string; trust = upstreamTrust): MirrorSync =
+    result = newMirrorSync(f, trust, at)
+    result.clock = clock
+  proc serves(at: string): bool = front(at)("/v1/checkpoint/latest")[0] == 200
+
+  test "a mirror whose upstream is away serves for one day":
+    (later, signedLater) = (0'i64, 0'i64)
+    let gone = new string
+    let f = upstreamWith("age-away", misleading).resigning.failingAt(gone)
+    let at = root / "age-away-mirror"
+    var reg = newRegistrar(aging(at), mirrorKey)
+    let sync = f.aged(at)
+    check sync.sync() == soSynced
+    discard reg.tick()
+    check at.serves
+    gone[] = "/v1/"
+    later = 24 * hour - 60
+    check "unavailable" in refusal(proc () = discard sync.sync())
+    discard reg.tick()
+    check at.serves
+    # Nobody syncs any more: the registrar notices by itself, at a tick and
+    # at its start.
+    later = 24 * hour + 60
+    check at.serves
+    discard reg.tick()
+    check at.isHeldBack
+    reg = newRegistrar(aging(at), mirrorKey)
+    check at.isHeldBack
+    # A sync that gets the old answer once more makes nothing newer.
+    gone[] = ""
+    check sync.sync() == soNothingNew
+    discard reg.tick()
+    check at.isHeldBack
+    # One without news from the upstream of now does.
+    signedLater = later
+    check sync.sync() == soNothingNew
+    discard reg.tick()
+    check at.serves
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+    # A start after the limit serves nothing, although the end before it did.
+    later += 24 * hour + 60
+    check at.serves
+    discard newRegistrar(aging(at), mirrorKey)
+    check at.isHeldBack
+
+  test "a mirror whose sync refuses a statement serves for one hour":
+    (later, signedLater) = (0'i64, 0'i64)
+    let gone = new string
+    discard started("age-refused", @[])
+    let up = newRegistrar(cfgOf(root / "age-refused"), upstreamKey)
+    let f = front(root / "age-refused").resigning.failingAt(gone)
+    let at = root / "age-refused-mirror"
+    var reg = newRegistrar(aging(at), mirrorKey)
+    var few = upstreamTrust              # it doesn't know the second key
+    (few.policyKeys, few.policyThreshold) = (@[kid(policyA)], 1)
+    let sync = f.aged(at, few)
+    check sync.sync() == soSynced
+    discard reg.tick()
+    check at.serves
+    doAssert up.addPolicyStatement(misleading[0])
+    discard up.tick()
+    later = hour - 60
+    signedLater = later
+    check "can't confirm" in refusal(proc () = discard sync.sync())
+    discard reg.tick()
+    check at.serves
+    # Neither a refused round nor an upstream that is away since gives more.
+    later = hour + 60
+    gone[] = "/v1/"
+    check "unavailable" in refusal(proc () = discard sync.sync())
+    discard reg.tick()
+    check at.isHeldBack
+    reg = newRegistrar(aging(at), mirrorKey)
+    check at.isHeldBack
+    gone[] = ""
+    signedLater = later
+    check f.aged(at).sync() == soSynced
+    discard reg.tick()
+    check at.serves
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+    # The refusal is over: from here on the day counts again.
+    later += 2 * hour
+    discard reg.tick()
+    check at.serves
+
+  test "an old answer after a refused block doesn't end the refusal":
+    (later, signedLater) = (0'i64, 0'i64)
+    discard started("age-replay", @[])
+    let up = newRegistrar(cfgOf(root / "age-replay"), upstreamKey)
+    let now = front(root / "age-replay").resigning
+    # What the upstream served before its block, from a cache.
+    copyDir(cfgOf(root / "age-replay").publishDir, root / "age-replay-cache")
+    let cache = resigning(proc (path: string): (int, seq[byte]) =
+      let (status, body) = readPublished(root / "age-replay-cache", path)
+      (status, bytesOf(body)))
+    var answer = now
+    let f: Fetch = proc (path: string): (int, seq[byte]) = answer(path)
+    let at = root / "age-replay-mirror"
+    var reg = newRegistrar(aging(at), mirrorKey)
+    var few = upstreamTrust
+    (few.policyKeys, few.policyThreshold) = (@[kid(policyA)], 1)
+    let sync = f.aged(at, few)
+    proc isRefused(): bool = fileExists(cfgOf(at).mirrorDir / MirrorRefusedFile)
+    check sync.sync() == soSynced
+    discard reg.tick()
+    check at.serves
+    doAssert up.addPolicyStatement(misleading[0])
+    discard up.tick()
+    (later, signedLater) = (hour div 2, hour div 2)
+    check "can't confirm" in refusal(proc () = discard sync.sync())
+    # The same refusal once more, signed earlier, doesn't lower its time.
+    signedLater = hour div 6
+    check "can't confirm" in refusal(proc () = discard sync.sync())
+    # Now the state from before the block: the old checkpoint again, and one
+    # that is newer than the last round but older than the refused one.
+    answer = cache
+    for earlier in [0'i64, hour div 4]:
+      signedLater = earlier
+      check sync.sync() == soNothingNew
+      check isRefused()
+      later = earlier + hour + 60
+      discard reg.tick()
+      check at.isHeldBack
+      reg = newRegistrar(aging(at), mirrorKey)
+      check at.isHeldBack
+      check sync.sync() == soNothingNew
+      discard reg.tick()
+      check at.isHeldBack
+      later = hour div 2
+      discard reg.tick()
+      check at.serves
+    # With the right keys, the very checkpoint that was refused ends it.
+    answer = now
+    signedLater = hour div 2
+    check f.aged(at).sync() == soSynced
+    check not isRefused()
+    discard reg.tick()
+    later = 3 * hour
+    discard reg.tick()
+    check at.serves
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
+  test "an old checkpoint of the same size doesn't lower the time":
+    (later, signedLater) = (2 * hour, 2 * hour)
+    let f = upstreamWith("age-lower", misleading).resigning
+    let at = root / "age-lower-mirror"
+    let reg = newRegistrar(aging(at), mirrorKey)
+    let sync = f.aged(at)
+    check sync.sync() == soSynced
+    signedLater = 0
+    check sync.sync() == soNothingNew
+    later = 25 * hour
+    discard reg.tick()
+    check at.serves
+    later = 26 * hour + 60
+    discard reg.tick()
+    check at.isHeldBack
+
+  test "a refused answer without a good signature is ended by the next good round":
+    (later, signedLater) = (hour div 2, hour div 2)
+    let good = upstreamWith("age-forged", misleading).resigning
+    var forged = false
+    let f: Fetch = proc (path: string): (int, seq[byte]) =
+      result = good(path)
+      if not forged or path != "/v1/checkpoint/latest": return
+      var st = decodeStatement(decodeEnvelope(result[1]).body)
+      st.issuedAt += uint64(48 * hour)
+      var env = newStatementEnvelope(st)
+      env.signEnvelope(liarKey)
+      result[1] = encodeEnvelope(env)
+    let at = root / "age-forged-mirror"
+    proc isRefused(): bool = fileExists(cfgOf(at).mirrorDir / MirrorRefusedFile)
+    let sync = f.aged(at)
+    check sync.sync() == soSynced
+    forged = true
+    check refusal(proc () = discard sync.sync()) != "none"
+    check isRefused()
+    forged = false
+    signedLater = 0                      # older than the last confirmed one
+    check sync.sync() == soNothingNew
+    check isRefused()
+    signedLater = hour div 2
+    check sync.sync() == soNothingNew
+    check not isRefused()
+
+  test "another history of the upstream counts as a refusal":
+    (later, signedLater) = (0'i64, 0'i64)
+    let long = upstreamWith("age-long", misleading)
+    let short = upstreamWith("age-short", misleading[0 .. 0])
+    var now = long
+    let at = root / "age-split-mirror"
+    let reg = newRegistrar(aging(at), mirrorKey)
+    let sync = aged(proc (path: string): (int, seq[byte]) = now(path), at)
+    check sync.sync() == soSynced
+    now = short
+    check sync.sync() == soSplitView
+    discard reg.tick()
+    check at.serves
+    later = hour + 60
+    discard reg.tick()
+    check at.isHeldBack
+
+  test "a round that fails after the policy renews nothing":
+    (later, signedLater) = (0'i64, 0'i64)
+    let gone = new string
+    discard started("age-half", @[])
+    let up = newRegistrar(cfgOf(root / "age-half"), upstreamKey)
+    let f = front(root / "age-half").resigning.failingAt(gone)
+    let at = root / "age-half-mirror"
+    let reg = newRegistrar(aging(at), mirrorKey)
+    let sync = f.aged(at)
+    # Not even the first one, of which the mirror knows the policy already.
+    gone[] = "/v1/index/"
+    check "unavailable" in refusal(proc () = discard sync.sync())
+    discard reg.tick()
+    check at.isHeldBack
+    gone[] = ""
+    check sync.sync() == soSynced
+    discard reg.tick()
+    check at.serves
+    doAssert up.addPolicyStatement(misleading[0])
+    discard up.tick()
+    (later, signedLater) = (20 * hour, 20 * hour)
+    gone[] = "/v1/index/"
+    check "unavailable" in refusal(proc () = discard sync.sync())
+    discard reg.tick()
+    check at.serves
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+    later = 24 * hour + 60
+    discard reg.tick()
+    check at.isHeldBack
+    gone[] = ""
+    check sync.sync() == soSynced
+    discard reg.tick()
+    check at.serves
+
+  test "a checkpoint from the future confirms nothing":
+    (later, signedLater) = (0'i64, hour)
+    let f = upstreamWith("age-future", misleading).resigning
+    let at = root / "age-future-mirror"
+    let reg = newRegistrar(aging(at), mirrorKey)
+    let sync = f.aged(at)
+    check sync.sync() == soSynced
+    discard reg.tick()
+    check at.isHeldBack
+    later = hour + 60                    # its time has come
+    check sync.sync() == soNothingNew
+    discard reg.tick()
+    check at.serves
+    # It doesn't take the place of a good one either.
+    signedLater = 3 * hour
+    check sync.sync() == soNothingNew
+    discard reg.tick()
+    check at.serves
+    # The registrar judges for itself, here after its clock was set back.
+    later = 0
+    discard reg.tick()
+    check at.isHeldBack
+
+  test "the age limits can be set, and longer ones are reported at the start":
+    proc raised(at: string): seq[string] =
+      for e in capturedEvents(cfgOf(at).captureDir):
+        if e[1] == "mirror-limit-raised": result.add e[2]
+    let f = upstreamWith("age-set", misleading)
+    for (name, away, refused, past, serving, reported) in [
+        ("short", 60'i64, 0'i64, 120'i64, false, 0), ("usual", 0'i64, 0'i64, 120'i64, true, 0),
+        ("long", 48 * hour, 0'i64, 30 * hour, true, 1),
+        ("both", 48 * hour, 2 * hour, 49 * hour, false, 2)]:
+      checkpoint name
+      later = 0
+      let at = root / ("age-set-" & name)
+      var cfg = aging(at)
+      (cfg.mirrorAwaySeconds, cfg.mirrorRefusedSeconds) = (away, refused)
+      let reg = newRegistrar(cfg, mirrorKey)
+      check at.raised.len == reported
+      check f.aged(at).sync() == soSynced
+      discard reg.tick()
+      check at.serves
+      later = past
+      discard reg.tick()
+      check at.serves == serving
+    for (refused, serving) in [(60'i64, false), (2 * hour, true)]:
+      later = 0
+      let at = root / ("age-set-refused-" & $refused)
+      var cfg = aging(at)
+      cfg.mirrorRefusedSeconds = refused
+      let reg = newRegistrar(cfg, mirrorKey)
+      check f.aged(at).sync() == soSynced
+      writeFile(cfg.mirrorDir / MirrorRefusedFile, "a refusal")
+      discard reg.tick()
+      check at.serves
+      later = (if serving: hour + 60 else: 120)
+      discard reg.tick()
+      check at.serves == serving
 
   test "over HTTP a mirror is unavailable until its sync has confirmed it":
     let at = root / "strict-http"

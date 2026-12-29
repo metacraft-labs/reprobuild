@@ -59,6 +59,8 @@ const
     ## A tick claims at most this many messages / bytes; the rest wait in
     ## the spool for the next tick, so a flood cannot exhaust Interior
     ## memory in one pass.
+  MirrorAwaySeconds* = 24 * 3600
+  MirrorRefusedSeconds* = 3600
   MaxDeferTicks* = 250
     ## How long a release waiting for its blobs or its author's key log is
     ## held before it is refused. Uploads race; a release may reach the
@@ -81,6 +83,16 @@ type
       ## files, so only a mirror's first start depends on it.
     mirrorDir*: string
       ## Interior-only directory in which a mirror's sync keeps its files.
+    mirrorAwaySeconds*, mirrorRefusedSeconds*: int64
+      ## How old the upstream's checkpoint of the last complete round may be
+      ## while a mirror serves: in general, and after its sync refused what
+      ## the upstream says. Zero means the default below; a longer time is
+      ## reported at the start. When a mirror stops for its age, the
+      ## registry's event log says so (`mirror-held-back`), and the next good
+      ## round of the sync is enough to make it serve again.
+    clock*: proc (): int64
+      ## The time by which a mirror judges that age; nil = this machine's.
+      ## Exists so that a test can let time pass.
     policyKeys*: seq[Digest32]
     policyThreshold*: int
     checkpointRefreshSeconds*: int64
@@ -342,12 +354,28 @@ proc whyHeldBack(r: Registrar; awaited: var seq[string]): string =
   let path = r.cfg.mirrorDir / MirrorConfirmedFile
   if not fileExists(path): return "no sync has confirmed this mirror's log yet"
   let lines = readFile(path).splitLines
-  let confirmed = try: parseInt(lines[0]) except ValueError: -1
+  let first = lines[0].splitWhitespace
+  var confirmed = -1
+  var asOf = 0'i64
+  if first.len == 2:
+    try: (confirmed, asOf) = (parseInt(first[0]), int64(parseBiggestInt(first[1])))
+    except ValueError: confirmed = -1
   awaited = lines[1 .. ^1]
   if confirmed < 0 or confirmed > r.log.size:
     return "the confirmation is not of this log"
   if r.policyLoaded > confirmed:
     return "the log holds policy statements since the last confirmation"
+  # The age is that of the upstream's own checkpoint: an old answer that is
+  # held back on the way doesn't look new because the sync got it just now.
+  if asOf <= 0: return "no sync has completed a round yet"
+  let now = if r.cfg.clock.isNil: getTime().toUnix else: r.cfg.clock()
+  if asOf > now: return "the upstream's checkpoint of the last round is from the future"
+  if now - asOf > r.cfg.mirrorAwaySeconds:
+    return "the last complete round is more than " & $r.cfg.mirrorAwaySeconds & " seconds old"
+  if now - asOf > r.cfg.mirrorRefusedSeconds and
+     fileExists(r.cfg.mirrorDir / MirrorRefusedFile):
+    return "the sync refuses what the upstream says, and the last complete round is more than " &
+      $r.cfg.mirrorRefusedSeconds & " seconds old; see " & MirrorRefusedFile
   ""
 
 proc logged(r: Registrar; hex: string): bool =
@@ -598,6 +626,8 @@ proc newRegistrar*(cfg: RegistrarConfig; logKey: PeerKeypair): Registrar =
   if c.maxPersonalPerRelease <= 0: c.maxPersonalPerRelease = MaxPersonalPerRelease
   if c.maxBundleEntries <= 0: c.maxBundleEntries = MaxBundleEntries
   if c.checkpointRefreshSeconds <= 0: c.checkpointRefreshSeconds = 3600
+  if c.mirrorAwaySeconds <= 0: c.mirrorAwaySeconds = MirrorAwaySeconds
+  if c.mirrorRefusedSeconds <= 0: c.mirrorRefusedSeconds = MirrorRefusedSeconds
   if c.validate.isNil:
     c.validate = proc (payload: seq[byte]): seq[byte] =
       encodeVerdict(validateSubmission(payload))
@@ -609,6 +639,12 @@ proc newRegistrar*(cfg: RegistrarConfig; logKey: PeerKeypair): Registrar =
   result.reload()
   result.spool.recoverClaimed()
   if fileExists(c.publishDir / HeldBackFile): result.dirty = true
+  for (name, seconds, usual) in [
+      ("mirrorAwaySeconds", c.mirrorAwaySeconds, int64(MirrorAwaySeconds)),
+      ("mirrorRefusedSeconds", c.mirrorRefusedSeconds, int64(MirrorRefusedSeconds))]:
+    if seconds > usual:
+      result.capture("mirror-limit-raised", name & " is " & $seconds & ", more than the usual " &
+        $usual & ": a block of the upstream can stay unknown here for that long", @[])
   var awaited: seq[string]
   var reason = result.whyHeldBack(awaited)
   if reason.len == 0: reason = result.whyIncomplete(awaited)

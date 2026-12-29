@@ -35869,7 +35869,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 21,
+      "staticCaseCount": 30,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

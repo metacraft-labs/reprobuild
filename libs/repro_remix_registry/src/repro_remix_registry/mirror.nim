@@ -13,7 +13,7 @@
 ## rewritten history or is showing this mirror a different view; the round
 ## stops and the evidence is kept.
 
-import std/[algorithm, os, sequtils, sets, strutils, tables]
+import std/[algorithm, os, sequtils, sets, strutils, tables, times]
 
 import repro_remix
 
@@ -57,6 +57,11 @@ type
       ## The last accepted upstream checkpoint, kept on disk so that a
       ## restarted mirror still demands consistency with it.
     delivered: Table[Digest32, bool]
+    answeredAt: int64
+      ## The time of the checkpoint that this round got, 0 before its
+      ## signature is found to be good.
+    clock*: proc (): int64
+      ## As in `RegistrarConfig`.
     evidence*: seq[(Envelope, Envelope)]
       ## Checkpoint pairs that failed consistency.
 
@@ -99,14 +104,47 @@ proc tell(m: MirrorSync; name, text: string) =
   writeFile(m.interior / (name & ".tmp"), text)
   moveFile(m.interior / (name & ".tmp"), m.interior / name)
 
+proc timeIn(m: MirrorSync; name: string): int64 =
+  ## The time at the end of the first line of one of the sync's files; 0 if
+  ## there is none.
+  let path = m.interior / name
+  if fileExists(path):
+    let first = readFile(path).splitLines[0].splitWhitespace
+    if first.len > 0:
+      try: return int64(parseBiggestInt(first[^1]))
+      except ValueError: discard
+
+proc refused(m: MirrorSync; why: string) =
+  ## Tell the registrar that this round refused the upstream's answer. The
+  ## time noted never goes back.
+  m.tell(MirrorRefusedFile, $max(m.answeredAt, m.timeIn(MirrorRefusedFile)) & "\n" & why)
+
 proc confirmLog(m: MirrorSync; logged: int) =
   ## Tell the registrar that the records read so far hold the first `logged`
   ## of the upstream's policy statements in the upstream's order, and which
-  ## ones it has to log before it serves.
-  var text = $m.logRead
+  ## ones it has to log before it serves. The time stays that of the last
+  ## complete round: this one can still fail.
+  var text = $m.logRead & " " & $m.timeIn(MirrorConfirmedFile)
   for id in m.upstreamPolicy[logged .. ^1]: text.add "\n" & toHex(id)
   let path = m.interior / MirrorConfirmedFile
   if not fileExists(path) or readFile(path) != text: m.tell(MirrorConfirmedFile, text)
+
+proc completed(m: MirrorSync) =
+  ## The round is complete, so what the registrar has been told counts from
+  ## the time in its checkpoint. A time that hasn't come yet by this
+  ## machine's clock confirms nothing. Neither does one before the last
+  ## confirmed one: that is an old answer, delivered again.
+  let now = if m.clock.isNil: getTime().toUnix else: m.clock()
+  if m.answeredAt > now or m.answeredAt < m.timeIn(MirrorConfirmedFile): return
+  let path = m.interior / MirrorConfirmedFile
+  var lines = readFile(path).splitLines
+  let first = lines[0].splitWhitespace[0] & " " & $m.answeredAt
+  if lines[0] != first:
+    lines[0] = first
+    m.tell(MirrorConfirmedFile, lines.join("\n"))
+  # What was refused may be a block. An answer from before it doesn't show
+  # that the mirror has it now.
+  if m.answeredAt >= m.timeIn(MirrorRefusedFile): removeFile(m.interior / MirrorRefusedFile)
 
 proc checkOrder(m: MirrorSync): int =
   ## How many of the upstream's policy statements the mirror has logged. If
@@ -164,13 +202,16 @@ proc carryPolicy(m: MirrorSync; size: int) =
   # has logged what this names.
   m.confirmLog(logged)
 
-proc sync*(m: MirrorSync): SyncOutcome =
+proc oneRound(m: MirrorSync): SyncOutcome =
+  m.answeredAt = 0
   let stopped = m.interior / MirrorStoppedFile
   if fileExists(stopped): refuse(rrForbiddenContent, readFile(stopped))
   let cpEnv = decodeEnvelope(m.upstream.must("/v1/checkpoint/latest"))
   let cp = verifyCheckpoint(cpEnv, m.upstreamTrust.logKeys)
   if cp.treeSize > uint64(high(int)):
     refuse(rrBound, "the upstream names an impossible tree size")
+  let issuedAt = decodeStatement(cpEnv.body).issuedAt
+  m.answeredAt = int64(min(issuedAt, uint64(high(int64))))
   if m.haveLast:
     let last = verifyCheckpoint(m.lastCheckpoint, m.upstreamTrust.logKeys)
     if cp.treeSize < last.treeSize:
@@ -188,6 +229,7 @@ proc sync*(m: MirrorSync): SyncOutcome =
       elif m.copyPolicy:
         # What the mirror's operator logged since is confirmed too.
         m.confirmLog(m.checkOrder())
+      m.completed()
       return soNothingNew
     let (status, body) = m.upstream("/v1/consistency/" & $last.treeSize & "/" & $cp.treeSize)
     # An upstream that is away has not shown another history.
@@ -260,4 +302,22 @@ proc sync*(m: MirrorSync): SyncOutcome =
   for i, b in bytes: s[i] = char(b)
   writeFile(m.statePath & ".tmp", s)
   moveFile(m.statePath & ".tmp", m.statePath)
+  m.completed()
   soSynced
+
+proc sync*(m: MirrorSync): SyncOutcome =
+  ## One round. When the upstream answers and the answer is refused, the
+  ## registrar is told, because it then serves for a much shorter time than
+  ## while the upstream is only away.
+  try:
+    result = m.oneRound()
+    if result == soSplitView:
+      m.refused("the upstream's log isn't consistent with what it showed before")
+  except RemixError as e:
+    if e.reason != rrMissingBlob: m.refused(e.msg)
+    raise
+  except OSError, IOError:
+    raise                                # no answer or a timeout, or this machine's disk
+  except CatchableError as e:
+    m.refused(e.msg)
+    raise
