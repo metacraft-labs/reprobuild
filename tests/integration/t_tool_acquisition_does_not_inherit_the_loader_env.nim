@@ -34,6 +34,9 @@
 ## anyway (SIP strips `DYLD_*` for `/usr/bin/curl`; Windows has no such
 ## loader); the cases still run end to end there and pin that acquisition
 ## succeeds with the poison in place.
+##
+## The downloader takes its settings from the environment only: the caller's
+## curl configuration file is not read.
 
 # The test owns its binary-cache route: the import removes the caller's
 # cache variables and switches the cache off (repro_test_support/binary_cache_route).
@@ -51,7 +54,7 @@ const PayloadRoute = "/acqtool"
 # ---------------------------------------------------------------------------
 # The HTTP fixture: this binary, re-executed. Serves one file at
 # `PayloadRoute`, 404 for anything else, one request per connection, until it
-# is killed.
+# is killed. What it is asked is appended to `<payload>.asked`.
 # ---------------------------------------------------------------------------
 
 proc serveFixture(payloadPath, portFile: string) =
@@ -68,10 +71,15 @@ proc serveFixture(payloadPath, portFile: string) =
     server.accept(client)
     try:
       let requestLine = client.recvLine(timeout = 10_000)
+      var asked = requestLine & "\n"
       while true:
         let header = client.recvLine(timeout = 10_000)
         if header.len == 0 or header == "\r\n":
           break
+        asked.add(header & "\n")
+      let log = open(payloadPath & ".asked", fmAppend)
+      log.write(asked)
+      log.close() # before the answer, so that the client's caller can read it
       let parts = requestLine.splitWhitespace()
       if parts.len >= 2 and parts[1] == PayloadRoute:
         client.send("HTTP/1.1 200 OK\r\nContent-Type: " &
@@ -147,7 +155,8 @@ proc hostCurl(): string =
 
 const LoaderVars = ["LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT", "LD_DEBUG",
   "LD_DEBUG_OUTPUT", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH",
-  "DYLD_INSERT_LIBRARIES", "REPRO_CACHE_DISABLE", "NO_PROXY", "no_proxy"]
+  "DYLD_INSERT_LIBRARIES", "REPRO_CACHE_DISABLE", "NO_PROXY", "no_proxy",
+  "CURL_HOME"]
 
 template withEnv(vars: openArray[(string, string)]; body: untyped) =
   var saved: seq[(string, bool, string)] = @[]
@@ -241,6 +250,28 @@ suite "tool acquisition does not inherit the caller's loader environment":
         fixture.root / "store")
       check profile.installMethod == "tarball"
     check tracesNamingLibcurl() == 0
+
+  test "the host downloader takes its settings from the environment only":
+    let fixture = startFixture("acq-curl-config-")
+    defer: stop(fixture)
+    let asked = fixture.payload & ".asked"
+    for name in [".curlrc", "_curlrc"]: # the second is the name on Windows
+      writeFile(fixture.root / name, "user-agent = \"planted\"\n")
+    withEnv({"CURL_HOME": fixture.root}):
+      # Precondition: curl does read this configuration unless told not to.
+      let inherited = runInheriting(hostCurl(), ["--silent", "--output",
+        fixture.root / "probe", fixture.baseUrl & PayloadRoute])
+      check inherited.exitCode == 0
+      check "User-Agent: planted" in readFile(asked)
+      writeFile(asked, "")
+      let profile = resolveTarballTool(
+        rawUse(fixture.baseUrl & PayloadRoute, fixture.sha256),
+        fixture.root / "store")
+      check profile.installMethod == "tarball"
+      let sent = readFile(asked)
+      checkpoint("the downloader sent: " & sent.replace("\n", " "))
+      check PayloadRoute in sent
+      check "planted" notin sent
 
   test "a failing downloader's own diagnostic and exit status reach the error":
     ## The second half of the incident: with `poParentStreams` the child's

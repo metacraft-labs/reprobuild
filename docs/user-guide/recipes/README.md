@@ -42,7 +42,7 @@ Exit code `0` = file in sync, `1` = file would change. Analogous to
 
 When the standard provider's convention doesn't fit — custom codegen,
 non-stock compiler flags, a third-party tool the convention doesn't
-know about — graduate that one package to **Tier 1** by adding a
+know about — graduate the package to **Tier 1** by adding a
 `build:` block:
 
 ```nim
@@ -68,8 +68,10 @@ package my_special_pkg:
 ```
 
 The standard provider stops trying to recognize the package and uses
-the actions the `build:` block declares. Other packages in the workspace
-are unaffected — they stay in whatever mode they were in.
+the actions the `build:` block declares. Today that holds for every
+package in the same project file: the conventions build none of them, so
+declare the actions for all of them. *(Planned, not built yet: the other
+packages stay in whatever mode they were in.)*
 
 The block declares actions; it does not run commands. Each `shell(...)`
 call adds one action to the build graph, and `repro build` runs them:

@@ -75,9 +75,12 @@ implementation. Failure modes:
 * `CatalogResolveError` -- a dep file is missing under the catalog
   root. The walker hard-fails so the launcher never produces a hollow
   bind-set.
-* `CycleDetectedError` -- the dep graph contains a cycle. apt cycles
-  are rare but possible (mutually-recommending packages); we treat
-  them as a hard error so the manifest is well-defined.
+* `CycleDetectedError` -- not raised today. The walker visits each
+  package once, so it accepts a cycle, and the manifest stays
+  well-defined because the generator sorts the bind set. *(Planned, not
+  built yet: raised, naming the members, for a cycle that the provider
+  can't install together. See
+  [Dependency cycles](../recipes/catalog/foreign/SCHEMA.md#dependency-cycles).)*
 
 ## Manifest format
 

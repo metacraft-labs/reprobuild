@@ -4,7 +4,11 @@ This document is the user-facing reference for the system-scope
 configuration DSL introduced in the
 `ReproOS-Generations-And-Foreign-Packages` campaign, milestone B1.
 
-A ReproOS host is described by a single
+> **This format belongs to `reproos-rebuild`, the older tool.** The file that
+> describes a ReproOS machine is `/etc/repro/system.nim`; the ReproOS installer
+> writes it. Use this page only for a host that `reproos-rebuild` manages.
+
+Such a host is described by a single
 `/etc/reproos/configuration.nim` file. The file declares which kernel
 boots, what arguments the kernel receives at boot time, which
 packages are installed in the running system, which users and groups

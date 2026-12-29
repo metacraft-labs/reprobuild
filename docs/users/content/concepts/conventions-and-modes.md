@@ -81,15 +81,16 @@ run time, you write into `repro.nim` yourself.
 This split keeps a clear line between what a person wrote and what a tool wrote:
 it is a line between two files, not between two regions of one file.
 
-## Modes are per project, not per workspace
+## Changing the mode
 
-A workspace can hold a Mode 2 Rust crate next to a Mode 3 Nim program, and each
-package can move from one mode to another when its needs change:
+Today one convention builds a whole workspace, so its packages change mode
+together. It is planned that each package has its own mode, for example a Mode 2
+Rust crate next to a Mode 3 Nim program. Reasons to change the mode:
 
 - From Mode 1 to Mode 3, when an inference is wrong or ambiguous: write a project file that states the dependency.
 - From Mode 3 to Mode 2, when a package needs what only its ecosystem provides: packages from a registry such as crates.io, PyPI or npm, a build script such as `build.rs`, code-generation plugins, or ecosystem features such as Cargo features. Add the manifest; where a package has one, reprobuild reads it in Mode 2.
 - From Mode 2 to Mode 3, when a package needs none of those and you want one description of it instead of two.
-- To a `build:` block in the project file, for the one target that fits no convention, while the rest of the project stays on conventions.
+- To a `build:` block in the project file, when a target fits no convention. Today the block replaces the conventions for the whole project file, so it has to describe the other targets too.
 
 ## What conventions cannot do
 
