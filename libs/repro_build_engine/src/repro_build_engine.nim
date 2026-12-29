@@ -119,6 +119,7 @@ import repro_core/nix_store_identity
 import repro_core/nix_receipt
 import repro_core/child_reaper
 import repro_core/nix_wrapper_libc
+import repro_core/toolchain_runtimes
 import repro_core/nix_configuration_env
 # The ONE managed-file writer behind ``ensureLine`` / ``ensureSnippet`` (and
 # the home-profile ``fs.managedBlock``): sentinel format, locator, splice and
@@ -17565,6 +17566,56 @@ proc netDeniedFlag(action: BuildAction; capturePath: string): seq[string] =
   else:
     @[]
 
+const MonitorTakesExemptImages* = compiles(
+  block:
+    var request: FsSnoopRequest
+    request.exemptImages = @[""])
+  ## Whether the io-mon this engine is compiled with takes a list of C
+  ## runtimes (``toolchain_runtimes``). The wrapped path's driver is the same
+  ## ``repro`` image, so one answer serves both launch forms.
+
+proc keyedToolchainRoots*(action: BuildAction): seq[string] =
+  ## The content-addressed roots of the action's declared toolchain: the root
+  ## of its own image (``keyedOnContentAddressedToolRoot``) and those on its
+  ## ``PATH`` (``keyedOnActionEnvironment``). NONE unless the ``PATH`` is
+  ## declared by value and keyed (``apdHermetic``).
+  ##
+  ## Not even the own image's, because a listed runtime vouches for every
+  ## process that runs on it, not for the tool that led to it. So one is
+  ## listed only where the key states which tools the action can find; a
+  ## keyed ``bash`` whose ``PATH`` is the host's lists nothing.
+  ##
+  ## Only for process actions.
+  if action.kind != bakProcess or
+      classifyActionPath(action) != apdHermetic:
+    return
+  for name in action.envPassthrough:
+    # As for `PATH`: every tool root must be declared by value.
+    if cmpIgnoreCase(name, "NODE_PATH") == 0:
+      return
+  let imageIndex = executedImageArgvIndex(action.argv)
+  if imageIndex >= 0:
+    result.addContentAddressedRoot(action.argv[imageIndex])
+  var path = ""
+  for entry in action.env:
+    # Last-write-wins, as in the key and at the launch.
+    if entry.startsWith("PATH="):
+      path = entry.substr("PATH=".len)
+  for dir in path.split(PathSep):
+    result.addContentAddressedRoot(dir)
+
+proc monitorExemptImages(action: BuildAction): seq[string] =
+  ## The C runtimes of the action's declared toolchain, for io-mon's list:
+  ## those in the closures of ``keyedToolchainRoots``. Never derived from what
+  ## the command turns out to run; see ``toolchain_runtimes``. Not part of the
+  ## action's identity: the roots it is a function of already are. ONE
+  ## definition, for the wrapped and the hosted path alike. It may ask Nix, so
+  ## call it before anything is redirected for a launch.
+  when MonitorTakesExemptImages:
+    toolchainRuntimeFiles(keyedToolchainRoots(action))
+  else:
+    @[]
+
 proc monitorDriverPrefix(config: BuildEngineConfig; monitorCli: string;
                          action: BuildAction; capturePath: string;
                          siteTablePath = ""): seq[string] =
@@ -17592,11 +17643,14 @@ proc monitorDriverPrefix(config: BuildEngineConfig; monitorCli: string;
   let siteTableFlag =
     if siteTablePath.len > 0: @["--inline-site-tables", siteTablePath]
     else: @[]
+  var exemptImageFlags: seq[string]
+  for path in monitorExemptImages(action):
+    exemptImageFlags.add("--exempt-image=" & path)
   @[monitorCli] & config.monitorCliArgs &
     @["--depfile", capturePath,
       "--interest", interestToTokens(monitorInterest(action))] &
     monitorEvidenceFlag(monitorEvidenceScope(config)) & siteTableFlag &
-    netDeniedFlag(action, capturePath) & @["--"]
+    exemptImageFlags & netDeniedFlag(action, capturePath) & @["--"]
 
 proc confinedUnmonitored(action: BuildAction; config: BuildEngineConfig;
                          cacheRoot: string): BuildAction =
@@ -21581,7 +21635,8 @@ proc monitorHostRequest(action: BuildAction;
                         command: ReproCommandSpec;
                         depFilePath: string;
                         evidenceScope: EvidenceScope;
-                        siteTablePath = ""): FsSnoopRequest =
+                        siteTablePath = "";
+                        exemptImages: seq[string] = @[]): FsSnoopRequest =
   ## Project the ONE argv+env contract every launch path shares onto io-mon's
   ## request. Both sides layer over the hosting process's own environment
   ## (``ReproCommandSpec.env`` through RunQuota's process backend,
@@ -21623,6 +21678,9 @@ proc monitorHostRequest(action: BuildAction;
     # the wrapped path names with `--inline-site-tables`: io-mon opens and
     # checks it itself and names its own descriptor to the tree.
     inlineSiteTables: siteTablePath)
+  when MonitorTakesExemptImages:
+    # Asked for by the caller, before it redirected its own descriptors.
+    result.exemptImages = exemptImages
   for entry in command.env:
     let eq = entry.find('=')
     if eq <= 0:
@@ -21696,6 +21754,9 @@ proc startMonitorHost(pool: var MonitorHostPool; action: BuildAction;
   let depTemp = monitorFlushTempPath(depDest, pool.flushNonce)
   if depDest.len > 0:
     createDir(extendedPath(depDest.parentDir))
+  # Before the spawn context: this may run `nix-store`, and inside the context
+  # the engine's own descriptors are the action's capture files.
+  let exemptImages = monitorExemptImages(action)
   var ctx = beginMonitorSpawnContext(outPath, errPath)
   var slot = -1
   try:
@@ -21709,7 +21770,7 @@ proc startMonitorHost(pool: var MonitorHostPool; action: BuildAction;
     pool.records[slot].depTempPath = depTemp
     pool.records[slot].depDestPath = depDest
     pool.handles[slot] = startMonitor(monitorHostRequest(action, command,
-      depTemp, monitorEvidenceScope(config), siteTablePath))
+      depTemp, monitorEvidenceScope(config), siteTablePath, exemptImages))
     pool.records[slot].handleLive = true
     pool.records[slot].rootPid = int(rootPid(pool.handles[slot]))
   except CatchableError:
