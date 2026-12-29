@@ -25099,7 +25099,11 @@ proc gitTopLevel(targetPath: string): string =
   let res = hooksGitQuery(["-C", resolveHooksTarget(targetPath),
     "rev-parse", "--show-toplevel"])
   if res.code == 0:
-    result = os.normalizedPath(res.output.strip())
+    # Only git's own line ending: a folder name may end in a space.
+    result = res.output
+    result.stripLineEnd()
+    if result.len > 0:
+      result = os.normalizedPath(result)
 
 proc gitCommonDir(targetPath: string): string =
   ## Absolute path of the repository's COMMON git directory — the main
@@ -26368,6 +26372,20 @@ const HookAdmissionMarker* = "# reprobuild hook admission: "
   ## ``ensure`` that finds no fresh projection keeps them instead of
   ## compiling the recipe to re-read them.
 
+const HookAdmissionStages = ["pre-commit", "pre-push"]
+  ## The stages a recipe may declare (``vcsHookAdmission``).
+
+proc isHookAdmissionFolder(folder: string): bool =
+  ## A repository folder name the stats key may carry. Unlike a lane, which a
+  ## recipe chooses, it may hold a space.
+  folder.len > 0 and folder.allCharsInSet(HookAdmissionNameChars + {' '})
+
+proc isHookAdmissionStatsKey(key: string): bool =
+  ## ``hook/<repository folder>/<stage>``.
+  let parts = key.split('/')
+  parts.len == 3 and parts[0] == "hook" and
+    isHookAdmissionFolder(parts[1]) and parts[2] in HookAdmissionStages
+
 proc hookAdmissionLine(admission: HookAdmission): string =
   HookAdmissionMarker & "width=" & $admission.minSlots & ":" &
     $admission.preferredSlots & " expect-mem=" & $admission.expectMemMiB &
@@ -26377,73 +26395,103 @@ proc parseHookAdmissionLine*(dispatcherText: string): HookAdmission =
   ## The figures a dispatcher already carries, or an undeclared value. A
   ## line it cannot read in full is treated as no declaration: the hook then
   ## runs as it did before, which is never less safe than a guess.
+  ##
+  ## Read by its field names and not split at white space, because the stats
+  ## key may hold spaces. Neither the key nor the lane can hold a ``=``, so
+  ## each field name is found where ``hookAdmissionLine`` wrote it. A line is
+  ## read only when its figures render to the same line again.
+  const
+    KeyField = "MiB stats-key="
+    LaneField = " lane="
+    MemField = " expect-mem="
+    WidthField = "width="
   for line in dispatcherText.splitLines():
     if not line.startsWith(HookAdmissionMarker):
       continue
-    var parsed = HookAdmission(declared: true)
-    var fields = 0
-    for word in line[HookAdmissionMarker.len .. ^1].splitWhitespace():
-      let eq = word.find('=')
-      if eq <= 0: return HookAdmission()
-      let key = word[0 ..< eq]
-      let value = word[eq + 1 .. ^1]
-      try:
-        case key
-        of "width":
-          let parts = value.split(':')
-          if parts.len != 2: return HookAdmission()
-          parsed.minSlots = parseInt(parts[0])
-          parsed.preferredSlots = parseInt(parts[1])
-          inc fields
-        of "expect-mem":
-          if not value.endsWith("MiB"): return HookAdmission()
-          parsed.expectMemMiB = parseInt(value[0 ..< value.len - 3])
-          inc fields
-        of "stats-key":
-          parsed.statsKey = value
-          inc fields
-        of "lane":
-          parsed.lane = value
-        else:
-          return HookAdmission()
-      except ValueError:
-        return HookAdmission()
-    if fields == 3 and parsed.minSlots >= 1 and
+    let memAt = line.find(MemField)
+    let keyAt = line.find(KeyField)
+    let laneAt = line.rfind(LaneField)
+    let widthAt = HookAdmissionMarker.len
+    if not line.continuesWith(WidthField, widthAt) or memAt < widthAt or
+        keyAt < memAt + MemField.len or laneAt < keyAt + KeyField.len:
+      return HookAdmission()
+    let width = line[widthAt + WidthField.len ..< memAt].split(':')
+    if width.len != 2:
+      return HookAdmission()
+    var parsed = HookAdmission(declared: true,
+      statsKey: line[keyAt + KeyField.len ..< laneAt],
+      lane: line[laneAt + LaneField.len .. ^1])
+    try:
+      parsed.minSlots = parseInt(width[0])
+      parsed.preferredSlots = parseInt(width[1])
+      parsed.expectMemMiB = parseInt(line[memAt + MemField.len ..< keyAt])
+    except ValueError:
+      return HookAdmission()
+    if parsed.minSlots >= 1 and
         parsed.preferredSlots >= parsed.minSlots and
-        parsed.expectMemMiB > 0 and parsed.statsKey.len > 0:
+        parsed.expectMemMiB > 0 and
+        isHookAdmissionStatsKey(parsed.statsKey) and
+        isHookAdmissionLane(parsed.lane) and
+        hookAdmissionLine(parsed) == line:
       return parsed
     return HookAdmission()
   HookAdmission()
 
+type
+  HookAdmissionReading* = object
+    ## What the interface projection says about one stage's admission.
+    known*: bool
+      ## False when there is no projection to go by; the caller then keeps
+      ## what the dispatcher already carries.
+    admission*: HookAdmission
+    warning*: string
+      ## The stage is declared, but the repository's folder name cannot be
+      ## part of a stats key: the stage gets no admission.
+    failure*: string
+      ## The projection declares a lane outside the accepted names: the stage
+      ## gets no admission, and ``ensure`` exits non-zero.
+
 proc hookAdmissionFromProjection*(repoRoot, hookName: string):
-    tuple[known: bool; admission: HookAdmission] =
+    HookAdmissionReading =
   ## The stage's admission as the repository's recipe declares it, read from
   ## the interface projection a build or dev-env preparation wrote
   ## (``.repro/build/repro/project-interface.rbsz``), never by compiling.
-  ## ``known`` is false when there is no projection, or its provenance stamp
-  ## does not match the ``repro.nim`` checked out now (Shared-Development-
-  ## Services §4.3: a stale lift is never used): the caller then keeps what
-  ## the dispatcher already carries.
+  ## ``known`` is false when there is no projection, it cannot be read, or its
+  ## provenance stamp does not match the ``repro.nim`` checked out now
+  ## (Shared-Development-Services §4.3: a stale lift is never used).
   let projection = repoRoot / ".repro" / "build" / "repro" /
     "project-interface.rbsz"
   if not fileExists(projection) or not fileExists(repoRoot / "repro.nim"):
-    return (false, HookAdmission())
+    return HookAdmissionReading()
   try:
     let generation = ownerArtifactGeneration(projection,
       readInterfaceArtifactProvenance(projection), repoRoot, "", "")
     if generation.generation != sagFresh:
-      return (false, HookAdmission())
+      return HookAdmissionReading()
     let artifact = readInterfaceArtifact(projection)
+    result.known = true
     for declared in artifact.projectInterface.vcsHookAdmissions:
       if declared.stage == hookName:
-        return (true, HookAdmission(declared: true,
+        let folder = lastPathPart(repoRoot)
+        if not isHookAdmissionFolder(folder):
+          result.warning = "the folder name " & strutils.escape(folder) &
+            " gets no RunQuota admission: it may hold letters, digits, " &
+            "'-', '_', '.' and spaces only; the declared hooks run without " &
+            "a lease"
+          return
+        result.admission = HookAdmission(declared: true,
           minSlots: declared.minSlots,
           preferredSlots: declared.preferredSlots,
           expectMemMiB: declared.expectMemMiB, lane: declared.lane,
-          statsKey: "hook/" & lastPathPart(repoRoot) & "/" & hookName))
-    (true, HookAdmission())
+          statsKey: "hook/" & folder & "/" & hookName)
+        return
+  except HookAdmissionLaneError as err:
+    result = HookAdmissionReading(known: true,
+      failure: strutils.escape(projection) & ": " & err.msg &
+        "; the hooks were written without an admission. Delete that " &
+        "file, build again, then run 'repro hooks ensure --vcs'")
   except CatchableError:
-    (false, HookAdmission())
+    result = HookAdmissionReading()
 
 proc vcsDispatcherContent(hookName: string; certificatePhase = false;
                           admission = HookAdmission()): string =
@@ -26509,6 +26557,12 @@ proc vcsDispatcherContent(hookName: string; certificatePhase = false;
   ##      Reprobuild's half alone and passes. Now it fails the commit or push
   ##      and names the fix. Where nothing installs the stage, a missing file
   ##      is still the silent "no local hook". See ``DeclaredLocalHookShell``.
+  if admission.declared and not (isHookAdmissionLane(admission.lane) and
+      isHookAdmissionStatsKey(admission.statsKey)):
+    # Both readers above refuse such a value, so this is a caller's error.
+    raise newException(ValueError, "hook admission: the stats key " &
+      strutils.escape(admission.statsKey) & " or the lane " &
+      strutils.escape(admission.lane) & " holds a character it may not hold")
   result = "#!/usr/bin/env sh\n"
   result.add("# " & VcsDispatcherMarker & "\n")
   result.add("# Dispatches preserved user hooks and Reprobuild-managed " &
@@ -28550,6 +28604,11 @@ type
     replacedRelease*: string
       ## ``vheoReplacedOlderInstallingBuild`` only: the release that build
       ## reports (``v0.2.31``).
+    admissionWarning*: string
+      ## ``HookAdmissionReading.warning``, whatever the outcome.
+    admissionFailure*: string
+      ## ``HookAdmissionReading.failure``, whatever the outcome: the hook was
+      ## written, and the invocation must exit non-zero.
 
 proc sanitizePreCommitLegacyHook(hooksDir, hookName: string): bool =
   ## RA-4: pre-commit's ``hook-impl`` shim chains into
@@ -29234,6 +29293,8 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
     let admissionRoot =
       if repoRoot.len > 0: repoRoot else: parentDir(parentDir(hooksDir))
     let fromProjection = hookAdmissionFromProjection(admissionRoot, hookName)
+    result.admissionWarning = fromProjection.warning
+    result.admissionFailure = fromProjection.failure
     if fromProjection.known:
       admission = fromProjection.admission
     elif fileExists(extendedPath(standard)) and
@@ -29253,29 +29314,37 @@ proc ensureVcsHookDetailed(hooksDir, hookName: string;
   if migratedFrom.len > 0:
     # Ranked above every repair: the body an earlier release wrote is gone,
     # and the release that wrote it is the one fact the report must carry.
-    return VcsHookEnsureResult(outcome: vheoMigratedOlderBody,
-      migratedFrom: migratedFrom)
+    result.outcome = vheoMigratedOlderBody
+    result.migratedFrom = migratedFrom
+    return
   if keepable.olderBuild.len > 0 and managedChanged:
     # Ranked with the migration and for the same reason: an earlier release
     # was servicing this hook until now, and which one is the fact to carry.
-    return VcsHookEnsureResult(outcome: vheoReplacedOlderInstallingBuild,
-      replacedBuild: keepable.olderBuild,
-      replacedRelease: keepable.olderRelease)
+    result.outcome = vheoReplacedOlderInstallingBuild
+    result.replacedBuild = keepable.olderBuild
+    result.replacedRelease = keepable.olderRelease
+    return
   if reclaimedShadowed:
-    return VcsHookEnsureResult(outcome: vheoReclaimedShadowed)
+    result.outcome = vheoReclaimedShadowed
+    return
   if chainedUser:
-    return VcsHookEnsureResult(outcome: vheoChainedUserHook)
+    result.outcome = vheoChainedUserHook
+    return
   if rewroteContractless:
     # Ranked above plain drift: both rewrote a body, but only this one says
     # that a build which cannot speak the handshake has been writing here.
-    return VcsHookEnsureResult(outcome: vheoRewroteContractlessBody)
+    result.outcome = vheoRewroteContractlessBody
+    return
   if refreshedDrift:
-    return VcsHookEnsureResult(outcome: vheoRefreshedDrifted)
+    result.outcome = vheoRefreshedDrifted
+    return
   if anyChange:
-    return VcsHookEnsureResult(outcome: vheoInstalled)
+    result.outcome = vheoInstalled
+    return
   if keptInstalling.len > 0:
-    return VcsHookEnsureResult(outcome: vheoKeptInstallingBuild)
-  VcsHookEnsureResult(outcome: vheoAlreadyUpToDate)
+    result.outcome = vheoKeptInstallingBuild
+    return
+  result.outcome = vheoAlreadyUpToDate
 
 # `ensureVcsHook`, the boolean-returning single-hook wrapper, is gone: its one
 # caller (`runVcsHooksCommand`) now reads the structured outcome directly,
@@ -29446,10 +29515,16 @@ proc selfHealManagedHooks*(repoRoot: string): seq[string] =
   except CatchableError as err:
     result.add("repro hooks: could NOT remove obsolete record-store hooks in " &
       top & ": " & err.msg)
+  var admissionFailure = ""
   for hookName in applicableVcsHookNames(top):
     try:
       let ensured = ensureVcsHookDetailed(hooksDir, hookName, guard, top)
       let outcome = ensured.outcome
+      # Said once for the repository. A folder name that gets no admission is
+      # `ensure`'s to say: here it would repeat on every commit.
+      if ensured.admissionFailure.len > 0 and admissionFailure.len == 0:
+        admissionFailure = ensured.admissionFailure
+        result.add("repro hooks: " & admissionFailure)
       if outcome in {vheoChainedUserHook, vheoReclaimedShadowed}:
         let notice = chainedShimMissingConfigNotice(lastPathPart(top), top,
           hooksDir, hookName)
@@ -29531,6 +29606,9 @@ type
       ## The other build the hook stays anchored to (CLI/hooks.md §"Plain
       ## `ensure` keeps the installing build"), whatever the outcome; emitted
       ## in the JSON only when set.
+    admissionFailure*: string
+      ## ``HookAdmissionReading.failure``, whatever the outcome; emitted in
+      ## the JSON only when set.
 
   RepoHookWiring* = object
     ## What `ensureRepoVcsHooks` did to one repo. Deliberately not a
@@ -29545,6 +29623,11 @@ type
     refusedForeignContract*: bool   ## at least one hook was left untouched
                                     ## as ``refused-foreign-contract``; the
                                     ## invocation must exit non-zero.
+    admissionFailure*: string       ## the interface projection declares a
+                                    ## lane outside the accepted names; the
+                                    ## hooks were written without an
+                                    ## admission, and the invocation must
+                                    ## exit non-zero.
     refusedThroughLink*: string     ## the refusal, when the checkout or its
                                     ## hooks directory is reached through a
                                     ## link (`checkoutLinkRefusal`,
@@ -29627,6 +29710,8 @@ proc toJsonNode*(report: HooksEnsureReport): JsonNode =
       obj["replacedRelease"] = %e.replacedRelease
     if e.keptInstallingBuild.len > 0:
       obj["keptInstallingBuild"] = %e.keptInstallingBuild
+    if e.admissionFailure.len > 0:
+      obj["admissionFailure"] = %e.admissionFailure
     entriesNode.add(obj)
   for e in report.completion:
     entriesNode.add(e.toJsonNode())
@@ -29917,6 +30002,7 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
   let hooksDir = gitHooksDir(repoPath)
   discard removeObsoleteStoreHooks(repoPath, hooksDir)
   var kept: seq[tuple[hook, build: string]]
+  var admissionWarning = ""
   for hookName in applicableVcsHookNames(repoPath):
     if hookName == "pre-commit":
       # TC-9c: say which certificate gates this repository now has, one
@@ -29926,6 +30012,13 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
     let ensured = ensureVcsHookDetailed(hooksDir, hookName, guard, repoPath,
       reAnchor)
     let outcome = ensured.outcome
+    # Both name the repository's folder or file, not the stage: said once.
+    if ensured.admissionWarning.len > 0 and admissionWarning.len == 0:
+      admissionWarning = ensured.admissionWarning
+      stderr.writeLine("repro hooks: " & admissionWarning)
+    if ensured.admissionFailure.len > 0 and result.admissionFailure.len == 0:
+      result.admissionFailure = ensured.admissionFailure
+      stderr.writeLine("repro hooks: " & result.admissionFailure)
     let tag = vcsHookOutcomeTag(outcome)
     if outcome == vheoMigratedOlderBody:
       stderr.writeLine(migratedOlderBodyLine(repoName, hookName,
@@ -29960,7 +30053,8 @@ proc ensureRepoVcsHooks(repoName, repoPath: string;
       managedPath: managedHookPath(hooksDir, hookName),
       migratedFrom: ensured.migratedFrom,
       replacedBuild: ensured.replacedBuild,
-      replacedRelease: ensured.replacedRelease)
+      replacedRelease: ensured.replacedRelease,
+      admissionFailure: ensured.admissionFailure)
     if outcome == vheoRefusedForeignContract:
       # Said out loud (stderr, so `--json` keeps stdout one document) AND
       # carried in the entry, because the JSON report is what a script reads.
@@ -30006,8 +30100,10 @@ proc ensureWorkspaceHooks(workspaceRoot: string;
   ## ``refused-foreign-contract`` (the one classified non-success outcome:
   ## nothing was written, and the sweep still visited every other repo), when
   ## a repo is ``refused-checkout-through-link`` (its checkout or hooks
-  ## directory is reached through a link; nothing was written to it), or a
-  ## repo's ``core.hooksPath`` could not be made worktree-safe.
+  ## directory is reached through a link; nothing was written to it), a
+  ## repo's ``core.hooksPath`` could not be made worktree-safe, or a repo's
+  ## interface projection declares a lane outside the accepted names
+  ## (``admissionFailure``; its hooks were written without an admission).
   result.workspaceRoot = workspaceRoot
   let enumerated = enumerateParticipatingRepos(workspaceRoot)
   result.mode = enumerated.mode
@@ -30024,6 +30120,7 @@ proc ensureWorkspaceHooks(workspaceRoot: string;
       workspaceRoot)
     if wiring.skippedUnmaterialized: continue
     if not wiring.ok or wiring.refusedForeignContract or
+        wiring.admissionFailure.len > 0 or
         wiring.refusedThroughLink.len > 0:
       result.exitCode = 1
     for entry in wiring.entries:
@@ -30086,7 +30183,8 @@ proc runVcsHooksCommand(action: HookActionKind;
   ## actions still target.
   ##
   ## Returns the exit status: 1 when ``ensure`` left a hook untouched as
-  ## ``refused-foreign-contract`` (after visiting every other hook), else 0.
+  ## ``refused-foreign-contract`` (after visiting every other hook) or the
+  ## interface projection declares a lane outside the accepted names, else 0.
   let targetPath =
     if parsed.targetPath.len > 0: parsed.targetPath
     else: resolveHooksWorkspaceRoot(parsed)
@@ -30131,6 +30229,7 @@ proc runVcsHooksCommand(action: HookActionKind;
   var contractless: seq[string]
   var refused: seq[string]
   var kept: seq[tuple[hook, build: string]]
+  var admissionWarning, admissionFailure = ""
   if action == hakReinstall:
     for hookName in VcsHookNames:
       changed = uninstallVcsHook(hooksDir, hookName,
@@ -30150,6 +30249,12 @@ proc runVcsHooksCommand(action: HookActionKind;
       let ensured = ensureVcsHookDetailed(hooksDir, hookName, guard,
         resolveHooksTarget(targetPath), parsed.reAnchor)
       let outcome = ensured.outcome
+      if ensured.admissionWarning.len > 0 and admissionWarning.len == 0:
+        admissionWarning = ensured.admissionWarning
+        stderr.writeLine("repro hooks: " & admissionWarning)
+      if ensured.admissionFailure.len > 0 and admissionFailure.len == 0:
+        admissionFailure = ensured.admissionFailure
+        stderr.writeLine("repro hooks: " & admissionFailure)
       if outcome == vheoMigratedOlderBody:
         stderr.writeLine(migratedOlderBodyLine(
           lastPathPart(resolveHooksTarget(targetPath)), hookName,
@@ -30210,6 +30315,8 @@ proc runVcsHooksCommand(action: HookActionKind;
     echo "repro hooks: VCS hooks " & actionName & " left " &
       refused.join(", ") & " untouched (" & VcsHookRefusedForeignContractTag &
       ") at " & hooksDir
+    return 1
+  if admissionFailure.len > 0:
     return 1
   0
 
