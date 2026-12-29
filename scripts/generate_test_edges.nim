@@ -474,11 +474,17 @@ proc needsSslDefine(path: string): bool =
   ##     case: each realizes the store-root Rust toolchain through the
   ##     registry crate fetch's test support (`store_root_rust`), which
   ##     imports the same HTTPS fixtures.
+  ##   * The switch that skips the certificate check: its peer is an HTTPS
+  ##     server on loopback, read through ``http_pool`` in-process.
+  ##   * The redirected digest file of a pinned Nim: its peers are HTTPS
+  ##     listeners, since a redirect is followed to `https` only.
   path.endsWith("/t_repro_binary_cache_https_publish_authz.nim") or
     path.endsWith("/test_rqe_cg5_plan_edge_shared_across_checkouts.nim") or
     path.endsWith("/t_rqe_cg5_proc_macro_cross_target.nim") or
     path.endsWith("/t_repro_https_cache_end_to_end.nim") or
     path.endsWith("/t_cache_reads_are_bounded.nim") or
+    path.endsWith("/t_a_redirected_digest_comes_only_from_named_hosts.nim") or
+    path.endsWith("/t_the_insecure_switch_counts_for_the_binary_cache_only.nim") or
     path.contains("libs/repro_nimble_generator/tests/") or
     path.contains("libs/repro_nimble_fetch/tests/") or
     path.contains("libs/repro_cargo_fetch/tests/") or

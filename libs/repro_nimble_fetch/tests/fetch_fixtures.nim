@@ -117,11 +117,15 @@ proc requestsMatching*(f: Fixture; needle: string): int =
 # a time then shows `maxInFlight == 1` and waits `holdMs` per object.
 # Under `/drip/` it answers with a declared length of 2 MiB and then sends
 # 8 KiB every `dripMs`, never stalling, for the wall-time limit.
+# Under `/framed/` it answers chunked, with the bytes of the file of that
+# name in `dir` as the whole framing; under `/endless/` it repeats them until
+# the client is gone, or for six seconds.
 
 type
   ServerStats = object
     lock: Lock
     inFlight, maxInFlight: int
+    connections: int ## accepted and not finished yet
     holdFor, holdMs, dripMs: int
 
   ConcurrentServerArg = object
@@ -188,7 +192,16 @@ proc answerConnection(a: ConnectionArg) {.thread.} =
             $(256 * piece.len) & "\r\nConnection: close\r\n\r\n")
           for _ in 0 ..< 256:
             sleep(a.stats.dripMs)
-            client.send(piece)
+            client.send(piece, flags = {}) # see `/endless/`
+        elif path.startsWith("/framed/") or path.startsWith("/endless/"):
+          let framing = readFile(a.dir / path.extractFilename)
+          client.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" &
+            "Connection: close\r\n\r\n" & framing)
+          # Without `SafeDisconn`, the default, with which `send` tries again
+          # for ever once the client is gone.
+          let stopAt = epochTime() + 6
+          while path.startsWith("/endless/") and epochTime() < stopAt:
+            client.send(framing, flags = {})
         elif path.startsWith("/mirror/"):
           let rel = path["/mirror/".len .. ^1]
           let file = a.dir / rel
@@ -213,6 +226,8 @@ proc answerConnection(a: ConnectionArg) {.thread.} =
         dec a.stats.inFlight
     try: client.close() except CatchableError: discard
     ctx.destroyContext()
+    withLock a.stats.lock:
+      dec a.stats.connections
 
 proc acceptConnections(a: ConcurrentServerArg) {.thread.} =
   {.cast(gcsafe).}:
@@ -226,6 +241,8 @@ proc acceptConnections(a: ConcurrentServerArg) {.thread.} =
       # One thread per connection, never joined: the test process ends
       # with them. The Thread object lives in shared memory so it is not
       # moved while the thread runs.
+      withLock a.stats.lock:
+        inc a.stats.connections
       let t = cast[ptr Thread[ConnectionArg]](
         allocShared0(sizeof(Thread[ConnectionArg])))
       createThread(t[], answerConnection, ConnectionArg(
@@ -253,6 +270,17 @@ proc newConcurrentMirror*(f: Fixture; dir: string; holdFor = 0;
   createThread(result.acceptor[], acceptConnections, ConcurrentServerArg(
     listenFd: int(result.listener.getFd()), cert: f.cert, key: f.key,
     dir: dir, logPath: result.logPath, stats: result.stats))
+
+proc idleWithin*(m: ConcurrentMirror; ms: int): bool =
+  ## Whether every accepted connection is finished within ``ms``. A test
+  ## process that ends while one of their threads is inside OpenSSL crashes at
+  ## exit.
+  let deadline = epochTime() + float(ms) / 1000
+  while true:
+    withLock m.stats.lock:
+      result = m.stats.connections == 0
+    if result or epochTime() > deadline: break
+    sleep(5)
 
 proc requests*(m: ConcurrentMirror): seq[string] =
   withLock m.stats.lock:

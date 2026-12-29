@@ -46,10 +46,15 @@ when defined(ssl):
 #
 #   * ``REPRO_BINARY_CACHE_CA_FILE``  — PEM CA/cert to trust (verify peer).
 #   * ``REPRO_BINARY_CACHE_TLS_INSECURE=1`` — skip cert verification
-#     (self-signed, no CA on hand). The manifest ECDSA-P256 signature is
-#     the end-to-end trust boundary, so this only relaxes transport auth.
+#     (self-signed, no CA on hand), for a pool made ``forBinaryCache``
+#     only. What a binary cache serves is used only after a check against
+#     a trusted signer or a pinned digest, so there this only relaxes
+#     transport auth. Other users of this client may have no such check (an
+#     upstream's published checksum becomes a pin), so their certificate is
+#     always checked.
 when defined(ssl):
   var gTlsCtx: SslContext = nil
+  var gUncheckedTlsCtx: SslContext = nil
   var gOpenSslInitialized = false
 
   proc ensureOpenSslInitialized() =
@@ -57,15 +62,18 @@ when defined(ssl):
       discard SSL_library_init()
       gOpenSslInitialized = true
 
-  proc tlsContext(): SslContext =
+  proc tlsContext(forBinaryCache: bool): SslContext =
+    ## The context of a new connection. Both are built once, at first use.
+    ensureOpenSslInitialized()
+    if forBinaryCache and
+        getEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "") in ["1", "true", "yes"]:
+      if gUncheckedTlsCtx == nil:
+        gUncheckedTlsCtx = newContext(verifyMode = CVerifyNone)
+      return gUncheckedTlsCtx
     if gTlsCtx != nil:
       return gTlsCtx
-    ensureOpenSslInitialized()
     let caFile = getEnv("REPRO_BINARY_CACHE_CA_FILE", "")
-    let insecure = getEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "") in ["1", "true", "yes"]
-    if insecure:
-      gTlsCtx = newContext(verifyMode = CVerifyNone)
-    elif caFile.len > 0:
+    if caFile.len > 0:
       gTlsCtx = newContext(verifyMode = CVerifyPeer, caFile = caFile)
     else:
       gTlsCtx = newContext(verifyMode = CVerifyPeer)
@@ -95,11 +103,14 @@ type
       ## ``HttpError`` if it stalls. The TLS handshake must complete
       ## within it, the request must be sent within it, the status line
       ## and headers together must arrive within it, as must each
-      ## chunk-size line, and each body read returns within it. Over TLS
+      ## chunk-size line and the trailers of a chunked body together, and
+      ## each body read returns within it. Over TLS
       ## these hold against a peer that sends a TLS record a byte at a
       ## time, not only against a silent one. 30s default — large
       ## payloads on slow links still fit, because the body as a whole
       ## has no deadline.
+    forBinaryCache: bool
+      ## Whether ``REPRO_BINARY_CACHE_TLS_INSECURE`` counts for this pool.
     connectTimeoutMs: int
       ## Deadline for opening a TCP connection, covering every address
       ## the host name resolves to. It applies to every user of the pool,
@@ -138,7 +149,14 @@ const
 
 proc newHttpPool*(maxConnections = DefaultMaxConnections;
                   receiveTimeoutMs = DefaultReceiveTimeoutMs;
-                  connectTimeoutMs = DefaultConnectTimeoutMs): HttpPool =
+                  connectTimeoutMs = DefaultConnectTimeoutMs;
+                  forBinaryCache = false): HttpPool =
+  ## ``forBinaryCache`` is for a pool that asks binary caches only, and
+  ## whose caller checks what they serve against a trusted signer or a
+  ## pinned digest: it lets ``REPRO_BINARY_CACHE_TLS_INSECURE`` switch the
+  ## certificate check off.
+  ## Every other pool always checks the certificate.
+  ##
   ## ``connectTimeoutMs`` and ``receiveTimeoutMs`` must be positive:
   ## there is deliberately no "wait as long as the operating system does"
   ## setting, because that is the unbounded stall the deadlines exist to
@@ -153,7 +171,8 @@ proc newHttpPool*(maxConnections = DefaultMaxConnections;
     connections: @[],
     maxConnections: maxConnections,
     receiveTimeoutMs: receiveTimeoutMs,
-    connectTimeoutMs: connectTimeoutMs)
+    connectTimeoutMs: connectTimeoutMs,
+    forBinaryCache: forBinaryCache)
 
 proc connectTimeoutMs*(pool: HttpPool): int =
   ## The pool's connect deadline. Read-only: it is set, and checked to be
@@ -401,7 +420,8 @@ when defined(ssl):
     else:
       raise newException(OSError, "unexpected SSL_get_error result " & $err)
 
-  proc tlsHandshakeBefore(sock: Socket; host: string; deadline: MonoTime) =
+  proc tlsHandshakeBefore(sock: Socket; host: string; deadline: MonoTime;
+                          forBinaryCache: bool) =
     ## Performs the client TLS handshake on the connected, non-blocking
     ## ``sock``, completing it before ``deadline``. Raises ``TimeoutError``
     ## when the deadline passes and ``OSError`` or ``SslError`` when the
@@ -411,7 +431,7 @@ when defined(ssl):
     ## (SNI for a host name, then the same host-name check, under the same
     ## conditions), except that the handshake is driven by ``awaitTls``
     ## rather than one blocking ``SSL_connect``.
-    tlsContext().wrapSocket(sock)
+    tlsContext(forBinaryCache).wrapSocket(sock)
     if host.len > 0 and not isIpAddress(host):
       discard SSL_set_tlsext_host_name(sock.sslHandle, host)
     while true:
@@ -533,7 +553,8 @@ proc leaseConnection(pool: HttpPool; host: string; port: Port;
   if secure:
     when defined(ssl):
       try:
-        tlsHandshakeBefore(sock, host, millisFromNow(pool.receiveTimeoutMs))
+        tlsHandshakeBefore(sock, host, millisFromNow(pool.receiveTimeoutMs),
+          pool.forBinaryCache)
       except TimeoutError:
         try: sock.close() except CatchableError: discard
         raise newException(HttpError,
@@ -575,7 +596,8 @@ proc releaseConnection(pool: HttpPool; conn: PooledConnection;
 # ---------------------------------------------------------------------------
 
 proc readLineBefore(sock: Socket; deadline: MonoTime; timeoutMs: int;
-                    what: string): string =
+                    what: string;
+                    closeFails = false): string =
   ## Reads a ``\r\n``-terminated line, raising ``HttpError`` once
   ## ``deadline`` (on the monotonic clock) has passed; ``timeoutMs`` and
   ## ``what`` only word that error. We hand-roll the byte-at-a-time loop
@@ -585,6 +607,9 @@ proc readLineBefore(sock: Socket; deadline: MonoTime; timeoutMs: int;
   ## responses. Our loop reads one byte at a time and tolerates
   ## ``\n``-only line terminators (some HTTP/1.0 servers emit them after
   ## a ``Connection: close``).
+  ##
+  ## A line that the peer cuts off by closing the connection is returned as
+  ## it is, or with ``closeFails`` is an error.
   ##
   ## Each byte is read with ``recvBefore``, which returns before
   ## ``deadline`` however the peer spaces out its bytes, over TLS as well.
@@ -604,8 +629,11 @@ proc readLineBefore(sock: Socket; deadline: MonoTime; timeoutMs: int;
     except OSError as e:
       raise newException(HttpError, what & " failed: " & e.msg)
     if n == 0:
-      # Peer closed; return whatever we have. Header parsing decides
-      # whether it's a fatal premature EOF.
+      if closeFails:
+        raise newException(HttpError, what &
+          " failed: the peer closed the connection before the end of a line")
+      # Peer closed; return whatever we have. A cut status line is refused
+      # later, when it is parsed or by the read of the first header.
       return result
     if n < 0:
       raise newException(HttpError, what & " failed: recv returned " & $n)
@@ -619,17 +647,23 @@ proc readLineBefore(sock: Socket; deadline: MonoTime; timeoutMs: int;
       raise newException(HttpError, "header line exceeds 64 KiB")
 
 proc readLineWithTimeout(sock: Socket; timeoutMs: int): string =
-  ## A line of chunked framing (a chunk-size line, a trailer, the CRLF
-  ## after a chunk), which must arrive within ``timeoutMs``.
+  ## A line of chunked framing (a chunk-size line, the CRLF after a
+  ## chunk), which must arrive within ``timeoutMs``, and whole: a size
+  ## line cut off after "0" would otherwise count as the end of the body.
   readLineBefore(sock, millisFromNow(timeoutMs), timeoutMs,
-                 "chunk framing read")
+                 "chunk framing read", closeFails = true)
+
+const MaxHeaderBytes = 65536
+  ## What the status line and headers of an answer may hold in all, line
+  ## ends included.
 
 proc readHeaders(sock: Socket; timeoutMs: int):
     tuple[statusCode: int; headers: seq[(string, string)]] =
   ## Reads the status line and headers, which must all arrive within
   ## ``timeoutMs``: one deadline for the block, so a peer that sends a
   ## header line now and then cannot hold the caller longer than a peer
-  ## that sends nothing.
+  ## that sends nothing. One limit for its size too, so a peer that sends
+  ## header lines fast cannot fill the caller's memory.
   let deadline = millisFromNow(timeoutMs)
   let statusLine = readLineBefore(sock, deadline, timeoutMs, "header read")
   if not statusLine.startsWith("HTTP/"):
@@ -642,10 +676,18 @@ proc readHeaders(sock: Socket; timeoutMs: int):
   discard parseInt(statusLine, code, firstSpace + 1)
   result.statusCode = code
   result.headers = @[]
+  var received = statusLine.len + 2
   while true:
-    let line = readLineBefore(sock, deadline, timeoutMs, "header read")
+    # A block that the peer cuts off is not an empty line: without its
+    # headers, a cut body would count as a whole one.
+    let line = readLineBefore(sock, deadline, timeoutMs, "header read",
+      closeFails = true)
     if line.len == 0:
       break
+    received += line.len + 2
+    if received > MaxHeaderBytes:
+      raise newException(HttpError, "the status line and headers exceed " &
+        $MaxHeaderBytes & " bytes")
     let colon = line.find(':')
     if colon < 0:
       continue
@@ -693,34 +735,63 @@ proc drainContentLength(sock: Socket; total: int64;
     callback(buf.toOpenArray(0, bytesRead - 1))
     result += int64(bytesRead)
 
+const MaxTrailerBytes = 65536
+  ## What the trailer section of a chunked body may hold in all, line ends
+  ## included.
+
+proc parseChunkSize(sizeLine: string): int64 =
+  ## The size a chunk-size line gives: hexadecimal digits, perhaps blanks
+  ## after them (some servers pad there), then an optional extension after
+  ## a ``;`` (https://www.rfc-editor.org/rfc/rfc9112#section-7.1). Any other
+  ## line is refused, never read as another size: ``parseutils.parseHex``
+  ## gives 0 for a line that is no number, which would end the body early,
+  ## and -1 for sixteen ``F``. At most 15 digits after leading zeros, so the
+  ## size is never negative.
+  let semi = sizeLine.find(';')
+  let digits = (if semi >= 0: sizeLine[0 ..< semi] else: sizeLine).strip(
+    leading = false, chars = {' ', '\t'})
+  let significant = digits.strip(trailing = false, chars = {'0'})
+  if digits.len < 1 or significant.len > 15 or
+      not digits.allCharsInSet(HexDigits):
+    raise newException(HttpError, "malformed chunk size: " &
+      sizeLine[0 ..< min(sizeLine.len, 80)].escape())
+  if significant.len == 0: 0'i64 else: fromHex[int64](significant)
+
+proc skipTrailers(sock: Socket; timeoutMs: int) =
+  ## Reads the trailer section after the last chunk up to its blank line
+  ## and discards it. One deadline and one limit for the whole section: a
+  ## peer that goes on sending trailer lines, fast or slowly, cannot hold
+  ## the caller.
+  let deadline = millisFromNow(timeoutMs)
+  var received = 0
+  while true:
+    let trailer = readLineBefore(sock, deadline, timeoutMs,
+                                 "chunk framing read", closeFails = true)
+    if trailer.len == 0:
+      return
+    received += trailer.len + 2
+    if received > MaxTrailerBytes:
+      raise newException(HttpError, "the trailers of a chunked body exceed " &
+        $MaxTrailerBytes & " bytes")
+
 proc drainChunked(sock: Socket;
                   buf: var seq[byte];
                   callback: StreamChunkCallback;
                   timeoutMs: int): int64 =
   ## Decodes ``Transfer-Encoding: chunked``. Each chunk has a hex-
-  ## sized length line + ``\r\n`` + payload + ``\r\n``. Empty length
-  ## line marks EOF (after which we tolerate but discard any trailers).
+  ## sized length line + ``\r\n`` + payload + ``\r\n``. A chunk of size 0
+  ## marks EOF (after which we tolerate but discard any trailers).
   result = 0
   if buf.len == 0:
     buf.setLen(65536)
   while true:
-    let sizeLine = readLineWithTimeout(sock, timeoutMs)
-    let semi = sizeLine.find(';')
-    let sizeHex = if semi >= 0: sizeLine[0 ..< semi].strip() else: sizeLine.strip()
-    if sizeHex.len == 0:
-      raise newException(HttpError, "empty chunk-size line")
-    var chunkSize = 0
-    discard parseHex(sizeHex, chunkSize)
+    let chunkSize = parseChunkSize(readLineWithTimeout(sock, timeoutMs))
     if chunkSize == 0:
-      # Drain trailer headers (just consume up to blank line).
-      while true:
-        let trailer = readLineWithTimeout(sock, timeoutMs)
-        if trailer.len == 0:
-          break
+      skipTrailers(sock, timeoutMs)
       return result
     var remaining = chunkSize
     while remaining > 0:
-      let want = min(buf.len, remaining)
+      let want = int(min(int64(buf.len), remaining))
       var bytesRead = 0
       try:
         bytesRead = recvBefore(sock, buf[0].addr, want, millisFromNow(timeoutMs))

@@ -45,6 +45,10 @@ type
     listenFd: int
     steps: seq[ScriptStep]
     holdMs: int
+    readsRequest: bool
+      ## Reads the request before it answers. Closing a socket with bytes
+      ## unread resets the connection, and the client may then not see the
+      ## end of the answer.
 
 proc sendAll(conn: SocketHandle; bytes: string): bool =
   var sent = 0
@@ -59,10 +63,24 @@ proc sendAll(conn: SocketHandle; bytes: string): bool =
     sent += n
   true
 
+proc readRequest(conn: SocketHandle) =
+  ## Reads up to the blank line that ends a request without a body.
+  var request = ""
+  while not request.endsWith("\r\n\r\n"):
+    var c: char
+    let n =
+      when defined(windows): int(winlean.recv(conn, addr c, 1, 0))
+      else: posix.recv(conn, addr c, 1, 0'i32)
+    if n <= 0:
+      return
+    request.add(c)
+
 proc runScriptedPeer(peer: ScriptedPeer) {.thread.} =
   let (conn, _) = accept(SocketHandle(peer.listenFd))
   if conn == osInvalidSocket:
     return
+  if peer.readsRequest:
+    conn.readRequest()
   for step in peer.steps:
     sleep(step.delayMs)
     if not conn.sendAll(step.bytes):
@@ -251,6 +269,126 @@ suite "binary-cache client reads after the connect are bounded":
     check took >= 0.35
     check took < 3.0
 
+  type Outcome = tuple[message, body: string; took: float]
+
+  proc outcomeOf(steps: seq[ScriptStep]; holdMs, timeoutMs: int): Outcome =
+    ## What a client with ``timeoutMs`` makes of an answer.
+    ## ``holdMs`` keeps the peer from closing on an answer that is still
+    ## being read.
+    let (listener, port) = listenLoopback()
+    defer: listener.close()
+    var peer: Thread[ScriptedPeer]
+    createThread(peer, runScriptedPeer, ScriptedPeer(
+      listenFd: int(listener.getFd()),
+      steps: steps, holdMs: holdMs, readsRequest: true))
+    let pool = newHttpPool(receiveTimeoutMs = timeoutMs)
+    let start = getMonoTime()
+    try:
+      let answer = pool.getEntireBody("http://127.0.0.1:" & $int(port) & "/")
+      for b in answer.body: result.body.add(char(b))
+    except HttpError as e:
+      result.message = e.msg
+    finally:
+      result.took = elapsedSeconds(start)
+      pool.close()
+      # The peer accepts once. Should the pool never have connected, this does.
+      let poke = newSocket()
+      try: poke.connect("127.0.0.1", port) except OSError: discard
+      # Closed before the join: the peer may be waiting for its request.
+      poke.close()
+      joinThread(peer)
+
+  proc chunkedAnswer(afterHeaders: seq[ScriptStep];
+                     holdMs, timeoutMs: int): Outcome =
+    outcomeOf(@[(0, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")] &
+      afterHeaders, holdMs, timeoutMs)
+
+  test "the headers of an answer are limited in size":
+    proc answerWith(headers: string): Outcome =
+      outcomeOf(@[(0, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n" & headers &
+        "\r\nhello")], holdMs = 100, timeoutMs = 5000)
+    # Every line is well within the limit of one line. The second flood is
+    # 30000 bytes of text and 90000 with its line ends.
+    let line = "X-Filler: " & repeat('h', 1000) & "\r\n"
+    for flood in [repeat(line, 100), repeat("a\r\n", 30000)]:
+      let answer = answerWith(flood)
+      checkpoint($flood.len & " bytes: " & answer.message & answer.body)
+      check answer.message == "the status line and headers exceed 65536 bytes"
+    let below = answerWith(repeat(line, 60))
+    checkpoint(below.message)
+    check below.body == "hello"
+
+  test "headers that are cut off are refused":
+    for cut in ["HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\nContent-Len",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"]:
+      let answer = outcomeOf(@[(0, cut)], holdMs = 100, timeoutMs = 5000)
+      checkpoint(cut.escape() & ": " & answer.message)
+      check answer.message.startsWith("header read failed")
+
+  test "a chunk size that is no plain hexadecimal number is refused":
+    # Sixteen F is -1 in 64 bits, and 17 digits wrap around to 5. "zz" used
+    # to count as 0 and so to end the body early.
+    for size in ["FFFFFFFFFFFFFFFF", "ffffffffffffffff", "8000000000000000",
+                 "10000000000000005", "zz", "-5", "0x5", "5_0", "5 5",
+                 " 5", ""]:
+      let answer = chunkedAnswer(@[(0, size & "\r\nhello\r\n0\r\n\r\n")],
+        holdMs = 100, timeoutMs = 2000)
+      checkpoint(size & ": " & answer.message & answer.body)
+      check answer.message.startsWith("malformed chunk size")
+      check answer.took < 1.5
+    # The spellings that are allowed.
+    for size in ["5", "0005", "5;name=value", "5 ;name", "5 ",
+                 "00000000000000000005"]:
+      let answer = chunkedAnswer(@[(0, size & "\r\nhello\r\nA\r\n" &
+        "0123456789\r\na\r\n0123456789\r\n0\r\n\r\n")],
+        holdMs = 100, timeoutMs = 2000)
+      checkpoint(size & ": " & answer.message)
+      check answer.body == "hello01234567890123456789"
+
+  test "a chunked body that is cut off in its framing is refused":
+    # The size line that was cut to "0" or "000" could have been "0005".
+    for cut in ["0", "000", "", "0\r\n", "0\r\nX-A: 1", "0\r\nX-A: 1\r\n"]:
+      let answer = chunkedAnswer(@[(0, "5\r\nhello\r\n" & cut)], holdMs = 0,
+        timeoutMs = 2000)
+      checkpoint(cut.escape() & ": " & answer.message & answer.body)
+      check answer.message.startsWith("chunk framing read failed")
+    let afterChunk = chunkedAnswer(@[(0, "5\r\nhello")], holdMs = 0,
+      timeoutMs = 2000)
+    check afterChunk.message.startsWith("chunk framing read failed")
+
+  test "trailers after a chunked body are limited in size":
+    # Every line is well within the limit of one line.
+    var flood = "5\r\nhello\r\n0\r\n"
+    for i in 0 ..< 100:
+      flood.add("X-Trailer: " & repeat('t', 1000) & "\r\n")
+    let answer = chunkedAnswer(@[(0, flood)], holdMs = 4000, timeoutMs = 2000)
+    checkpoint(answer.message)
+    check "trailers of a chunked body exceed 65536 bytes" in answer.message
+    check answer.took < 1.5
+    # Line ends count: 30000 bytes of text here, 90000 with them.
+    let short = chunkedAnswer(@[(0, "5\r\nhello\r\n0\r\n" &
+      repeat("a\r\n", 30000))], holdMs = 4000, timeoutMs = 2000)
+    checkpoint("short lines: " & short.message)
+    check "trailers of a chunked body exceed 65536 bytes" in short.message
+    # What stays below the limit is read and discarded.
+    var below = "5\r\nhello\r\n0\r\n"
+    for i in 0 ..< 60:
+      below.add("X-Trailer: " & repeat('t', 1000) & "\r\n")
+    let few = chunkedAnswer(@[(0, below & "\r\n")],
+      holdMs = 100, timeoutMs = 2000)
+    checkpoint(few.message)
+    check few.body == "hello"
+
+  test "trailers sent a line at a time cannot outlast the deadline":
+    var steps: seq[ScriptStep] = @[(0, "5\r\nhello\r\n0\r\n")]
+    for i in 0 ..< 40:
+      steps.add((150, "X-Trailer-" & $i & ": 1\r\n"))
+    let answer = chunkedAnswer(steps, holdMs = 0, timeoutMs = 600)
+    checkpoint(answer.message)
+    check "chunk framing read timed out after 600ms" in answer.message
+    check answer.took >= 0.55
+    check answer.took < 3.0
+
   test "a TLS handshake with a cache that never answers fails in time":
     # The handshake never gets far enough for a certificate to matter;
     # trusting any certificate keeps the test independent of the host's
@@ -258,7 +396,8 @@ suite "binary-cache client reads after the connect are bounded":
     putEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "1")
     let (listener, port) = listenLoopback()
     defer: listener.close()
-    let pool = newHttpPool(receiveTimeoutMs = 400)
+    let pool = newHttpPool(receiveTimeoutMs = 400,
+      forBinaryCache = true)
     defer: pool.close()
     let start = getMonoTime()
     let message = pool.streamGetError("https://127.0.0.1:" & $int(port) & "/")
@@ -281,7 +420,8 @@ suite "binary-cache client reads after the connect are bounded":
     var peer: Thread[ScriptedPeer]
     createThread(peer, runScriptedPeer, ScriptedPeer(
       listenFd: int(listener.getFd()), steps: steps, holdMs: 0))
-    let pool = newHttpPool(receiveTimeoutMs = 500)
+    let pool = newHttpPool(receiveTimeoutMs = 500,
+      forBinaryCache = true)
     let start = getMonoTime()
     let message = pool.streamGetError("https://127.0.0.1:" & $int(port) & "/")
     let took = elapsedSeconds(start)
@@ -301,7 +441,8 @@ suite "binary-cache client reads after the connect are bounded":
       listenFd: int(listener.getFd()),
       steps: @[(0, "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")],
       holdMs: 0))
-    let pool = newHttpPool(receiveTimeoutMs = 2000)
+    let pool = newHttpPool(receiveTimeoutMs = 2000,
+      forBinaryCache = true)
     let start = getMonoTime()
     let message = pool.streamGetError("https://127.0.0.1:" & $int(port) & "/")
     let took = elapsedSeconds(start)
@@ -327,7 +468,8 @@ suite "binary-cache client reads after the connect are bounded":
       response: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n" &
                 "X-Filler: " & repeat('a', 40) & "\r\n\r\n",
       byteDelayMs: 100, holdMs: 0))
-    let pool = newHttpPool(receiveTimeoutMs = 800)
+    let pool = newHttpPool(receiveTimeoutMs = 800,
+      forBinaryCache = true)
     let start = getMonoTime()
     let message = pool.streamGetError("https://127.0.0.1:" & $int(port) & "/")
     let took = elapsedSeconds(start)
@@ -350,7 +492,8 @@ suite "binary-cache client reads after the connect are bounded":
                 "Connection: close\r\n\r\n5\r\nhello\r\n" &
                 "6\r\n world\r\n0\r\n\r\n",
       byteDelayMs: 0, holdMs: 200))
-    let pool = newHttpPool(receiveTimeoutMs = 2000)
+    let pool = newHttpPool(receiveTimeoutMs = 2000,
+      forBinaryCache = true)
     let (status, body) = pool.getEntireBody("https://127.0.0.1:" & $int(port) & "/")
     pool.close()
     joinThread(peer)
@@ -376,7 +519,8 @@ suite "binary-cache client reads after the connect are bounded":
         response: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n" &
                   "Connection: close\r\n\r\nok",
         byteDelayMs: 0, holdMs: 200))
-      let pool = newHttpPool(receiveTimeoutMs = 2000)
+      let pool = newHttpPool(receiveTimeoutMs = 2000,
+        forBinaryCache = true)
       let message = pool.streamGetError("https://localhost:" & $int(port) & "/")
       pool.close()
       joinThread(peer)

@@ -815,7 +815,9 @@ proc substituteInProcess*(rootEntryKeyHex: string;
   let cfg = defaultConfig(storeRoot, endpoints)
   let ctx = newClientContext(cfg)
   defer: ctx.close()
-  let pool = newHttpPool(maxConnections = cfg.maxConnectionsPerHost * endpoints.len)
+  let pool = newHttpPool(
+    maxConnections = cfg.maxConnectionsPerHost * endpoints.len,
+    forBinaryCache = true)
   defer: pool.close()
   let idx = openClientIndex(storeRoot)
 

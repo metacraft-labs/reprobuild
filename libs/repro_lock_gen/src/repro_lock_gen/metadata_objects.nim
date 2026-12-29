@@ -60,6 +60,7 @@
 import std/[strutils]
 
 import repro_binary_cache_client/http_pool
+import repro_build_engine/net_destinations
 import repro_multihash
 
 type
@@ -263,31 +264,174 @@ proc fetchMetadataObject*(url: string): RetrievedMetadata =
   finally:
     pool.close()
 
-proc fetchMetadataObjectIfPublished*(url: string):
+const
+  MaxMetadataRedirects* = 3
+    ## How many redirects ``fetchMetadataObjectIfPublished`` follows. A
+    ## download page that hands over to a forge's release, which hands over to
+    ## its content host, takes two.
+  MaxRedirectedBodyBytes = 64 * 1024
+    ## A digest file is one line. Nothing larger is read from a host that a
+    ## redirect chose.
+  RedirectStatuses = [301, 302, 303, 307, 308]
+    ## https://www.rfc-editor.org/rfc/rfc9110#section-15.4
+
+proc shownText*(text: string): string =
+  ## ``text`` that a server chose, for a message: every character that is not
+  ## printable ASCII replaced, and cut to a length it cannot choose.
+  const Longest = 300
+  result = text
+  for ch in result.mitems:
+    if ch notin {' '..'~'}: ch = '?'
+  if result.len > Longest:
+    result = result[0 ..< Longest] & "..."
+
+proc shownUrl(url: string): string =
+  ## ``url`` for a message: ``shownText`` without its query and fragment (a
+  ## content host's signature is in the query) and user information.
+  result = url
+  let cut = result.find({'?', '#'})
+  if cut >= 0: result.setLen(cut)
+  let scheme = result.find("://")
+  if scheme >= 0:
+    let authority = scheme + 3
+    var stop = result.find('/', authority)
+    if stop < 0: stop = result.len
+    let at = result.rfind('@', authority, stop - 1)
+    if at >= authority:
+      result = result[0 ..< authority] & result[at + 1 .. ^1]
+  result = shownText(result)
+
+proc redirectTarget(current, location: string): string =
+  ## The absolute URL that ``location`` names in a redirect of ``current``, a
+  ## URL ``asRequested`` spelled
+  ## (https://www.rfc-editor.org/rfc/rfc9110#section-10.2.2). The text is
+  ## joined and nothing else: ``std/uri``'s ``combine`` drops user information
+  ## and resolves dot segments its own way, so what is checked would not be
+  ## what the server named. ``asRequested`` does the normalizing.
+  var scheme = 0
+  while scheme < location.len and
+      location[scheme] in {'a'..'z', 'A'..'Z', '0'..'9', '+', '-', '.'}:
+    inc scheme
+  if scheme > 0 and scheme < location.len and location[scheme] == ':':
+    return location
+  if location.startsWith("//"):
+    return current[0 .. current.find(':')] & location
+  let path = current.find('/', current.find("://") + 3)
+  if location.startsWith("/"):
+    return current[0 ..< path] & location
+  let query = current.find('?')
+  let resource = if query >= 0: current[0 ..< query] else: current
+  if location.startsWith("?"):
+    return resource & location
+  resource[0 .. resource.rfind('/')] & location
+
+proc asRequested(url: string): string =
+  ## ``url`` spelled from the parts ``destinationGrants`` compared: the
+  ## normalized origin and path, then the query. What is requested is then
+  ## what was checked, however another parser would read ``url``. "" when it
+  ## cannot be requested.
+  let target = requestTarget(url)
+  let origin = normalizedUrl(url)
+  if target.len == 0 or origin.len == 0: return ""
+  let query = target.find('?')
+  origin & (if query >= 0: target[query .. ^1] else: "")
+
+proc resourcePath(url: string): string =
+  let query = url.find('?')
+  if query >= 0: url[0 ..< query] else: url
+
+proc hidesSeparator(url: string): bool =
+  ## Whether the path of ``url`` has a character that a server may decode into
+  ## a separator after the path was compared with a declared prefix. Asked of
+  ## the whole path, so a target that has one inside the prefix is refused too.
+  let path = url.resourcePath
+  for hidden in ["%2F", "%5C", "%25", ";"]:
+    if hidden in path: return true
+
+proc fileNameOf(url: string): string =
+  let path = url.resourcePath
+  path[path.rfind('/') + 1 .. ^1]
+
+proc fetchMetadataObjectIfPublished*(url: string;
+                                     tracked: openArray[string]):
     tuple[published: bool; retrieved: RetrievedMetadata] =
-  ## ``fetchMetadataObject``, except that an object the server says does not
-  ## exist (HTTP 404 or 410) is answered ``published = false`` instead of
-  ## raising. For a caller probing which of several objects upstream
-  ## publishes; every other failure still raises, because "the network
-  ## failed" must not read as "upstream has no such object".
-  inc metadataFetchAttemptCount
+  ## ``fetchMetadataObject``, with two differences.
+  ##
+  ## An object the server says does not exist (HTTP 404 or 410) is answered
+  ## ``published = false`` instead of raising. For a caller probing which of
+  ## several objects upstream publishes; every other failure still raises,
+  ## because "the network failed" must not read as "upstream has no such
+  ## object". The answer may come after a redirect: an upstream that moved its
+  ## downloads redirects for every name, published or not. It counts only from
+  ## an address that still names the file; a content host whose addresses name
+  ## something else has lost an object that is published. ``retrieved.url`` is
+  ## then the address that gave the answer.
+  ##
+  ## And a redirect is followed under a policy, because what is fetched here
+  ## becomes a pin, so whoever serves it is trusted: at most
+  ## ``MaxMetadataRedirects``, to ``https`` only, and only to a URL that
+  ## ``tracked`` grants (``destinationGrants``, the rule of the fetch edge's
+  ## declared destinations). Any other target is refused before anything is
+  ## sent to it, by a message that names it.
+  var current = asRequested(url)
+  if current.len == 0 or not destinationGrants(tracked, current):
+    raise newException(MetadataFetchError,
+      "metadata fetch for " & shownUrl(url) &
+      " refused: it is not under a destination this fetch declares (" &
+      tracked.join(", ") & ")")
+  var requested: seq[string]
   let pool = newHttpPool(maxConnections = 4)
   try:
-    let resp =
-      try:
-        pool.getEntireBody(url)
-      except CatchableError as err:
+    while true:
+      requested.add(current)
+      inc metadataFetchAttemptCount
+      var body = ""
+      var buffer = newSeq[byte](32768)
+      let resp =
+        try:
+          pool.streamGet(current,
+            proc(chunk: openArray[byte]) =
+              for b in chunk: body.add(char(b)),
+            buffer, maxBodyBytes = MaxRedirectedBodyBytes)
+        except CatchableError as err:
+          # The pool's message may spell the whole URL; this one is ours.
+          raise newException(MetadataFetchError,
+            "metadata fetch failed for " & shownUrl(current) & ": " &
+            shownText(err.msg.replace(current, shownUrl(current))))
+      if resp.statusCode in RedirectStatuses:
+        let refused = "metadata fetch for " & shownUrl(url) & " refused: " &
+          shownUrl(current) & " redirects "
+        if resp.location.len == 0:
+          raise newException(MetadataFetchError, refused & "without a target")
+        let target = redirectTarget(current, resp.location)
+        let next = asRequested(target)
+        if not next.startsWith("https://") or next.hidesSeparator:
+          raise newException(MetadataFetchError, refused & "to " &
+            shownUrl(target) & ", which is not a usable https URL")
+        if not destinationGrants(tracked, next):
+          raise newException(MetadataFetchError, refused & "to " &
+            shownUrl(next) & ", which is not under a destination this fetch " &
+            "declares (" & tracked.join(", ") & ")")
+        if next in requested:
+          raise newException(MetadataFetchError, refused & "back to " &
+            shownUrl(next) & ", which was already requested")
+        if requested.len > MaxMetadataRedirects:
+          raise newException(MetadataFetchError, refused & "to " &
+            shownUrl(next) & ", the redirect after the " &
+            $MaxMetadataRedirects & " that are followed")
+        current = next
+        continue
+      if resp.statusCode in [404, 410] and
+          current.fileNameOf == requested[0].fileNameOf:
+        return (published: false,
+          retrieved: RetrievedMetadata(url: shownUrl(current)))
+      if resp.statusCode != 200:
         raise newException(MetadataFetchError,
-          "metadata fetch failed for " & url & ": " & err.msg)
-    if resp.statusCode in [404, 410]:
-      return (published: false, retrieved: RetrievedMetadata(url: url))
-    if resp.statusCode != 200:
-      raise newException(MetadataFetchError,
-        "metadata fetch for " & url & " returned HTTP " & $resp.statusCode)
-    var body = newString(resp.body.len)
-    for i, b in resp.body:
-      body[i] = char(b)
-    (published: true, retrieved: RetrievedMetadata(url: url, body: body,
-      integrity: narStyleTreeMultihash(@[(path: "body", content: body)])))
+          "metadata fetch for " & shownUrl(url) & " returned HTTP " &
+          $resp.statusCode & (if requested.len == 1: "" else: " from " &
+          shownUrl(current)))
+      return (published: true, retrieved: RetrievedMetadata(url: url,
+        body: body,
+        integrity: narStyleTreeMultihash(@[(path: "body", content: body)])))
   finally:
     pool.close()
