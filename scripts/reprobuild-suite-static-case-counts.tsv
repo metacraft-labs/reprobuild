@@ -169,9 +169,9 @@ libs/repro_agent_backend/tests/t_agent_draft_manifest.nim	nim	1
 libs/repro_agent_backend/tests/t_agent_ownership_and_checkout.nim	nim	7
 libs/repro_agent_backend/tests/t_agent_preview_strategy.nim	nim	3
 libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim	nim	29
-libs/repro_agent_protocol/tests/t_agent_protocol_cancellation.nim	nim	12
+libs/repro_agent_protocol/tests/t_agent_protocol_cancellation.nim	nim	14
 libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim	nim	5
-libs/repro_agent_protocol/tests/t_agent_protocol_socket_transport.nim	nim	6
+libs/repro_agent_protocol/tests/t_agent_protocol_socket_transport.nim	nim	9
 libs/repro_agent_protocol/tests/t_agent_protocol_wire_message_fields.nim	nim	8
 libs/repro_agent_protocol/tests/t_agent_provider_conformance.nim	nim	4
 libs/repro_agent_protocol/tests/t_agent_surface_state_contract.nim	nim	1

@@ -21,6 +21,10 @@ type DirBackend = ref object of Backend
 
 method createCheckout(b: DirBackend; package, root: string): OpResult =
   writeFile(root / "README", package)
+  if package == "huge":
+    # An answer that does not fit in a frame.
+    return OpResult(status: osCompleted,
+                    output: repeat('x', MaxFrameBytes + 1))
   OpResult(status: osCompleted)
 
 # Socket paths are bounded (104 bytes on macOS), so keep the directory short.
@@ -209,6 +213,126 @@ suite "M0 — the channels are separate sockets":
       tp("session", cText("s0")), tp("secret", cText("x"))]).
       field("reason").text == "session-unknown"
     c.close()
+
+  test "answers a provider does not read are bounded, and none is lost":
+    let consent = waitFor connectHost(server.consentPath)
+    let provider = waitFor connectHost(server.providerPath)
+    check consent.hello().field("outcome").text == "ok"
+    check provider.hello().field("outcome").text == "ok"
+    let big = dir / "big.bin"
+    writeFile(big, "")
+    let created = consent.call([tp("kind", cText("session.create")),
+      tp("provider", cText("agent-harbor")),
+      tp("grants", cArray([cText("context.file:" & big)]))])
+    let sid = created.field("session")
+    check provider.call([tp("kind", cText("session.attach")),
+      tp("session", sid), tp("secret", created.field("secret"))]).
+      field("outcome").text == "ok"
+    let item = consent.call([tp("kind", cText("context.capture")),
+      tp("session", sid), tp("path", cText(big)),
+      tp("bytes", cBytes(newSeq[byte](MaxContextItemBytes)))]).field("item")
+    proc fetched(): int =
+      for r in h.audit.records:
+        if r.kind == "fetch" and r.decision == "allowed": inc result
+    # Many small requests, each for a large answer, and nothing is read.
+    const asked = 24
+    for i in 1 .. asked:
+      waitFor provider.send(encodeDeterministic(cMap([
+        tp("kind", cText("context.fetch")), tp("session", sid),
+        tp("item", item), tp("requestId", cUInt(uint64(i)))])))
+    for _ in 0 ..< 100: poll(5)
+    # What is served is what fits the bound, and the one that passed it.
+    check fetched() > 0
+    check fetched() <= MaxPendingBytes div MaxContextItemBytes + 2
+    # Another connection is served meanwhile.
+    check consent.hello().field("outcome").text == "ok"
+    # Once the provider reads, every answer arrives, in order.
+    for i in 1 .. asked:
+      let r = decodeItem(waitFor provider.receive())
+      check r.field("outcome").text == "ok"
+      check r.field("requestId").asUInt("requestId") == uint64(i)
+    check fetched() == asked
+    # A provider that leaves without reading ends its attachment.
+    for i in 1 .. asked:
+      waitFor provider.send(encodeDeterministic(cMap([
+        tp("kind", cText("context.fetch")), tp("session", sid),
+        tp("item", item)])))
+    provider.close()
+    for _ in 0 ..< 400:
+      if h.sessionState(sid.text) == ssSuspended: break
+      poll(10)
+    check h.sessionState(sid.text) == ssSuspended
+    consent.close()
+
+  test "an answer that does not fit in a frame ends the connection":
+    let consent = waitFor connectHost(server.consentPath)
+    let provider = waitFor connectHost(server.providerPath)
+    check consent.hello().field("outcome").text == "ok"
+    check provider.hello().field("outcome").text == "ok"
+    let created = consent.call([tp("kind", cText("session.create")),
+      tp("provider", cText("agent-harbor")),
+      tp("grants", cArray([cText("workspace.create:huge")]))])
+    let sid = created.field("session").text
+    check provider.call([tp("kind", cText("session.attach")),
+      tp("session", cText(sid)), tp("secret", created.field("secret"))]).
+      field("outcome").text == "ok"
+    let intent = consent.call([tp("kind", cText("intent.capture")),
+      tp("session", cText(sid)), tp("text", cText("check it out"))])
+    let submitted = provider.call([tp("kind", cText("plan.submit")),
+      tp("plan", encodePlanItem(Plan(sessionId: sid,
+        intentId: asDigest(intent.field("intent"), "intent"),
+        baseGeneration: "",
+        operations: @[Operation(kind: okCheckoutCreate, target: "huge")],
+        declaredCapabilities: @[parseGrant("workspace.create:huge")])))])
+    # The provider waits for the answer and closes nothing itself.
+    let ran = provider.request(encodeDeterministic(cMap([
+      tp("kind", cText("plan.execute")),
+      tp("plan", cText(asDigest(submitted.field("plan"), "plan").hex))])))
+    check waitFor ran.withTimeout(10_000)
+    if ran.finished:
+      check ran.read.len == 0
+    # Control: the plan did run, so the answer existed.
+    var completed = 0
+    for r in h.audit.records:
+      if r.sessionId == sid and r.kind == "checkout.create" and
+          r.decision == "result" and r.reason == "completed": inc completed
+    check completed == 1
+    for _ in 0 ..< 200:
+      if h.sessionState(sid) == ssSuspended: break
+      poll(10)
+    check h.sessionState(sid) == ssSuspended
+    provider.close()
+    consent.close()
+
+  test "answers that do not wait are bounded too":
+    # `plan.cancel` is answered at once, whatever else is pending.
+    let provider = waitFor connectHost(server.providerPath)
+    check provider.hello().field("outcome").text == "ok"
+    let cancel = encodeDeterministic(cMap([tp("kind", cText("plan.cancel")),
+      tp("plan", cText(repeat("00", 32)))]))
+    # A send to a closed connection fails on Windows and does not on POSIX,
+    # so what tells is the end of the answers. The margin is what the
+    # channel's own buffers take.
+    const asked = 2 * MaxPendingBytes div PendingItemCost + 20_000
+    proc flood() {.async.} =
+      try:
+        for _ in 1 .. asked:
+          await provider.send(cancel)
+      except CatchableError:
+        discard
+    check waitFor flood().withTimeout(60_000)
+    var answered = 0
+    proc readToTheEnd() {.async.} =
+      while answered < asked:
+        if (await provider.receive()).len == 0: return
+        inc answered
+    check waitFor readToTheEnd().withTimeout(60_000)
+    check answered in 1 ..< asked
+    # Control: other connections are served.
+    let other = waitFor connectHost(server.providerPath)
+    check other.hello().field("outcome").text == "ok"
+    other.close()
+    provider.close()
 
   server.stop()
 

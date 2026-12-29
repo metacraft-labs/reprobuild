@@ -282,6 +282,56 @@ suite "M0 — cancellation of running operations":
     check f.h.audit.verify()
     consent.close()
 
+  test "a cancellation passes the requests that wait behind a build":
+    let (f, server, consent, agent, planHex) = socketFixture("queued")
+    defer: server.stop()
+    let b = f.b
+    proc provider() {.async.} =
+      await b.childStarted()
+      # Two large requests (refused as malformed when their turn comes).
+      for _ in 1 .. 2:
+        await agent.send(newSeq[byte](MaxFrameBytes - 4096))
+      await agent.send(request("plan.cancel", planHex, 2))
+    let cancelling = provider()
+    waitFor agent.send(request("plan.execute", planHex, 1))
+    let first = decodeItem(waitFor agent.receive())
+    let second = decodeItem(waitFor agent.receive())
+    waitFor cancelling
+    check first.field("state").text == "cancelling"
+    check asUInt(second.field("requestId"), "id") == 1
+    for _ in 1 .. 2:
+      check decodeItem(waitFor agent.receive()).field("reason").text ==
+        "malformed"
+    check f.h.sessionState(f.sid) == ssActive
+    consent.close()
+
+  for (name, size, count) in [("large", MaxFrameBytes - 4096, 3),
+      ("small", 1, MaxPendingBytes div PendingItemCost + 1)]:
+    test "too many " & name & " requests behind a build end the connection":
+      let (f, server, consent, agent, planHex) = socketFixture(name)
+      defer: server.stop()
+      let b = f.b
+      proc provider() {.async.} =
+        await b.childStarted()
+        try:
+          for _ in 1 .. count:
+            await agent.send(newSeq[byte](size))
+        except CatchableError:
+          discard # the host closed the connection
+      let flooding = provider()
+      waitFor agent.send(request("plan.execute", planHex, 1))
+      for _ in 0 ..< 2000:
+        if f.h.sessionState(f.sid) == ssSuspended: break
+        poll(5)
+      waitFor flooding
+      check f.h.sessionState(f.sid) == ssSuspended
+      # The build was stopped, not left to run to its end.
+      check f.auditKinds.find("disconnect/suspend") in
+        0 ..< f.auditKinds.find("cancel/cancel")
+      check not processExists(b.childPid)
+      check b.tests == 0
+      consent.close()
+
   test "a provider that disconnects mid-build has the build cancelled":
     let f = newFixture("disconnect")
     f.onceRunning(proc () = f.h.disconnect(f.agent))
