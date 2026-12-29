@@ -29,6 +29,8 @@
 ## the operator's view, the sink's copy is the record (EVID-2).
 
 import std/[os, strutils]
+
+import repro_core/url_redaction
 when defined(posix):
   import std/posix
 
@@ -75,19 +77,10 @@ proc bounded(s: string): string =
 
 proc withoutCredentials*(url: string): string =
   ## ``url`` with the user information of its authority (`user:secret@`)
-  ## replaced by `***@`: an origin refused for carrying credentials is
-  ## recorded, its credentials are not.
-  let sep = url.find("://")
-  if sep < 0: return url
-  let start = sep + 3
-  var stop = url.len
-  for i in start ..< url.len:
-    if url[i] in {'/', '?', '#'}:
-      stop = i
-      break
-  let at = url.rfind('@', start = start, last = stop - 1)
-  if at < 0: return url
-  url[0 ..< start] & "***" & url[at .. ^1]
+  ## and its query values replaced by `***`: an origin refused for carrying
+  ## credentials is recorded, its credentials are not. The one redaction
+  ## every message and record shares (``redactUrl``).
+  redactUrl(url)
 
 proc captureLine*(r: CaptureRecord): string =
   var parts = @[CaptureHeader]
@@ -227,12 +220,14 @@ proc capturesOfGeneration*(g: GenerationResult; at: uint64):
         expected: withoutCredentials(e.before),
         observed: withoutCredentials(e.after),
         source: withoutCredentials(e.after),
-        detail: $e.kind, at: at)
+        detail: $e.kind & credentialsNote(e.before, e.after), at: at)
     else:
       result.add CaptureRecord(class: ccOriginEvent, package: e.package,
-        expected: e.before, observed: e.after,
+        expected: withoutCredentials(e.before),
+        observed: withoutCredentials(e.after),
         source: withoutCredentials(originOf(origins, e.package)),
-        detail: $e.kind & (if e.version.len > 0: " " & e.version else: ""),
+        detail: $e.kind & (if e.version.len > 0: " " & e.version else: "") &
+          credentialsNote(e.before, e.after),
         at: at)
 
 proc rewoundRefreshCapture*(catalog, remote, pinned, offered, detail: string;

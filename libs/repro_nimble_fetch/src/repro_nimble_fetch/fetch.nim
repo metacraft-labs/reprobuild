@@ -66,6 +66,7 @@ import nimcrypto/sha2
 import repro_build_engine
 import repro_lock/identity
 import repro_core/zlib_inflate
+import repro_core/url_redaction
 import git_tool
 
 import repro_peer_cache/evidence_record
@@ -608,13 +609,14 @@ proc capturesOfFetch*(r: FetchResult; at: uint64): seq[CaptureRecord] =
         result.add CaptureRecord(class: ccDigestMismatch, package: p.row.name,
           expected: (if a.rule == "archive_sha256": p.row.archiveSha256
                      else: p.row.tree),
-          observed: a.observed, source: source, detail: a.detail, at: at)
+          observed: a.observed, source: source,
+          detail: redactUrlCredentials(a.detail), at: at)
       of aoRefused:
         result.add CaptureRecord(
           class: (if isEgressRefusalKind(a.rule): ccEgressRefusal
                   else: ccExtractionRefusal),
           package: p.row.name, expected: p.row.tree, observed: a.rule,
-          source: source, detail: a.detail, at: at)
+          source: source, detail: redactUrlCredentials(a.detail), at: at)
       else: discard
 
 proc fetchLocked*(rows: seq[NimbleLockRow]; cfg: FetchConfig): FetchResult =
@@ -710,8 +712,8 @@ proc fetchLocked*(rows: seq[NimbleLockRow]; cfg: FetchConfig): FetchResult =
               lines.add $a.transport & " " & a.location & ": " & $a.outcome &
                 (if a.rule.len > 0: " (" & a.rule & ")" else: "") & ": " &
                 a.detail
-            result.stderr = "nimble.fetch " & row.name & " " & row.tree &
-              " failed:\n  " & lines.join("\n  ")
+            result.stderr = redactUrlCredentials("nimble.fetch " & row.name & " " & row.tree &
+              " failed:\n  " & lines.join("\n  "))
           else:
             writeFile(outPath, encodeReceipt(p))
       except CatchableError as e:

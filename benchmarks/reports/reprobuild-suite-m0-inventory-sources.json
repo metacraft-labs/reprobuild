@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3764,
+    "nimTestBinaries": 3767,
     "pureUnitConsolidationGroups": 109,
-    "pureUnitTests": 954,
+    "pureUnitTests": 955,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3830
+    "testEntries": 3833
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -292,7 +292,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 10,
+      "count": 11,
       "defines": [],
       "dependencyShape": [
         "repro_core"
@@ -308,7 +308,8 @@
         "libs/repro_core/tests/t_seatbelt_network.nim",
         "libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim",
         "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
-        "libs/repro_core/tests/t_target_object_check.nim"
+        "libs/repro_core/tests/t_target_object_check.nim",
+        "libs/repro_core/tests/t_url_userinfo_redaction.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2112,9 +2113,9 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2139,
+      "integration": 2141,
       "platform/destructive": 237,
-      "pure unit": 954,
+      "pure unit": 955,
       "unclassified": 463
     },
     "graphOwnedTestArtifacts": [
@@ -2347,9 +2348,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3764,
+    "nimTestBinaryCount": 3767,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3830
+    "testEntryCount": 3833
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -21280,6 +21281,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_url_userinfo_redaction",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_url_userinfo_redaction.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 29,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_volatile_runtime_input_by_file_type",
       "class": "unclassified",
       "classificationReason": "binds an OS-global endpoint",
@@ -29794,6 +29812,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_generator_messages_redact_url_credentials",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_generator",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": true,
+      "source": "libs/repro_nimble_generator/tests/t_generator_messages_redact_url_credentials.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nimble_generator_extension_proposal",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -30580,6 +30618,28 @@
       "source": "libs/repro_nimble_generator/tests/test_npc_origin_events_never_edit_records.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_refused_origin_stays_with_its_package",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_domain_types",
+        "repro_nimble_generator",
+        "repro_nimble_index",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": true,
+      "source": "libs/repro_nimble_generator/tests/test_npc_refused_origin_stays_with_its_package.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

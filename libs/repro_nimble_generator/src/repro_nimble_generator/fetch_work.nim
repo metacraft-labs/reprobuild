@@ -232,7 +232,8 @@ proc writeRefused*(kind: FetchKind; url, commit, outPath: string;
     writeFile(outPath & ".tar", "")
     writeFile(outPath & ".blobs", "")
   of fkSubmodule:
-    writeFile(outPath, encodeSubmodule(SubmoduleAnswer(url: url,
+    writeFile(outPath, encodeSubmodule(SubmoduleAnswer(
+      url: shownOrigin(url),
       commit: commit, state: anRefused, refusal: $refusal.kind,
       detail: refusal.detail, failure: $sfEgress)))
     writeFile(outPath & ".blobs", "")

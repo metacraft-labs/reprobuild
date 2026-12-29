@@ -42,6 +42,7 @@
 
 import std/[algorithm, strutils, tables, unicode]
 
+from repro_core/url_redaction import redactUrl
 from repro_domain_types/nimble_index/types import MaxSubmodules,
   MaxSubmoduleDepth, MaxPathBytes
 
@@ -283,7 +284,7 @@ proc walk(w: var Walk; tree: FetchedTree; at, modulesPrefix, baseUrl: string;
       var resolved = ""
       try:
         resolved = resolveSubmoduleUrl(baseUrl, raw)
-        discard parseOriginUrl(resolved)
+        discard parseFetchOrigin(resolved)
         verdict = "not-fetched"
       except EgressError as e:
         problem = true
@@ -299,7 +300,8 @@ proc walk(w: var Walk; tree: FetchedTree; at, modulesPrefix, baseUrl: string;
         planned.add Planned(path: full, raw: raw, url: resolved,
           identity: submoduleUrlIdentity(resolved), commit: g.oid)
     if isRoot and n >= 1:
-      w.verdicts.add SubmoduleUrl(path: full, url: raw, verdict: verdict)
+      w.verdicts.add SubmoduleUrl(path: full, url: shownOrigin(raw),
+        verdict: verdict)
     if problem and not anyFailure:
       anyFailure = true
       first = why
@@ -319,7 +321,7 @@ proc walk(w: var Walk; tree: FetchedTree; at, modulesPrefix, baseUrl: string;
         " submodules")
       return
     if p.identity & "@" & p.commit in ancestors:
-      w.fail(p.path, sfCycle, detail = p.url & " at " & p.commit &
+      w.fail(p.path, sfCycle, detail = redactUrl(p.url) & " at " & p.commit &
         " is one of its own ancestors")
       return
   # Phase 2: the trees, then each one's own submodules.
