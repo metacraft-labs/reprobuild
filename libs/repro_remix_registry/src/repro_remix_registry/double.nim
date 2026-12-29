@@ -26,6 +26,7 @@ type
     extraReserved: seq[string]
     policyKeys: seq[Digest32]
     policyThreshold: int
+    mirror: bool
     ports: ptr Channel[(int, int)]
     stop: ptr Atomic[bool]
 
@@ -39,6 +40,7 @@ type
 proc dirs*(root: string): RegistrarConfig =
   RegistrarConfig(dataDir: root / "interior" / "data",
     policyInbox: root / "interior" / "policy-inbox",
+    mirrorDir: root / "interior",
     publishDir: root / "edge-read" / "published",
     spoolDir: root / "boundary" / "spool",
     captureDir: root / "evidence")
@@ -50,6 +52,7 @@ proc doubleMain(a: DoubleArgs) {.thread.} =
     cfg.extraReserved = a.extraReserved
     cfg.policyKeys = a.policyKeys
     cfg.policyThreshold = a.policyThreshold
+    cfg.mirror = a.mirror
     let key = PeerKeypair(privateKey: a.privateKey, publicKey: a.publicKey)
     let reg = newRegistrar(cfg, key)
     let intake = newIntake(initSpool(cfg.spoolDir), "intake-0")
@@ -72,7 +75,8 @@ proc doubleMain(a: DoubleArgs) {.thread.} =
 
 proc startDouble*(root: string; logKey: PeerKeypair; tickMs = 20;
                   ratePerMinute = 0; extraReserved: seq[string] = @[];
-                  policyKeys: seq[Digest32] = @[]; policyThreshold = 1): DoubleHandle =
+                  policyKeys: seq[Digest32] = @[]; policyThreshold = 1;
+                  mirror = false): DoubleHandle =
   result.root = root
   result.ports = cast[ptr Channel[(int, int)]](allocShared0(sizeof(Channel[(int, int)])))
   result.ports[].open()
@@ -81,7 +85,7 @@ proc startDouble*(root: string; logKey: PeerKeypair; tickMs = 20;
   createThread(result.thread[], doubleMain, DoubleArgs(root: root,
     privateKey: logKey.privateKey, publicKey: logKey.publicKey,
     tickMs: tickMs, ratePerMinute: ratePerMinute, extraReserved: extraReserved,
-    policyKeys: policyKeys, policyThreshold: policyThreshold,
+    policyKeys: policyKeys, policyThreshold: policyThreshold, mirror: mirror,
     ports: result.ports, stop: result.stop))
   let (i, r) = result.ports[].recv()
   result.intakePort = i

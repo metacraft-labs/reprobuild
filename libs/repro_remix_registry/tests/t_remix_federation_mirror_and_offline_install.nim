@@ -285,10 +285,8 @@ suite "Remix M7 — statements that only a newer version understands":
   proc front(root: string): Fetch =
     let published = dirs(root).publishDir
     result = proc (path: string): (int, seq[byte]) =
-      let (ok, rel) = routeToFile(path)
-      let file = published / "current" / rel
-      if not ok or not fileExists(file): return (404, @[])
-      (200, bytesOf(readFile(file)))
+      let (status, body) = readPublished(published, path)
+      (status, bytesOf(body))
   proc newer(st: Statement; by: seq[PeerKeypair]): Envelope =
     ## `st` with a critical extension that nobody knows yet.
     var with = st
@@ -465,7 +463,7 @@ suite "Remix M7 — statements that only a newer version understands":
     check toSeq(walkFiles(inbox / "*.stmt")).len == 3
     let reg = newRegistrar(cfgOf(at), mirrorKey)
     discard reg.tick()
-    check policyOf(front(at), mirrorTrust).len == 0      # none in a guessed order
+    check front(at)("/v1/checkpoint/latest")[0] == 503   # none in a guessed order
     check capturedEvents(cfgOf(at).captureDir).countIt(it[1] == "policy-without-place") == 3
     # The upstream has nothing new; the statements are fetched again anyway.
     let again = newMirrorSync(f, upstreamTrust, at)
@@ -507,6 +505,237 @@ suite "Remix M7 — statements that only a newer version understands":
     check reg.tick().allIt(it.admitted)
     check policyOf(front(at), mirrorTrust) == @[misleading[0], own, misleading[1], misleading[2]].ids
     check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
+  proc earlier(name: string; three: seq[Envelope]): string =
+    ## A mirror of an earlier version that serves the release, with `three`
+    ## logged in this order. That version knew nothing of confirmations.
+    result = root / name
+    var cfg = cfgOf(result)
+    cfg.mirrorDir = ""
+    let reg = newRegistrar(cfg, mirrorKey)
+    for (kind, payload) in [(mtSubmitRelease, genesis(alice)), (mtSubmitBlob, blob),
+                            (mtSubmitRelease, bytes)]:
+      discard initSpool(cfg.spoolDir).deliver("i", encodeMessage(BoundaryMessage(
+        msgType: kind, intake: "i", rateKey: "k", payload: payload)))
+    for o in reg.tick(): doAssert o.admitted, o.detail
+    for env in three: doAssert reg.addPolicyStatement(env)
+    discard reg.tick()
+    doAssert front(result)("/v1/release/" & toHex(id))[0] == 200
+  proc asMirror(at: string): RegistrarConfig =
+    result = cfgOf(at)
+    result.mirror = true
+  proc refusal(body: proc ()): string =
+    try:
+      body()
+      "none"
+    except RemixError as e: e.msg
+  proc isHeldBack(at: string): bool =
+    let f = front(at)
+    result = true
+    for path in ["checkpoint/latest", "policy/latest", "index/latest", "release/" & toHex(id),
+                 "bundle/" & toHex(id), "name/alice/one"]:
+      let (status, body) = f("/v1/" & path)
+      if status != 503 or strOf(body) != "unavailable, refilling": return false
+    # Nor does a front that knows only `current` find anything.
+    if symlinkExists(cfgOf(at).publishDir / "current"): return false
+  proc heldBackEvents(at: string): int =
+    capturedEvents(cfgOf(at).captureDir).countIt(it[1] == "mirror-held-back")
+
+  test "a mirror with a wrong order serves nothing from its first start on":
+    let f = upstreamWith("strict-wrong", misleading)
+    let at = earlier("strict-wrong-mirror", @[misleading[0], misleading[2], misleading[1]])
+    # What the wrong order does: the release that the upstream blocks passes.
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.accepted
+    var reg = newRegistrar(asMirror(at), mirrorKey)
+    check at.isHeldBack                  # at its start, before any sync or tick
+    discard reg.tick()
+    check at.isHeldBack
+    check heldBackEvents(at) == 1
+    let sync = newMirrorSync(f, upstreamTrust, at)
+    for _ in 1 .. 2:
+      check "filled again" in refusal(proc () = discard sync.sync())
+      discard reg.tick()
+      check at.isHeldBack
+    check heldBackEvents(at) == 2        # each reason once
+    # Final, for both of them, also after a restart and without the flag.
+    reg = newRegistrar(cfgOf(at), mirrorKey)
+    discard reg.tick()
+    check at.isHeldBack
+    check "filled again" in refusal(proc () = discard newMirrorSync(f, upstreamTrust, at).sync())
+    # A client learns nothing from it, least of all that there is no block.
+    let held = front(at)
+    for attempt in [
+        proc () = discard fetchAndAccept(held, id, mirrorTrust),
+        proc () = discard viewFor(held, id, mirrorTrust, "x86_64-linux"),
+        proc () = discard exportOffline(held, id, mirrorTrust),
+        proc () = discard fetchPolicySnapshot(held, mirrorTrust)]:
+      check "unavailable" in refusal(attempt)
+
+  test "a mirror with the right order serves again after its first sync":
+    let f = upstreamWith("strict-right", misleading)
+    let at = earlier("strict-right-mirror", misleading[0 .. 1])
+    let before = decodeStatement(decodeEnvelope(front(at)("/v1/checkpoint/latest")[1]).body)
+    var reg = newRegistrar(asMirror(at), mirrorKey)
+    check at.isHeldBack
+    # A restart meanwhile doesn't forget the checkpoints from before.
+    reg = newRegistrar(asMirror(at), mirrorKey)
+    check newMirrorSync(f, upstreamTrust, at).sync() == soSynced
+    check at.isHeldBack                  # the registrar hasn't logged the rest yet
+    check reg.tick().allIt(it.admitted)
+    let copy = front(at)
+    check policyOf(copy, mirrorTrust) == misleading.ids
+    check fetchAndAccept(copy, id, mirrorTrust).decision.reason == rrBlockedByPolicy
+    let after = decodeStatement(decodeEnvelope(copy("/v1/checkpoint/latest")[1]).body)
+    check after.treeSize > before.treeSize
+    check copy("/v1/checkpoint/" & $before.treeSize)[0] == 200
+    check copy("/v1/consistency/" & $before.treeSize & "/" & $after.treeSize)[0] == 200
+    check not fileExists(cfgOf(at).publishDir / HeldBackFile)
+    check not symlinkExists(cfgOf(at).publishDir / HeldBackGeneration)
+    # After a restart nobody has confirmed what was logged since the sync.
+    reg = newRegistrar(cfgOf(at), mirrorKey)
+    discard reg.tick()
+    check at.isHeldBack
+    let sync = newMirrorSync(f, upstreamTrust, at)
+    check sync.sync() == soNothingNew
+    discard reg.tick()
+    check front(at)("/v1/checkpoint/latest")[0] == 200
+    # The same for a statement of the mirror's own operator.
+    doAssert reg.addPolicyStatement(decreed(about(d32(201), skVerdict, @["warn"]), 2))
+    reg = newRegistrar(cfgOf(at), mirrorKey)
+    check at.isHeldBack
+    check sync.sync() == soNothingNew
+    discard reg.tick()
+    check front(at)("/v1/checkpoint/latest")[0] == 200
+
+  test "a sync while the registrar is down doesn't let it start with less":
+    # The log ends with the withdrawal; the new block waits in the inbox.
+    let f = upstreamWith("strict-down", misleading)
+    let at = earlier("strict-down-mirror", misleading[0 .. 1])
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.accepted
+    check newMirrorSync(f, upstreamTrust, at).sync() == soSynced
+    let reg = newRegistrar(asMirror(at), mirrorKey)
+    check at.isHeldBack
+    discard reg.tick()
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
+  test "a confirmation of another log confirms nothing":
+    let at = earlier("strict-other", @[])
+    writeFile(cfgOf(at).mirrorDir / MirrorConfirmedFile, "1000")
+    discard newRegistrar(cfgOf(at), mirrorKey).tick()
+    check at.isHeldBack
+    writeFile(cfgOf(at).mirrorDir / MirrorConfirmedFile, "")
+    discard newRegistrar(cfgOf(at), mirrorKey).tick()
+    check at.isHeldBack
+
+  test "a mirror serves nothing while it can't log a statement":
+    let f = upstreamWith("strict-refused", misleading)
+    let at = root / "strict-refused-mirror"
+    var cfg = asMirror(at)
+    cfg.policyKeys = @[kid(policyA)]     # its sync knows both keys, it doesn't
+    let reg = newRegistrar(cfg, mirrorKey)
+    check newMirrorSync(f, upstreamTrust, at).sync() == soSynced
+    let handedOver = initSpool(cfg.spoolDir).pending
+    check handedOver.len > 0
+    for _ in 1 .. 2:
+      check reg.tick().len == 0
+      check at.isHeldBack
+    # No release is taken in, nothing is logged past the block, and nothing
+    # is lost.
+    check initSpool(cfg.spoolDir).pending == handedOver
+    check reg.log.size == 0
+    check toSeq(walkFiles(cfg.policyInbox / "*.stmt")).len == 3
+    check capturedEvents(cfg.captureDir).countIt(it[1] == "policy-refused") == 1
+    check newRegistrar(asMirror(at), mirrorKey).tick().allIt(it.admitted)
+    check policyOf(front(at), mirrorTrust) == misleading.ids
+    check fetchAndAccept(front(at), id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
+  test "a mirror that serves already takes no release without its block":
+    # The registrar refuses the block of a round, or its file is gone.
+    for lost in [false, true]:
+      checkpoint "lost: " & $lost
+      let name = "strict-round-" & $lost
+      discard started(name, @[])
+      let up = newRegistrar(cfgOf(root / name), upstreamKey)
+      let f = front(root / name)
+      let at = root / (name & "-mirror")
+      var cfg = asMirror(at)
+      if not lost: cfg.policyKeys = @[kid(policyA)]
+      let reg = newRegistrar(cfg, mirrorKey)
+      let sync = newMirrorSync(f, upstreamTrust, at)
+      check sync.sync() == soSynced
+      check reg.tick().allIt(it.admitted)
+      check fetchAndAccept(front(at), id, mirrorTrust).decision.accepted
+      let (second, patch) = manifest("alice/two", alice)
+      let blocked = decreed(about(idOf(second), skVerdict, @["block"]), 1)
+      for (kind, payload) in [(mtSubmitBlob, patch), (mtSubmitRelease, second)]:
+        discard initSpool(up.cfg.spoolDir).deliver("i", encodeMessage(BoundaryMessage(
+          msgType: kind, intake: "i", rateKey: "k", payload: payload)))
+      check up.tick().allIt(it.admitted)
+      doAssert up.addPolicyStatement(blocked)
+      discard up.tick()
+      check fetchAndAccept(f, idOf(second), upstreamTrust).decision.reason == rrBlockedByPolicy
+      check sync.sync() == soSynced
+      if lost:
+        for path in toSeq(walkFiles(cfg.policyInbox / "*.stmt")): removeFile(path)
+      for _ in 1 .. 2:
+        check reg.tick().len == 0
+        check at.isHeldBack
+        check front(at)("/v1/release/" & toHex(idOf(second)))[0] == 503
+      # The next round hands it over again; with its keys right, it serves.
+      let now = newRegistrar(asMirror(at), mirrorKey)
+      check at.isHeldBack
+      check sync.sync() == soNothingNew
+      check now.tick().allIt(it.admitted)
+      check fetchAndAccept(front(at), idOf(second), mirrorTrust).decision.reason == rrBlockedByPolicy
+      check fetchAndAccept(front(at), id, mirrorTrust).decision.accepted
+
+  test "an answer of unavailable is a refusal, never an absence":
+    discard started("strict-client", @[])
+    let f = front(root / "strict-client")
+    var gone = ""
+    let sometimes = proc (path: string): (int, seq[byte]) =
+      if gone.len > 0 and gone in path: (503, @[]) else: f(path)
+    # A release page would otherwise forget that the release is superseded.
+    discard viewFor(sometimes, id, upstreamTrust, "x86_64-linux")
+    for path in ["/v1/name/", "/v1/policy/", "/v1/checkpoint/"]:
+      checkpoint path
+      gone = path
+      check refusal(proc () =
+        discard viewFor(sometimes, id, upstreamTrust, "x86_64-linux")) != "none"
+    # A sync would otherwise keep it as evidence of a split view.
+    gone = ""
+    let sync = newMirrorSync(sometimes, upstreamTrust, root / "strict-client-mirror")
+    check sync.sync() == soSynced
+    let reg = newRegistrar(cfgOf(root / "strict-client"), upstreamKey)
+    doAssert reg.addPolicyStatement(misleading[0])
+    discard reg.tick()
+    gone = "/v1/consistency/"
+    check "unavailable" in refusal(proc () = discard sync.sync())
+    check sync.evidence.len == 0
+    gone = ""
+    check sync.sync() == soSynced
+
+  test "over HTTP a mirror is unavailable until its sync has confirmed it":
+    let at = root / "strict-http"
+    let f = upstreamWith("strict-http-upstream", misleading)
+    var mi = startDouble(at, mirrorKey, policyKeys = policyKeys, policyThreshold = 2, mirror = true)
+    defer: mi.stopDouble()
+    let miF = httpFetch(mi.readBase)
+    let (status, body) = miF("/v1/checkpoint/latest")
+    check status == 503
+    check strOf(body) == "unavailable, refilling"
+    check miF("/v1/nothing/here")[0] == 404
+    check newMirrorSync(f, upstreamTrust, at).sync() == soSynced
+    check miF.waitFor200("/v1/release/" & toHex(id))
+    check fetchAndAccept(miF, id, mirrorTrust).decision.reason == rrBlockedByPolicy
+
+  test "a registry that is no mirror needs no confirmation":
+    discard started("strict-ordinary", misleading)
+    let reg = newRegistrar(cfgOf(root / "strict-ordinary"), upstreamKey)
+    check front(root / "strict-ordinary")("/v1/checkpoint/latest")[0] == 200
+    discard reg.tick()
+    check front(root / "strict-ordinary")("/v1/checkpoint/latest")[0] == 200
+    check heldBackEvents(root / "strict-ordinary") == 0
 
   test "a release is never published before a block that came with it":
     # A mirror's sync hands over the policy first and then the releases.

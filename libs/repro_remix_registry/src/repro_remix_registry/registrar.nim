@@ -74,6 +74,13 @@ type
     policyInbox*: string
       ## Interior-only directory the policy service drops quorum-signed
       ## policy statements into. Never reachable from the Edge.
+    mirror*: bool
+      ## This registry is a mirror: it serves nothing until its sync has
+      ## confirmed that its log holds the upstream's policy statements in
+      ## the upstream's order, and it has logged the rest of them. Also assumed when `mirrorDir` holds a sync's
+      ## files, so only a mirror's first start depends on it.
+    mirrorDir*: string
+      ## Interior-only directory in which a mirror's sync keeps its files.
     policyKeys*: seq[Digest32]
     policyThreshold*: int
     checkpointRefreshSeconds*: int64
@@ -107,6 +114,13 @@ type
     records: seq[seq[byte]]
     unplaced: seq[string]
       ## Files in the policy inbox that were reported for having no place.
+    refusedPolicy: seq[string]
+      ## Files in a mirror's policy inbox that were reported as refused.
+    policyLoaded: int
+      ## One past the last policy statement that this process found in the
+      ## log at its start, and so didn't log in order itself.
+    heldFor: string
+      ## Why nothing is served, as last reported.
     kinds: seq[RecordKind]
     byIdentity: Table[Digest32, int]
     manifests: Table[Digest32, Manifest]
@@ -310,6 +324,71 @@ proc bundleFor(r: Registrar; id: Digest32): seq[byte] =
       refuse(rrBound, "the release's evidence does not fit in one bundle")
   writeBundle(entries)
 
+proc isMirror(r: Registrar): bool =
+  if r.cfg.mirror: return true
+  if r.cfg.mirrorDir.len == 0: return false
+  for name in [MirrorConfirmedFile, MirrorStoppedFile, UpstreamCheckpointFile]:
+    if fileExists(r.cfg.mirrorDir / name): return true
+  false
+
+proc whyHeldBack(r: Registrar; awaited: var seq[string]): string =
+  ## Why this registry may not serve its log now; empty if it may, once it
+  ## has logged the `awaited` statements. Whether a later statement lifts a
+  ## block depends on their order, so a mirror serves nothing while the
+  ## order in its log isn't confirmed.
+  if not r.isMirror: return ""
+  if fileExists(r.cfg.mirrorDir / MirrorStoppedFile):
+    return "stopped: " & readFile(r.cfg.mirrorDir / MirrorStoppedFile)
+  let path = r.cfg.mirrorDir / MirrorConfirmedFile
+  if not fileExists(path): return "no sync has confirmed this mirror's log yet"
+  let lines = readFile(path).splitLines
+  let confirmed = try: parseInt(lines[0]) except ValueError: -1
+  awaited = lines[1 .. ^1]
+  if confirmed < 0 or confirmed > r.log.size:
+    return "the confirmation is not of this log"
+  if r.policyLoaded > confirmed:
+    return "the log holds policy statements since the last confirmation"
+  ""
+
+proc logged(r: Registrar; hex: string): bool =
+  if hex.len != 64 or not hex.allCharsInSet(HexDigits): return false
+  var id: Digest32
+  for i in 0 ..< 32: id[i] = byte(parseHexInt(hex[2 * i .. 2 * i + 1]))
+  id in r.byIdentity
+
+proc whyIncomplete(r: Registrar; awaited: seq[string]): string =
+  ## A release is never served without a block that its upstream had when
+  ## the sync took it, whatever kept the block out of the log.
+  for id in awaited:
+    if not r.logged(id): return "the upstream's policy statement " & id & " isn't logged"
+  ""
+
+proc holdBack(r: Registrar; reason: string) =
+  ## Serve nothing. The read front looks for the marker first; `current` is
+  ## put aside too, for a front that doesn't know the marker. It is kept,
+  ## because the next generation takes the earlier checkpoints from it.
+  if not fileExists(r.cfg.publishDir / HeldBackFile):
+    writeFile(r.cfg.publishDir / HeldBackFile, "")
+  if symlinkExists(r.cfg.publishDir / "current"):
+    moveFile(r.cfg.publishDir / "current", r.cfg.publishDir / HeldBackGeneration)
+  r.dirty = true                         # publish as soon as that is allowed
+  if reason != r.heldFor:
+    r.heldFor = reason
+    r.capture("mirror-held-back", reason, @[])
+
+proc serveAgain(r: Registrar) =
+  ## After a publication: take away what `holdBack` left.
+  r.heldFor = ""
+  if symlinkExists(r.cfg.publishDir / HeldBackGeneration):
+    removeFile(r.cfg.publishDir / HeldBackGeneration)
+  if fileExists(r.cfg.publishDir / HeldBackFile):
+    removeFile(r.cfg.publishDir / HeldBackFile)
+
+proc lastGeneration(r: Registrar): string =
+  ## The link to the generation published last, also while it is held back.
+  result = r.cfg.publishDir / "current"
+  if not symlinkExists(result): result = r.cfg.publishDir / HeldBackGeneration
+
 proc publish(r: Registrar) =
   ## Push everything the read front serves for the current tree size.
   ##
@@ -406,9 +485,9 @@ proc publish(r: Registrar) =
   r.publishFile("v1/checkpoint/" & $size, cpBytes)
   r.publishFile("v1/checkpoint/latest", cpBytes)
   # Earlier checkpoints and consistency proofs stay servable.
-  let prevCurrent = r.cfg.publishDir / "current"
-  if symlinkExists(prevCurrent):
-    let prevGen = r.cfg.publishDir / expandSymlink(prevCurrent)
+  let previous = r.lastGeneration
+  if symlinkExists(previous):
+    let prevGen = r.cfg.publishDir / expandSymlink(previous)
     for sub in ["v1/checkpoint", "v1/consistency", "v1/index", "v1/policy",
                 "v1/keys", "v1/owners"]:
       if dirExists(prevGen / sub):
@@ -420,7 +499,7 @@ proc publish(r: Registrar) =
   let link = r.cfg.publishDir / ("current.tmp-" & $getCurrentProcessId())
   if symlinkExists(link): removeFile(link)
   createSymlink(genName, link)
-  moveFile(link, prevCurrent)            # rename(2): atomic replace
+  moveFile(link, r.cfg.publishDir / "current")   # rename(2): atomic replace
   # Keep the newest generations so a reader mid-request on an older one
   # can finish; drop the rest.
   r.generations.add genName
@@ -477,6 +556,7 @@ proc reload(r: Registrar) =
       let st = if isCommittedKind(env.body): committedStatement(env)
                else: decodeStatement(env.body)
       if st.kind == skYank: inc r.yankCount
+      if st.kind in PolicyKinds: r.policyLoaded = pos + 1
       case st.kind
       of skPublication:
         r.statements.mgetOrPut(st.subject, @[]).add pos
@@ -502,7 +582,7 @@ proc reload(r: Registrar) =
   r.dirty = r.records.len > 0
   # The sizes signed before: whoever holds one of those checkpoints asks for
   # the proof that this log extends it, and takes its absence for a split.
-  let signed = r.cfg.publishDir / "current" / "v1" / "checkpoint"
+  let signed = r.lastGeneration / "v1" / "checkpoint"
   if dirExists(signed):
     for kind, path in walkDir(signed):
       let name = path.extractFilename
@@ -528,6 +608,11 @@ proc newRegistrar*(cfg: RegistrarConfig; logKey: PeerKeypair): Registrar =
   result = Registrar(cfg: c, spool: initSpool(c.spoolDir), logKey: logKey)
   result.reload()
   result.spool.recoverClaimed()
+  if fileExists(c.publishDir / HeldBackFile): result.dirty = true
+  var awaited: seq[string]
+  var reason = result.whyHeldBack(awaited)
+  if reason.len == 0: reason = result.whyIncomplete(awaited)
+  if reason.len > 0: result.holdBack(reason)
 
 proc appendRecord(r: Registrar; env: Envelope): uint64 =
   let bytes = encodeEnvelope(env)
@@ -882,13 +967,18 @@ proc drainPolicyInbox(r: Registrar) =
   ## Log what is in the inbox, in the order that the file names give. A file
   ## whose name gives none is left where it is and reported: whether a later
   ## statement lifts a block depends on the order, so none is guessed. A
-  ## mirror's sync fetches such a statement again.
+  ## mirror's sync fetches such a statement again. A mirror also stops at a
+  ## statement that it refuses and keeps it: if a later one were logged, the
+  ## order would be lost for good.
   if r.cfg.policyInbox.len == 0 or not dirExists(r.cfg.policyInbox): return
+  let mirror = r.isMirror
   proc waiting(): seq[string] =
     for kind, path in walkDir(r.cfg.policyInbox):
       if kind != pcFile or not path.endsWith(".stmt"): continue
-      if path.extractFilename.hasPlace: result.add path
-      elif path notin r.unplaced:
+      if path.extractFilename.hasPlace:
+        result.add path
+        continue
+      if path notin r.unplaced:
         r.unplaced.add path
         r.capture("policy-without-place", path.extractFilename, bytesOf(readFile(path)))
     result.sort(cmp)
@@ -902,22 +992,38 @@ proc drainPolicyInbox(r: Registrar) =
     try:
       discard r.addPolicyStatement(decodeEnvelope(bytesOf(readFile(path))))
     except RemixError as e:
-      r.capture("policy-refused", $e.reason, bytesOf(readFile(path)))
+      if path notin r.refusedPolicy:
+        if mirror: r.refusedPolicy.add path
+        r.capture("policy-refused", $e.reason, bytesOf(readFile(path)))
+      if mirror: break
     removeFile(path)
 
 proc tick*(r: Registrar): seq[Outcome] =
   ## Claim and process every delivered message, then publish once.
   ## Releases still waiting for blobs are retried first, then new
   ## messages; a release that only lacks blobs is deferred, not refused,
-  ## until `MaxDeferTicks` pass.
-  inc r.ticks
+  ## until `MaxDeferTicks` pass. A mirror whose log isn't confirmed, or
+  ## lacks a statement of its upstream's, takes in no release and serves
+  ## nothing.
   # The spool is looked at before the policy inbox: a mirror's sync hands
   # over the policy first, so a release that is seen here has its block in
   # the inbox already. The other way around, a release could be published
   # one tick before the block that came with it.
   let submitted = r.spool.pending
+  # Between the two for the same reason: a sync hands over the policy, then
+  # says what has to be logged, then hands over the releases.
+  var awaited: seq[string]
+  let reason = r.whyHeldBack(awaited)
+  if reason.len > 0:
+    r.holdBack(reason)
+    return
+  inc r.ticks
   if r.cfg.betweenLooks != nil: r.cfg.betweenLooks()
   r.drainPolicyInbox()
+  let incomplete = r.whyIncomplete(awaited)
+  if incomplete.len > 0:
+    r.holdBack(incomplete)
+    return
   var waiting = r.deferred
   r.deferred = @[]
   var work: seq[(string, seq[byte], int)]
@@ -973,6 +1079,7 @@ proc tick*(r: Registrar): seq[Outcome] =
   if r.dirty:
     try:
       r.publish()
+      r.serveAgain()
       r.dirty = false
     except CatchableError as e:
       # The previous generation stays current; the fault is evidence.

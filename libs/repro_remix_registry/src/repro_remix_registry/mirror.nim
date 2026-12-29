@@ -34,8 +34,12 @@ type
     upstreamTrust*: TrustConfig
     spool: Spool
     policyInbox: string
+    interior: string
+      ## Where the sync tells the mirror's registrar whether the log is right.
     logDir: string
       ## The mirror's own log, as its registrar keeps it on disk.
+    upstreamPolicy: seq[Digest32]
+      ## The policy statements of the upstream's checkpoint, in its order.
     loggedPolicy: seq[Digest32]
     logRead: int
       ## The policy statements among the first `logRead` records of it.
@@ -64,7 +68,8 @@ proc newMirrorSync*(upstream: Fetch; upstreamTrust: TrustConfig;
   result = MirrorSync(upstream: upstream, upstreamTrust: upstreamTrust,
     spool: initSpool(cfg.spoolDir), policyInbox: cfg.policyInbox,
     logDir: mirrorRoot / "interior" / "data" / "log",
-    copyPolicy: true, statePath: mirrorRoot / "interior" / "mirror-upstream-checkpoint")
+    interior: mirrorRoot / "interior", copyPolicy: true,
+    statePath: mirrorRoot / "interior" / UpstreamCheckpointFile)
   if fileExists(result.statePath):
     let s = readFile(result.statePath)
     var b = newSeq[byte](s.len)
@@ -75,12 +80,6 @@ proc newMirrorSync*(upstream: Fetch; upstreamTrust: TrustConfig;
 proc deliver(m: MirrorSync; t: MessageType; payload: seq[byte]) =
   discard m.spool.deliver("mirror-sync", encodeMessage(BoundaryMessage(
     msgType: t, intake: "mirror-sync", rateKey: "mirror-sync", payload: payload)))
-
-proc must(f: Fetch; path: string): seq[byte] =
-  let (status, body) = f(path)
-  if status != 200:
-    refuse(rrMissingBlob, "upstream returned " & $status & " for " & path)
-  body
 
 proc readLoggedPolicy(m: MirrorSync) =
   ## Take in what the mirror's registrar has logged since the last look.
@@ -96,6 +95,36 @@ proc readLoggedPolicy(m: MirrorSync) =
       m.loggedPolicy.add statementId(env)
     inc m.logRead
 
+proc tell(m: MirrorSync; name, text: string) =
+  writeFile(m.interior / (name & ".tmp"), text)
+  moveFile(m.interior / (name & ".tmp"), m.interior / name)
+
+proc confirmLog(m: MirrorSync; logged: int) =
+  ## Tell the registrar that the records read so far hold the first `logged`
+  ## of the upstream's policy statements in the upstream's order, and which
+  ## ones it has to log before it serves.
+  var text = $m.logRead
+  for id in m.upstreamPolicy[logged .. ^1]: text.add "\n" & toHex(id)
+  let path = m.interior / MirrorConfirmedFile
+  if not fileExists(path) or readFile(path) != text: m.tell(MirrorConfirmedFile, text)
+
+proc checkOrder(m: MirrorSync): int =
+  ## How many of the upstream's policy statements the mirror has logged. If
+  ## they are not the beginning of the upstream's list, that is final for
+  ## this log: the registrar is told to serve nothing more from it.
+  m.readLoggedPolicy()
+  # The mirror's operator can have logged statements of its own besides.
+  let upstreams = toHashSet(m.upstreamPolicy)
+  let logged = m.loggedPolicy.filterIt(it in upstreams)
+  for i, id in logged:
+    if m.upstreamPolicy[i] != id:
+      let why = "the mirror's log doesn't hold the upstream's policy statements in the " &
+        "upstream's order, first at " & toHex(id) & ", so nothing is mirrored or served; " &
+        "the mirror has to be filled again from an empty folder"
+      m.tell(MirrorStoppedFile, why)
+      refuse(rrForbiddenContent, why)
+  logged.len
+
 proc carryPolicy(m: MirrorSync; size: int) =
   ## Hand the policy statements of the upstream's checkpoint at `size` to
   ## the mirror's registrar, each with its position in the upstream's log.
@@ -103,7 +132,9 @@ proc carryPolicy(m: MirrorSync; size: int) =
   ## mirror's log must hold them in the upstream's: what it has logged has
   ## to be the beginning of the upstream's list. If it isn't, nothing is
   ## mirrored, because a log can't be put in order afterwards.
-  if not m.copyPolicy: return
+  if not m.copyPolicy:
+    m.confirmLog(0)                      # the dishonest mirror's lie
+    return
   # The snapshot is verified: each position is proven against the checkpoint.
   let policy = committedPolicyAt(fetchPolicySnapshot(m.upstream, m.upstreamTrust, size))
   # The registrar refuses what this version can't read and what its policy
@@ -116,29 +147,26 @@ proc carryPolicy(m: MirrorSync; size: int) =
       refuse(e.reason, "this mirror can't confirm the upstream's committed statement " &
         toHex(statementId(p)) & ", so nothing is mirrored; the upstream may have a newer " &
         "version or newer policy keys: " & e.msg)
-  let order = policy.mapIt(statementId(it[0]))
+  m.upstreamPolicy = policy.mapIt(statementId(it[0]))
   # An earlier version named the files after the statement alone. Those are
   # fetched again.
-  for id in order: removeFile(m.policyInbox / (toHex(id) & ".stmt"))
-  m.readLoggedPolicy()
-  # The mirror's operator can have logged statements of its own besides.
-  let upstreams = toHashSet(order)
-  let logged = m.loggedPolicy.filterIt(it in upstreams)
-  for i, id in logged:
-    if order[i] != id:
-      refuse(rrForbiddenContent, "the mirror's log doesn't hold the upstream's policy " &
-        "statements in the upstream's order, first at " & toHex(id) & ", so nothing is " &
-        "mirrored; the mirror has to be filled again from an empty log")
-  for (p, position) in policy[logged.len .. ^1]:
+  for id in m.upstreamPolicy: removeFile(m.policyInbox / (toHex(id) & ".stmt"))
+  let logged = m.checkOrder()
+  for (p, position) in policy[logged .. ^1]:
     let bytes = encodeEnvelope(p)
     var s = newString(bytes.len)
     for i, b in bytes: s[i] = char(b)
     let name = policyFileName(position, statementId(p))
     writeFile(m.policyInbox / (name & ".tmp"), s)
     moveFile(m.policyInbox / (name & ".tmp"), m.policyInbox / name)
-  m.policySettled = logged.len == policy.len
+  m.policySettled = logged == policy.len
+  # Before any release is handed over: the registrar takes none in until it
+  # has logged what this names.
+  m.confirmLog(logged)
 
 proc sync*(m: MirrorSync): SyncOutcome =
+  let stopped = m.interior / MirrorStoppedFile
+  if fileExists(stopped): refuse(rrForbiddenContent, readFile(stopped))
   let cpEnv = decodeEnvelope(m.upstream.must("/v1/checkpoint/latest"))
   let cp = verifyCheckpoint(cpEnv, m.upstreamTrust.logKeys)
   if cp.treeSize > uint64(high(int)):
@@ -157,8 +185,15 @@ proc sync*(m: MirrorSync): SyncOutcome =
       # The last round's statements may not be logged yet, or an earlier
       # version may have left them without their places.
       if not m.policySettled: m.carryPolicy(int(cp.treeSize))
+      elif m.copyPolicy:
+        # What the mirror's operator logged since is confirmed too.
+        m.confirmLog(m.checkOrder())
       return soNothingNew
     let (status, body) = m.upstream("/v1/consistency/" & $last.treeSize & "/" & $cp.treeSize)
+    # An upstream that is away has not shown another history.
+    if status notin [200, 404]:
+      refuse(rrMissingBlob, "the upstream is unavailable for now: it returned " & $status &
+        " for a consistency proof")
     var ok = false
     if status == 200:
       let (_, _, path) = decodeProof(body)

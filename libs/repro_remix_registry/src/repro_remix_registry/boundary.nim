@@ -18,6 +18,18 @@ import ssz_serialization
 import repro_remix
 
 const
+  HeldBackFile* = "unavailable"
+    ## In the publish directory: the read front answers 503 while it exists.
+  HeldBackText* = "unavailable, refilling"
+  HeldBackGeneration* = "held-back"
+    ## In the publish directory: what `current` was before.
+  UpstreamCheckpointFile* = "mirror-upstream-checkpoint"
+  MirrorConfirmedFile* = "mirror-confirmed"
+    ## From a mirror's sync to its registrar. The first line says how many
+    ## records of the mirror's log hold the upstream's policy statements in
+    ## its order; each further line names one that is still to be logged.
+  MirrorStoppedFile* = "mirror-stopped"
+    ## The same way: the order is wrong, and why. Final for that log.
   MaxMessageBytes* = 512 * 1024 * 1024 + 64 * 1024
     ## The largest payload any type admits (a maximal blob) plus framing.
   MaxReportTextBytes* = 4096

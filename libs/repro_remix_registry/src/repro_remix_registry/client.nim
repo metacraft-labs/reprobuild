@@ -50,8 +50,12 @@ proc submit*(intakeBase, kind: string; payload: openArray[byte]): (int, string) 
   finally:
     c.close()
 
-proc must(fetch: Fetch; path: string): seq[byte] =
+proc must*(fetch: Fetch; path: string): seq[byte] =
+  ## What is served at `path`; any other answer than 200 is a refusal.
   let (status, body) = fetch(path)
+  if status == 503:
+    refuse(rrMissingBlob, "the registry is unavailable for now, so nothing is known about " &
+      path & "; it may be refilling")
   if status != 200:
     refuse(rrMissingBlob, "read front returned " & $status & " for " & path)
   body
@@ -400,5 +404,7 @@ proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
   if status == 200:
     let history = decodeNameFile(names)
     result.superseded = history.len > 0 and history[0] != release
+  elif status != 404:
+    refuse(rrMissingBlob, "read front returned " & $status & " for the history of " & m.remixName)
   if m.platforms.len > 0 and localPlatform notin m.platforms:
     result.incompatibleAxis = "platform"
