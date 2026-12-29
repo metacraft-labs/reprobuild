@@ -7,7 +7,7 @@
 ## thread owns its own async dispatcher, so callers — tests, the CLI, a UI
 ## under development — use ordinary blocking HTTP against the two ports.
 
-import std/[asyncdispatch, atomics, os]
+import std/[asyncdispatch, atomics, os, times]
 
 import repro_remix
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
@@ -26,6 +26,7 @@ type
     extraReserved: seq[string]
     policyKeys: seq[Digest32]
     policyThreshold: int
+    mirror: bool
     ports: ptr Channel[(int, int)]
     stop: ptr Atomic[bool]
 
@@ -39,6 +40,7 @@ type
 proc dirs*(root: string): RegistrarConfig =
   RegistrarConfig(dataDir: root / "interior" / "data",
     policyInbox: root / "interior" / "policy-inbox",
+    mirrorDir: root / "interior",
     publishDir: root / "edge-read" / "published",
     spoolDir: root / "boundary" / "spool",
     captureDir: root / "evidence")
@@ -50,6 +52,7 @@ proc doubleMain(a: DoubleArgs) {.thread.} =
     cfg.extraReserved = a.extraReserved
     cfg.policyKeys = a.policyKeys
     cfg.policyThreshold = a.policyThreshold
+    cfg.mirror = a.mirror
     let key = PeerKeypair(privateKey: a.privateKey, publicKey: a.publicKey)
     let reg = newRegistrar(cfg, key)
     let intake = newIntake(initSpool(cfg.spoolDir), "intake-0")
@@ -72,7 +75,8 @@ proc doubleMain(a: DoubleArgs) {.thread.} =
 
 proc startDouble*(root: string; logKey: PeerKeypair; tickMs = 20;
                   ratePerMinute = 0; extraReserved: seq[string] = @[];
-                  policyKeys: seq[Digest32] = @[]; policyThreshold = 1): DoubleHandle =
+                  policyKeys: seq[Digest32] = @[]; policyThreshold = 1;
+                  mirror = false): DoubleHandle =
   result.root = root
   result.ports = cast[ptr Channel[(int, int)]](allocShared0(sizeof(Channel[(int, int)])))
   result.ports[].open()
@@ -81,11 +85,13 @@ proc startDouble*(root: string; logKey: PeerKeypair; tickMs = 20;
   createThread(result.thread[], doubleMain, DoubleArgs(root: root,
     privateKey: logKey.privateKey, publicKey: logKey.publicKey,
     tickMs: tickMs, ratePerMinute: ratePerMinute, extraReserved: extraReserved,
-    policyKeys: policyKeys, policyThreshold: policyThreshold,
+    policyKeys: policyKeys, policyThreshold: policyThreshold, mirror: mirror,
     ports: result.ports, stop: result.stop))
   let (i, r) = result.ports[].recv()
   result.intakePort = i
   result.readPort = r
+
+var lastPlace {.threadvar.}: uint64
 
 proc dropPolicy*(h: DoubleHandle; env: Envelope) =
   ## What the policy service does: drop a quorum-signed statement into the
@@ -95,9 +101,11 @@ proc dropPolicy*(h: DoubleHandle; env: Envelope) =
   let bytes = encodeEnvelope(env)
   var s = newString(bytes.len)
   for i, b in bytes: s[i] = char(b)
-  let name = toHex(statementId(env))
+  # Statements are logged in the order in which they were dropped.
+  lastPlace = max(lastPlace + 1, uint64(epochTime() * 1e6))
+  let name = policyFileName(lastPlace, statementId(env))
   writeFile(inbox / (name & ".tmp"), s)
-  moveFile(inbox / (name & ".tmp"), inbox / (name & ".stmt"))
+  moveFile(inbox / (name & ".tmp"), inbox / name)
 
 proc intakeBase*(h: DoubleHandle): string = "http://127.0.0.1:" & $h.intakePort
 proc readBase*(h: DoubleHandle): string = "http://127.0.0.1:" & $h.readPort

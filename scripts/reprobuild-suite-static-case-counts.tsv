@@ -1376,7 +1376,7 @@ libs/repro_remix/tests/t_remix_signature_transparency_and_revocation.nim	nim	14
 libs/repro_remix/tests/t_remix_statement_table.nim	nim	16
 libs/repro_remix/tests/t_remix_transparency_and_key_log_edges.nim	nim	16
 libs/repro_remix/tests/t_remix_witnesses_and_mirror_origin.nim	nim	7
-libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim	nim	8
+libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim	nim	30
 libs/repro_remix_registry/tests/t_remix_fixture_ecosystem_states.nim	nim	1
 libs/repro_remix_registry/tests/t_remix_page_and_gate_agree_on_blocked.nim	nim	6
 libs/repro_remix_registry/tests/t_remix_registry_boundary_and_authorship.nim	nim	5

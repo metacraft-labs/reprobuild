@@ -50,8 +50,12 @@ proc submit*(intakeBase, kind: string; payload: openArray[byte]): (int, string) 
   finally:
     c.close()
 
-proc must(fetch: Fetch; path: string): seq[byte] =
+proc must*(fetch: Fetch; path: string): seq[byte] =
+  ## What is served at `path`; any other answer than 200 is a refusal.
   let (status, body) = fetch(path)
+  if status == 503:
+    refuse(rrMissingBlob, "the registry is unavailable for now, so nothing is known about " &
+      path & "; it may be refilling")
   if status != 200:
     refuse(rrMissingBlob, "read front returned " & $status & " for " & path)
   body
@@ -126,12 +130,18 @@ proc fetchPolicySnapshot*(fetch: Fetch; trust: TrustConfig; size = -1): Security
   result = fetchEvidence(fetch, cpSize, @[])
   discard verifySecurityState(result, trust)
 
-proc committedPolicy*(ev: SecurityEvidence): seq[Envelope] =
-  ## The quorum-kind policy statements among the committed records.
+proc committedPolicyAt*(ev: SecurityEvidence): seq[(Envelope, uint64)] =
+  ## The quorum-kind policy statements among the committed records, each
+  ## with its position in the log, in the order of the log.
   for rec in ev.committed:
     let env = decodeEnvelope(rec.envelopeBytes)
     if env.recordKind == rkStatement and committedStatement(env).kind in PolicyKinds:
-      result.add env
+      result.add (env, rec.index)
+  result.sort(proc (a, b: (Envelope, uint64)): int = cmp(a[1], b[1]))
+
+proc committedPolicy*(ev: SecurityEvidence): seq[Envelope] =
+  ## The same statements without their positions.
+  for (env, _) in ev.committedPolicyAt: result.add env
 
 proc exportOffline*(fetch: Fetch; release: Digest32; trust: TrustConfig): seq[byte] =
   ## One self-contained file with the evidence closure of the release
@@ -394,5 +404,7 @@ proc viewFor*(fetch: Fetch; release: Digest32; trust: TrustConfig;
   if status == 200:
     let history = decodeNameFile(names)
     result.superseded = history.len > 0 and history[0] != release
+  elif status != 404:
+    refuse(rrMissingBlob, "read front returned " & $status & " for the history of " & m.remixName)
   if m.platforms.len > 0 and localPlatform notin m.platforms:
     result.incompatibleAxis = "platform"
