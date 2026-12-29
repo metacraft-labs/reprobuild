@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25196,
-      "suite": 5900
+      "case": 25305,
+      "suite": 5913
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30049,
+      "nim-unittest": 30171,
       "python-pytest": 7,
       "python-unittest": 1037
     },
-    "itemsTotal": 31096,
+    "itemsTotal": 31218,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -587,22 +587,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.25,
-    "caseItemsInCatalog": 25196,
-    "casesAddressableThroughTheSurface": 23856,
+    "caseCoveragePercent": 98.26,
+    "caseItemsInCatalog": 25305,
+    "casesAddressableThroughTheSurface": 23965,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25160,
+    "distinctCaseIdentities": 25269,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3733,
-      "compared": 3744,
+      "agree": 3738,
+      "compared": 3749,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3744,
+    "sourcesAddressableThroughTheSurface": 3749,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3752,
-    "trackedStaticCaseCount": 24280
+    "trackedNimSuiteSources": 3757,
+    "trackedStaticCaseCount": 24389
   },
   "schemaVersion": 2,
   "surface": {
@@ -1011,6 +1011,7 @@
     "libs/repro_cli_support/tests/t_deploy_agent_probe_refuses_without_a_c_compiler.nim",
     "libs/repro_cli_support/tests/t_deploy_agent_realises_add_on_for_its_host_base.nim",
     "libs/repro_cli_support/tests/t_develop_override_records_the_identity_it_replaced.nim",
+    "libs/repro_cli_support/tests/t_directory_notice_is_plain_text.nim",
     "libs/repro_cli_support/tests/t_direnv_stand_down.nim",
     "libs/repro_cli_support/tests/t_dss10_early_attribute_read_refuses_by_name.nim",
     "libs/repro_cli_support/tests/t_dss72_external_registrar_protocol.nim",
@@ -1023,6 +1024,7 @@
     "libs/repro_cli_support/tests/t_every_refusal_reaches_the_sink.nim",
     "libs/repro_cli_support/tests/t_f5_the_session_minted_record_merges_without_losing_rows.nim",
     "libs/repro_cli_support/tests/t_force_pushes_records_survive_a_torn_write.nim",
+    "libs/repro_cli_support/tests/t_git_hooks_install_no_pinned_compiler.nim",
     "libs/repro_cli_support/tests/t_h2_reads_every_committed_solve_file.nim",
     "libs/repro_cli_support/tests/t_hcr_support_profile_follows_the_host.nim",
     "libs/repro_cli_support/tests/t_home_export_ignores_host_local_lock.nim",
@@ -1085,6 +1087,7 @@
     "libs/repro_cli_support/tests/t_test_counts_line.nim",
     "libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim",
     "libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim",
+    "libs/repro_cli_support/tests/t_unasked_commands_take_pins_only_from_an_allowed_project.nim",
     "libs/repro_cli_support/tests/t_version_verb_realizes_no_pinned_toolchain.nim",
     "libs/repro_cli_support/tests/t_w2_activation_surfaces_declare_producer_ops.nim",
     "libs/repro_cli_support/tests/t_w2_dev_env_producer_pin_binding.nim",
@@ -2512,6 +2515,7 @@
     "tests/e2e/dev-env/t_e2e_dev_env_runquota_queue_is_loud_and_bounded.nim",
     "tests/e2e/dev-env/t_e2e_develop_overrides_activity.nim",
     "tests/e2e/dev-env/t_e2e_hooks_shell_direnv.nim",
+    "tests/e2e/dev-env/t_e2e_native_shell_hook_asks_before_activating.nim",
     "tests/e2e/dev-env/t_e2e_native_shell_hooks.nim",
     "tests/e2e/dev-env/t_e2e_nf4_flake_dev_shell.nim",
     "tests/e2e/dev-env/t_e2e_no_runquota_build_realizes_run_edge_dev_env_unadmitted.nim",
@@ -3556,6 +3560,7 @@
     "tests/integration/t_projects_add_writes_and_pushes_manifest.nim",
     "tests/integration/t_prompt_cache_is_its_own_file_and_marks_staleness.nim",
     "tests/integration/t_prompt_prints_no_workspace_notices.nim",
+    "tests/integration/t_prompt_shows_the_branch_as_text.nim",
     "tests/integration/t_protocol_document_survives_suite_body_echo.nim",
     "tests/integration/t_provider_compile_follows_the_recipe.nim",
     "tests/integration/t_provider_compile_key_ignores_the_callers_shell.nim",

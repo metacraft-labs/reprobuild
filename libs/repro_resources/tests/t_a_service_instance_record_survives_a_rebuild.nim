@@ -9,7 +9,7 @@
 ##   * `registeredServiceInstances` lists the rebuilt entries sorted by
 ##     address, so two rebuilds of the same store list them alike.
 
-import std/[os, strutils, tempfiles, unittest]
+import std/[json, os, strutils, tempfiles, unittest]
 
 import repro_project_dsl
 import repro_resources
@@ -27,7 +27,8 @@ proc recordFor(identity: string): ServiceInstanceRecord =
       processIdentity: "proc:" & identity,
       command: @["/bin/" & identity, "--serve"],
       workingDir: "/srv/" & identity,
-      outputLog: "/store/" & identity & "/instance-output.log"),
+      outputLog: "/store/" & identity & "/instance-output.log",
+      readinessPriorMarker: "1:2:3.4/1:2:3.4"),
     startedByHolder: "holder:" & identity, startedAtUnix: 1_900_000_000)
 
 proc alwaysUnknown(processIdentity: string): ServiceInstanceLiveness =
@@ -45,8 +46,19 @@ suite "a service instance record survives the store whole":
     check back.process.workingDir == "/srv/com.example.sso"
     check back.process.outputLog ==
       "/store/com.example.sso/instance-output.log"
+    check back.process.readinessPriorMarker == "1:2:3.4/1:2:3.4"
     check back.startedByHolder == "holder:com.example.sso"
     check back.startedAtUnix == 1_900_000_000
+
+  test "a record written before the prior marker was kept still decodes":
+    let rec = recordFor("com.example.sso")
+    let node = parseJson(encodeServiceInstanceAttrs(rec))
+    doAssert node["process"].hasKey("readinessPriorMarker")
+    node["process"].delete("readinessPriorMarker")
+    let back = decodeServiceInstanceAttrs(rec.address,
+      ServiceInstanceAttrsTypeId, $node)
+    check back.process.readinessPriorMarker == ""
+    check back.process.outputLog == rec.process.outputLog
 
   test "a rebuilt registry lists its instances sorted by address":
     let root = createTempDir("instance-rebuild-", "")

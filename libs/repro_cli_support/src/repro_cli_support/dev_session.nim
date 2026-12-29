@@ -13,6 +13,7 @@ import repro_project_dsl                 # ServiceIdentityDef / ServiceScope
 import repro_resources/service_identity  # the (identity, scope, environment) key
 import repro_resources/service_registry  # the snapshot codec + lease words
 import repro_resources/readiness_edge    # D-SS10 (§7.1): the edge's own names
+import repro_resources/readiness_marker  # which file counts as this start's
 import repro_cli_support/service_registrar  # §7.3: the env var a refusal names
 import repro_cli_support/watch
 import repro_cli_support/session_process_owner
@@ -2990,12 +2991,17 @@ proc readinessProbeSatisfied*(url: string): bool =
   except CatchableError:
     false
 
-proc readinessOk(spec: ServiceSpec): bool =
+proc declaresReadinessMarker(spec: ServiceSpec): bool =
+  spec.readinessKind.normalize() in ["fileexists", "file", "path"]
+
+proc readinessOk(spec: ServiceSpec; priorMarker: string): bool =
+  ## `priorMarker` is `readinessMarkerIdentity` of the declared marker as it
+  ## was before this service was started, "" for any other probe.
   case spec.readinessKind.normalize()
   of "", "none":
     true
   of "fileexists", "file", "path":
-    spec.readinessPath.len > 0 and fileExists(extendedPath(spec.readinessPath))
+    readinessMarkerIsFresh(spec.readinessPath, priorMarker)
   of "httpget":
     # DELEGATED rather than duplicated. D-SS10 hands the same predicate
     # to the resource lane as the installed `httpGet` prober, and two
@@ -3075,7 +3081,8 @@ proc sessionHttpReadiness(url: string; deadline: MonoTime;
       statusLine.add(ch)
     return false
 
-proc waitForReadiness(state: var SessionState; index: int): bool =
+proc waitForReadiness(state: var SessionState; index: int;
+                      priorMarker: string): bool =
   let spec = state.services[index].spec
   let process = state.services[index].process
   let stopPath = state.stopRequestPath
@@ -3103,14 +3110,19 @@ proc waitForReadiness(state: var SessionState; index: int): bool =
     if satisfied:
       return true
     if probed and getMonoTime() > deadline:
-      raise newException(IOError, "service readiness timed out for " & spec.name)
+      let stale =
+        if spec.declaresReadinessMarker():
+          describeStaleReadinessMarker(spec.readinessPath, priorMarker)
+        else: ""
+      raise newException(IOError, "service readiness timed out for " &
+        spec.name & (if stale.len > 0: ": " & stale else: ""))
     probed = true
     if spec.readinessKind.normalize() == "httpget":
       satisfied =
         try: sessionHttpReadiness(spec.readinessUrl, deadline, cancelled)
         except CatchableError: false
     else:
-      satisfied = readinessOk(spec)
+      satisfied = readinessOk(spec, priorMarker)
     if not satisfied:
       sleep(50)
 
@@ -3161,6 +3173,12 @@ proc startService(state: var SessionState;
   var childArgs: seq[string] = @[]
   for i in 1 ..< spec.command.len:
     childArgs.add(spec.command[i])
+  # Read before the spawn: whatever marker is there now, this start did not
+  # write it.
+  let priorMarker =
+    if spec.declaresReadinessMarker():
+      readinessMarkerIdentity(spec.readinessPath)
+    else: ""
   let process = startProcess(spec.command[0],
     args = childArgs,
     env = activation.env,
@@ -3172,7 +3190,7 @@ proc startService(state: var SessionState;
   state.services[^1] = runtime
   state.startOrder.add(spec.name)
   state.writeState()
-  if not state.waitForReadiness(state.services.high):
+  if not state.waitForReadiness(state.services.high, priorMarker):
     return false
   runtime.ready = true
   runtime.status = "ready"

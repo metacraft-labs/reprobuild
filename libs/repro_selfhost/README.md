@@ -88,6 +88,17 @@ hand-edited version was that the invented address happened to be absent from
 the store, and the diagnosis a user then got — "that version is not
 installed" — sent them to install the version their edit had invented.
 
+## Which project an unasked command belongs to
+
+Shell hooks and prompts run `shell hook`, `dev-env export`,
+`dev-env deactivate`, `prompt` and `completion`. The engine started first
+decides which allowed project such a command belongs to, and a hand-over keeps
+that decision. `dev-env export` is handed over with the project as its working
+directory. The others read no recipe. The running engine answers them itself,
+unless the pinned release is known to decide the project in the same way
+(`releaseDecidesByProject`). It knows that from the version number, which is all
+a lock says about a release.
+
 ## Pin roots are derived, not declared
 
 `repro_local_store` already had `rkPin` in `RootKind` and nothing used it. A

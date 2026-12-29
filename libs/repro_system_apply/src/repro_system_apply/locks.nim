@@ -11,8 +11,8 @@
 ## risk-#1 callout.
 ##
 ## The lock is wrapped around ``applyTransitions`` + ``recordGeneration``
-## + ``confirmStagedGeneration`` in ``pipeline.nim``. The CLI also
-## exposes it from ``switch`` / ``rollback`` so a concurrent
+## in ``pipeline.nim``. ``switch`` / ``rollback`` / ``confirm`` take it in
+## ``repro_system_rollback``, so a concurrent
 ## ``reproos-rebuild apply`` cannot interleave with a switch-in-progress.
 ##
 ## NOTE: this module DOES NOT re-export the home-scope ``EApplyBusy``

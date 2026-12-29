@@ -43,35 +43,18 @@
 #       WantedBy=multi-user.target
 #   * GRUB's boot-prev fallback is the auto-rollback target on boot
 #     failure. The same kernel + initrd + cmdline that wrote
-#     generation 1 are loaded; the host comes back up, the
-#     reproos-confirm-generation.service unit fires on the
-#     PREVIOUS generation (because staged-next remained at 2 but
-#     /var/lib/reproos/generations/2 became unreachable when its
-#     menuentry failed) and B3's rollback subcommand reconciles
-#     staged-next + the current pointer accordingly.
+#     generation 1 are loaded; the host comes back up and the
+#     reproos-confirm-generation.service unit runs in generation 1
+#     while staged-next still says 2. `confirm` sees which generation
+#     booted and gives generation 2 up
+#     (t_b3_fallback_boot_does_not_confirm.sh).
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPRO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+source "$SCRIPT_DIR/_b3_common.sh"
 
-BIN="$REPRO_ROOT/apps/reproos-rebuild/reproos_rebuild"
-case "$(uname -s)" in
-  CYGWIN*|MINGW*|MSYS*) BIN="$BIN.exe" ;;
-esac
-if [[ ! -x "$BIN" ]]; then
-  (cd "$REPRO_ROOT" && nim c --hints:off --warnings:off \
-    apps/reproos-rebuild/reproos_rebuild.nim >/dev/null)
-fi
-[[ -x "$BIN" ]] || { echo "FAIL: reproos-rebuild binary not built at $BIN"; exit 1; }
-
-WORK="$(mktemp -d -t reproos-b2-boot.XXXXXX)"
+make_workspace b2-boot
 trap 'rm -rf "$WORK"' EXIT
-STATE="$WORK/state"
-BOOT="$WORK/boot"
-RUN="$WORK/run"
-mkdir -p "$STATE" "$BOOT" "$RUN"
-
-CONFIG_A="$REPRO_ROOT/recipes/reproos-sample-config/configuration.nim"
 
 CONFIG_B_DIR="$WORK/cfgB"
 mkdir -p "$CONFIG_B_DIR"
@@ -118,18 +101,12 @@ echo "=== step 1: apply A ==="
 [[ -f "$STATE/staged-next" ]] || { echo "FAIL: staged-next missing after apply A"; exit 1; }
 STAGED="$(cat "$STATE/staged-next" | tr -d '[:space:]')"
 [[ "$STAGED" == "1" ]] || { echo "FAIL: staged-next='$STAGED' expected 1"; exit 1; }
-[[ ! -f "$STATE/current" ]] || { echo "FAIL: current set before first confirm"; exit 1; }
+expect_current "" "before the first confirm"
 
 echo "=== step 2: simulate first successful boot (confirm) ==="
-"$BIN" confirm --state-dir "$STATE"
+confirm_state
 [[ ! -f "$STATE/staged-next" ]] || { echo "FAIL: staged-next not cleared after confirm"; exit 1; }
-[[ -f "$STATE/current" ]] || { echo "FAIL: current not set after first confirm"; exit 1; }
-CUR_BODY="$(cat "$STATE/current" | tr -d '[:space:]')"
-# current points at the generation 1 directory.
-case "$CUR_BODY" in
-  *generations/1|*generations\\1) ;;
-  *) echo "FAIL: current points at '$CUR_BODY', expected .../generations/1"; exit 1 ;;
-esac
+expect_current 1 "after the first confirm"
 
 echo "=== step 3: apply B -> generation 2 staged but not active ==="
 "$BIN" apply --config "$CONFIG_B" --state-dir "$STATE" \
@@ -140,11 +117,7 @@ STAGED="$(cat "$STATE/staged-next" | tr -d '[:space:]')"
 [[ "$STAGED" == "2" ]] || { echo "FAIL: staged-next='$STAGED' expected 2"; exit 1; }
 # current pointer must STILL be at generation 1 (production: until the
 # next successful boot of generation 2).
-CUR_BODY="$(cat "$STATE/current" | tr -d '[:space:]')"
-case "$CUR_BODY" in
-  *generations/1|*generations\\1) ;;
-  *) echo "FAIL: current changed before confirm; got '$CUR_BODY', expected .../generations/1"; exit 1 ;;
-esac
+expect_current 1 "before generation 2 booted"
 
 echo "=== step 4: simulate boot failure (no confirm) ==="
 # Nothing happens. The next apply would still see staged-next = 2 and
@@ -155,12 +128,8 @@ echo "$LIST_OUT" | grep -E '\*[[:space:]]+generation 1' >/dev/null \
   || { echo "FAIL: list output does not mark generation 1 as current"; exit 1; }
 
 echo "=== step 5: simulate successful boot of generation 2 ==="
-"$BIN" confirm --state-dir "$STATE"
+confirm_state
 [[ ! -f "$STATE/staged-next" ]] || { echo "FAIL: staged-next not cleared after second confirm"; exit 1; }
-CUR_BODY="$(cat "$STATE/current" | tr -d '[:space:]')"
-case "$CUR_BODY" in
-  *generations/2|*generations\\2) ;;
-  *) echo "FAIL: current points at '$CUR_BODY' after second confirm, expected .../generations/2"; exit 1 ;;
-esac
+expect_current 2 "after the second confirm"
 
 echo "PASS: t_b2_boot_after_apply.sh (simulated; real Hyper-V boot deferred to B3)"

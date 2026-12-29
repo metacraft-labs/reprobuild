@@ -41,6 +41,12 @@ proc writeTmpConfig(dir, body: string): string =
   writeFile(p, body)
   p
 
+proc bootStaged(state: string): ConfirmResult =
+  ## What a later boot of the staged generation does.
+  let staged = stagedNextPathFor(state)
+  let n = if fileExists(staged): parseInt(readFile(staged).strip()) else: 0
+  confirmStagedGeneration(state, RunningBoot(generation: n, bootId: "a later boot"))
+
 let baselineConfig = readFile(SampleConfigPath)
 
 # A second config that adds one Tier-1 package (`tmux`) and one new
@@ -396,7 +402,7 @@ suite "B2 boot-failure-recovery wiring (simulated)":
     let rec = planApplyRecord(cfg, opts)
     check fileExists(rec.stagedNextPath)
     check readCurrentGeneration(state) == 0
-    let outcome = confirmStagedGeneration(state)
+    let outcome = bootStaged(state)
     check outcome.promoted
     check outcome.generationNumber == 1
     check not fileExists(rec.stagedNextPath)
@@ -404,7 +410,7 @@ suite "B2 boot-failure-recovery wiring (simulated)":
 
   test "confirm without staged-next is a no-op":
     let state = freshStateDir("confirm-noop")
-    let outcome = confirmStagedGeneration(state)
+    let outcome = bootStaged(state)
     check not outcome.promoted
     check readCurrentGeneration(state) == 0
 
@@ -417,7 +423,7 @@ suite "B2 boot-failure-recovery wiring (simulated)":
     opts.runtimeDir = state / "run"
     opts.activationTimestamp = 1_700_000_000
     let rec1 = planApplyRecord(cfg1, opts)
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     check readCurrentGeneration(state) == 1
     # Apply a second generation. The "current" pointer should STILL be
     # generation 1 until confirm is called (simulating: reboot has not
@@ -446,7 +452,7 @@ suite "B2 boot-failure-recovery wiring (simulated)":
     check "/generations/1/boot/vmlinuz" in bpRest or
           "\\generations\\1\\boot\\vmlinuz" in bpRest
     # Simulate "successful boot of generation 2" by calling confirm:
-    discard confirmStagedGeneration(state)
+    discard bootStaged(state)
     check readCurrentGeneration(state) == 2
 
   test "boot-prev entry is duplicated newest-2 menuentry":

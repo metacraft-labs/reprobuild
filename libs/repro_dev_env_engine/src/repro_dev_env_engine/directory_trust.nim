@@ -17,6 +17,8 @@
 ## A record without line 2 (written by an older `repro allow`) is stale and
 ## does not trust anything.
 import std/[os, strutils, algorithm, sets]
+when defined(posix):
+  import std/posix
 import blake3
 import ./cache_key
 
@@ -29,6 +31,53 @@ const RecipeKey = "recipe="
 
 proc hexDigest(data: string): string =
   blake3.digest(data).toHex()
+
+proc readRegularFile(path: string): tuple[found: bool; content: string] =
+  ## The content of the regular file at ``path`` (symlinks followed);
+  ## ``found`` is false when nothing is there. Anything else that is there, a
+  ## directory or a named pipe, raises ``IOError``, and so does a file that
+  ## cannot be read. Never waits: a named pipe nobody writes to would block a
+  ## plain open for ever, and shell hooks run this at every prompt.
+  when defined(posix):
+    let fd = posix.open(cstring(path), O_RDONLY or O_NONBLOCK or O_CLOEXEC)
+    if fd < 0:
+      let code = errno
+      if code == ENOENT or code == ENOTDIR:
+        return
+      raise newException(IOError, "cannot open " & path & ": " &
+        $strerror(code))
+    defer: discard posix.close(fd)
+    # Judged on what was opened, so nothing can be swapped in between.
+    var info: posix.Stat
+    if fstat(fd, info) != 0 or not S_ISREG(info.st_mode):
+      raise newException(IOError, path & " is not a regular file")
+    result.found = true
+    var chunk = newString(64 * 1024)
+    while true:
+      let got = posix.read(fd, addr chunk[0], chunk.len)
+      if got == 0:
+        break
+      if got < 0:
+        let code = errno
+        if code == EINTR:
+          continue
+        raise newException(IOError, "cannot read " & path & ": " &
+          $strerror(code))
+      result.content.add(chunk[0 ..< got])
+  else:
+    if not fileExists(path):
+      if dirExists(path):
+        raise newException(IOError, path & " is not a regular file")
+      return
+    result = (true, readFile(path))
+
+proc filePart(path: string): string =
+  ## The bytes of ``cache_key.fileFingerprintPart``, which records earlier
+  ## releases wrote depend on, but strict about what it reads.
+  if path.len == 0:
+    return ""
+  let file = readRegularFile(path)
+  path & "\n" & (if file.found: file.content else: "<missing>")
 
 proc allowRecordPath*(projectRoot: string): string =
   getConfigDir() / "repro" / "allow" / hexDigest(projectRoot)
@@ -112,7 +161,7 @@ proc recipeClosureFiles*(projectRoot: string): seq[string] =
     if f in seen: continue
     seen.incl f
     var src = ""
-    try: src = readFile(f)
+    try: src = readRegularFile(f).content
     except CatchableError: continue
     for name in localImportCandidates(src) & quotedOrPathTokens(src):
       let m = resolveLocalModule(parentDir(f), projectRoot, name)
@@ -125,15 +174,20 @@ proc recipeClosureFiles*(projectRoot: string): seq[string] =
 
 proc recipeClosureDigest*(projectRoot: string): string =
   ## Hex BLAKE3 over the closure's relative paths and contents. Contents are
-  ## length-prefixed so file boundaries cannot be shifted.
+  ## length-prefixed so file boundaries cannot be shifted. Raises when the
+  ## dev-env lock or the develop-overrides file is there but is no regular
+  ## file that can be read: such a project can be neither allowed nor checked.
   var buf = ""
   for f in recipeClosureFiles(projectRoot):
     let rel = relativePath(f, projectRoot)
-    let body = try: readFile(f) except CatchableError: "<unreadable>"
+    let body =
+      try: readRegularFile(f).content
+      except CatchableError: "<unreadable>"
     buf.add("file\n" & rel & "\n" & $body.len & "\n" & body & "\n")
-  buf.add("lock\n" & lockSliceFilePart(projectRoot) & "\n")
+  buf.add("lock\n" & filePart(projectRoot / ".repro" / "dev-env.lock") &
+    "\n")
   buf.add("overrides\n" &
-    fileFingerprintPart(developOverridesMetadataPath(projectRoot)) & "\n")
+    filePart(developOverridesMetadataPath(projectRoot)) & "\n")
   hexDigest(buf)
 
 proc writeAllowRecord*(projectRoot: string) =
@@ -155,3 +209,10 @@ proc directoryTrustState*(projectRoot: string): DirectoryTrust =
     dtTrusted
   else:
     dtRecipeChanged
+
+proc implicitActivationAllowed*(projectRoot: string): bool =
+  ## Whether a command nobody typed, such as one a shell hook runs, may act
+  ## on the project at ``projectRoot``: the user allowed it as it is now, or
+  ## the environment (CI, tests) allows every project.
+  getEnv("REPRO_DEV_ENV_AUTO_ALLOW") == "1" or
+    directoryTrustState(projectRoot) == dtTrusted

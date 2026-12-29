@@ -331,6 +331,40 @@ proc checkGatedReadiness(c: L7Case; project: string): string =
   doAssert fileExists(eventsPath)
   result = readFile(eventsPath)
 
+proc eventsPathOf(project: string): string =
+  parentDir(ledgerPath(project)) / "events.jsonl"
+
+proc eventsOf(project: string): string =
+  if fileExists(eventsPathOf(project)): readFile(eventsPathOf(project)) else: ""
+
+type PendingUp = object
+  ## A `repro up` left running, with its output drained as it goes.
+  process: owned(Process)
+  drain: OutputDrain
+
+proc startUp(c: L7Case; project: string): PendingUp =
+  if fileExists(eventsPathOf(project)): removeFile(eventsPathOf(project))
+  result.process = startProcess(c.reproBin, args = @["up"],
+    workingDir = project, env = c.envFor(),
+    options = {poUsePath, poStdErrToStdOut})
+  result.drain = startOutputDrain(result.process)
+
+proc reachedReadinessWait(up: PendingUp; project: string): bool =
+  ## Whether this `repro up` is waiting for the declared probe. Ends when it
+  ## is, or when `repro up` has exited without ever waiting.
+  while true:
+    # Read liveness first: an `up` that exits just after publishing the
+    # event has still published it.
+    let running = up.process.running()
+    if eventsOf(project).contains("service.readiness.waiting"): return true
+    if not running: return false
+    sleep(50)
+
+proc finish(up: var PendingUp): tuple[exitCode: int; output: string] =
+  result.exitCode = up.process.waitForExit()
+  result.output = up.drain.collect()
+  up.process.close()
+
 suite "L7 §4.5 — `repro up` in three projects converges on one instance":
   # Acquire in setup so enumeration never starts a daemon or resolves a
   # cwd-relative binary. Each case owns its recipe, script and markers:
@@ -540,6 +574,82 @@ suite "L7 §4.5 — `repro up` in three projects converges on one instance":
     check events.contains("service.readiness.satisfied")
     check events.find("service.readiness.satisfied") < events.find("session.up")
 
+
+  test "a previous run's marker completes neither the start nor an attach":
+    # The instance leaves its marker behind when it stops, as any process
+    # killed before its cleanup does. The next start writes the marker only
+    # when released, so until then the file on disk is the previous run's,
+    # and no `repro up` may take it as evidence: not the one that started
+    # the instance, and not another project's that attached meanwhile.
+    let owner = c.projects[0]
+    let other = c.projects[1]
+    let marker = c.workspaceRoot / "sso.ready"
+    let release = c.workspaceRoot / "release"
+    for project in [owner, other]:
+      # Long enough that the second project's cold provider compile cannot
+      # outlast the first one's wait.
+      writeFile(project / "reprobuild.nim",
+        readFile(project / "reprobuild.nim").replace(
+          "\"timeoutMs\":5000", "\"timeoutMs\":3600000"))
+      writeExecutable(project / "scripts" / "sso.sh",
+        "#!/bin/sh\ntrap 'exit 0' TERM INT\n" &
+        "while [ ! -f ../release ]; do sleep 0.05; done\n" &
+        "echo ready > ../sso.ready\nwhile :; do sleep 1; done\n")
+    writeFile(release, "")
+    let first = c.up(owner)
+    checkpoint(first.output)
+    doAssert first.exitCode == 0
+    doAssert c.down(owner).exitCode == 0
+    doAssert fileExists(marker)
+    removeFile(release)
+
+    var starting = c.startUp(owner)
+    let ownerWaited = starting.reachedReadinessWait(owner)
+    check ownerWaited
+    check not eventsOf(owner).contains("session.up")
+    var attaching = c.startUp(other)
+    let otherWaited = attaching.reachedReadinessWait(other)
+    check otherWaited
+    check not eventsOf(other).contains("session.up")
+    check fileExists(marker)
+
+    writeFile(release, "")
+    let started = starting.finish()
+    checkpoint(started.output)
+    let attached = attaching.finish()
+    checkpoint(attached.output)
+    check started.exitCode == 0
+    check attached.exitCode == 0
+    check outcomeWordOf(convergeLine(started.output)) == "Materialise"
+    check outcomeWordOf(convergeLine(attached.output)) == "AttachSilently"
+    check eventsOf(owner).contains("service.readiness.satisfied")
+    check eventsOf(other).contains("service.readiness.satisfied")
+
+    # This start's marker is evidence for every later attach, a restarted
+    # daemon's included: it reads the instance back from its record.
+    c.closeDaemon(daemon)
+    daemon = c.startDaemon()
+    let again = c.up(owner)
+    checkpoint(again.output)
+    check again.exitCode == 0
+    check outcomeWordOf(convergeLine(again.output)) == "AttachSilently"
+
+  test "a stale marker nothing rewrites is named, and is left on disk":
+    let project = c.projects[0]
+    let marker = c.workspaceRoot / "sso.ready"
+    writeFile(project / "reprobuild.nim",
+      readFile(project / "reprobuild.nim").replace(
+        "\"timeoutMs\":5000", "\"timeoutMs\":300"))
+    writeExecutable(project / "scripts" / "sso.sh",
+      "#!/bin/sh\ntrap 'exit 0' TERM INT\nwhile :; do sleep 1; done\n")
+    writeFile(marker, "left by an earlier run\n")
+    let response = c.up(project)
+    checkpoint(response.output)
+    check response.exitCode == 1
+    check response.output.contains("readiness probe (fileExists")
+    check response.output.contains("before this start")
+    # Ignored, never deleted: the declared path may be the user's data.
+    check readFile(marker) == "left by an earlier run\n"
 
   test "an attached shared service without registrations rechecks readiness":
     let project = c.projects[0]

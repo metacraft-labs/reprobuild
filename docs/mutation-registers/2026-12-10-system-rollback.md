@@ -87,6 +87,15 @@ generation 1 applied and never confirmed, generation 2 applied on top of it
   returns `toGeneration: 0` and the reason `… GRUB default = generation 0`,
   because both report `current` whichever branch rewrote GRUB.
 
+## Rows whose source text has changed
+
+The table below stays as measured on 2026-12-10. A staged switch writes
+`staged-next` through `writeStagedNext` since `confirm` began to check
+which generation booted, so the text of `W10` and `W11` no longer matches
+the source. Nor does that of `A3`, since the watchdog checks the new menu
+in a dry run too, nor that of `W15` and `W16`, since a switch back to the
+current generation may leave the menu alone.
+
 ## Legs
 
 | leg | what it breaks | replace | with | before | after | red cases at `HEAD` / disposition |

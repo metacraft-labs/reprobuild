@@ -103,6 +103,7 @@ from repro_home_resources/types import ObservedState, ResourceActionKind,
   rakDestroy
 import repro_project_dsl                  # registerExtension / TypedExtensionBox
 import repro_resources/instance
+import repro_resources/readiness_marker # which file counts as this start's
 import repro_resources/service_registry_vocabulary # the ONE definition of each shared spelling (no codec: see that module)
 # Shared-Development-Services §7.2's provenance vocabulary, RE-EXPORTED
 # rather than declared here.
@@ -223,6 +224,11 @@ type
     path*: string
     url*: string
     timeoutMs*: int
+    priorMarker*: string
+      ## `fileExists` only: the identity of the file that was at `path`
+      ## before the instance was started (`readinessMarkerIdentity`), as the
+      ## daemon that started it answered. That file is not evidence about
+      ## this start. "" when there was none.
 
   ServiceCompletionRule* = enum
     ## What the completion of a service node MEANS, derived from the
@@ -244,6 +250,7 @@ type
     readinessPath*: string
     readinessUrl*: string
     readinessTimeoutMs*: int
+    readinessPriorMarker*: string
 
   ServiceRegistrationAttrs* = object
     ## The registration resource's attributes: which service, which
@@ -529,7 +536,8 @@ proc ordersRegistrations*(probe: ServiceReadinessProbe): bool =
 
 proc probeOf*(attrs: SharedServiceNodeAttrs): ServiceReadinessProbe =
   ServiceReadinessProbe(kind: attrs.readinessKind, path: attrs.readinessPath,
-    url: attrs.readinessUrl, timeoutMs: attrs.readinessTimeoutMs)
+    url: attrs.readinessUrl, timeoutMs: attrs.readinessTimeoutMs,
+    priorMarker: attrs.readinessPriorMarker)
 
 # ---------------------------------------------------------------------------
 # REFUSAL ONE OF THREE (resolution time): a registration ordered on a
@@ -731,7 +739,7 @@ proc readinessSatisfied*(probe: ServiceReadinessProbe): bool =
     false
   of scrDeclaredReadiness:
     if probe.kind.toLowerAscii() == "fileexists":
-      probe.path.len > 0 and fileExists(probe.path)
+      readinessMarkerIsFresh(probe.path, probe.priorMarker)
     else:
       if probe.url.len == 0:
         false
@@ -803,12 +811,17 @@ proc serviceNodeApply(inst: ResourceInstance; action: ResourceActionKind;
     waited = int(inMilliseconds(getMonoTime() - started))
   publish("service.readiness.timeout", a.serviceName,
     "probe=" & probe.kind & " waitedMs=" & $waited)
+  let stale =
+    if probe.kind.toLowerAscii() == "fileexists":
+      describeStaleReadinessMarker(probe.path, probe.priorMarker)
+    else: ""
   raise newException(ReadinessEdgeError,
     "service `" & a.serviceName & "` did not COMPLETE: its declared " &
     "readiness probe (" & probe.kind &
     (if probe.path.len > 0: " " & probe.path else: "") &
     (if probe.url.len > 0: " " & probe.url else: "") &
-    ") was still unsatisfied after " & $waited & " ms. Every node that " &
+    ") was still unsatisfied after " & $waited & " ms" &
+    (if stale.len > 0: " (" & stale & ")" else: "") & ". Every node that " &
     registrationOrderingEdge(a.instanceAddress) &
     " orders is downstream of this, so nothing was registered and no " &
     "attribute was computed -- which is the point: a registration run " &
@@ -935,7 +948,8 @@ proc planServiceReadinessEdge*(serviceName, instanceAddress: string;
           readinessKind: probe.kind,
           readinessPath: probe.path,
           readinessUrl: probe.url,
-          readinessTimeoutMs: probe.timeoutMs)),
+          readinessTimeoutMs: probe.timeoutMs,
+          readinessPriorMarker: probe.priorMarker)),
       dependsOn: @[],
       determinism: rdVolatile,
       consumes: @[])]
