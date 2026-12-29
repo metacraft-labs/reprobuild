@@ -136,10 +136,13 @@ into an A3 `CacheEntryIdentity`:
 - `toolchain` = a `ToolchainIdentity` whose `name = "<distro>-harvester"`
   and `version = "<harvester-revision>"` (placeholder until C2)
 - `depClosure` = sorted hex of each transitive dep's
-  `CacheEntryIdentity` digest
-- `providerRevision` = SHA-256 of the canonical catalog-file bytes
-  (computed BEFORE the `signed_envelope` field is added — the envelope
-  is a wrapper, not part of the identity)
+  `CacheEntryIdentity` digest *(planned, not built yet: empty; the option
+  `component` then holds the component digest, see
+  [Dependency cycles](#dependency-cycles), and a published manifest lists the
+  keys of the dependencies separately)*
+- `providerRevision` = BLAKE3-256, as 64 lowercase hex characters, of the
+  canonical catalog-file bytes with `signed_envelope` set to `null` (the
+  envelope is a wrapper, not part of the identity)
 
 The hash differentiates four axes by construction:
 
@@ -149,7 +152,43 @@ The hash differentiates four axes by construction:
    different `packageName` namespace by convention → different key.
 3. Same name, different distro → different `selectedOptions["distro"]`
    → different key.
-4. Adding / removing a dep → different `depClosure` → different key.
+4. Adding / removing a dep → different `depClosure` → different key
+   *(planned: different `component`)*.
+
+### Dependency cycles
+
+*(Planned, not built yet.)* A closure with a dependency cycle is legal, because
+distributions ship such packages and install them together. Identity is
+therefore computed over **components**. A component is a largest group of
+packages that all depend on each other, directly or through others; a package
+in no cycle is a component of its own.
+
+- A package's **payload digest** is its `CacheEntryIdentity` digest with an
+  empty `depClosure` and without the option `component`.
+- A **component digest** is BLAKE3-256 over three encoded lists, one after the
+  other:
+  1. the payload digests of the members;
+  2. the dependencies between members, each written as the payload digest of
+     the dependent package followed by that of the dependency;
+  3. the component digests of the other components that members depend on.
+
+  Each list is normalised and encoded as in steps 1–4 of
+  [Dep-closure normalisation](../../cache/CACHE-KEY-SCHEMA.md#dep-closure-normalisation).
+  The dependencies are the `dependency_closure` entries. An entry that names the
+  package itself is ignored. A dependency without a catalog file is an error.
+  Components can't form a cycle, so the computation always ends.
+- A package's identity is its payload identity plus the option `component`,
+  which holds the digest of its component as 64 lowercase hex characters.
+
+A package's identity is then the same whichever package the walk starts from,
+and any change below a package still changes its key. This applies to packages
+outside a cycle too, so every key of a foreign package changes once when it is
+built.
+
+A provider that can't install the members of a component together refuses the
+closure, and the error names the members.
+
+*Design choice, 2026-12-21.*
 
 ## Versioning rule
 
