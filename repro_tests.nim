@@ -45375,6 +45375,7 @@ const pythonTestPaths*: seq[string] = @[
   "tests/unit/test_release_catalog_probe_scratch.py",
   "tests/unit/test_release_git.py",
   "tests/unit/test_release_native_packages.py",
+  "tests/unit/test_release_nix_steps_run_with_a_scoped_token.py",
   "tests/unit/test_release_pipeline_identity.py",
   "tests/unit/test_release_plan_matrix.py",
   "tests/unit/test_release_signed_installers.py",
