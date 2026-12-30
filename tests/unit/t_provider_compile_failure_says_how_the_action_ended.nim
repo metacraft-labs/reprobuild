@@ -163,3 +163,69 @@ suite "every provider-compile failure site leaves a log":
       check "Error: undeclared identifier" in readFile(logPath)
       check "exit code 3" in report
       check ("full report: " & logPath) in report
+
+suite "a blocked provider compile reports the edge that blocked it":
+  # `repro exec`, `repro test` and dev-env preparation print this report on
+  # stderr, and a CI job keeps nothing else: the `full report` file under
+  # `.repro/dev-env/` is not uploaded. It printed only
+  # `__repro_provider_compile asBlocked (blocked by nix-eval.rust-1.94.0.<id>)`,
+  # so the cause could not be read from the job.
+
+  test "a real run: the failing edge's own output follows the blocked one":
+    let sh = findExe("sh")
+    if sh.len == 0:
+      skip(NoShell)
+    else:
+      let root = createTempDir("repro-provider-failure-", "")
+      defer: removeDir(root)
+      # The compile is listed first, as in the activation's graph, and is
+      # blocked through a provisioning edge by the edge that failed.
+      let res = build(root, [
+        shellAction(sh, root, "__repro_provider_compile", "true",
+          deps = ["nix-tool-provision.fixture"]),
+        shellAction(sh, root, "nix-tool-provision.fixture", "true",
+          deps = ["nix-eval.fixture"]),
+        shellAction(sh, root, "nix-eval.fixture",
+          "echo 'the edge s own reason: no flake output default' >&2; exit 4")])
+      require res.byId("__repro_provider_compile").status == asBlocked
+      require res.byId("nix-eval.fixture").status == asFailed
+      let report = providerCompileFailure(res)
+      checkpoint(report)
+      check report.startsWith("__repro_provider_compile asBlocked")
+      check "the edge that blocked it: " in report
+      check "the edge s own reason: no flake output default" in report
+      check "nix-eval.fixture asFailed (exit code 4)" in report
+
+  test "an engine refusal is printed although the edge wrote a warning":
+    # The container runners' case: the edge's process wrote Nix's ordinary
+    # warning behind network isolation, and the engine refused the edge's
+    # evidence. `describeFailedAction` leaves the diagnostics out when there
+    # is output, so the refusal never reached the report.
+    var edge = ActionResult(id: "nix-eval.rust-1.94.0.973004000755",
+      status: asFailed, launched: true, exitCode: 0,
+      stderr: "warning: you don't have Internet access; disabling some " &
+        "network-dependent features\n")
+    edge.evidence.diagnostics.add("action 'nix-eval.rust-1.94.0.973004000755' " &
+      "declares nix-pure-flake evidence, which only the nix-eval edge of a " &
+      "pure locked flake carries")
+    let compile = ActionResult(id: "__repro_provider_compile",
+      status: asBlocked, blockedBy: edge.id)
+    let report = providerCompileFailure(BuildRunResult(
+      results: @[compile, edge]))
+    checkpoint(report)
+    check "declares nix-pure-flake evidence" in report
+    check "you don't have Internet access" in report
+    # The cause comes before the output.
+    check report.find("declares nix-pure-flake evidence") <
+      report.find("you don't have Internet access")
+
+  test "the blocking edge's report is bounded":
+    let edge = ActionResult(id: "nix-eval.big", status: asFailed,
+      launched: true, exitCode: 1, stderr: repeat("x", 200_000))
+    let compile = ActionResult(id: "__repro_provider_compile",
+      status: asBlocked, blockedBy: edge.id)
+    let report = providerCompileFailure(BuildRunResult(
+      results: @[compile, edge]))
+    check report.len < 4096 + 512
+    check "more bytes)" in report
+    check "nix-eval.big asFailed (exit code 1)" in report

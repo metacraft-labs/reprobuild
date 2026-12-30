@@ -223,11 +223,76 @@ proc actionById(run: BuildRunResult; id: string): ActionResult =
       return item
   ActionResult(id: id)
 
+const BlockingEdgeReportLimit* = 4096
+  ## The most bytes of a blocking edge's own report that a provider-compile
+  ## failure carries (`describeBlockingEdge`). The report goes to the
+  ## caller's stderr, which is often a CI log, and an edge's output can be
+  ## large; its whole output stays in the engine's per-action logs.
+
+proc boundedText(text: string; limit: int): string =
+  ## `text`, or its first `limit` bytes and how many were left out.
+  if limit <= 0 or text.len <= limit:
+    return text
+  text[0 ..< limit] & "\n... (" & $(text.len - limit) & " more bytes)"
+
+proc describeBlockingEdge*(item: ActionResult;
+                           limit = BlockingEdgeReportLimit): string =
+  ## The report of the edge that blocked another, for a caller that would
+  ## otherwise print only its name. Unlike `describeFailedAction`, the
+  ## engine's own causes come FIRST and are never left out because the edge
+  ## wrote output: the reason a recognised edge was refused is an evidence
+  ## diagnostic, and a Nix behind network isolation always warns on stderr
+  ## that it has no Internet access, which hid that reason before. Bounded
+  ## by `limit` bytes, the causes before the output.
+  var head = item.id & " " & $item.status
+  if item.status == asBlocked and item.blockedBy.len > 0:
+    head.add(" (blocked by " & item.blockedBy & ")")
+  elif item.termSignal > 0:
+    head.add(" (killed by signal " & $item.termSignal & ")")
+  elif item.launched:
+    head.add(" (exit code " & $item.exitCode & ")")
+  var parts = @[head]
+  if item.reason.len > 0 and item.status != asBlocked:
+    parts.add("reason: " & item.reason)
+  if item.evidence.diagnostics.len > 0:
+    parts.add(item.evidence.diagnostics.join("\n"))
+  if item.missingOutputs.len > 0:
+    parts.add("declared outputs not produced: " &
+      item.missingOutputs.join(", "))
+  if item.stderr.len > 0:
+    parts.add("stderr:\n" & item.stderr.strip(leading = false))
+  if item.stdout.len > 0:
+    parts.add("stdout:\n" & item.stdout.strip(leading = false))
+  if parts.len == 1 and item.status != asBlocked:
+    parts.add("the edge recorded no reason and wrote nothing; rerun with " &
+      "`repro build --log=actions` for its trace")
+  boundedText(parts.join("\n"), limit)
+
 proc providerCompileFailure*(run: BuildRunResult): string =
-  ## The first failed or blocked action of a provider-compile run.
+  ## The first failed or blocked action of a provider-compile run. When it is
+  ## blocked, the edge that blocked it is reported too, with its own reason
+  ## (`describeBlockingEdge`), following a chain of blocked edges to the one
+  ## that failed: "blocked by <edge>" alone sends the reader to a log file
+  ## a CI job does not keep.
   for item in run.results:
     if item.status in {asFailed, asBlocked}:
-      return describeFailedAction(item)
+      result = describeFailedAction(item)
+      var blocker = item.blockedBy
+      var seen = initHashSet[string]()
+      while item.status == asBlocked and blocker.len > 0 and
+          blocker notin seen:
+        seen.incl(blocker)
+        var found = false
+        for other in run.results:
+          if other.id == blocker:
+            found = true
+            result.add("\nthe edge that blocked it: " &
+              describeBlockingEdge(other))
+            blocker = if other.status == asBlocked: other.blockedBy else: ""
+            break
+        if not found:
+          break
+      return
   "provider compile failed"
 
 proc providerCompileEdgeRunOf*(run: BuildRunResult): ProviderCompileEdgeRun =

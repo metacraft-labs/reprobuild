@@ -8002,6 +8002,16 @@ proc nixEvalEdges*(expressionFile, storeRoot: string;
         reason: probe.reason & ", so it is re-evaluated on every build")
     else:
       isolator = probe.executable
+  # A pure locked flake that stays in mode 1 is evaluated by the host's Nix
+  # by its store path, or not at all: the engine refuses the edge at grading
+  # otherwise (`isNixPureFlakeEvalEdge`), after everything before it was
+  # built. Refused here, before any action exists, and only after the
+  # fallbacks to mode 2 that §5.3 specifies (above: a tool store inside the
+  # flake, a host that cannot isolate). A Nix outside the store is not one.
+  if plan.mode == nemPureFlake:
+    let refusal = nixPureFlakeEvalNixRefusal(nix, plan.expressionFile)
+    if refusal.len > 0:
+      raise newException(OSError, refusal)
   result.mode = plan.mode
   let evalId = "nix-eval." & stem
   result.drvPathFile = state / "nix-eval" / (evalId & ".drvpath")
