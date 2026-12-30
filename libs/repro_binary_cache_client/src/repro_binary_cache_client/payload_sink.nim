@@ -71,6 +71,8 @@ type
   SinkError* = object of CatchableError
   HashMismatchError* = object of SinkError
   WireSizeMismatchError* = object of SinkError
+  PayloadMissingError* = object of SinkError
+    ## The endpoint answered that it does not hold the payload (HTTP 404).
 
 # ---------------------------------------------------------------------------
 # Helpers — the single-pass invariant assertion
@@ -214,6 +216,9 @@ proc fetchPayloadStreaming*(ctx: ClientContext;
   let url = endpoint.baseUrl & "/payloads/" & hexHash
   let resp = pool.streamGet(url, onChunk, receiveBuf)
 
+  if resp.statusCode == 404:
+    raise newException(PayloadMissingError,
+      "GET " & url & " failed with HTTP 404")
   if resp.statusCode != 200:
     raise newException(SinkError,
       "GET " & url & " failed with HTTP " & $resp.statusCode)

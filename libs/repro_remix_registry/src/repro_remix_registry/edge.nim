@@ -79,6 +79,18 @@ proc routeToFile*(path: string): (bool, string) =
   else: discard
   (false, "")
 
+proc readPublished*(root, path: string): (int, string) =
+  ## The read front's answer for `path`: HTTP status and body. While the
+  ## registrar holds its records back, every path is unavailable, which is
+  ## another answer than 404: it says nothing about what the log holds.
+  let (ok, rel) = routeToFile(path)
+  if not ok: return (404, "")
+  if fileExists(root / HeldBackFile): return (503, HeldBackText)
+  # Resolve through `current`, the generation the registrar last swung to.
+  let file = root / "current" / rel
+  if not fileExists(file): return (404, "")
+  (200, readFile(file))
+
 proc newReadFront*(publishRoot: string): ReadFrontServer =
   ReadFrontServer(server: newAsyncHttpServer(), root: publishRoot)
 
@@ -87,16 +99,11 @@ proc start*(rf: ReadFrontServer; port = Port(0)) =
     if req.reqMethod != HttpGet:
       await req.respond(Http405, "")
       return
-    let (ok, rel) = routeToFile(req.url.path)
-    if not ok:
-      await req.respond(Http404, "")
+    let (status, body) = readPublished(rf.root, req.url.path)
+    if status != 200:
+      await req.respond(HttpCode(status), body)
       return
-    # Resolve through `current`, the generation the registrar last swung to.
-    let path = rf.root / "current" / rel
-    if not fileExists(path):
-      await req.respond(Http404, "")
-      return
-    await req.respond(Http200, readFile(path),
+    await req.respond(Http200, body,
       newHttpHeaders({"Content-Type": "application/octet-stream"}))
   rf.server.listen(port, "127.0.0.1")
   rf.port = rf.server.getPort

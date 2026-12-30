@@ -32,10 +32,13 @@
 ## Record and outputs keys are functions of everything the record claims, so a
 ## republish can only write the same claim again. The server never lets a
 ## publish replace another producer's entry, nor its own with different
-## content (Binary-Caches.md §"An entry is not replaced by another
-## producer"), so of two publishers racing for one free SLOT the second is
-## refused (``409``) and moves on to the next slot. A publisher re-reads its
-## slot after writing it, so a slot it lost is never counted as its own.
+## content unless the publish names the manifest it replaces
+## (``recipes/cache/EVICTION-POLICY.md`` covers an evicted entry), so of
+## two publishers racing for one free SLOT the second is refused (``409``)
+## and moves on to the next slot. A publisher names a manifest in one case:
+## to fill again a slot of its own that the cache evicted. A publisher
+## re-reads its slot after writing it, so a slot it lost is never counted as
+## its own.
 ##
 ## ## What makes a hit safe
 ##
@@ -62,6 +65,7 @@ import repro_local_store/portable_memo
 
 import ./cache_key
 import ./caches_config
+from ./closure_walk import evictedManifestName
 import ./compat_check
 import ./in_process
 import ./types
@@ -315,6 +319,9 @@ type
     state: FetchState
     reason: string
       ## Why nothing was extracted; empty when fetched.
+    evictedManifest: string
+      ## With ``fsAbsent``: the cache evicted the entry, and this is the
+      ## digest of the manifest it keeps (``evictedManifestHex``).
 
 proc fetchEntry(remote: MemoRemote; identity: CacheEntryIdentity;
                 extractDir: string): FetchResult =
@@ -333,7 +340,7 @@ proc fetchEntry(remote: MemoRemote; identity: CacheEntryIdentity;
     if not res.ok:
       return FetchResult(
         state: (if res.rootAbsent: fsAbsent else: fsUnreadable),
-        reason: res.reason)
+        reason: res.reason, evictedManifest: res.evictedManifestHex)
     if res.outcomes.len == 0:
       return FetchResult(state: fsUnreadable,
         reason: "the substitution produced no entry")
@@ -351,14 +358,15 @@ proc fetchEntry(remote: MemoRemote; identity: CacheEntryIdentity;
     removeQuietly(store)
 
 proc publishEntry(remote: MemoRemote; identity: CacheEntryIdentity;
-                  stageDir: string):
+                  stageDir: string; replaceManifest = ""):
     tuple[ok: bool, status: int, reason: string] =
   let res = publishInProcess(PublishInProcessRequest(
     entryKeyHex: deriveCacheEntryKeyHex(identity),
     prefixDir: stageDir,
     identity: identity,
     endpoint: remote.publishEndpoint,
-    keypair: remote.keypair))
+    keypair: remote.keypair,
+    replaceManifestDigestHex: replaceManifest))
   if res.ok:
     (true, res.statusCode, "")
   else:
@@ -368,6 +376,9 @@ proc publishEntry(remote: MemoRemote; identity: CacheEntryIdentity;
 type
   SlotState = enum
     ssMissing   ## nothing published there: the slot is free
+    ssEvicted
+      ## the cache evicted the path set. It serves nothing, but the slot is
+      ## still its producer's, and later slots may be filled
     ssUnreadable
       ## no path set was read, and the cache did not say the slot is free
       ## (transport, trust, verification): neither free nor anyone's
@@ -380,6 +391,8 @@ type
     pathSet: PathSet
     reason: string
       ## Why an ``ssUnreadable`` slot could not be read.
+    evictedManifest: string
+      ## The manifest an ``ssEvicted`` slot's producer names to fill it again.
 
 proc fetchPathSetSlot(remote: MemoRemote; weakHex: string; slot: int):
     SlotRead =
@@ -393,7 +406,11 @@ proc fetchPathSetSlot(remote: MemoRemote; weakHex: string; slot: int):
   let fetched = fetchEntry(remote, pathSetSlotIdentity(remote, weakHex, slot),
     dir)
   case fetched.state
-  of fsAbsent: return SlotRead(state: ssMissing)
+  of fsAbsent:
+    if fetched.evictedManifest.len > 0:
+      return SlotRead(state: ssEvicted,
+        evictedManifest: fetched.evictedManifest)
+    return SlotRead(state: ssMissing)
   of fsUnreadable:
     return SlotRead(state: ssUnreadable, reason: fetched.reason)
   of fsFetched: discard
@@ -414,7 +431,8 @@ proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string;
     seq[PathSet] =
   ## Every candidate path set published for ``weakHex``: slots are filled in
   ## order, so the first missing slot ends the walk. A corrupt slot is
-  ## skipped, never trusted and never treated as free; so is a legacy
+  ## skipped, never trusted and never treated as free. So is one the cache
+  ## evicted, whose later slots may still be filled, and a legacy
   ## ``rbps-v1`` one, counted in ``legacy`` so a miss can name it. A slot
   ## that cannot be read also ends the walk (whether a later slot exists is
   ## unknown), and ``unreadable`` names it so a miss can say why.
@@ -425,7 +443,7 @@ proc remoteCandidatePathSets*(remote: MemoRemote; weakHex: string;
     of ssUnreadable:
       unreadable = unreadableSlotReason(slot, read)
       break
-    of ssCorrupt: continue
+    of ssCorrupt, ssEvicted: continue
     of ssLegacy:
       inc legacy
       continue
@@ -638,50 +656,80 @@ proc publishMemo*(remote: MemoRemote; roots: openArray[LogicalRoot];
     removeDir(extendedPath(stage))
     createDir(extendedPath(stage))
     writeBytes(stage / StagedPathSetName, encodePathSet(record.pathSet))
-    for slot in 0 ..< MaxPathSetSlots:
-      let held = fetchPathSetSlot(own, record.weakHex, slot)
-      # A slot that cannot be read is neither free nor ours: writing into it
-      # could replace another path set, and skipping past it could leave
-      # this one after a free slot, where no lookup walks.
-      if held.state == ssUnreadable:
-        result.reason = "record published, path set not: " &
-          unreadableSlotReason(slot, held)
-        return
-      if held.state != ssMissing:
-        if held.state == ssPresent and pathSetHash(held.pathSet) == psHash:
+    var evicted: seq[tuple[slot: int, manifest: string]]
+      ## Evicted slots seen on the way, tried once the walk has shown that
+      ## no later slot holds this path set already.
+    var next = 0
+    while true:
+      # Where to write: the evicted slots first, then the first free one.
+      var free = -1
+      while next < MaxPathSetSlots and free < 0:
+        let held = fetchPathSetSlot(own, record.weakHex, next)
+        case held.state
+        of ssUnreadable:
+          # Neither free nor ours: writing into it could replace another
+          # path set, and skipping past it could leave this one after a free
+          # slot, where no lookup walks.
+          result.reason = "record published, path set not: " &
+            unreadableSlotReason(next, held)
+          return
+        of ssPresent:
+          if pathSetHash(held.pathSet) == psHash:
+            result.ok = true
+            result.slot = next
+            return
+        of ssEvicted: evicted.add((next, held.evictedManifest))
+        of ssMissing: free = next
+        of ssCorrupt, ssLegacy: discard
+        inc next
+      var targets = evicted
+      evicted.setLen(0)
+      if free >= 0: targets.add((free, ""))
+      if targets.len == 0:
+        break
+      for (slot, manifest) in targets:
+        let written = publishEntry(remote,
+          pathSetSlotIdentity(remote, record.weakHex, slot), stage,
+          replaceManifest =
+            (if manifest.len > 0: evictedManifestName(manifest) else: ""))
+        # A 409 is the cache refusing to replace a path set another publisher
+        # wrote: into this slot after it read as free, or into the slot the
+        # cache then evicted it from. It also refuses an evicted slot that was
+        # filled again since it was read, by a publisher that was told the slot
+        # is its own, and one whose path set was not signed before ours (in
+        # the same second, or a clock is wrong). Read it back like any
+        # other write, and go on to the next slot if it is not ours.
+        if not written.ok and written.status != 409:
+          result.reason = "record published, path set not: " & written.reason
+          return
+        # Another publisher may have taken the same free slot a moment
+        # earlier or later; only a slot that reads back as ours counts.
+        let confirm = fetchPathSetSlot(own, record.weakHex, slot)
+        if confirm.state == ssPresent and
+            pathSetHash(confirm.pathSet) == psHash:
           result.ok = true
           result.slot = slot
           return
-        continue
-      let written = publishEntry(remote,
-        pathSetSlotIdentity(remote, record.weakHex, slot), stage)
-      # A 409 is the cache refusing to replace a path set another publisher
-      # wrote into this slot after it read as free: read it back like any
-      # other write, and go on to the next slot if it is not ours.
-      if not written.ok and written.status != 409:
-        result.reason = "record published, path set not: " & written.reason
-        return
-      # Another publisher may have taken the same free slot a moment
-      # earlier or later; only a slot that reads back as ours counts.
-      let confirm = fetchPathSetSlot(own, record.weakHex, slot)
-      if confirm.state == ssPresent and
-          pathSetHash(confirm.pathSet) == psHash:
-        result.ok = true
-        result.slot = slot
-        return
-      if confirm.state == ssUnreadable:
-        result.reason = "record published, path set written but not " &
-          "confirmed: " & unreadableSlotReason(slot, confirm)
-        return
-      # Free straight after our own accepted write (a cache whose reads lag
-      # its writes, or that cached the 404): going on would write the next
-      # slot too, a duplicate or a path set after a free slot.
-      if confirm.state == ssMissing:
-        result.reason = "record published, path set written but not " &
-          "confirmed: path-set slot " & $slot & " still reads as free"
-        return
+        let unconfirmed = "record published, path set " &
+          (if written.ok: "written but not confirmed: "
+           else: "refused (HTTP 409): ")
+        if confirm.state == ssUnreadable:
+          result.reason = unconfirmed & unreadableSlotReason(slot, confirm)
+          return
+        # Free straight after our own accepted write (a cache whose reads lag
+        # its writes, or that cached the 404), or evicted again already: going
+        # on would write the next slot too, a duplicate or a path set after a
+        # free slot.
+        if confirm.state == ssMissing or
+            (confirm.state == ssEvicted and written.ok):
+          result.reason = unconfirmed & "path-set slot " & $slot &
+            " still reads as " &
+            (if confirm.state == ssMissing: "free" else: "evicted")
+          return
     result.reason = "record published, but all " & $MaxPathSetSlots &
-      " path-set slots for its weak fingerprint hold other path sets"
+      " path-set slots for its weak fingerprint hold other path sets, or " &
+      "are evicted ones this host may not replace: another producer's, or " &
+      "not signed earlier than this one"
   except CatchableError as err:
     result.ok = false
     result.reason = "publish error: " & err.msg

@@ -22,6 +22,7 @@
 ## whose files differ only in those generate the same root. The mirrors are
 ## not in it either: they say where the sources are kept, not what they are.
 
+import repro_core/url_redaction
 import std/[algorithm, sets, strutils]
 from std/unicode import validateUtf8
 
@@ -440,7 +441,8 @@ proc parseSourceSet*(text, path: string): SourceSet =
           "full-width commit id (40 or 64 hex digits); an abbreviated id " &
           "names a set of commits, not one")
       if hasRemote and nameDefect(remote).len > 0:
-        fail(at, "remote " & remote.escape() & " " & nameDefect(remote))
+        fail(at, "remote " & redactUrl(remote).escape() & " " &
+          nameDefect(remote))
       registries.add RegistrySource(remote: remote,
         commit: commit.toLowerAscii(), line: at)
     of sRoot:
@@ -459,10 +461,11 @@ proc parseSourceSet*(text, path: string): SourceSet =
       var m = MirrorDecl(url: url, role: mrRequired, line: at)
       if not hasUrl: fail(at, "[[mirror]] is missing `url`")
       elif nameDefect(url).len > 0:
-        fail(at, "mirror url " & url.escape() & " " & nameDefect(url))
+        fail(at, "mirror url " & redactUrl(url).escape() & " " &
+          nameDefect(url))
       elif not (url.startsWith("https://") or url.startsWith("/")):
-        fail(at, "mirror url " & url.escape() & " is neither an https:// " &
-          "URL nor an absolute directory path")
+        fail(at, "mirror url " & redactUrl(url).escape() &
+          " is neither an https:// URL nor an absolute directory path")
       if hasRole:
         case role
         of "required": m.role = mrRequired
@@ -695,12 +698,14 @@ proc parseSourceSet*(text, path: string): SourceSet =
   var seenMirrors = initHashSet[string]()
   for m in mirrors:
     if m.url in seenMirrors:
-      fail(m.line, "mirror " & m.url.escape() & " is listed twice")
+      fail(m.line, "mirror " & redactUrl(m.url).escape() &
+        " is listed twice")
     seenMirrors.incl m.url
   var seenRemotes = initHashSet[string]()
   for r in registries:
     if r.remote in seenRemotes:
-      fail(r.line, "registry " & r.remote.escape() & " is listed twice")
+      fail(r.line, "registry " & redactUrl(r.remote).escape() &
+        " is listed twice")
     seenRemotes.incl r.remote
 
   if errors.len > 0:

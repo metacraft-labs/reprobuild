@@ -264,7 +264,8 @@ proc sourceFacts*(tree: FetchedTree): tuple[facts: SourceFacts;
     for e in tree.entries:
       if e.path == ".gitmodules" and e.kind in {teFile, teExecutable}:
         for (p, u) in parseGitmodules(tree.blobs.getOrDefault(e.oid)):
-          f.submodules.add SubmoduleUrl(path: p, url: u,
+          f.submodules.add SubmoduleUrl(path: p,
+            url: shownOrigin(u),
             verdict: classifySubmoduleUrl(u))
     f.submodules.sort(proc (a, b: SubmoduleUrl): int =
       result = cmp(a.path, b.path)

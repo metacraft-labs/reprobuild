@@ -40,60 +40,10 @@ Reprobuild workspace configuration coexists in three different modes depending o
 
 ## 3. The `repro.nim` DSL Grammar
 
-In a Mode 3 project, the configuration is defined in a standard, type-safe `repro.nim` file. Below is a comprehensive reference example illustrating all major DSL features:
-
-```nim
-import repro_dsl_stdlib
-
-package app:
-  # 1. Build Dependencies (compiler tools, code generators, build platform tools)
-  buildDeps:
-    "cargo >=1.75 <2.0"
-    "pnpm >=8 <9"
-    "nim >=2.0 <3.0"
-    "protoc >=25 <26"
-
-  # 2. Service Dependencies (databases, queues, daemons needed in dev and prod)
-  serviceDeps:
-    postgres:
-      image = "postgres:16-alpine"
-      ports = ["5432:5432"]
-
-  # 3. Developer Shell Environment & Task Automation
-  devEnv:
-    ## Builds release binaries and publishes the workspace bundle
-    task "publish":
-      pnpm.run("publish")
-
-  # 4. Libraries compiled from source
-  library "rust_lib":
-    build:
-      cargo.build(workDir = "rust_lib", output = "rust_lib/lib/libcore.a")
-
-  # 5. Executables linking cross-language outputs
-  executable "backend":
-    build:
-      # Generate source files from protobuf definitions
-      let genSources = protoc.compile(glob("proto/*.proto"), lang = "nim", outputDir = "src/proto")
-
-      # Compile and link Nim binary with the Rust static library dependency
-      nim.c(source = "src/main.nim", extraInputs = genSources, libraries = [rust_lib], output = "out/backend")
-
-  # 6. Web applications
-  executable "frontend":
-    build:
-      pnpm.build(workDir = "frontend", output = "out/frontend")
-```
-
-### DSL Key Elements:
-*   **`buildDeps`**: Declares host-platform build toolchains and generators.
-*   **`serviceDeps`**: Configures runtime service dependencies (like databases). They live outside the `devEnv` block because they are production dependencies too.
-*   **`devEnv`**: Declares developer-only configurations (like subshell environments and named CLI tasks).
-*   **`task`**: Declares automated workflows.
-    *   **Doc-Comments (`##`)**: Used directly inside the block to document the task.
-    *   **Direct Statements**: Task actions are written directly inside the block body.
-*   **`library` / `executable`**: Enclose the hermetic `build:` block recipes.
-*   **Cross-Language Linking**: Libraries produced by one language toolchain (e.g. `rust_lib` built by `cargo.build`) can be directly linked as static archives (via the `libraries = [...]` argument) inside compiling rules of another toolchain (e.g. `nim.c`).
+In a Mode 3 project, the configuration is a standard, type-checked `repro.nim`
+file. The DSL has one description, the
+[DSL reference](users/content/reference/dsl.md), and this manual links to it
+instead of repeating it.
 
 ---
 

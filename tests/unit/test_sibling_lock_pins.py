@@ -147,6 +147,152 @@ class SiblingLockPinFixtures(unittest.TestCase):
             check(self.root)
 
 
+class RunquotaCoupledPinFixtures(unittest.TestCase):
+    """repro.lock's runquota-coupled siblings (nim-shm-lease, the package catalog) are runquota's revisions."""
+    runquota_pin, ahead = '4' * 40, '0' * 40
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def flake_doc(self, lease_rev: str = None, catalog_rev: str = None, *, runquota_src: bool = True,
+                  catalog_input: bool = True) -> str:
+        """flake.lock with a runquota-src root input whose inputs lock nim-shm-lease and the catalog."""
+        lease_rev = lease_rev or self.runquota_pin
+        catalog_rev = catalog_rev or self.runquota_pin
+        doc = {'root': 'root', 'version': 7, 'nodes': {
+            'root': {'inputs': {}},
+            'runquota-node': {'inputs': {'nim-shm-lease': 'lease-node'},
+                              'locked': {'type': 'github', 'owner': 'metacraft-labs',
+                                         'repo': 'runquota', 'rev': '8' * 40}},
+            'lease-node': {'locked': {'type': 'github', 'owner': 'metacraft-labs',
+                                      'repo': 'nim-shm-lease', 'rev': lease_rev}},
+            'catalog-node': {'locked': {'type': 'github', 'owner': 'metacraft-labs',
+                                        'repo': 'reprobuild-packages', 'rev': catalog_rev}}}}
+        if runquota_src:
+            doc['nodes']['root']['inputs']['runquota-src'] = 'runquota-node'
+        if catalog_input:
+            doc['nodes']['runquota-node']['inputs']['runquota-package-catalog'] = 'catalog-node'
+        return json.dumps(doc)
+
+    def run_check(self, deps: dict[str, str], flake: str) -> list[str]:
+        repro = '[lock]\ndeps = [' + ', '.join(
+            f'{{name = "{name}", coord_kind = "vcs", revision = "{rev}"}}' for name, rev in deps.items()) + ']\n'
+        write_tree(self.root, 'runquota\n' + ''.join(f'{name}\n' for name in deps), repro, flake)
+        return check(self.root)
+
+    def lease_check(self, lease_rev: str, runquota_rev: str) -> list[str]:
+        return self.run_check({'nim-shm-lease': lease_rev}, self.flake_doc(lease_rev=runquota_rev))
+
+    def catalog_check(self, catalog_rev: str, runquota_rev: str) -> list[str]:
+        return self.run_check({'reprobuild-packages': catalog_rev}, self.flake_doc(catalog_rev=runquota_rev))
+
+    def test_runquotas_revision_passes(self):
+        from check_sibling_lock_pins import COUPLED_FOUND
+        self.assertEqual(self.run_check({'nim-shm-lease': self.runquota_pin,
+                                         'reprobuild-packages': self.runquota_pin}, self.flake_doc()), [])
+        self.assertEqual(COUPLED_FOUND, {'nim-shm-lease': self.runquota_pin,
+                                         'reprobuild-packages': self.runquota_pin})
+
+    def test_a_pin_that_moved_away_from_runquotas_is_refused_naming_both(self):
+        errors = self.lease_check(self.ahead, self.runquota_pin)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(self.ahead, errors[0])
+        self.assertIn(self.runquota_pin, errors[0])
+        self.assertIn('runquota-src', errors[0])
+
+    def test_the_named_lease_pair_warns_and_does_not_fail(self):
+        from check_sibling_lock_pins import NOTICES, REPORT_ONLY_PAIRS
+        ours, theirs, condition = REPORT_ONLY_PAIRS['nim-shm-lease']
+        self.assertEqual(self.lease_check(ours, theirs), [], 'the one named pair is report-only')
+        self.assertEqual(len(NOTICES), 1, NOTICES)
+        self.assertIn('WARNING (report-only pair)', NOTICES[0])
+        self.assertIn(condition, NOTICES[0])
+        self.assertIn('034e641d or later', NOTICES[0])
+        self.assertIn('runquota should follow', NOTICES[0])
+        self.assertNotRegex(NOTICES[0], r'\.md\b', 'a public notice cites no private record')
+
+    def test_any_other_lease_mismatch_is_still_refused(self):
+        from check_sibling_lock_pins import REPORT_ONLY_PAIRS
+        ours, theirs, _ = REPORT_ONLY_PAIRS['nim-shm-lease']
+        for lease, runquota in ((ours, self.runquota_pin), (self.ahead, theirs), (theirs, ours)):
+            with self.subTest(lease=lease, runquota=runquota):
+                errors = self.lease_check(lease, runquota)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(lease, errors[0])
+                self.assertIn(runquota, errors[0])
+
+    def test_the_lease_pair_is_clean_once_runquota_follows(self):
+        from check_sibling_lock_pins import NOTICES, REPORT_ONLY_PAIRS
+        ours = REPORT_ONLY_PAIRS['nim-shm-lease'][0]
+        self.assertEqual(self.lease_check(ours, ours), [])
+        self.assertEqual(NOTICES, [])
+
+    def test_the_named_catalog_pair_warns_and_does_not_fail(self):
+        from check_sibling_lock_pins import NOTICES, REPORT_ONLY_PAIRS
+        ours, theirs, condition = REPORT_ONLY_PAIRS['reprobuild-packages']
+        self.assertEqual(self.catalog_check(ours, theirs), [], 'the catalog pair is report-only')
+        self.assertEqual(len(NOTICES), 1, NOTICES)
+        self.assertIn('WARNING (report-only pair)', NOTICES[0])
+        self.assertIn(condition, NOTICES[0])
+        self.assertIn('841891bc or later', NOTICES[0])
+        self.assertNotRegex(NOTICES[0], r'\.md\b', 'a public notice cites no private record')
+
+    def test_any_other_catalog_mismatch_is_refused(self):
+        from check_sibling_lock_pins import REPORT_ONLY_PAIRS
+        ours, theirs, _ = REPORT_ONLY_PAIRS['reprobuild-packages']
+        # runquota moved elsewhere; reprobuild moved elsewhere; reprobuild moved BACK to runquota's
+        # old catalog while runquota took 841891bc
+        for catalog, runquota in ((ours, self.runquota_pin), (self.ahead, theirs), (theirs, ours)):
+            with self.subTest(catalog=catalog, runquota=runquota):
+                errors = self.catalog_check(catalog, runquota)
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(catalog, errors[0])
+                self.assertIn(runquota, errors[0])
+
+    def test_the_catalog_pair_is_clean_once_runquota_follows(self):
+        from check_sibling_lock_pins import NOTICES, REPORT_ONLY_PAIRS
+        ours = REPORT_ONLY_PAIRS['reprobuild-packages'][0]
+        self.assertEqual(self.catalog_check(ours, ours), [])
+        self.assertEqual(NOTICES, [])
+
+    def test_named_pairs_alone_exit_0_and_another_lease_drift_exits_1(self):
+        import check_sibling_lock_pins as gate
+        lease_ours, lease_theirs, _ = gate.REPORT_ONLY_PAIRS['nim-shm-lease']
+        cat_ours, cat_theirs, _ = gate.REPORT_ONLY_PAIRS['reprobuild-packages']
+        flake = self.flake_doc(lease_rev=lease_theirs, catalog_rev=cat_theirs)
+        for lease, want in ((lease_ours, 0), (self.ahead, 1)):
+            deps = {'reprobuild-packages': cat_ours, 'nim-shm-lease': lease}
+            repro = '[lock]\ndeps = [' + ', '.join(
+                f'{{name = "{n}", coord_kind = "vcs", revision = "{r}"}}' for n, r in deps.items()) + ']\n'
+            write_tree(self.root, 'runquota\nreprobuild-packages\nnim-shm-lease\n', repro, flake)
+            saved = (gate.flake_derived, sys.argv)
+            gate.flake_derived = lambda root, nix='nix': {}
+            sys.argv = ['check_sibling_lock_pins.py', str(self.root)]
+            try:
+                with self.subTest(lease=lease):
+                    self.assertEqual(gate.main(), want)
+            finally:
+                gate.flake_derived, sys.argv = saved
+
+    def test_a_missing_runquota_src_input_is_an_error_not_a_pass(self):
+        errors = self.run_check({'nim-shm-lease': self.runquota_pin}, self.flake_doc(runquota_src=False))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('no runquota-src root input', errors[0])
+        self.assertIn('nim-shm-lease', errors[0])
+
+    def test_a_missing_coupled_input_of_runquota_src_is_an_error(self):
+        errors = self.run_check({'reprobuild-packages': self.runquota_pin}, self.flake_doc(catalog_input=False))
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn('runquota-package-catalog', errors[0])
+
+    def test_no_coupled_pin_needs_no_runquota_src(self):
+        self.assertEqual(self.run_check({'runquota': self.ahead}, self.flake_doc(runquota_src=False)), [])
+
+
 class SiblingPinDerivedFixtures(unittest.TestCase):
     """CodeTracer and its trace-format source are derived from the CodeTracer
     pin, not locked by name, so neither lock can catch a stale entry; the
@@ -250,6 +396,16 @@ class SiblingLockPinsRealTree(unittest.TestCase):
         self.assertGreaterEqual(len(cloned), 5, cloned)
         for name in cloned:
             self.assertEqual(listed[name], '', f'{name} carries a ref: {listed[name]}')
+
+    def test_committed_tree_compares_both_runquota_coupled_revisions(self):
+        # The coupled rule is not vacuous on the real tree: flake.lock's runquota-src input is
+        # present and records runquota's revision of every coupled sibling, and repro.lock pins each.
+        from check_sibling_lock_pins import COUPLED_FOUND, RUNQUOTA_COUPLED
+        self.assertEqual(check(ROOT), [])
+        self.assertEqual(set(COUPLED_FOUND), set(RUNQUOTA_COUPLED), COUPLED_FOUND)
+        for name, rev in COUPLED_FOUND.items():
+            self.assertRegex(rev, r'^[0-9a-f]{40}$', name)
+            self.assertIn(name, self.locked, f'repro.lock does not pin {name}')
 
     def test_committed_tree_with_the_v0_2_13_defect_put_back_is_refused(self):
         self.assertNotEqual(self.locked_adapters, STALE_ADAPTERS_PIN)

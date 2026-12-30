@@ -183,7 +183,8 @@ in
         POST /publish is ENFORCED: a manifest whose producer pubkey is not
         listed is rejected HTTP 403 with nothing stored. Null (default) ⇒
         permissive publish (v1 single-tenant default, unchanged). Loaded
-        via systemd LoadCredential.
+        via systemd LoadCredential. Read once, when the service starts:
+        restart it after changing the file, also to revoke a key.
       '';
     };
   };

@@ -58,22 +58,58 @@ type
     ## transport failure, a refusal, a manifest that does not verify, or a
     ## missing closure member raise another `ClosureWalkError`, so a caller
     ## that treats a key as free (a path-set slot) can tell the two apart.
+    evictedManifestHex*: string
+      ## Set when the endpoint said it evicted the entry
+      ## (``EvictedManifestHeader``): the BLAKE3 hex of the manifest it still
+      ## stores, which says whose the key is and which that producer names to
+      ## replace it. Empty for a key nothing was published under.
 
 proc hexOfDigest(d: Blake3Hash): string =
   bcsKey.digestToHex(d)
+
+proc evictedManifestDigest*(value: string): string =
+  ## The digest a cache's ``EvictedManifestHeader`` carries, or "" when the
+  ## header is absent or is not 64 hex characters.
+  let hex = value.strip().toLowerAscii()
+  if hex.len == 64 and hex.allCharsInSet(HexDigits): hex else: ""
+
+proc evictedManifestName*(digestHex: string): string =
+  ## How a publish names the manifest of an evicted entry it replaces. The
+  ## cache refuses the name once the entry is served again.
+  EvictedManifestPrefix & digestHex
 
 proc fetchManifestRaw(pool: HttpPool;
                       endpoint: SubstituteEndpoint;
                       entryKeyHex: string): seq[byte] =
   let url = endpoint.baseUrl & "/manifests/" & entryKeyHex
-  let (statusCode, body) = pool.getEntireBody(url)
+  let (statusCode, body, headers) = pool.getEntireResponse(url)
   if statusCode == 404:
-    raise newException(ClosureWalkAbsentError,
-      "GET " & url & ": no such entry (HTTP 404)")
+    let evicted = evictedManifestDigest(
+      headerValue(headers, EvictedManifestHeader))
+    let absent = newException(ClosureWalkAbsentError, "GET " & url &
+      (if evicted.len > 0: ": the cache evicted this entry (HTTP 404)"
+       else: ": no such entry (HTTP 404)"))
+    absent.evictedManifestHex = evicted
+    raise absent
   if statusCode != 200:
     raise newException(ClosureWalkError,
       "GET " & url & " failed: HTTP " & $statusCode)
   return body
+
+proc raiseIfEvicted*(pool: HttpPool; endpoint: SubstituteEndpoint;
+                     entryKeyHex: string) =
+  ## Asks again for a manifest the endpoint served before one of its payloads
+  ## answered 404. Raises ``ClosureWalkAbsentError`` when the endpoint now says
+  ## it evicted the entry: the sweep ran between the two requests. Any other
+  ## answer, and a failure to get one, returns: the payload's own failure is
+  ## then what the caller reports.
+  try:
+    discard fetchManifestRaw(pool, endpoint, entryKeyHex)
+  except ClosureWalkAbsentError as e:
+    if e.evictedManifestHex.len > 0:
+      raise e
+  except CatchableError:
+    discard
 
 proc isTrustedSigner(endpoint: SubstituteEndpoint;
                      m: BinaryCacheManifest): bool =

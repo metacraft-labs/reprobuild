@@ -45,6 +45,18 @@ proc hexOf*(bytes: openArray[byte]): string =
 
 proc prefixIdHex*(p: PrefixIdBytes): string = hexOf(p)
 
+proc parseDigestHex*(hex: string; digest: var PrefixIdBytes): bool =
+  ## Reads a digest back from its 64 hex characters, a CAS blob's file name.
+  ## False when ``hex`` is not one; ``digest`` is then unspecified.
+  if hex.len != 64:
+    return false
+  for i in 0 ..< 32:
+    try:
+      digest[i] = byte(parseHexInt(hex[2 * i .. 2 * i + 1]))
+    except ValueError:
+      return false
+  true
+
 const
   RealizationDirHexChars* = 40
     ## How many lowercase hex characters of the realization hash a prefix's

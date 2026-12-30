@@ -50,6 +50,8 @@ type
       ## The compat check refused the manifest on trust (gate 6: producer
       ## key not in the endpoint's trusted set under enforcement). Computed
       ## here from the same inputs the gate uses, not parsed from `reason`.
+    payloadMissing*: bool
+      ## The endpoint served the manifest and answered 404 for a payload.
     casPath*: string
     bytesFetched*: int64
     wallclockMillis*: int64
@@ -135,6 +137,7 @@ proc executeSubstituteAction*(ctx: ClientContext;
       try:
         fetchPayloadStreaming(ctx, pool, request.endpoint, payload)
       except CatchableError as e:
+        result.payloadMissing = e of PayloadMissingError
         result.reason = "payload " & bcsTypes.payloadDigestHex(payload) &
           " fetch failed: " & e.msg
         result.wallclockMillis = int64(epochTime() * 1000.0 - startMs)

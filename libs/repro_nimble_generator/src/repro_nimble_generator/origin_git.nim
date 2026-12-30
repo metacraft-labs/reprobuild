@@ -41,6 +41,7 @@ when defined(posix):
 
 import repro_core/ambient_execution
 import repro_core/process_close
+import repro_core/url_redaction
 
 import ./egress
 
@@ -226,17 +227,17 @@ proc runBounded*(g: OriginGit; args: seq[string]; cwd, home: string;
             progressed = true
           if size > limits.maxBytes:
             refused = true
-            refusal = EgressRefusal(kind: erSize, url: url,
+            refusal = EgressRefusal(kind: erSize, url: redactUrl(url),
               detail: "the transfer passed " & $limits.maxBytes & " bytes")
         if progressed:
           lastProgress = now
         if not refused and now - lastProgress > float(limits.stallSeconds):
           refused = true
-          refusal = EgressRefusal(kind: erStall, url: url,
+          refusal = EgressRefusal(kind: erStall, url: redactUrl(url),
             detail: "no progress for " & $limits.stallSeconds & " s")
         if not refused and now - start > float(limits.wallSeconds):
           refused = true
-          refusal = EgressRefusal(kind: erTimeout, url: url,
+          refusal = EgressRefusal(kind: erTimeout, url: redactUrl(url),
             detail: "the transfer took longer than " & $limits.wallSeconds &
               " s")
         if refused:
@@ -275,7 +276,7 @@ proc runBounded*(g: OriginGit; args: seq[string]; cwd, home: string;
         let size = result.stdoutText.len.int64 + treeBytes(watchDir)
         if size > limits.maxBytes:
           refused = true
-          refusal = EgressRefusal(kind: erSize, url: url,
+          refusal = EgressRefusal(kind: erSize, url: redactUrl(url),
             detail: "the transfer passed " & $limits.maxBytes & " bytes")
     finally:
       closeProcessOnce(p)

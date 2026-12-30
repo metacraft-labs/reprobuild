@@ -5,6 +5,9 @@
 ##   port, so a caller can be told where the daemon listens with no probe
 ##   for a free port beforehand.
 ## - A port that is already taken makes ``start`` raise.
+## - A second server is refused the root of a running one, whatever port it
+##   would listen on, and changes nothing there. Falsifier: open the root
+##   without taking its lock.
 ##
 ## Before this change the plain-HTTP listener was bound inside the
 ## accept-loop future. A failed bind was stored there and never read, so
@@ -51,3 +54,22 @@ suite "the binary cache binds before start returns":
     let srv = newBinaryCacheHttpServer(openBinaryCacheServer(r))
     expect OSError:
       waitFor srv.start("127.0.0.1:" & $int(taken))
+
+  test "a second server on the same root is refused":
+    let r = root("shared")
+    defer: removeDir(r)
+    let first = openBinaryCacheServer(r)
+    # What opening a root sweeps: the first server may be writing it now.
+    let inFlight = r / ManifestsSubdir / ".manifest-in-flight.tmp"
+    writeFile(inFlight, "half a manifest")
+    expect CacheRootInUseError:
+      close(openBinaryCacheServer(r))
+    check fileExists(inFlight)
+    # The refused attempt left the first one's lock alone.
+    expect CacheRootInUseError:
+      close(openBinaryCacheServer(r))
+    close(first)
+    # Free once the first is closed.
+    let next = openBinaryCacheServer(r)
+    check not fileExists(inFlight)
+    close(next)

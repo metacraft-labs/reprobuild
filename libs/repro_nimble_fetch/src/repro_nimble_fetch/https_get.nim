@@ -29,6 +29,10 @@
 
 import std/[net, strutils, times]
 
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/tls_peer_name_errors
+import repro_core/url_redaction
 import repro_nimble_generator/egress
 
 type
@@ -88,10 +92,10 @@ when defined(ssl):
         let sizeLine = sock.recvLine(timeout = stallMs,
           maxLength = MaxChunkSizeLine)
         if sizeLine.len == 0:
-          raise newException(IOError, "truncated chunked body from " & u.url)
+          raise newException(IOError, "truncated chunked body from " & redactUrl(u.url))
         let n = chunkSize(sizeLine)
         if n < 0 or sizeLine.len > MaxChunkSizeLine:
-          raise newException(IOError, "bad chunk size from " & u.url)
+          raise newException(IOError, "bad chunk size from " & redactUrl(u.url))
         if n == 0:
           discard sock.recvLine(timeout = stallMs)
           break
@@ -101,12 +105,12 @@ when defined(ssl):
         while got < n:
           let part = sock.recv(int(min(65536'i64, n - got)), timeout = stallMs)
           if part.len == 0:
-            raise newException(IOError, "truncated chunk from " & u.url)
+            raise newException(IOError, "truncated chunk from " & redactUrl(u.url))
           result.grow(part)
           got += part.len
         if sock.recv(2, timeout = stallMs) != "\r\n":
           raise newException(IOError, "a chunk without its line end from " &
-            u.url)
+            redactUrl(u.url))
     elif contentLength >= 0:
       if contentLength > maxBytes:
         refuse(erSize, u.url, "the answer declares " & $contentLength &
@@ -115,7 +119,7 @@ when defined(ssl):
         let part = sock.recv(int(min(65536'i64, contentLength - result.len)),
           timeout = stallMs)
         if part.len == 0:
-          raise newException(IOError, "truncated body from " & u.url & ": " &
+          raise newException(IOError, "truncated body from " & redactUrl(u.url) & ": " &
             $result.len & " of " & $contentLength & " bytes")
         result.grow(part)
     else:
@@ -147,7 +151,12 @@ proc httpsRequestWith*(caFile: string; limits: EgressLimits; meth: string;
       else: 0.0
     try:
       sock.connect($connectTo, Port(u.port), limits.connectTimeoutMs)
-      ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
+      # ``wrapConnectedSocket`` compares no name on Windows; OpenSSL does,
+      # during the handshake.
+      ctx.bindPeerName(u.host)
+      ctx.noteNameRefusals()
+      explainingNameRefusal(u.host):
+        ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
       let hostHeader = (if ':' in u.host: "[" & u.host & "]" else: u.host) &
         (if u.explicitPort: ":" & $u.port else: "")
       sock.send(meth & " " & u.path & " HTTP/1.1\r\nHost: " & hostHeader &
@@ -156,18 +165,18 @@ proc httpsRequestWith*(caFile: string; limits: EgressLimits; meth: string;
       let statusLine = sock.recvLine(timeout = stallMs)
       let parts = statusLine.split(' ')
       if parts.len < 2 or not parts[0].startsWith("HTTP/"):
-        raise newException(IOError, "not an HTTP answer from " & u.url)
+        raise newException(IOError, "not an HTTP answer from " & redactUrl(u.url))
       try:
         result.status = parseInt(parts[1])
       except ValueError:
-        raise newException(IOError, "bad HTTP status from " & u.url)
+        raise newException(IOError, "bad HTTP status from " & redactUrl(u.url))
       result.contentLength = -1
       var chunked = false
       var n = 0
       while true:
         inc n
         if n > 200:
-          raise newException(IOError, "too many header lines from " & u.url)
+          raise newException(IOError, "too many header lines from " & redactUrl(u.url))
         let line = sock.recvLine(timeout = stallMs)
         checkDeadline(u, deadline, limits.wallSeconds)
         if line.len == 0 or line == "\r\n":
@@ -181,7 +190,7 @@ proc httpsRequestWith*(caFile: string; limits: EgressLimits; meth: string;
         of "content-length":
           try: result.contentLength = parseBiggestInt(value)
           except ValueError:
-            raise newException(IOError, "bad Content-Length from " & u.url)
+            raise newException(IOError, "bad Content-Length from " & redactUrl(u.url))
         of "transfer-encoding":
           chunked = "chunked" in value.toLowerAscii()
         else: discard

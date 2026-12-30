@@ -30,6 +30,10 @@
 
 import std/[monotimes, nativesockets, net, os, parseutils, strutils, times, uri]
 
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/tls_peer_name_errors
+
 when defined(windows):
   import std/winlean
 else:
@@ -77,6 +81,7 @@ when defined(ssl):
       gTlsCtx = newContext(verifyMode = CVerifyPeer, caFile = caFile)
     else:
       gTlsCtx = newContext(verifyMode = CVerifyPeer)
+    gTlsCtx.noteNameRefusals()
     return gTlsCtx
 
 type
@@ -141,6 +146,8 @@ type
       ## otherwise. ``streamGet`` does not follow redirects itself (a
       ## redirect target is the caller's policy), so a caller that wants
       ## them loops on this.
+    headers*: seq[(string, string)]
+      ## Every response header, in order; read one with ``headerValue``.
 
 const
   DefaultMaxConnections = 16
@@ -430,8 +437,14 @@ when defined(ssl):
     ## Does what ``net.wrapConnectedSocket`` does for ``handshakeAsClient``
     ## (SNI for a host name, then the same host-name check, under the same
     ## conditions), except that the handshake is driven by ``awaitTls``
-    ## rather than one blocking ``SSL_connect``.
-    tlsContext(forBinaryCache).wrapSocket(sock)
+    ## rather than one blocking ``SSL_connect``, and that OpenSSL itself
+    ## checks the name during the handshake: the check afterwards is not
+    ## made on Windows, and nowhere for an address.
+    let ctx = tlsContext(forBinaryCache)
+    ctx.wrapSocket(sock)
+    if ctx != gUncheckedTlsCtx and not expectPeerName(sock.sslHandle, host):
+      raise newException(SslError,
+        "the certificate cannot be checked for the host name " & host.escape())
     if host.len > 0 and not isIpAddress(host):
       discard SSL_set_tlsext_host_name(sock.sslHandle, host)
     while true:
@@ -553,8 +566,9 @@ proc leaseConnection(pool: HttpPool; host: string; port: Port;
   if secure:
     when defined(ssl):
       try:
-        tlsHandshakeBefore(sock, host, millisFromNow(pool.receiveTimeoutMs),
-          pool.forBinaryCache)
+        explainingNameRefusal(host):
+          tlsHandshakeBefore(sock, host, millisFromNow(pool.receiveTimeoutMs),
+            pool.forBinaryCache)
       except TimeoutError:
         try: sock.close() except CatchableError: discard
         raise newException(HttpError,
@@ -695,7 +709,7 @@ proc readHeaders(sock: Socket; timeoutMs: int):
     let value = line[colon + 1 .. ^1].strip()
     result.headers.add((name, value))
 
-proc headerValue(headers: seq[(string, string)]; name: string): string =
+proc headerValue*(headers: seq[(string, string)]; name: string): string =
   let lname = name.toLowerAscii()
   for (k, v) in headers:
     if k == lname:
@@ -918,6 +932,7 @@ proc streamGet*(pool: HttpPool; url: string;
       readHeaders(conn.sock, pool.receiveTimeoutMs)
     resp.statusCode = statusCode
     resp.location = headerValue(headers, "location")
+    resp.headers = headers
 
     let teRaw = headerValue(headers, "transfer-encoding").toLowerAscii()
     let connHdr = headerValue(headers, "connection").toLowerAscii()
@@ -1002,9 +1017,10 @@ proc streamGet*(pool: HttpPool; url: string;
   pool.releaseConnection(conn, reusable = reusable)
   return resp
 
-proc getEntireBody*(pool: HttpPool; url: string;
-                    extraHeaders: seq[(string, string)] = @[]):
-                      tuple[statusCode: int; body: seq[byte]] =
+proc getEntireResponse*(pool: HttpPool; url: string;
+                        extraHeaders: seq[(string, string)] = @[]):
+                          tuple[statusCode: int; body: seq[byte];
+                                headers: seq[(string, string)]] =
   ## Convenience for callers that DO need the whole body in RAM —
   ## manifests, ``/cache-info``. NOT used on the payload hot path.
   var sink: seq[byte] = @[]
@@ -1015,5 +1031,11 @@ proc getEntireBody*(pool: HttpPool; url: string;
     if chunk.len > 0:
       copyMem(addr sink[startLen], unsafeAddr chunk[0], chunk.len)
   let resp = streamGet(pool, url, cb, buf, extraHeaders)
-  result.statusCode = resp.statusCode
-  result.body = sink
+  (resp.statusCode, sink, resp.headers)
+
+proc getEntireBody*(pool: HttpPool; url: string;
+                    extraHeaders: seq[(string, string)] = @[]):
+                      tuple[statusCode: int; body: seq[byte]] =
+  ## ``getEntireResponse`` for a caller that needs no header.
+  let resp = getEntireResponse(pool, url, extraHeaders)
+  (resp.statusCode, resp.body)

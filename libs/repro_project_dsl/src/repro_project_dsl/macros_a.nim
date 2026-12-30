@@ -2383,10 +2383,9 @@ proc parseVcsHookAdmission(stmt: NimNode; packageName: string;
       if not arg[1].isStrLit or arg[1].strVal.len == 0:
         error("vcsHookAdmission: lane must be a non-empty string literal",
           arg[1])
-      for ch in arg[1].strVal:
-        if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.'}:
-          error("vcsHookAdmission: lane may hold letters, digits, '-', " &
-            "'_' and '.' only", arg[1])
+      if not isHookAdmissionLane(arg[1].strVal):
+        error("vcsHookAdmission: lane may hold letters, digits, '-', " &
+          "'_' and '.' only", arg[1])
       result.lane = arg[1].strVal
     else:
       error("vcsHookAdmission: unknown argument '" & arg[0].strVal &

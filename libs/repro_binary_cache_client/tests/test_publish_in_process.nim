@@ -21,6 +21,7 @@
 ## Server subprocess is shared with the existing A2/A3 gates.
 
 from repro_core/process_streams import drainStream
+import repro_test_support/next_second
 import std/[httpclient, net, os, osproc, random, streams, strutils, times, unittest]
 
 import ../src/repro_binary_cache_client
@@ -572,6 +573,7 @@ suite "M9.L.4-refactor Step A — publishInProcess library API":
     check currentManifest() == stored
 
     writeFile(prefixDir / "tool", "second build\n")
+    waitForNextSecond()
     let unnamed = publishAs(owner)
     check not unnamed.ok
     check unnamed.statusCode == 409

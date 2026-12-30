@@ -7,7 +7,7 @@
 ## builds or exports, so editing them must re-key nothing: they are never
 ## part of the fingerprint.
 
-import std/unittest
+import std/[strutils, unittest]
 import repro_interface_artifacts
 import repro_project_dsl
 
@@ -47,6 +47,23 @@ suite "a recipe's hook admission reaches its interface artifact":
     let decoded = decodeProjectInterfaceArtifact(
       encodeProjectInterfaceArtifact(artifact))
     check decoded.projectInterface.vcsHookAdmissions == sample
+
+  test "a lane outside the DSL's character set is refused on read":
+    for lane in ["a\nb", "a\rb", "a b", "a;b", "$(a)", "`a`", "a\"b", "a\0b"]:
+      var clauses = sample
+      clauses[0].lane = lane
+      let bytes = encodeProjectInterfaceArtifact(artifactFor(
+        toProjectInterface(PackageDef(packageName: "consumer",
+          vcsHookAdmissions: clauses))))
+      checkpoint("lane " & lane.escape)
+      expect HookAdmissionLaneError:
+        discard decodeProjectInterfaceArtifact(bytes)
+    var accepted = sample
+    accepted[0].lane = "Gates-2_a.b"
+    let decoded = decodeProjectInterfaceArtifact(
+      encodeProjectInterfaceArtifact(artifactFor(toProjectInterface(
+        PackageDef(packageName: "consumer", vcsHookAdmissions: accepted)))))
+    check decoded.projectInterface.vcsHookAdmissions == accepted
 
   test "a v39 payload carries none and decodes empty":
     let iface = toProjectInterface(PackageDef(packageName: "consumer",

@@ -41,6 +41,9 @@ when defined(ssl):
   import std/net
   import wrappers/openssl
 
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/tls_peer_name_errors
 import repro_infra/addon_diagnostics
 
 import ./agent_mutations
@@ -75,24 +78,46 @@ when defined(ssl):
         discard SSL_library_init()
         gAgentOpenSslInitialized = true
 
-  proc agentTlsContext(): SslContext {.gcsafe.} =
-    # The context is process-global and resolved once (the agent tick runs
-    # on one thread, mirroring http_pool's cached ``gTlsCtx``); the
+  proc agentTlsContext(url: Uri; redirected: bool;
+                       made: var SslContext): SslContext {.gcsafe.} =
+    # Accepts only a certificate for the host of ``url``; nil when ``url``
+    # is not https. The unchecked context is resolved once for the process,
+    # and that of a source's own host once per thread (the agent tick runs
+    # on one thread, mirroring http_pool's cached ``gTlsCtx``). A host that
+    # a redirect names is a server's choice, so a context for it is not
+    # kept: it is also in ``made``, and the caller destroys it. The
     # ``cast(gcsafe)`` documents that the global access is safe here.
+    made = nil
     {.cast(gcsafe).}:
-      if gAgentTlsCtx != nil:
-        return gAgentTlsCtx
+      if url.scheme.toLowerAscii() != "https":
+        return nil
       ensureAgentOpenSslInitialized()
-      let caFile = getEnv("REPRO_BINARY_CACHE_CA_FILE", "")
       let insecure = getEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "") in
         ["1", "true", "yes"]
-      if insecure:
+      if not insecure:
+        let caFile = getEnv("REPRO_BINARY_CACHE_CA_FILE", "")
+        if redirected:
+          result = newContext(verifyMode = CVerifyPeer, caFile = caFile)
+          made = result
+          try:
+            result.bindPeerName(url.hostname)
+          except CatchableError:
+            result.destroyContext()
+            raise
+        else:
+          result = hostBoundContext(url.hostname, caFile)
+        result.noteNameRefusals()
+        return
+      if gAgentTlsCtx == nil:
         gAgentTlsCtx = newContext(verifyMode = CVerifyNone)
-      elif caFile.len > 0:
-        gAgentTlsCtx = newContext(verifyMode = CVerifyPeer, caFile = caFile)
-      else:
-        gAgentTlsCtx = newContext(verifyMode = CVerifyPeer)
       return gAgentTlsCtx
+
+  proc destroyAfter(context: SslContext; request: Future[AsyncResponse]) =
+    # Not before ``request`` has finished: closing its client does not end a
+    # connection attempt, which would then use a freed context when its
+    # server answers late. An open connection keeps a reference of its own.
+    request.addCallback(proc () {.closure, gcsafe.} =
+      try: context.destroyContext() except Exception: discard)
 
 type
   AgentOutcomeKind* = enum
@@ -590,6 +615,37 @@ template awaitWithin(fut: untyped; timeoutMs: int; what: string): untyped =
         $timeoutMs & " ms")
     waitFor f
 
+const MaxManifestRedirects = 5
+  ## What ``std/httpclient`` follows by default.
+
+proc redirectTarget*(current: Uri; location: string): Uri =
+  ## Where a redirect from ``current`` to ``location`` leads, resolved as
+  ## ``std/httpclient`` does, and with the scheme of ``current`` for a
+  ## ``//host/path``. Raises ``IOError`` for a control character (a header
+  ## that was folded over two lines holds one), for another scheme than
+  ## http and https, and for an address without a host.
+  for c in location:
+    if c < ' ' or c == '\x7f':
+      raise newException(IOError, "a redirect with a control character: " &
+        location.escape())
+  let parsed = parseUri(location)
+  if parsed.scheme.len == 0 and parsed.hostname.len == 0:
+    result = current
+    if parsed.path.len > 0:
+      result.path = parsed.path
+    result.query = parsed.query
+    result.anchor = parsed.anchor
+  else:
+    result = parsed
+    if result.scheme.len == 0:
+      result.scheme = current.scheme
+  if result.scheme.toLowerAscii() notin ["http", "https"]:
+    raise newException(IOError, "a redirect that is neither http nor https: " &
+      location.escape())
+  if result.hostname.len == 0:
+    raise newException(IOError, "a redirect without a host: " &
+      location.escape())
+
 proc httpGetBounded*(url: string; timeoutMs, deadlineMs: int):
     tuple[ok: bool; missing: bool; body: seq[byte]; error: string] {.gcsafe.} =
   ## Fetch a manifest source over HTTP(S) with the body bounded by
@@ -615,20 +671,47 @@ proc httpGetBounded*(url: string; timeoutMs, deadlineMs: int):
   ## tick.
   {.cast(gcsafe).}:
     let isHttps = url.toLowerAscii().startsWith("https://")
-    when defined(ssl):
-      var client =
-        if isHttps: newAsyncHttpClient(sslContext = agentTlsContext())
-        else: newAsyncHttpClient()
-    else:
+    when not defined(ssl):
       if isHttps:
         return (ok: false, missing: false, body: @[],
                 error: "https:// manifest source requires a build with -d:ssl; " &
                        "this binary is HTTP-only")
-      var client = newAsyncHttpClient()
+    var client: AsyncHttpClient
     let deadline = getMonoTime() + initDuration(milliseconds = deadlineMs)
     try:
-      let resp = awaitWithin(client.request(url, HttpGet), timeoutMs,
-        "fetching " & url)
+      # Redirects are followed here, not by the client: a TLS context
+      # accepts one host's certificate, so each hop needs its own. All hops
+      # together have the one deadline.
+      var target = parseUri(url)
+      var resp: AsyncResponse
+      for hop in 0 .. MaxManifestRedirects:
+        let leftMs = int((deadline - getMonoTime()).inMilliseconds)
+        if leftMs <= 0:
+          raise newException(IOError, "fetching " & url & " exceeded the " &
+            $deadlineMs & " ms deadline for the whole fetch")
+        when defined(ssl):
+          var ownContext: SslContext
+          client = newAsyncHttpClient(maxRedirects = 0,
+            sslContext = agentTlsContext(target, hop > 0, ownContext))
+        else:
+          client = newAsyncHttpClient(maxRedirects = 0)
+        let request = client.request(target, HttpGet)
+        try:
+          explainingNameRefusal(target.hostname):
+            resp = awaitWithin(request,
+              (if timeoutMs > 0: min(timeoutMs, leftMs) else: leftMs),
+              "fetching " & url)
+        finally:
+          # After the wait, not before it: `withTimeout` replaces the
+          # callbacks a future has.
+          when defined(ssl):
+            if ownContext != nil: ownContext.destroyAfter(request)
+        let location = resp.headers.getOrDefault("location").toString
+        if hop == MaxManifestRedirects or location.len == 0 or
+            resp.code notin [Http301, Http302, Http303, Http307, Http308]:
+          break
+        target = redirectTarget(target, location)
+        client.close()
       if resp.code == Http404:
         return (ok: false, missing: true, body: @[], error: "404")
       if not resp.code.is2xx:
@@ -681,7 +764,8 @@ proc httpGetBounded*(url: string; timeoutMs, deadlineMs: int):
     except CatchableError as e:
       return (ok: false, missing: false, body: @[], error: e.msg)
     finally:
-      try: client.close() except CatchableError: discard
+      if client != nil:
+        try: client.close() except CatchableError: discard
 
 proc defaultHttpGet*(url: string; timeoutMs: int):
     tuple[ok: bool; missing: bool; body: seq[byte]; error: string] {.gcsafe.} =

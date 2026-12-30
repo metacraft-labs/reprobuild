@@ -1,5 +1,11 @@
 name: Benchmark
 
+# Jobs that run on our own runners, and jobs that call a workflow which uses
+# them, run for a pull request only when its branch is in this repository. The
+# condition applies only to pull requests.
+#
+# - benchmark.yml: benchmark
+
 on:
   push:
     branches: [dev, stable]
@@ -23,6 +29,7 @@ concurrency:
 
 jobs:
   benchmark:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Benchmark (${{ matrix.platform }})
     strategy:
       fail-fast: false

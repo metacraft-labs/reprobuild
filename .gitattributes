@@ -87,3 +87,6 @@ benchmarks/reports/ct-test-surface-addressability.json -merge
 recipes/cache/*.sh text eol=lf
 recipes/cache/systemd-units/* text eol=lf
 tools/bootstrap-linux-smoke.sh text eol=lf
+
+# A test compares this file with its origin byte for byte.
+libs/repro_core/src/repro_core/tls_peer_name.nim text eol=lf

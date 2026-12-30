@@ -22,6 +22,7 @@
 
 import std/[os, strutils, tempfiles]
 
+import repro_core/url_redaction
 import repro_nimble_generator/egress
 import repro_nimble_generator/source_set
 
@@ -71,7 +72,7 @@ proc parseMirror*(location: string; required = true): Mirror =
     Mirror(kind: mkDirectory, required: required,
       location: location.normalizedPath)
   else:
-    raise newException(ValueError, "mirror " & location.escape() &
+    raise newException(ValueError, "mirror " & redactUrl(location).escape() &
       " is neither an https:// URL nor an absolute directory")
 
 proc mirrorsOf*(decls: seq[MirrorDecl]): seq[Mirror] =
@@ -117,11 +118,13 @@ proc readObject*(m: Mirror; rel: string; maxBytes: int64;
       if a.status == 200:
         MirrorRead(found: true, bytes: a.body)
       else:
-        MirrorRead(failure: m.location & rel & " answered " & $a.status)
+        MirrorRead(failure: redactUrl(m.location & rel) & " answered " &
+          $a.status)
     except EgressError as e:
-      MirrorRead(failure: e.msg)
+      MirrorRead(failure: redactUrlCredentials(e.msg))
     except CatchableError as e:
-      MirrorRead(failure: m.location & rel & ": " & e.msg)
+      MirrorRead(failure: redactUrl(m.location & rel) & ": " &
+        redactUrlCredentials(e.msg))
 
 proc objectSize*(m: Mirror; rel: string; access: EgressPolicy):
     tuple[present: bool; size: int64; detail: string] =
@@ -139,7 +142,7 @@ proc objectSize*(m: Mirror; rel: string; access: EgressPolicy):
         return (false, -1'i64, "answered " & $a.status)
       (true, a.contentLength, "")
     except CatchableError as e:
-      (false, -1'i64, e.msg)
+      (false, -1'i64, redactUrlCredentials(e.msg))
 
 proc putObject*(m: Mirror; rel, bytes: string) =
   ## The publisher's write to a directory mirror: atomic (a private temporary
@@ -148,7 +151,7 @@ proc putObject*(m: Mirror; rel, bytes: string) =
   ## the same name a corruption, which is refused rather than overwritten.
   if m.kind != mkDirectory:
     raise newException(IOError, "the publisher writes directory mirrors " &
-      "only; " & m.location & " is written by its own service")
+      "only; " & redactUrl(m.location) & " is written by its own service")
   let dest = m.location / rel
   if symlinkExists(dest):
     raise newException(IOError, dest & " is a symbolic link")

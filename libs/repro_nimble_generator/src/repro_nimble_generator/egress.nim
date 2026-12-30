@@ -41,6 +41,10 @@
 
 import std/[nativesockets, net, os, strutils]
 
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/url_redaction
+
 type
   EgressRefusalKind* = enum
     erScheme = "scheme"
@@ -124,11 +128,50 @@ const
     connectTimeoutMs: 15_000)
   UploadPackDiscovery* = "/info/refs?service=git-upload-pack"
 
+proc shownOrigin*(url: string): string =
+  ## The origin ``url`` as it may be printed and stored: its user information
+  ## replaced by `***@`, the values of a query other than `?subdir=` and a
+  ## fragment by `***`. Stricter than ``redactUrl``, because no fetchable origin has any
+  ## of them, so what might be one is hidden, a user name included. User
+  ## information that holds an unescaped `/` ends at the last `@`; where a
+  ## `?` or `#` leaves open what it holds, nothing after the scheme is kept.
+  let sep = url.find("://")
+  let start = if sep < 0: 0 else: sep + 3
+  var stop = url.find({'?', '#'}, start = start)
+  if stop < 0: stop = url.len
+  let at = url.rfind('@')
+  if at > stop: return url[0 ..< start] & "***"
+  if at >= 0 and at < start: return "***"  # before the `://`
+  var tail = url[stop .. ^1]
+  if tail.len > 0 and not (tail.startsWith("?subdir=") and
+      '&' notin tail and '#' notin tail):
+    # A query keeps its names, as in every message (``redactUrl``).
+    const Host = "https://h"
+    tail =
+      if tail[0] == '?' and '#' notin tail: redactUrl(Host & tail)[Host.len .. ^1]
+      else: tail[0] & "***"
+  if at < start: return url[0 ..< stop] & tail
+  let carries =
+    if sep < 0:
+      # scp-like, unless it is a path: `./x@y`, `/x@y`, `x/y@z`.
+      not url.startsWith(".") and
+        (url.startsWith("//") or '/' notin url[0 ..< at] or
+         ':' in url[0 ..< at])
+    else:
+      let authority = url[start ..< stop].split('/')[0]
+      '@' in authority or ':' in authority
+  if carries: url[0 ..< start] & "***" & url[at ..< stop] & tail
+  else: url[0 ..< stop] & tail
+
 proc refuse*(kind: EgressRefusalKind; url, detail: string;
              address = ""; cls = acPublic) {.noreturn.} =
+  ## The refused url is recorded and shown with its credentials redacted
+  ## (``shownOrigin``): ``erCredentials`` refuses a url exactly
+  ## because it carries them, and every reader prints the record.
+  let shown = shownOrigin(url)
   var e = newException(EgressError, "origin refused (" & $kind & "): " &
-    url & ": " & detail)
-  e.refusal = EgressRefusal(kind: kind, url: url, detail: detail,
+    shown & ": " & detail)
+  e.refusal = EgressRefusal(kind: kind, url: shown, detail: detail,
     address: address, addressClass: cls)
   raise e
 
@@ -150,7 +193,8 @@ proc parseOriginUrl*(url: string): OriginUrl =
       "only https is fetched")
   let scheme = url[0 ..< sep].toLowerAscii()
   if scheme != "https":
-    refuse(erScheme, url, "scheme " & scheme.escape() & " is not fetched; " &
+    refuse(erScheme, url, "scheme " & shownOrigin(scheme).escape() &
+      " is not fetched; " &
       "only https is")
   for ch in url:
     if ord(ch) <= 0x20 or ord(ch) >= 0x7f or ch in {'\\', '#'}:
@@ -163,7 +207,9 @@ proc parseOriginUrl*(url: string): OriginUrl =
   let q = result.path.find('?')
   if q >= 0:
     result.path = result.path[0 ..< q]
-  if '@' in authority:
+  if '@' in authority or (':' in authority and '@' in rest):
+    # The second: user information that holds an unescaped `/`, whose user
+    # name would else be taken for the host.
     refuse(erCredentials, url, "carries credentials; an origin is fetched " &
       "without any")
   if authority.len == 0:
@@ -193,21 +239,28 @@ proc parseOriginUrl*(url: string): OriginUrl =
     for label in host.split('.'):
       if label.len == 0 or label.len > 63 or label[0] == '-' or
           label[^1] == '-':
-        refuse(erMalformed, url, "host " & host.escape() & " is not a DNS " &
+        refuse(erMalformed, url, "its host is not a DNS " &
           "name or an IPv4 address")
       for c in label:
         if c notin {'a'..'z', 'A'..'Z', '0'..'9', '-'}:
-          refuse(erMalformed, url, "host " & host.escape() & " is not a " &
+          refuse(erMalformed, url, "its host is not a " &
             "DNS name or an IPv4 address")
   result.host = host.toLowerAscii()
   result.port = 443
   if portText.len > 0:
     if not portText.allCharsInSet({'0'..'9'}) or portText.len > 5:
-      refuse(erMalformed, url, "port " & portText.escape() & " is not a number")
+      refuse(erMalformed, url, "the port is not a number")
     result.port = parseInt(portText)
     result.explicitPort = true
     if result.port < 1 or result.port > 65535:
       refuse(erMalformed, url, "port " & portText & " is out of range")
+
+proc parseFetchOrigin*(url: string): OriginUrl =
+  ## `parseOriginUrl` for an origin a package or a submodule names, which
+  ## has no query either (`?subdir=` is taken off before).
+  result = parseOriginUrl(url)
+  if '?' in url:
+    refuse(erMalformed, url, "has a query other than `?subdir=`")
 
 proc baseUrl*(u: OriginUrl): string =
   ## ``u`` as a URL again, without a query.
@@ -373,6 +426,9 @@ when defined(ssl):
     defer: sock.close()
     try:
       sock.connect($connectTo, Port(u.port), policy.limits.connectTimeoutMs)
+      # ``wrapConnectedSocket`` compares no name on Windows; OpenSSL does,
+      # during the handshake.
+      ctx.bindPeerName(u.host)
       ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
       let path = u.path.strip(leading = false, chars = {'/'}) &
         UploadPackDiscovery

@@ -1,5 +1,11 @@
 name: System file writes (Windows)
 
+# Jobs that run on our own runners, and jobs that call a workflow which uses
+# them, run for a pull request only when its branch is in this repository. The
+# condition applies only to pull requests.
+#
+# - system-file-writes-windows.yml: windows
+
 # The `fs.systemFile` driver's Windows write path, on native Windows.
 #
 # `${PROGRAMDATA}` lets every local user create folders, so the elevated
@@ -47,6 +53,7 @@ concurrency:
 
 jobs:
   windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: System file writes | windows-x64
     runs-on: [self-hosted, windows, x64]    # CIP-5: DIY-Windows (env.ps1) -> eph-win-x64
     # A cold DIY-Windows environment setup alone took 45 minutes

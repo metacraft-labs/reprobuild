@@ -1176,11 +1176,17 @@ proc runAttestVerify(opts: AttestCliOptions): int =
     req.reportSource = opts.reportFile
     req.reportText = readFile(opts.reportFile)
   else:
-    req.reportSource = opts.reportUrl
+    var url: ReportUrl
     try:
-      req.reportText = httpGet(opts.reportUrl)
+      url = parseReportUrl(opts.reportUrl)
+    except UrlRefusedError as err:
+      stderr.writeLine("repro attest verify: --report-url: " & err.msg)
+      return AttestExitUsage
+    req.reportSource = $url
+    try:
+      req.reportText = httpGet(url)
     except FetchError as err:
-      stderr.writeLine("repro attest verify: " & opts.reportUrl & ": " &
+      stderr.writeLine("repro attest verify: " & req.reportSource & ": " &
         err.msg)
       return AttestExitRejected
 

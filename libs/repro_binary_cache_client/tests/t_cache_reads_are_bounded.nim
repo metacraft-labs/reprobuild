@@ -525,8 +525,8 @@ suite "binary-cache client reads after the connect are bounded":
       pool.close()
       joinThread(peer)
       if accepted or defined(windows):
-        # ``std/net`` skips the host-name check on Windows, and the copy
-        # keeps that condition.
+        # This pool does not check certificates, and then only the copy of
+        # ``std/net``'s check is left, which is not made on Windows.
         check message == ""
       else:
         check ("TLS handshake to localhost:" & $int(port) &

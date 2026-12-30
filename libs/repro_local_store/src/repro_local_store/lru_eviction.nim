@@ -1,24 +1,27 @@
 ## ReproOS-Generations-And-Foreign-Packages A4 P4 — LRU eviction.
 ##
 ## A thin policy layer on top of ``store.nim``'s CAS directory: tracks
-## per-blob size + last-access time, and evicts the oldest unpinned
+## per-blob size + last use, and evicts the least recently used unpinned
 ## blobs when the on-disk footprint exceeds a configurable soft cap.
 ##
 ## ## On-disk model
 ##
-## ``cas/blake3/<aa>/<full-hash>`` already records each blob as a file;
-## the file's mtime stands in for last-access. (We deliberately use
-## mtime rather than atime because atime is unreliable on Windows + on
-## Linux when noatime is set, which is a common SSD-life optimisation.)
-## The eviction policy walks the CAS directory once per call and
-## evicts in mtime-ascending order until the size cap is met.
+## ``cas/blake3/<aa>/<full-hash>`` records each blob as a file. A blob's
+## last use is the later of its recorded use (the store index's ``cas_use``
+## table, ``touchCasBlob``) and the time it was written (the file's mtime),
+## so a blob nobody has recorded a use of counts as used when it was
+## written. File times alone cannot carry a use: a blob ingested by hardlink
+## shares its inode with a build output, whose times must not move, and
+## atime is off or unreliable on much of the fleet. The eviction policy
+## walks the CAS directory and reads the use table once per call, and evicts
+## in last-use order, oldest first, until the size cap is met.
 ##
 ## ## Pinned entries
 ##
 ## Pinned entries are listed in ``recipes/cache/pinned-entries.txt`` —
 ## one entry-key hex per line, ``#`` comments tolerated. The orchestrator
 ## passes the resolved pin set to ``evictToSoftCap``; pins are never
-## evicted even if they are the oldest.
+## evicted even if they are the least recently used.
 ##
 ## Pins are keyed on the **payload BLAKE3 digest** (i.e. the CAS blob
 ## hex), not the binary-cache entry-key. Each binary-cache pin produces
@@ -31,7 +34,7 @@
 ##
 ##  * Soft cap: enforced post-publish. When ``storeCasBlob`` has
 ##    increased the footprint past the soft cap, the policy evicts
-##    oldest unpinned blobs until size is back under cap.
+##    the least recently used unpinned blobs until size is back under cap.
 ##  * Hard cap: enforced pre-publish. ``willExceedHardCap`` returns
 ##    true if the projected post-publish size would exceed the hard
 ##    cap; the caller should reject the publish.
@@ -56,7 +59,9 @@ type
     relPath*: string        ## ``cas/blake3/<aa>/<hex>``
     fullPath*: string
     sizeBytes*: int64
-    mtimeUnix*: int64
+    mtimeUnix*: int64       ## when the blob was written
+    lastUsedUnix*: int64
+      ## The later of the recorded use and ``mtimeUnix``: the eviction order.
     digestHex*: string
 
   LruEvictionReport* = object
@@ -121,13 +126,22 @@ proc newLruEvictionPolicy*(softCapBytes = DefaultSoftCapBytes;
 
 proc scanCasBlobs*(store: Store): seq[LruBlobEntry] =
   ## Walks ``<root>/cas/blake3/<aa>/`` and returns every blob with its
-  ## size + mtime. The result is unordered; sorting happens in the
-  ## eviction proc so callers reusing the scan don't pay for a sort
+  ## size, mtime + last use. The result is unordered; sorting happens in
+  ## the eviction proc so callers reusing the scan don't pay for a sort
   ## they don't need.
   result = @[]
   let casRoot = store.root / "cas" / "blake3"
   if not dirExists(casRoot):
     return
+  # Without the use table the write times still order the blobs; a sweep that
+  # raised instead would leave the cache over its cap.
+  let uses =
+    try: store.casLastUseTable()
+    except CatchableError as err:
+      stderr.writeLine("repro: the CAS use records of " & store.root &
+        " cannot be read (" & err.msg & "); blobs are ordered by when they " &
+        "were written")
+      initTable[string, int64]()
   for shard in walkDir(casRoot):
     if shard.kind != pcDir:
       continue
@@ -137,13 +151,15 @@ proc scanCasBlobs*(store: Store): seq[LruBlobEntry] =
       let info =
         try: getFileInfo(blob.path)
         except OSError: continue
-      let leaf = extractFilename(blob.path)
+      let hex = extractFilename(blob.path).toLowerAscii()
+      let written = toUnix(info.lastWriteTime)
       result.add(LruBlobEntry(
         relPath: relativePath(blob.path, store.root),
         fullPath: blob.path,
         sizeBytes: info.size,
-        mtimeUnix: toUnix(info.lastWriteTime),
-        digestHex: leaf.toLowerAscii()))
+        mtimeUnix: written,
+        lastUsedUnix: max(written, uses.getOrDefault(hex, 0)),
+        digestHex: hex))
 
 proc currentFootprintBytes*(store: Store): int64 =
   ## Sum of every CAS blob's byte size. O(N) but only when the caller
@@ -170,9 +186,9 @@ proc willExceedHardCap*(policy: LruEvictionPolicy;
 # Eviction.
 # ---------------------------------------------------------------------------
 
-proc cmpByMtimeAsc(a, b: LruBlobEntry): int =
-  if a.mtimeUnix < b.mtimeUnix: -1
-  elif a.mtimeUnix > b.mtimeUnix: 1
+proc cmpByLastUseAsc(a, b: LruBlobEntry): int =
+  if a.lastUsedUnix < b.lastUsedUnix: -1
+  elif a.lastUsedUnix > b.lastUsedUnix: 1
   else: cmp(a.digestHex, b.digestHex)
 
 proc evictBlob(b: LruBlobEntry): bool =
@@ -187,11 +203,11 @@ proc evictBlob(b: LruBlobEntry): bool =
 
 proc evictToSoftCap*(policy: LruEvictionPolicy;
                     store: Store): LruEvictionReport =
-  ## Walks the CAS directory + drops oldest-mtime unpinned blobs until
-  ## the on-disk footprint is below the soft cap. Returns a structured
-  ## report (count + bytes evicted + skipped-pin count). Safe to call
-  ## when the footprint is already under the cap (returns a zero
-  ## report).
+  ## Walks the CAS directory + drops the least recently used unpinned
+  ## blobs, and their use records, until the on-disk footprint is below the
+  ## soft cap. Returns a structured report (count + bytes evicted +
+  ## skipped-pin count). Safe to call when the footprint is already under
+  ## the cap (returns a zero report).
   let blobs = scanCasBlobs(store)
   result = LruEvictionReport(
     bytesBefore: 0,
@@ -206,7 +222,8 @@ proc evictToSoftCap*(policy: LruEvictionPolicy;
   if result.bytesBefore <= policy.softCapBytes:
     return
   var sorted = blobs
-  sorted.sort(cmpByMtimeAsc)
+  sorted.sort(cmpByLastUseAsc)
+  var forgotten: seq[PrefixIdBytes]
   for b in sorted:
     if result.bytesAfter <= policy.softCapBytes:
       break
@@ -218,3 +235,7 @@ proc evictToSoftCap*(policy: LruEvictionPolicy;
       result.evictedBytes += b.sizeBytes
       inc result.evictedCount
       result.evictedKeys.add(b.digestHex)
+      var digest: PrefixIdBytes
+      if parseDigestHex(b.digestHex, digest):
+        forgotten.add(digest)
+  store.forgetCasUses(forgotten)

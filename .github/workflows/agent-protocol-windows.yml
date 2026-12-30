@@ -1,5 +1,11 @@
 name: Agent protocol (Windows)
 
+# Jobs that run on our own runners, and jobs that call a workflow which uses
+# them, run for a pull request only when its branch is in this repository. The
+# condition applies only to pull requests.
+#
+# - agent-protocol-windows.yml: windows
+
 # The ReproOS agent protocol's Windows transport, on native Windows.
 #
 # On Windows the host's two channels are named pipes rather than Unix domain
@@ -55,6 +61,7 @@ concurrency:
 
 jobs:
   windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Agent protocol | windows-${{ matrix.arch }}
     strategy:
       fail-fast: false

@@ -22,6 +22,7 @@
 ##   store/<cas-shards-managed-by-local-store>/    ## payload bytes
 ##   index/cache-info.bin                          ## CacheInfoRecord
 ##   trust/server-ecdsa-p256.{key,cert}            ## producer key
+##   server.lock                                   ## held by the running server
 ##
 ## The trust-anchor directory ``trust/anchors/`` is reserved for the
 ## set of accepted PRODUCER pubkeys (the cache server only signs with
@@ -35,6 +36,7 @@ else:
   import std/posix
 
 import blake3
+import repro_core/file_lock
 import repro_local_store
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 
@@ -50,8 +52,12 @@ const
   TrustAnchorsDir* = "trust/anchors"
   ManifestsSubdir* = "manifests"
   PayloadCasSubdir* = "store"
+  ServerLockFile* = "server.lock"
 
 type
+  CacheRootInUseError* = object of CatchableError
+    ## Raised by ``openBinaryCacheServer`` when another server has the root.
+
   IndexError* = object of CatchableError
     ## Raised on filesystem or content-addressing failures the HTTP
     ## layer wants to map to a structured response.
@@ -87,9 +93,11 @@ type
       ## payload that would push the on-disk footprint past
       ## ``hardCapBytes`` is rejected with HTTP 507. Soft-cap
       ## eviction (``server.enforceSoftCap``) runs at the end of each
-      ## successful publish, before the next request is served. Both caps are zero-disabled when
-      ## ``softCapBytes`` / ``hardCapBytes`` is 0 (test harnesses
-      ## that don't want cap behaviour).
+      ## successful publish, before the next request is served, and before
+      ## a publish is refused for the hard cap; it evicts the least
+      ## recently used payloads first. Both caps are
+      ## zero-disabled when ``softCapBytes`` / ``hardCapBytes`` is 0 (test
+      ## harnesses that don't want cap behaviour).
     pinListPath*: string
       ## Optional pin source: a file, or a directory whose regular files
       ## are each a pin list (``loadPinSource``). When non-empty, the
@@ -112,7 +120,10 @@ type
       ## plain-HTTP tests are unaffected. The daemon loads it from
       ## ``<root>/trust/allowed-signers`` (or ``REPRO_BINARY_CACHE_ALLOWED_SIGNERS``)
       ## at boot and always self-adds the server's own producer key so a
-      ## server can publish to itself.
+      ## server can publish to itself. It is not read again: a key added to
+      ## or taken off the file counts from the next start.
+    rootLock: ReproFileLock
+      ## Held from ``openBinaryCacheServer`` to ``close``.
 
 # ---------------------------------------------------------------------------
 # Filesystem helpers.
@@ -259,7 +270,21 @@ proc openBinaryCacheServer*(root: string;
   ## so the operator can refresh pins without restarting the daemon.
   ## Pass empty to disable file-based reload (in-memory pin set still
   ## respected).
+  ##
+  ## One server at a time has a root: it decides about a publish and stores
+  ## the result without looking for another writer, and it counts the payload
+  ## bytes itself. The root's lock is taken before anything in it is touched,
+  ## and ``CacheRootInUseError`` raised when another server holds it. It is
+  ## held until ``close``, or until the process ends in any way.
   createDir(root)
+  var rootLock: ReproFileLock
+  if not tryAcquireExclusiveFileLock(root / ServerLockFile, rootLock):
+    raise newException(CacheRootInUseError,
+      "another binary-cache server is running on " & root & " (it holds " &
+      root / ServerLockFile & "); stop it first, or use another root")
+  var opened = false
+  defer:
+    if not opened: releaseExclusiveFileLock(rootLock)
   createDir(root / ManifestsSubdir)
   # A `storeManifest` interrupted between writing its temporary file and
   # renaming it leaves `.manifest-*.tmp` beside the manifests. Nothing reads
@@ -295,9 +320,11 @@ proc openBinaryCacheServer*(root: string;
       hardCapBytes = hardCapBytes,
       pins = initialPins),
     pinListPath: pinListPath,
-    allowedSigners: peerAuth.newTrustAnchors())
+    allowedSigners: peerAuth.newTrustAnchors(),
+    rootLock: rootLock)
   ensureProducerKey(result)
   writeCacheInfo(result)
+  opened = true
 
 proc publishAllowlistEnforced*(s: BinaryCacheServerState): bool =
   ## True when the publish-authorization allowlist is CONFIGURED — i.e.
@@ -337,6 +364,7 @@ proc close*(s: BinaryCacheServerState) =
   if s.isNil:
     return
   close(s.store)
+  releaseExclusiveFileLock(s.rootLock)
 
 # ---------------------------------------------------------------------------
 # Manifest CRUD.
@@ -566,6 +594,25 @@ proc payloadExists*(s: BinaryCacheServerState;
   ## Cheap presence check — used by ``GET /payloads/<hex>`` to map a
   ## missing payload to ``Http404``.
   result = fileExists(s.store.casPath(digest))
+
+proc entryEvicted*(s: BinaryCacheServerState;
+                   m: BinaryCacheManifest): bool =
+  ## True when a payload ``m`` names is gone, which is how the soft-cap sweep
+  ## leaves an entry: it cannot be served whole, so the cache answers for it
+  ## as for an entry it does not hold (``recipes/cache/EVICTION-POLICY.md``).
+  ## A payload file lost in any other way reads the same.
+  ##
+  ## The manifest file itself stays. It is the only record of which producer
+  ## owns the entry key, and an entry that lost it could be published by any
+  ## other allowed key -- which could bring that about by filling the cache.
+  ## Asked at each request rather than recorded by the sweep, so it needs no
+  ## map from payloads to the manifests naming them, holds for a payload
+  ## several entries share and for entries evicted before this rule existed,
+  ## and ends by itself when a publish restores the payload.
+  for payload in m.payloads:
+    if not fileExists(payloadCasPathFor(s, payload)):
+      return true
+  false
 
 proc payloadDigestFromHex*(hex: string): PrefixIdBytes =
   let d = hexToDigest(hex)

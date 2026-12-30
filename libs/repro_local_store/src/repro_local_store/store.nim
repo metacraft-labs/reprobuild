@@ -681,10 +681,13 @@ proc fileMtimeOrZero(path: string): int64 =
   try: getLastModificationTime(extendedPath(path)).toUnix
   except OSError, IOError: 0'i64
 
-proc touchCasBlob*(s: Store; digest: PrefixIdBytes; now: int64 = 0): bool =
+proc touchCasBlob*(s: Store; digest: PrefixIdBytes; now: int64 = 0;
+                   resolutionSeconds: int64 = LastUseResolutionSeconds): bool =
   ## Record a use of the CAS blob `digest`. A blob with no use record is
   ## taken to have been used when it was written (its mtime), so a blob
-  ## stored within the last day costs no write at all.
+  ## stored within the last `resolutionSeconds` costs no write at all.
+  ## A store that turns over faster than the default day asks for a finer
+  ## resolution (the binary-cache server's `PayloadUseResolutionSeconds`).
   if s.db.handle == nil:
     return false
   let t = nowOr(now)
@@ -698,7 +701,7 @@ proc touchCasBlob*(s: Store; digest: PrefixIdBytes; now: int64 = 0): bool =
     q.reset()
     if last == 0:
       last = fileMtimeOrZero(s.casPath(digest))
-    if last <= t - LastUseResolutionSeconds:
+    if last <= t - resolutionSeconds:
       var u = s.db.prepare(
         "INSERT INTO cas_use(digest, last_used_at) VALUES (?, ?) " &
         "ON CONFLICT(digest) DO UPDATE SET last_used_at = excluded.last_used_at")
@@ -721,6 +724,22 @@ proc forgetCasUse*(s: Store; digest: PrefixIdBytes) =
   defer: d.finalize()
   d.bindBlob(1, digest)
   discard d.step()
+
+proc forgetCasUses*(s: Store; digests: openArray[PrefixIdBytes]) =
+  ## ``forgetCasUse`` for many blobs, in one transaction that never waits for
+  ## the index lock and never raises. A record that stays names a blob that
+  ## is not there: the same bytes stored again are newer than it.
+  if s.db.handle == nil or digests.len == 0:
+    return
+  recordUseWithoutWaiting(s.db):
+    s.db.exec("BEGIN IMMEDIATE")
+    try:
+      for digest in digests:
+        s.forgetCasUse(digest)
+      s.db.exec("COMMIT")
+    except CatchableError as err:
+      s.db.exec("ROLLBACK")
+      raise err
 
 # ---------------------------------------------------------------------------
 # Install-provenance ledger

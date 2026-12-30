@@ -1,5 +1,11 @@
 name: HCR lanes
 
+# Jobs that run on our own runners, and jobs that call a workflow which uses
+# them, run for a pull request only when its branch is in this repository. The
+# condition applies only to pull requests.
+#
+# - hcr-lanes.yml: hcr-lane-linux
+
 # HX-S-10 — the reprobuild HCR gate family, on three platform lanes.
 #
 # WHAT THIS EXISTS FOR
@@ -85,6 +91,7 @@ permissions:
 
 jobs:
   hcr-lane-linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: HCR lane (linux-x86_64)
     # The dedicated benchmark runner, not the shared ephemeral pool. One gate
     # here, e2e_hcr_linux_concurrent_patch_no_torn_instruction, measures a

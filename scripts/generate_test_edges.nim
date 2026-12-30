@@ -476,6 +476,8 @@ proc needsSslDefine(path: string): bool =
   ##     imports the same HTTPS fixtures.
   ##   * The switch that skips the certificate check: its peer is an HTTPS
   ##     server on loopback, read through ``http_pool`` in-process.
+  ##   * The https clients' host-name check: its peers are HTTPS servers on
+  ##     loopback with certificates for right and wrong names.
   ##   * The redirected digest file of a pinned Nim: its peers are HTTPS
   ##     listeners, since a redirect is followed to `https` only.
   path.endsWith("/t_repro_binary_cache_https_publish_authz.nim") or
@@ -485,6 +487,7 @@ proc needsSslDefine(path: string): bool =
     path.endsWith("/t_cache_reads_are_bounded.nim") or
     path.endsWith("/t_a_redirected_digest_comes_only_from_named_hosts.nim") or
     path.endsWith("/t_the_insecure_switch_counts_for_the_binary_cache_only.nim") or
+    path.endsWith("/t_https_clients_check_the_server_host_name.nim") or
     path.contains("libs/repro_nimble_generator/tests/") or
     path.contains("libs/repro_nimble_fetch/tests/") or
     path.contains("libs/repro_cargo_fetch/tests/") or

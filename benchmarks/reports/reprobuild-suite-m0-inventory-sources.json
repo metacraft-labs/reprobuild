@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3764,
+    "nimTestBinaries": 3769,
     "pureUnitConsolidationGroups": 109,
-    "pureUnitTests": 954,
+    "pureUnitTests": 955,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3830
+    "testEntries": 3836
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -292,7 +292,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 10,
+      "count": 11,
       "defines": [],
       "dependencyShape": [
         "repro_core"
@@ -308,7 +308,8 @@
         "libs/repro_core/tests/t_seatbelt_network.nim",
         "libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim",
         "libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim",
-        "libs/repro_core/tests/t_target_object_check.nim"
+        "libs/repro_core/tests/t_target_object_check.nim",
+        "libs/repro_core/tests/t_url_userinfo_redaction.nim"
       ],
       "targetOs": "soAny"
     },
@@ -2112,10 +2113,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2139,
+      "integration": 2142,
       "platform/destructive": 237,
-      "pure unit": 954,
-      "unclassified": 463
+      "pure unit": 955,
+      "unclassified": 465
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2347,9 +2348,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3764,
-    "pythonTestFileCount": 66,
-    "testEntryCount": 3830
+    "nimTestBinaryCount": 3769,
+    "pythonTestFileCount": 67,
+    "testEntryCount": 3836
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13675,7 +13676,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 22,
+      "staticCaseCount": 25,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13847,7 +13848,8 @@
         "repro_binary_cache_client",
         "repro_binary_cache_server",
         "repro_core",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": false,
@@ -13907,8 +13909,8 @@
       "owner": "libs/repro_binary_cache_server",
       "requiresReproBinary": false,
       "source": "libs/repro_binary_cache_server/tests/t_publish_never_replaces_another_producers_entry.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13934,6 +13936,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_soft_cap_evicts_least_recently_used_whole_entries",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_binary_cache_server",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_binary_cache_server",
+      "requiresReproBinary": false,
+      "source": "libs/repro_binary_cache_server/tests/t_soft_cap_evicts_least_recently_used_whole_entries.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 19,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_start_binds_before_it_returns",
       "class": "unclassified",
       "classificationReason": "binds an OS-global endpoint",
@@ -13946,7 +13968,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -21280,6 +21302,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_url_userinfo_redaction",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_url_userinfo_redaction.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 29,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_volatile_runtime_input_by_file_type",
       "class": "unclassified",
       "classificationReason": "binds an OS-global endpoint",
@@ -27142,7 +27181,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_vcs_hook_admission_codec.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -27509,7 +27548,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -29794,6 +29833,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_generator_messages_redact_url_credentials",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_nimble_generator",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": true,
+      "source": "libs/repro_nimble_generator/tests/t_generator_messages_redact_url_credentials.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_nimble_generator_extension_proposal",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -30580,6 +30639,28 @@
       "source": "libs/repro_nimble_generator/tests/test_npc_origin_events_never_edit_records.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/test_npc_refused_origin_stays_with_its_package",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_domain_types",
+        "repro_nimble_generator",
+        "repro_nimble_index",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_nimble_generator",
+      "requiresReproBinary": true,
+      "source": "libs/repro_nimble_generator/tests/test_npc_refused_origin_stays_with_its_package.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -35933,7 +36014,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_remix_registry/tests/t_remix_federation_mirror_and_offline_install.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 8,
+      "staticCaseCount": 30,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -58725,6 +58806,29 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_https_clients_check_the_server_host_name",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_core",
+        "repro_deploy_agent",
+        "repro_nimble_fetch",
+        "repro_nimble_generator"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_https_clients_check_the_server_host_name.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_implicit_test_aggregate_is_certificate_producing",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -67881,7 +67985,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_rqe_m29_hook_admission.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -71784,7 +71888,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_verify_e2e_mock.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 14,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -80261,6 +80365,21 @@
       "localDependencyShape": [],
       "owner": "tests/unit",
       "requiresReproBinary": false,
+      "source": "tests/unit/test_release_nix_steps_run_with_a_scoped_token.py",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 13,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "",
+      "class": "unclassified",
+      "classificationReason": "imports `pathlib`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "defines": [],
+      "language": "python",
+      "localDependencyShape": [],
+      "owner": "tests/unit",
+      "requiresReproBinary": false,
       "source": "tests/unit/test_release_pipeline_identity.py",
       "sourceSuiteCount": 1,
       "staticCaseCount": 11,
@@ -80385,7 +80504,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_sibling_lock_pins.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 18,
+      "staticCaseCount": 31,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

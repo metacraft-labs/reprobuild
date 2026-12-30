@@ -2,13 +2,15 @@
 #
 # Validate .github/ the way GitHub does, before pushing.
 #
-# Three gates live here:
+# Four gates live here:
 #
 #   1. actionlint over .github/workflows -- a workflow GitHub cannot LOAD.
 #   2. shared-action refs -- every `uses: metacraft-labs/...` names `@dev` or a
 #      40-hex commit SHA, never a retired or frozen branch.
 #   3. sibling-repo pins -- explicit commit pins must agree with committed
 #      locks; named refs must exist in the repository they name.
+#   4. pull-request jobs -- a job that is not on a GitHub-hosted runner states
+#      which pull requests it runs for.
 #
 # WHY GATE 1 EXISTS
 #
@@ -361,6 +363,16 @@ if ! grep -qxF "    uses: metacraft-labs/reprobuild/.github/workflows/release-pi
   exit 1
 fi
 echo "ok: release-pipeline.yml is workflow_call-only and guards every job that can start without plan"
+
+# =============================================================================
+# GATE 4 -- pull-request jobs that are not on a GitHub-hosted runner carry the
+# job-level condition for them. The rule, and what counts as such a runner, are
+# in the script. Its self-test runs first, so a check that has stopped
+# reporting is seen.
+# =============================================================================
+echo "== pull-request job conditions =="
+python3 scripts/check_workflow_pull_request_jobs.py --self-test
+python3 scripts/check_workflow_pull_request_jobs.py
 
 # =============================================================================
 # flake.lock: every revision-pinned node carries its derived fields
