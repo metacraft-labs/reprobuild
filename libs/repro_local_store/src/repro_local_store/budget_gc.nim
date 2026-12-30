@@ -128,16 +128,6 @@ proc `<`(a, b: Candidate): bool =
   if a.lastUsed != b.lastUsed: a.lastUsed < b.lastUsed
   else: a.order < b.order
 
-proc parseDigestHex(hex: string; digest: var PrefixIdBytes): bool =
-  if hex.len != 64:
-    return false
-  for i in 0 ..< 32:
-    try:
-      digest[i] = byte(parseHexInt(hex[2 * i .. 2 * i + 1]))
-    except ValueError:
-      return false
-  true
-
 proc treeBytes(path: string): int64 =
   ## Sum of the sizes of the regular files under `path`, links not followed.
   if not dirExists(extendedPath(path)):

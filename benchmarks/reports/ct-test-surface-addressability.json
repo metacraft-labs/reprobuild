@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25508,
-      "suite": 5928
+      "case": 25540,
+      "suite": 5931
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30375,
+      "nim-unittest": 30410,
       "python-pytest": 7,
       "python-unittest": 1051
     },
-    "itemsTotal": 31436,
+    "itemsTotal": 31471,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -587,22 +587,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.27,
-    "caseItemsInCatalog": 25508,
-    "casesAddressableThroughTheSurface": 24155,
+    "caseCoveragePercent": 98.28,
+    "caseItemsInCatalog": 25540,
+    "casesAddressableThroughTheSurface": 24187,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25472,
+    "distinctCaseIdentities": 25504,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3749,
-      "compared": 3760,
+      "agree": 3750,
+      "compared": 3761,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3760,
+    "sourcesAddressableThroughTheSurface": 3761,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3768,
-    "trackedStaticCaseCount": 24579
+    "trackedNimSuiteSources": 3769,
+    "trackedStaticCaseCount": 24611
   },
   "schemaVersion": 2,
   "surface": {
@@ -805,6 +805,7 @@
     "libs/repro_binary_cache_server/tests/t_a2_p2_rest_surface.nim",
     "libs/repro_binary_cache_server/tests/t_publish_never_replaces_another_producers_entry.nim",
     "libs/repro_binary_cache_server/tests/t_repro_binary_cache_https_publish_authz.nim",
+    "libs/repro_binary_cache_server/tests/t_soft_cap_evicts_least_recently_used_whole_entries.nim",
     "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
     "libs/repro_binary_cache_server/tests/t_store_manifest_replaces_atomically.nim",
     "libs/repro_build_engine/tests/t_a_file_made_again_is_seen_under_every_name.nim",

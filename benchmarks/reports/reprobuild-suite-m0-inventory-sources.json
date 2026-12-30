@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3768,
+    "nimTestBinaries": 3769,
     "pureUnitConsolidationGroups": 109,
     "pureUnitTests": 955,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3835
+    "testEntries": 3836
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2116,7 +2116,7 @@
       "integration": 2142,
       "platform/destructive": 237,
       "pure unit": 955,
-      "unclassified": 464
+      "unclassified": 465
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2348,9 +2348,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3768,
+    "nimTestBinaryCount": 3769,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3835
+    "testEntryCount": 3836
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13676,7 +13676,7 @@
       "requiresReproBinary": true,
       "source": "libs/repro_binary_cache_client/tests/t_portable_memo_cache.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 22,
+      "staticCaseCount": 25,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13848,7 +13848,8 @@
         "repro_binary_cache_client",
         "repro_binary_cache_server",
         "repro_core",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_binary_cache_client",
       "requiresReproBinary": false,
@@ -13908,8 +13909,8 @@
       "owner": "libs/repro_binary_cache_server",
       "requiresReproBinary": false,
       "source": "libs/repro_binary_cache_server/tests/t_publish_never_replaces_another_producers_entry.nim",
-      "sourceSuiteCount": 1,
-      "staticCaseCount": 10,
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13935,6 +13936,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_soft_cap_evicts_least_recently_used_whole_entries",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_binary_cache_server",
+        "repro_peer_cache",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_binary_cache_server",
+      "requiresReproBinary": false,
+      "source": "libs/repro_binary_cache_server/tests/t_soft_cap_evicts_least_recently_used_whole_entries.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 19,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_start_binds_before_it_returns",
       "class": "unclassified",
       "classificationReason": "binds an OS-global endpoint",
@@ -13947,7 +13968,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_binary_cache_server/tests/t_start_binds_before_it_returns.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 3,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -27527,7 +27548,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_local_store/tests/t_a4_p4_eviction.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

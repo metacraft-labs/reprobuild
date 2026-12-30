@@ -52,6 +52,19 @@ const
     ## decoder hard-fail on a misaligned read before consuming the
     ## rest of the buffer.
 
+  EvictedManifestHeader* = "X-Repro-Evicted-Manifest"
+    ## On the 404 for the manifest of an entry the soft-cap sweep evicted:
+    ## the BLAKE3 hex of the manifest envelope the cache still stores. It
+    ## tells an evicted entry from a key nothing was published under, and is
+    ## what the entry's producer names, after ``EvictedManifestPrefix``, to
+    ## replace it.
+
+  EvictedManifestPrefix* = "evicted:"
+    ## Before a digest in ``X-Repro-Replace-Manifest``: replace that manifest
+    ## only while its entry is still evicted. A producer that learnt the
+    ## digest from a 404 has not seen the entry's content, and the entry may
+    ## have been published again since.
+
   DefaultPriority* = 30'i32
     ## Default ``/cache-info`` priority. Lower wins per the Nix
     ## substituter convention; the v1 single-tenant cache sits below

@@ -81,12 +81,16 @@ Options:
                       POST /publish is ENFORCED — a manifest whose producer
                       pubkey is not listed is rejected 403 with NOTHING
                       stored. Unset ⇒ permissive (v1 default). The server's
-                      own producer key is always allowed.
+                      own producer key is always allowed. Read once, at
+                      start: restart the server after changing it.
   --print-pubkey      Print the producer ECDSA-P256 public key hex on
                       stdout AND keep running. Useful for trust-anchor
                       provisioning + integration tests.
   --once              Bind, print the producer key, then exit without
                       entering the accept loop. Test-only.
+                      One server at a time has a root: every start, with
+                      --once or --print-pubkey too, is refused while
+                      another server runs on it.
   -h, --help          Show this help.
 
 The server runs forever once bound. Logs go to stderr.
@@ -192,10 +196,15 @@ proc main(asService = false) {.async.} =
                          "; falling back to default")
         DefaultHardCapBytes
   let pinListPath = getEnv("REPRO_BINARY_CACHE_PIN_LIST", "")
-  let state = openBinaryCacheServer(opts.root, opts.storeDir,
-                                    softCapBytes = softCap,
-                                    hardCapBytes = hardCap,
-                                    pinListPath = pinListPath)
+  let state =
+    try:
+      openBinaryCacheServer(opts.root, opts.storeDir,
+                            softCapBytes = softCap,
+                            hardCapBytes = hardCap,
+                            pinListPath = pinListPath)
+    except CacheRootInUseError as e:
+      stderr.writeLine("repro-binary-cache: " & e.msg)
+      quit(1)
   defer: close(state)
   # Windows-Runner-Binary-Cache-Deploy M6 — publish-authorization allowlist.
   # Load from --allowed-signers (or REPRO_BINARY_CACHE_ALLOWED_SIGNERS)

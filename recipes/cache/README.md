@@ -221,6 +221,33 @@ wsl -d repro-cache -e curl -fsS http://localhost:7878/cache-info | xxd | head
 - Each snapshot includes `store/`, `manifests/`, `index/`, `trust/`, and
   `server-pubkey.hex`; the signing identity is therefore recoverable.
 
+### Producer keys and signing times
+
+- **Revoking a key needs a server restart.** The server reads the file
+  given with `--allowed-signers` once, when it starts. Take the key off the
+  file, restart the server, and take the key off the consumers'
+  `trusted-public-keys` as well. Until the restart the server still accepts
+  publishes signed by that key.
+- **A new key does not take over the old key's entries.** An entry belongs
+  to the key that first published it, also after that key was revoked and
+  after the entry was evicted. To let the new key publish it, remove the
+  entry's file under `manifests/`. An entry without that file counts as
+  never published.
+- **The same bytes from another producer bring back an evicted entry.**
+  Payloads are stored by content. When another allowed producer publishes
+  bytes that an evicted entry names, that entry is served again under its
+  own signature, a revoked key's included. Consumers that no longer trust
+  the key refuse it.
+- **A clock that runs ahead blocks replacements.** An entry is replaced only
+  by a manifest signed later than the stored one. If the stored one was
+  signed by a clock that was ahead, replacements are refused until that time
+  has come. To replace the entry sooner, remove its manifest file.
+- **One server per root.** A server holds `server.lock` in its root, and a
+  second one on the same root does not start. Do not delete the file while
+  a server runs: a second one could then start. Do not run the program as
+  root on the service's root: it would create the file for root alone, and
+  the service could not open it.
+
 ### Eviction (in-cache, NOT in-backup)
 
 - **A4 P4 (this campaign):** LRU eviction is implemented in
