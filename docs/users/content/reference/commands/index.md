@@ -86,6 +86,7 @@ Commands fall into four side-effect classes:
 | `repro switch` | — | Switch the workspace to a branch. |
 | `repro push` | — | Publish the current work as a reproducible workspace state. |
 | `repro check` | — | Run the publication checks (the pre-push gate). |
+| `repro records` | `publish` | Publish lock records handed off by a verify-only gate. |
 | `repro hooks` | `ensure`, `reinstall`, `uninstall` | Install, repair or remove the managed hooks. |
 | `repro locking` | `explain`, `adopt-manifest` | Explain or adopt the workspace's locking configuration. |
 | `repro flake` | `override-args`, `refresh-lock`, `override-status` | Compute the Nix flake overrides of the develop set. |
@@ -181,6 +182,7 @@ Commands fall into four side-effect classes:
 | `repro pull` | Dependencies & Workspaces | Converge the workspace onto its declared revisions. |
 | `repro push` | Dependencies & Workspaces | Publish the current work as a reproducible workspace state. |
 | `repro reap` | Machines & Diagnostics | Run one sweep of the resource-state store. |
+| `repro records` | Dependencies & Workspaces | Publish lock records handed off by a verify-only gate. |
 | `repro remove` | Dependencies & Workspaces | Remove a package dependency from the current project's repro.nim. |
 | `repro run` | Environments & Services | Run a task, a build output or a target once. |
 | `repro self` | Machines & Diagnostics | Install and manage reprobuild's own versions. |

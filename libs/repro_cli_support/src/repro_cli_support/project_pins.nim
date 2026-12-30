@@ -340,6 +340,39 @@ proc exemptFromPins(args: openArray[string]): bool =
   verb == "self" or verb == "internal" or verb.startsWith("__") or
     verb == BrokerModeFlag or verb in ["allow", "deny"]
 
+proc isVerifyOnlyInvocation*(args: openArray[string]): bool =
+  ## A verify-only pre-push. Such a run never
+  ## switches to another build: no project pin, no ``REPROBUILD_REPRO``,
+  ## ``REPRO_PUBLIC_CLI_PATH`` or ``REPRO_FULL_CLI`` choosing one
+  ## (Unified-Locking-And-Hooks.md §18.2).
+  ##
+  ## For a ``hooks`` or ``check`` command line the words after the first
+  ## ``--`` count too. The parser takes the word after an option that wants
+  ## a value even when it is ``--`` (``--phase -- --verify-only=<path> ...
+  ## -- <remote> <url>``), so stopping there could miss the word that
+  ## selected verify-only; the run itself then refuses that command line.
+  ## Any other command stops at the first ``--``: what follows is another
+  ## program's argv (``repro run -- <tool> ...``), whose environment this
+  ## must not change.
+  var gate = false
+  var pastSeparator = false
+  for arg in args:
+    if arg == "--" and not pastSeparator:
+      if not gate: return false
+      pastSeparator = true
+    elif not pastSeparator and (arg == "hooks" or arg == "check"):
+      gate = true
+    elif arg == "--verify-only" or arg.startsWith("--verify-only="):
+      return true
+  false
+
+proc pinOwnImageForVerifyOnly() =
+  ## Every relaunch of a verify-only run is of this image: the selectors of
+  ## another build are removed, and the public CLI is this image.
+  for name in ["REPROBUILD_REPRO", "REPRO_FULL_CLI"]:
+    delEnv(name)
+  putEnv("REPRO_PUBLIC_CLI_PATH", getAppFilename())
+
 proc needsProviderToolchain(args: openArray[string]): bool =
   ## Whether the invocation may compile a provider, so a non-resident pinned
   ## compiler is worth realizing now. ``--version``, the ``version`` and
@@ -465,6 +498,9 @@ proc hookWithoutCompiler(hook: GitHookCommand; pin: SelfPin): PinEntryOutcome =
 
 proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
   ## Rules 1 and 3 at the engine's entry. See the module header.
+  let verifyOnly = isVerifyOnlyInvocation(args)
+  if verifyOnly:
+    pinOwnImageForVerifyOnly()
   if exemptFromPins(args):
     return
   let cwd =
@@ -518,6 +554,11 @@ proc applyProjectPinsAtEntry*(args: seq[string]): PinEntryOutcome =
 
   var decision = decideHandOver(pins.reprobuild, storeRoot,
     getAppFilename(), versionString(), getEnv(ResolvedEnvVar))
+  if verifyOnly:
+    # §18.2: verify-only runs only the build it was started as. The project's
+    # pin never selects another; the provider toolchain pin below still holds.
+    decision = HandOverDecision(action: hoaRunHere,
+      reason: "verify-only runs only its own build")
   note(decision.reason)
   if decision.action == hoaRefuse:
     return refuse(decision.exitCode, decision.reason)

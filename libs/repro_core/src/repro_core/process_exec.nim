@@ -14,6 +14,7 @@
 
 import std/[oserrors, osproc, streams, strtabs]
 from std/os import sleep
+from std/times import epochTime
 import ./process_close
 
 when defined(posix):
@@ -41,8 +42,9 @@ when defined(posix):
       return n
 
   proc drainPipesUntilChildExits*(p: Process; fds: openArray[cint];
-      sinks: var openArray[string]; maxFirstBytes = -1):
-      tuple[exitCode: int; truncated: bool] {.raises: [OSError].} =
+      sinks: var openArray[string]; maxFirstBytes = -1; deadline = 0.0):
+      tuple[exitCode: int; truncated: bool; timedOut: bool] {.
+      raises: [OSError].} =
     ## Read every pipe in ``fds`` (``sinks[i]`` collects ``fds[i]``) until
     ## each is at EOF OR ``p`` itself has exited, whichever comes first, and
     ## return the child's exit code. The pipes are polled together, so a
@@ -66,9 +68,18 @@ when defined(posix):
     ## that many bytes: ``truncated`` is set and ``exitCode`` is -1, and the
     ## caller decides what to do with the still-running child (kill it).
     ##
+    ## ``deadline`` > 0 is an ``epochTime()`` instant: once it has passed and
+    ## the child has not exited, the drain stops with ``timedOut`` set and
+    ## ``exitCode`` -1, and the caller kills the child. Asked between every
+    ## poll, so a child that writes nothing and never exits is still cut off,
+    ## within one poll interval of the instant. 0 (the default) waits for as
+    ## long as the child runs.
+    ##
     ## References: poll(2) https://man7.org/linux/man-pages/man2/poll.2.html,
     ## FIONREAD https://man7.org/linux/man-pages/man2/FIONREAD.2const.html.
     const PollIntervalMs = 50
+    template pastDeadline(): bool =
+      deadline > 0.0 and epochTime() >= deadline
     var pfds = newSeq[TPollfd](fds.len)
     var open = newSeq[bool](fds.len)
     for i in 0 ..< fds.len:
@@ -90,7 +101,14 @@ when defined(posix):
         while true:
           result.exitCode = peekExitCode(p)
           if result.exitCode != -1: return
+          if pastDeadline():
+            result.timedOut = true
+            return
           sleep(1)
+      if pastDeadline():
+        result.timedOut = true
+        result.exitCode = -1
+        return
       let ready = posix.poll(addr pfds[0], Tnfds(pfds.len), PollIntervalMs)
       if ready < 0:
         if errno == EINTR: continue
