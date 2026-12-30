@@ -29,7 +29,7 @@
 # a branch could not land at all while `agents` moved faster than one lint
 # (2026-11-20: four catch-up rounds lost that race). The addressability
 # ledger (benchmarks/reports/ct-test-surface-addressability.{json,md}) is
-# listed with them although it is not `-merge`: it is a pure function of the
+# listed with them although its .md is not `-merge`: its figures follow the
 # inventory, so it conflicts on the same merges, and before it was listed
 # here three catch-up rounds in a row lost the race on it alone (2026-12-02).
 # `ct_test_surface_addressability.py --check` grades it. Such a commit runs

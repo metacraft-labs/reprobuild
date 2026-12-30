@@ -1,10 +1,12 @@
 # GENERATED SUITE ARTIFACTS -- never merged, always regenerated.
 #
-# The four paths below are pure functions of the tree. Nothing about them is
-# authored: `scripts/reprobuild_suite_inventory.py` and
-# `scripts/generate_test_edges.nim` derive every byte from the test sources
-# the tree contains. Their correct post-merge value is therefore a function
-# of the MERGED TREE, not of the two edits -- so a textual three-way merge of
+# The five paths below are functions of the tree. Nothing about them is
+# authored: `scripts/reprobuild_suite_inventory.py`,
+# `scripts/generate_test_edges.nim` and `scripts/ct_test_surface_addressability.py`
+# derive them from the test sources the tree contains. The last one asks the dev
+# shell's `ct-test` about those sources and records which build answered. Their
+# correct post-merge value is therefore a function of the MERGED TREE (and that
+# build), not of the two edits -- so a textual three-way merge of
 # them is not a resolution, it is a fabrication that happens to parse.
 #
 # `-merge` makes git refuse rather than guess: when both sides changed one of
@@ -31,7 +33,7 @@
 # resolves trivially, and two sides that produced identical bytes still
 # resolve trivially. Measured over the 182 two-parent merges in the last 795
 # commits of this repository: 51 of them (28%) had two-sided changes to one of
-# these files. In 43 of the 51 EVERY two-sided artifact came out matching
+# the first four files. In 43 of the 51 EVERY two-sided artifact came out matching
 # NEITHER parent -- a document assembled by git, which no generator ever
 # emitted. In the other 8 at least one artifact came out byte-identical to one
 # parent while its siblings were blended, which is worse rather than better:
@@ -64,17 +66,21 @@
 # the two sides; the default strategy is `ort`, which honours it, so that is
 # reachable only by naming a legacy strategy. Do not.
 #
-# Adding a fifth such artifact? `tests/unit/test_generated_artifact_merge_policy.py`
+# Adding another such artifact? `tests/unit/test_generated_artifact_merge_policy.py`
 # derives this list from the generators' own path constants and fails if a
 # generated artifact is missing a `-merge` mark.
 # ANCHORED with a leading slash. A git attribute pattern with no slash in it
 # matches that basename at ANY depth, so a bare `repro_tests.nim` would also
 # claim a future `libs/<lib>/repro_tests.nim` that no generator writes. The
-# three paths below carry a slash already and are anchored by that.
+# other paths below carry a slash already and are anchored by that.
 /repro_tests.nim -merge
 scripts/reprobuild-test-shape-parity.tsv -merge
 scripts/reprobuild-suite-static-case-counts.tsv -merge
 benchmarks/reports/reprobuild-suite-m0-inventory-sources.json -merge
+benchmarks/reports/ct-test-surface-addressability.json -merge
+# Its companion ct-test-surface-addressability.md is NOT marked: people write
+# the prose around its one generated block, and the push-time `--check`
+# re-renders that block from the JSON and refuses a blended one.
 
 # Line endings for shell payloads that are executed on a Linux target
 # regardless of the checkout's platform.
