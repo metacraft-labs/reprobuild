@@ -29,6 +29,9 @@
 
 import std/[net, strutils, times]
 
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/tls_peer_name_errors
 import repro_core/url_redaction
 import repro_nimble_generator/egress
 
@@ -148,7 +151,12 @@ proc httpsRequestWith*(caFile: string; limits: EgressLimits; meth: string;
       else: 0.0
     try:
       sock.connect($connectTo, Port(u.port), limits.connectTimeoutMs)
-      ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
+      # ``wrapConnectedSocket`` compares no name on Windows; OpenSSL does,
+      # during the handshake.
+      ctx.bindPeerName(u.host)
+      ctx.noteNameRefusals()
+      explainingNameRefusal(u.host):
+        ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
       let hostHeader = (if ':' in u.host: "[" & u.host & "]" else: u.host) &
         (if u.explicitPort: ":" & $u.port else: "")
       sock.send(meth & " " & u.path & " HTTP/1.1\r\nHost: " & hostHeader &

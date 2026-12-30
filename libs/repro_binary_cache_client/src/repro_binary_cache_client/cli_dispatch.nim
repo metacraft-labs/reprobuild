@@ -103,12 +103,13 @@
 ## The reader continues to accept v1 archives, whose entries are regular
 ## files, so existing cache content remains substitutable.
 
-import std/[httpclient, httpcore, net, os, strutils]
+import std/[httpclient, httpcore, net, os, strutils, uri]
 
 when defined(ssl):
   import wrappers/openssl
 
 import blake3
+import repro_core/tls_peer_name_errors
 import ../repro_binary_cache_client
 import repro_dsl_stdlib/packages_schema
 import ./in_process as inProcessArchive
@@ -167,29 +168,6 @@ type
 proc defaultCacheUrl*(): string =
   result = getEnv("REPRO_BINARY_CACHE_URL", DefaultUrl)
 
-proc newCacheHttpClient(url: string; timeoutMs: int): HttpClient =
-  ## Windows-Runner-Binary-Cache-Deploy M6 — HTTP client that speaks
-  ## HTTPS to an https:// endpoint. Under -d:ssl an https URL gets an SSL
-  ## context honoring REPRO_BINARY_CACHE_CA_FILE / _TLS_INSECURE; plain
-  ## http (and non-ssl builds) keep the default client.
-  when defined(ssl):
-    if url.toLowerAscii().startsWith("https://"):
-      var openSslInitialized {.global.} = false
-      if not openSslInitialized:
-        discard SSL_library_init()
-        openSslInitialized = true
-      let caFile = getEnv("REPRO_BINARY_CACHE_CA_FILE", "")
-      let insecure = getEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "") in
-        ["1", "true", "yes"]
-      let ctx =
-        if insecure: newContext(verifyMode = CVerifyNone)
-        elif caFile.len > 0: newContext(verifyMode = CVerifyPeer, caFile = caFile)
-        else: newContext(verifyMode = CVerifyPeer)
-      return newHttpClient(timeout = timeoutMs, sslContext = ctx)
-    return newHttpClient(timeout = timeoutMs, sslContext = nil)
-  else:
-    return newHttpClient(timeout = timeoutMs)
-
 proc defaultStoreRoot(): string =
   let envRoot = getEnv("REPRO_LOCAL_STORE", "")
   if envRoot.len > 0:
@@ -233,12 +211,13 @@ proc cacheLookup*(entryKey: string): int =
   let hex = parseEntryKeyHex(entryKey)
   let baseUrl = defaultCacheUrl()
   let url = baseUrl & "/manifests/" & hex
-  let client = newCacheHttpClient(baseUrl, 15_000)
-  defer: client.close()
   # Use GET (the A2 server only implements GET / POST routes; HEAD
   # returns 405 from Nim's asynchttpserver).
   try:
-    let resp = client.get(url)
+    let client = newCacheHttpClient(baseUrl, 15_000)
+    defer: client.close()
+    let resp = explainingNameRefusal(parseUri(url).hostname,
+      client.get(url))
     case int(resp.code)
     of 200:
       echo "hit ", hex
@@ -421,7 +400,8 @@ proc currentManifestDigestHex(baseUrl, hex: string): string =
   ## cache answers anything else.
   let client = newCacheHttpClient(baseUrl, 15_000)
   defer: client.close()
-  let resp = client.get(baseUrl & "/manifests/" & hex)
+  let resp = explainingNameRefusal(parseUri(baseUrl).hostname,
+    client.get(baseUrl & "/manifests/" & hex))
   case int(resp.code)
   of 200:
     blake3.digest(resp.body).toHex()

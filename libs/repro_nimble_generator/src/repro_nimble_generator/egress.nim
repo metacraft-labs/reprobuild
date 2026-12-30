@@ -41,6 +41,8 @@
 
 import std/[nativesockets, net, os, strutils]
 
+when defined(ssl):
+  import repro_core/tls_peer_name
 import repro_core/url_redaction
 
 type
@@ -424,6 +426,9 @@ when defined(ssl):
     defer: sock.close()
     try:
       sock.connect($connectTo, Port(u.port), policy.limits.connectTimeoutMs)
+      # ``wrapConnectedSocket`` compares no name on Windows; OpenSSL does,
+      # during the handshake.
+      ctx.bindPeerName(u.host)
       ctx.wrapConnectedSocket(sock, handshakeAsClient, u.host)
       let path = u.path.strip(leading = false, chars = {'/'}) &
         UploadPackDiscovery

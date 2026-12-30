@@ -31489,6 +31489,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let Appendix = parseAppendix(RfcAppendixA)"),
   TestSpec(
+    source: "tests/integration/t_https_clients_check_the_server_host_name.nim",
+    binary: "build/test-bin/t_https_clients_check_the_server_host_name",
+    defines: @["ssl"],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "suite-scope statement runs at every start-up: let dir = createTempDir(\"repro-host-name-\", \"\")"),
+  TestSpec(
     source: "tests/integration/t_implicit_test_aggregate_is_certificate_producing.nim",
     binary: "build/test-bin/t_implicit_test_aggregate_is_certificate_producing",
     defines: @[],

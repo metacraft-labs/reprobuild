@@ -46,6 +46,7 @@
 ## trust that is absent.
 
 import std/[net, options, os, posix, strutils, times, unittest]
+from std/nativesockets import selectRead
 
 import repro_test_support/process_fixtures
 
@@ -145,6 +146,58 @@ proc scratchFile(name, content: string): string =
   createDir(scratch)
   result = scratch / name
   writeFile(result, content)
+
+proc refusal(args: seq[string]): tuple[code: int; err: string] =
+  ## Run the command with the process's real stderr redirected to a
+  ## file, so the refusal a user would read is the thing asserted.
+  let path = scratch / "cli-stderr.txt"
+  let saved = dup(2)
+  let fd = posix.open(path.cstring,
+                      O_WRONLY or O_CREAT or O_TRUNC, 0o644.Mode)
+  doAssert saved >= 0 and fd >= 0
+  discard dup2(fd, 2)
+  var code = 0
+  try:
+    code = runAttestCommand(args)
+  finally:
+    stderr.flushFile()
+    discard dup2(saved, 2)
+    discard close(fd)
+    discard close(saved)
+  (code: code, err: readFile(path))
+
+type
+  EchoServer = object
+    socket: Socket
+    thread: Thread[tuple[socket: Socket, status: string]]
+    port: Port
+
+proc echoThread(arg: tuple[socket: Socket, status: string]) {.thread.} =
+  ## Answers one request with ``status`` and a page that repeats the request
+  ## line, as many servers do; `$LINE` in ``status`` is that line, too. Gives
+  ## up when nobody connects within half a minute.
+  let s = arg.socket
+  var ready = @[s.getFd()]
+  if selectRead(ready, 30_000) <= 0: return
+  var client: Socket
+  s.accept(client)
+  let line = client.recvLine(5_000)
+  while client.recvLine(5_000) notin ["\r\n", ""]: discard
+  client.send(arg.status.replace("$LINE", line) &
+    "\r\nConnection: close\r\n\r\nno " & line & "\n")
+  client.close()
+
+proc startEcho(e: var EchoServer; status = "HTTP/1.1 404 Not Found") =
+  e.socket = newSocket()
+  e.socket.setSockOpt(OptReuseAddr, true)
+  e.socket.bindAddr(Port(0), "127.0.0.1")
+  e.socket.listen()
+  e.port = e.socket.getLocalAddr()[1]
+  createThread(e.thread, echoThread, (socket: e.socket, status: status))
+
+proc stopEcho(e: var EchoServer) =
+  joinThread(e.thread)
+  e.socket.close()
 
 suite "manifest to agent to verdict, over a socket, with no hardware":
 
@@ -423,6 +476,35 @@ suite "manifest to agent to verdict, over a socket, with no hardware":
       check "plain HTTP only" in err.msg
     check raised
 
+  test "a URL that is refused is not quoted, whatever it holds":
+    for (url, why) in {
+        "ftp://u:PLANTED@127.0.0.1/r": "does not begin http://",
+        "http://u:PLANTED@127.0.0.1/r": "login",
+        "http://PLANTED@127.0.0.1:1/r": "login",
+        "http://u:1/PLANTED@127.0.0.1/r": "login",
+        "http:///r?token=PLANTED": "no host",
+        "http://?token=PLANTED": "no host",
+        "http://127.0.0.1:PLANTED/r": "not a number",
+        "http://127.0.0.1:x/r?token=PLANTED": "not a number",
+        "http://127.0.0.1:0/r?token=PLANTED": "outside 1 to 65535",
+        "http://127.0.0.1:70000/r?token=PLANTED": "outside 1 to 65535"}:
+      var said = ""
+      try:
+        discard httpGet(url)
+      except UrlRefusedError as err:
+        said = err.msg
+      checkpoint(said)
+      check why in said
+      check "PLANTED" notin said
+
+  test "a URL is shown without what its query and fragment say":
+    check $parseReportUrl("http://h/r?token=PLANTED#PLANTED") ==
+      "http://h:80/r?..."
+    check $parseReportUrl("http://h:8080?token=PLANTED") ==
+      "http://h:8080/?..."
+    check $parseReportUrl("http://h/r#PLANTED") == "http://h:80/r"
+    check $parseReportUrl("http://h:8080/r") == "http://h:8080/r"
+
   # -- the same chain, through the command line ----------------------
 
   test "`repro attest challenge` and `repro attest verify` drive it":
@@ -483,25 +565,6 @@ suite "manifest to agent to verdict, over a socket, with no hardware":
     # assertion. Each is now pinned to what it SAYS.
     let policyPath = scratchFile("policy.toml", MockDevPolicy)
 
-    proc refusal(args: seq[string]): tuple[code: int; err: string] =
-      ## Run the command with the process's real stderr redirected to a
-      ## file, so the refusal a user would read is the thing asserted.
-      let path = scratch / "cli-stderr.txt"
-      let saved = dup(2)
-      let fd = posix.open(path.cstring,
-                          O_WRONLY or O_CREAT or O_TRUNC, 0o644.Mode)
-      doAssert saved >= 0 and fd >= 0
-      discard dup2(fd, 2)
-      var code = 0
-      try:
-        code = runAttestCommand(args)
-      finally:
-        stderr.flushFile()
-        discard dup2(saved, 2)
-        discard close(fd)
-        discard close(saved)
-      (code: code, err: readFile(path))
-
     # The control: a well-formed invocation is NOT refused, so the
     # refusals below are refusals of something rather than of everything.
     let manifestOk = scratchFile("m-ok.json", sampleManifestText())
@@ -552,6 +615,78 @@ suite "manifest to agent to verdict, over a socket, with no hardware":
       "--policy", badPolicy, "--challenge-file", challengeOk])
     check refusedPolicy.code == AttestExitUsage
     check "unexpected_key" in refusedPolicy.err
+
+  test "the command line shows no query of --report-url, and no login":
+    let policyPath = scratchFile("policy.toml", MockDevPolicy)
+    proc run(url: string): tuple[code: int; err: string] =
+      refusal(@["verify", "--report-url", url, "--policy", policyPath])
+
+    # Refused before anything is sent: a usage error, not a verdict.
+    for url in ["http://u:PLANTED@127.0.0.1:1/r", "https://h/r?t=PLANTED",
+        "http://127.0.0.1:x/r?t=PLANTED"]:
+      let refused = run(url)
+      checkpoint(refused.err)
+      check refused.code == AttestExitUsage
+      check "--report-url: " in refused.err
+      check "PLANTED" notin refused.err
+
+    # A server that repeats the request on its error page.
+    var e: EchoServer
+    startEcho(e)
+    let echoed = run("http://127.0.0.1:" & $int(e.port) & "/r?t=PLANTED")
+    stopEcho(e)
+    checkpoint(echoed.err)
+    check echoed.code == AttestExitRejected
+    check "the server answered 404" in echoed.err
+    check "/r?...: " in echoed.err
+    check "PLANTED" notin echoed.err
+
+    # And in a status line that is none.
+    for status in ["$LINE", "PLANTED"]:
+      var odd: EchoServer
+      startEcho(odd, status)
+      let answered = run("http://127.0.0.1:" & $int(odd.port) &
+        "/r?t=PLANTED")
+      stopEcho(odd)
+      checkpoint(answered.err)
+      check answered.code == AttestExitRejected
+      check "the server's status line is " in answered.err
+      check "PLANTED" notin answered.err
+
+    # The control: without a query the page is shown.
+    var plain: EchoServer
+    startEcho(plain)
+    let shown = run("http://127.0.0.1:" & $int(plain.port) & "/VISIBLE")
+    stopEcho(plain)
+    checkpoint(shown.err)
+    check "no GET /VISIBLE HTTP/1.1" in shown.err
+
+    # Nothing listens there any more.
+    let gone = run("http://127.0.0.1:" & $int(plain.port) & "/r?t=PLANTED")
+    checkpoint(gone.err)
+    check gone.code == AttestExitRejected
+    check "could not connect" in gone.err
+    check "PLANTED" notin gone.err
+
+    # A verification that succeeds sends the query and does not print it.
+    var h = startAgent(newMockDriver(), sampleManifestText())
+    defer: stopAgent(h)
+    let challengePath = scratch / "challenge3.json"
+    check runAttestCommand(@["challenge", "--out", challengePath]) ==
+      AttestExitAccepted
+    let minted = parseChallengeRecord(readFile(challengePath), challengePath)
+    let verdictPath = scratch / "verdict-query.txt"
+    check runAttestCommand(@["verify",
+      "--report-url", h.baseUrl & "/attestation?challenge=" &
+        minted.challengeHex,
+      "--policy", policyPath,
+      "--manifest", scratchFile("manifest.json", sampleManifestText()),
+      "--challenge-file", challengePath,
+      "--out", verdictPath]) == AttestExitAcceptedNoRootOfTrust
+    let verdict = readFile(verdictPath)
+    checkpoint(verdict)
+    check ("report: " & h.baseUrl & "/attestation?...\n") in verdict
+    check minted.challengeHex notin verdict
 
   test "a rejected verdict exits 1 through the command line":
     var h = startAgent(newLyingDriver(), sampleManifestText())

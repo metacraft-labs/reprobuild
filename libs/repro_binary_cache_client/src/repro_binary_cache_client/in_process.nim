@@ -22,7 +22,7 @@
 ## a thin wrapper that builds a ``PublishInProcessRequest`` from CLI
 ## flags and forwards.
 
-import std/[algorithm, httpclient, httpcore, net, os, sets, tempfiles,
+import std/[algorithm, httpclient, httpcore, net, os, sets, tempfiles, uri,
             sequtils, strutils, tempfiles, times]
 when defined(posix):
   # rename(2) directly: Nim's moveDir falls back to copy-and-remove when the
@@ -48,6 +48,9 @@ import repro_core/confined_write
 import repro_core/link_target
 import repro_core/paths
 import repro_core/target_object_check
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/tls_peer_name_errors
 
 import ../../../repro_binary_cache_server/src/repro_binary_cache_server/types as bcsTypes
 import ../../../repro_binary_cache_server/src/repro_binary_cache_server/manifest_codec as serverCodec
@@ -875,6 +878,35 @@ proc substituteInProcess*(rootEntryKeyHex: string;
   if result.reason.len == 0:
     result.reason = "no endpoint produced a usable manifest"
 
+proc newCacheHttpClient*(url: string; timeoutMs: int): HttpClient =
+  ## A client for the binary cache at ``url``. For an ``https`` URL (which
+  ## needs ``-d:ssl``) it honours the settings of the GET path,
+  ## ``REPRO_BINARY_CACHE_CA_FILE`` and ``REPRO_BINARY_CACHE_TLS_INSECURE``,
+  ## and accepts only a certificate for the host of ``url``. It follows no
+  ## redirect, as the GET path follows none: the answer is then the 3xx
+  ## itself. (A followed 302 would also turn a publish into a GET.) Make the
+  ## request inside ``explainingNameRefusal``, so that a refused certificate
+  ## explains itself.
+  when defined(ssl):
+    if url.toLowerAscii().startsWith("https://"):
+      var openSslInitialized {.global.} = false
+      if not openSslInitialized:
+        discard SSL_library_init()
+        openSslInitialized = true
+      let insecure = getEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "") in
+        ["1", "true", "yes"]
+      let ctx =
+        if insecure: newContext(verifyMode = CVerifyNone)
+        else: contextForUrl(url, getEnv("REPRO_BINARY_CACHE_CA_FILE", ""))
+      if not insecure:
+        ctx.noteNameRefusals()
+      return newHttpClient(maxRedirects = 0, timeout = timeoutMs,
+        sslContext = ctx)
+    return newHttpClient(maxRedirects = 0, timeout = timeoutMs,
+      sslContext = nil)
+  else:
+    return newHttpClient(maxRedirects = 0, timeout = timeoutMs)
+
 # ---------------------------------------------------------------------------
 # publishInProcess.
 # ---------------------------------------------------------------------------
@@ -1101,17 +1133,6 @@ proc publishInProcess*(req: PublishInProcessRequest): PublishInProcessResult =
     if req.endpoint.len > 0: req.endpoint
     else: "http://localhost:7878"
   let url = baseUrl & "/publish"
-  # Windows-Runner-Binary-Cache-Deploy M6 — publish over HTTPS when the
-  # endpoint is https://. Under -d:ssl we hand newHttpClient an SSL
-  # context resolved from the same env knobs the GET path uses
-  # (REPRO_BINARY_CACHE_CA_FILE / REPRO_BINARY_CACHE_TLS_INSECURE);
-  # otherwise std/httpclient's getDefaultSSL() would reject verification
-  # of a self-signed server cert.
-  when defined(ssl):
-    var openSslInitialized {.global.} = false
-    if not openSslInitialized:
-      discard SSL_library_init()
-      openSslInitialized = true
   # Socket timeout for the upload. The old 60 s was sized for the small
   # build-action outputs this path originally carried; a toolchain prefix is
   # three orders of magnitude larger, and a stall partway through a
@@ -1124,26 +1145,14 @@ proc publishInProcess*(req: PublishInProcessRequest): PublishInProcessResult =
         1000)
     except ValueError:
       600_000
-  let client =
-    when defined(ssl):
-      if baseUrl.toLowerAscii().startsWith("https://"):
-        let caFile = getEnv("REPRO_BINARY_CACHE_CA_FILE", "")
-        let insecure = getEnv("REPRO_BINARY_CACHE_TLS_INSECURE", "") in
-          ["1", "true", "yes"]
-        let ctx =
-          if insecure: newContext(verifyMode = CVerifyNone)
-          elif caFile.len > 0: newContext(verifyMode = CVerifyPeer, caFile = caFile)
-          else: newContext(verifyMode = CVerifyPeer)
-        newHttpClient(timeout = publishTimeoutMs, sslContext = ctx)
-      else:
-        newHttpClient(timeout = publishTimeoutMs, sslContext = nil)
-    else:
-      newHttpClient(timeout = publishTimeoutMs)
-  defer: client.close()
-  if req.replaceManifestDigestHex.len > 0:
-    client.headers["X-Repro-Replace-Manifest"] = req.replaceManifestDigestHex
   try:
-    let resp = client.request(url, HttpPost, multipart = multipart)
+    # Inside the try: a host name that cannot be checked is refused here.
+    let client = newCacheHttpClient(baseUrl, publishTimeoutMs)
+    defer: client.close()
+    if req.replaceManifestDigestHex.len > 0:
+      client.headers["X-Repro-Replace-Manifest"] = req.replaceManifestDigestHex
+    let resp = explainingNameRefusal(parseUri(url).hostname,
+      client.request(url, HttpPost, multipart = multipart))
     result.bytesUploaded = int(parseBiggestInt(client.headers["Content-Length"]))
     result.statusCode = int(resp.code)
     result.responseBody = resp.body

@@ -30,6 +30,10 @@
 
 import std/[monotimes, nativesockets, net, os, parseutils, strutils, times, uri]
 
+when defined(ssl):
+  import repro_core/tls_peer_name
+import repro_core/tls_peer_name_errors
+
 when defined(windows):
   import std/winlean
 else:
@@ -77,6 +81,7 @@ when defined(ssl):
       gTlsCtx = newContext(verifyMode = CVerifyPeer, caFile = caFile)
     else:
       gTlsCtx = newContext(verifyMode = CVerifyPeer)
+    gTlsCtx.noteNameRefusals()
     return gTlsCtx
 
 type
@@ -430,8 +435,14 @@ when defined(ssl):
     ## Does what ``net.wrapConnectedSocket`` does for ``handshakeAsClient``
     ## (SNI for a host name, then the same host-name check, under the same
     ## conditions), except that the handshake is driven by ``awaitTls``
-    ## rather than one blocking ``SSL_connect``.
-    tlsContext(forBinaryCache).wrapSocket(sock)
+    ## rather than one blocking ``SSL_connect``, and that OpenSSL itself
+    ## checks the name during the handshake: the check afterwards is not
+    ## made on Windows, and nowhere for an address.
+    let ctx = tlsContext(forBinaryCache)
+    ctx.wrapSocket(sock)
+    if ctx != gUncheckedTlsCtx and not expectPeerName(sock.sslHandle, host):
+      raise newException(SslError,
+        "the certificate cannot be checked for the host name " & host.escape())
     if host.len > 0 and not isIpAddress(host):
       discard SSL_set_tlsext_host_name(sock.sslHandle, host)
     while true:
@@ -553,8 +564,9 @@ proc leaseConnection(pool: HttpPool; host: string; port: Port;
   if secure:
     when defined(ssl):
       try:
-        tlsHandshakeBefore(sock, host, millisFromNow(pool.receiveTimeoutMs),
-          pool.forBinaryCache)
+        explainingNameRefusal(host):
+          tlsHandshakeBefore(sock, host, millisFromNow(pool.receiveTimeoutMs),
+            pool.forBinaryCache)
       except TimeoutError:
         try: sock.close() except CatchableError: discard
         raise newException(HttpError,

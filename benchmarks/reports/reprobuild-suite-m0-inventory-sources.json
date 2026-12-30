@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3767,
+    "nimTestBinaries": 3768,
     "pureUnitConsolidationGroups": 109,
     "pureUnitTests": 955,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3833
+    "testEntries": 3834
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2113,7 +2113,7 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2141,
+      "integration": 2142,
       "platform/destructive": 237,
       "pure unit": 955,
       "unclassified": 463
@@ -2348,9 +2348,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3767,
+    "nimTestBinaryCount": 3768,
     "pythonTestFileCount": 66,
-    "testEntryCount": 3833
+    "testEntryCount": 3834
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -58785,6 +58785,29 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_https_clients_check_the_server_host_name",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [
+        "ssl"
+      ],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_binary_cache_client",
+        "repro_core",
+        "repro_deploy_agent",
+        "repro_nimble_fetch",
+        "repro_nimble_generator"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_https_clients_check_the_server_host_name.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 9,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_implicit_test_aggregate_is_certificate_producing",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -71844,7 +71867,7 @@
       "requiresReproBinary": false,
       "source": "tests/integration/t_verify_e2e_mock.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 14,
+      "staticCaseCount": 17,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
