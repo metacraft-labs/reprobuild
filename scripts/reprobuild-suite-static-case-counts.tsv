@@ -587,6 +587,7 @@ libs/repro_core/tests/t_sibling_pin_lookup_reads_flake_lock.nim	nim	7
 libs/repro_core/tests/t_sibling_repos_entries_read_like_clone_siblings.nim	nim	7
 libs/repro_core/tests/t_source_root_installed_layout.nim	nim	9
 libs/repro_core/tests/t_target_object_check.nim	nim	32
+libs/repro_core/tests/t_url_userinfo_redaction.nim	nim	29
 libs/repro_core/tests/t_volatile_runtime_input_by_file_type.nim	nim	6
 libs/repro_core/tests/t_zig_target_vendored_hash.nim	nim	6
 libs/repro_daemon_core/tests/t_auto_started_daemon_does_not_hold_callers_pipe.nim	nim	3
@@ -1044,6 +1045,7 @@ libs/repro_nimble_fetch/tests/test_npc_m5_tree_digest_covers_links_and_mode.nim	
 libs/repro_nimble_fetch/tests/test_npc_m5_verify_offline.nim	nim	1
 libs/repro_nimble_fetch/tests/test_npc_m5_wrong_bytes_refused_any_transport.nim	nim	3
 libs/repro_nimble_fetch/tests/test_npc_store_shared_across_projects.nim	nim	1
+libs/repro_nimble_generator/tests/t_generator_messages_redact_url_credentials.nim	nim	5
 libs/repro_nimble_generator/tests/t_nimble_generator_extension_proposal.nim	nim	1
 libs/repro_nimble_generator/tests/t_nimble_generator_source_failure_retried.nim	nim	1
 libs/repro_nimble_generator/tests/t_nimble_source_set.nim	nim	6
@@ -1081,6 +1083,7 @@ libs/repro_nimble_generator/tests/test_npc_m4_probe_off_by_default.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m4_symlink_out_of_tree_never_followed.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_m4_warm_run_rereads_only_changed.nim	nim	1
 libs/repro_nimble_generator/tests/test_npc_origin_events_never_edit_records.nim	nim	1
+libs/repro_nimble_generator/tests/test_npc_refused_origin_stays_with_its_package.nim	nim	4
 libs/repro_nimble_index/tests/t_nimble_feature_active_only_for_a_chosen_requirer.nim	nim	3
 libs/repro_nimble_index/tests/t_nimble_index_builder_is_canonical_and_bounded.nim	nim	11
 libs/repro_nimble_index/tests/t_nimble_index_codec_and_view.nim	nim	13

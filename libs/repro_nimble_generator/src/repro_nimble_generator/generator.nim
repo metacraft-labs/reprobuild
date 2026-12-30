@@ -38,12 +38,15 @@
 ## the environment or the host into an output. `repro catalog verify`
 ## repeats a generation from the same inputs and compares the roots.
 
+import repro_core/url_redaction
 import std/[algorithm, json, net, options, os, sets, strutils, tables, times]
 
 import blake3
 import nimcrypto/sha2
 
 import repro_build_engine
+from repro_build_engine/net_destinations import NetDestinationKind,
+  destinationKind
 import repro_core/dependency_gathering
 import repro_lock/identity
 import repro_domain_types/nimble_index
@@ -370,7 +373,7 @@ proc heldRoot*(path: string): string =
   lines[1][5 .. ^1]
 
 proc fail(msg: string) {.noreturn.} =
-  raise newException(GeneratorError, msg)
+  raise newException(GeneratorError, redactUrlCredentials(msg))
 
 proc toBytes(s: string): seq[byte] =
   result = newSeq[byte](s.len)
@@ -385,9 +388,23 @@ proc edgePath(run: Run; family: EdgeFamily; key: string; ext = ""): string =
 
 proc originKey(url, subdir: string): string = url & "?subdir=" & subdir
 
-proc destinationOf(url: string): string =
-  ## The tracked destination a fetch edge declares: the origin as named.
+proc trackedOrigin(url: string): string =
+  ## The tracked destination of a fetch from ``url``: the origin as named.
+  ## Raises ``EgressError`` for an origin that rule 1 of the egress policy
+  ## refuses, that has a query (`?subdir=` is no part of a job's URL), or
+  ## that names no destination the engine can track.
+  discard parseFetchOrigin(url)
+  if destinationKind(url) != ndkNetwork:
+    refuse(erMalformed, url, "names no destination a fetch can declare")
   url
+
+proc destinationOf(url: string): string =
+  ## The tracked destination a fetch edge declares. The edge of a refused
+  ## origin contacts nothing and answers with the refusal, for its own
+  ## package only; it names the reason in place of a destination, which the
+  ## engine's audit of the whole wave accepts.
+  try: trackedOrigin(url)
+  except EgressError as e: "refused-origin (" & $e.refusal.kind & ")"
 
 # ---------------------------------------------------------------------------
 # The fetch executors (workers)
@@ -408,6 +425,7 @@ proc vet(run: Run; job: Job): VettedOrigin =
   if job.vcs == ovHg:
     refuse(erScheme, job.url, "Mercurial origins are not fetched by this " &
       "generator")
+  discard trackedOrigin(job.url)
   vetOrigin(run.cfg.policy, job.url)
 
 proc execRegistry(run: Run; job: Job; outPath: string) =
@@ -417,12 +435,12 @@ proc execRegistry(run: Run; job: Job; outPath: string) =
   let limits = run.cfg.policy.limits
   let (ok, repo, failure) = fetchCommit(run.git, v, scratch, job.commit, limits)
   if not ok:
-    fail("registry " & job.url & " at " & job.commit & " could not be " &
+    fail("registry " & redactUrl(job.url) & " at " & job.commit & " could not be " &
       "fetched: " & failure)
   let r = runBounded(run.git, @["--git-dir=" & repo, "cat-file", "blob",
     job.commit & ":packages.json"], scratch, scratch / "home", limits)
   if r.code != 0:
-    fail("registry " & job.url & " has no packages.json at " & job.commit)
+    fail("registry " & redactUrl(job.url) & " has no packages.json at " & job.commit)
   writeFile(outPath, r.stdoutText)
 
 proc fetchKindOf(family: EdgeFamily): FetchKind =
@@ -464,6 +482,7 @@ proc planFetch(run: Run; job: Job; outPath: string; concurrent: bool;
     if job.vcs == ovHg:
       refuse(erScheme, job.url, "Mercurial origins are not fetched by this " &
         "generator")
+    discard trackedOrigin(job.url)
     let u = parseOriginUrl(job.url)
     let policy = run.cfg.policy
     plan.systemResolver = policy.resolver == nil
@@ -541,14 +560,15 @@ proc decodeReadRecord*(bytes: openArray[byte]): VersionRecord =
 proc recordableOrigin*(o: PackageOrigin): PackageOrigin =
   ## An origin as the index records it: the URL with every byte outside
   ## printable ASCII (and `%`) percent-encoded, so an origin the policy
-  ## refused -- `ext::sh -c ...` -- is still recorded exactly, as text.
+  ## refused -- `ext::sh -c ...` -- is still recorded exactly, as text,
+  ## except for a login it carries (`shownOrigin`).
   proc pct(s: string): string =
     for c in s:
       if ord(c) < 0x21 or ord(c) > 0x7e or c == '%':
         result.add '%' & toHex(ord(c), 2)
       else:
         result.add c
-  PackageOrigin(url: pct(o.url), subdir: pct(o.subdir), vcs: o.vcs)
+  PackageOrigin(url: pct(shownOrigin(o.url)), subdir: pct(o.subdir), vcs: o.vcs)
 
 proc workerText(run: Run; path: string): string =
   ## A fetch edge's output as the publisher admitted it: the file, or for
@@ -938,7 +958,8 @@ proc admitWorkerOutput(run: Run; action: BuildAction) =
       detail: detail))
     of efSource: encodeSource(SourceAnswer(state: anFailed,
       commit: job.commit, detail: detail))
-    else: encodeSubmodule(SubmoduleAnswer(state: anFailed, url: job.url,
+    else: encodeSubmodule(SubmoduleAnswer(state: anFailed,
+      url: shownOrigin(job.url),
       commit: job.commit, failure: $sfNoAnswer, detail: detail))
 
 proc fetchParallelism(run: Run): int =
@@ -1216,8 +1237,8 @@ proc publishSources(run: Run; built: BuiltIndex) =
   if missing.len > 0:
     var lines: seq[string]
     for x in missing:
-      lines.add x.mirror & ": " & x.obj.label & " tree " & x.obj.tree &
-        ": " & x.detail
+      lines.add redactUrl(x.mirror) & ": " & x.obj.label & " tree " &
+        x.obj.tree & ": " & x.detail
     fail("the generation is not published: " & $missing.len & " source " &
       "object(s) are not on every required mirror (NPC-AREQ13):\n  " &
       lines.join("\n  "))
@@ -1383,8 +1404,8 @@ proc generate*(config: GeneratorConfig): GenerationResult =
   var regFiles: seq[string]
   for r in ss.registries:
     let key = keyOf("registry", r.remote, r.commit, run.gitDigest)
-    let job = Job(family: efRegistry, subject: r.remote & "@" & r.commit,
-      package: "", url: r.remote, commit: r.commit, vcs: ovGit)
+    let job = Job(family: efRegistry, subject: shownOrigin(r.remote) & "@" &
+        r.commit, package: "", url: r.remote, commit: r.commit, vcs: ovGit)
     regActions.add run.fetchAction(job, key, cacheable = true)
     regFiles.add run.edgePath(efRegistry, key)
   run.runWave(regActions, all)
@@ -1724,7 +1745,12 @@ proc generate*(config: GeneratorConfig): GenerationResult =
                 e.constraint)
               changed = true
         of rtUrl:
-          if ss.policy.unlisted == upAllow:
+          let shown = shownOrigin(e.target)
+          if shown != e.target and ('@' in e.target or '?' in e.target):
+            result.diagnostics.add "unlisted source " & shown.escape() &
+              " (a URL requirement) is not indexed: it carries credentials " &
+              "or a query"
+          elif ss.policy.unlisted == upAllow:
             let n = unlistedName(e.target, e.subdir)
             let tk = nameKey(n)
             if tk notin run.targets:
@@ -1733,7 +1759,8 @@ proc generate*(config: GeneratorConfig): GenerationResult =
                   vcs: ovGit))
               frontier.add n
           else:
-            result.diagnostics.add "unlisted source " & e.target.escape() &
+            result.diagnostics.add "unlisted source " &
+              shown.escape() &
               " (a URL requirement) is not indexed: the source set says " &
               "unlisted = \"refuse\""
     if not changed and frontier.len == 0:
