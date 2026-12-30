@@ -1,5 +1,11 @@
 name: Downstream Tests
 
+# Jobs that run on our own runners, and jobs that call a workflow which uses
+# them, run for a pull request only when its branch is in this repository. The
+# condition applies only to pull requests.
+#
+# - downstream-tests.yml: native-recorder-hcr-claims
+
 # The tests whose subject is a DOWNSTREAM repository's use of reprobuild, run
 # against THIS checkout.
 #
@@ -68,6 +74,7 @@ concurrency:
 
 jobs:
   native-recorder-hcr-claims:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: codetracer-native-recorder HCR claim tests
     runs-on: [self-hosted, linux, x64]  # CIP-5: nix job (setup-dev-env) → eph-linux-x64
     # Not measured yet: this job has never run. The parts it shares with the

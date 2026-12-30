@@ -1,5 +1,14 @@
 name: CI
 
+# Jobs that run on our own runners, and jobs that call a workflow which uses
+# them, run for a pull request only when its branch is in this repository. The
+# condition applies only to pull requests.
+#
+# - ci.yml: lint
+# - ci.yml: windows-expand-archive-boundary
+# - ci.yml: test
+# - ci.yml: nix-build
+
 on:
   push:
     branches: [main, dev]
@@ -61,6 +70,7 @@ concurrency:
 
 jobs:
   lint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Lint
     runs-on: [self-hosted, linux, x64]  # CIP-5: nix job (setup-dev-env) → eph-linux-x64
     steps:
@@ -282,6 +292,7 @@ jobs:
           secret-access-key: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
 
   windows-expand-archive-boundary:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Windows expandArchive boundary
     # M3f is an execution-boundary contract, not a cross-compiled unit test.
     # Keeping this as its own required PR job means an unavailable Windows
@@ -446,6 +457,7 @@ jobs:
           }
 
   test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test
     # Self-hosted bare-metal Linux runner. Standard ubuntu-latest is
     # too small (4 vCPU / 16 GB) — the parallel nim c phase trips OOM
@@ -1451,6 +1463,7 @@ jobs:
           secret-access-key: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
 
   nix-build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Nix Build
     runs-on: [self-hosted, linux, x64]  # CIP-5: nix job (setup-dev-env) → eph-linux-x64
     steps:
