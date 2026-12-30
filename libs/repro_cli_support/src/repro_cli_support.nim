@@ -25,6 +25,10 @@ else:
   from std/posix import sigaction, sigemptyset, Sigaction, SIGPIPE, SIG_IGN,
     SIGTERM, Pid,
     ENOENT, execvp
+  # §18: the lock-record handoff and its non-evaluating publisher.
+  import repro_cli_support/lock_handoff
+  # §18.5: a push of landing-queue refs only.
+  import repro_cli_support/landing_refs
 from repro_core/target_object_check import objectCheckTripleFromVariants
 import repro_core/engine_build_info
 import repro_core/stdlib_fetch_hatch
@@ -30507,6 +30511,11 @@ type
     workspaceRoot*: string
     currentRepo*: string
     pushedRefsPath*: string
+    verifyOnly*: string
+      ## §18.2: the handoff path. Non-empty selects verify-only: every check
+      ## runs, nothing is published, and the records go to this file. Set
+      ## ONLY from the command line (``--verify-only``), never from git
+      ## configuration or the environment.
     json*: bool
     toolProvisioning*: ToolProvisioningMode
     hookRemoteName*: string
@@ -30704,6 +30713,29 @@ proc reconcileLocalStateForHook(workspaceRoot: string):
 
 proc runRecordStorePrePushGuard(repoRoot, refsFile, remoteLocation: string): int
 
+when defined(windows):
+  proc gateUserVerifyOnlyRefusal(verifyOnly: string): string =
+    if verifyOnly.len > 0: "verify-only is not supported on Windows" else: ""
+
+proc singleVerifyOnlyValue*(values: seq[string]): string =
+  ## §18.2: ``--verify-only`` at most once, and never empty. Raises
+  ## ``ValueError`` (the command's own refusal; nothing is published).
+  if values.len == 0: return ""
+  # The one accepted spelling is ``--verify-only=<path>``: the separate-word
+  # form ``--verify-only <path>`` is refused, so a value can never be the
+  # next word by accident (``--``, an option, a remote name).
+  for arg in commandLineParams():
+    if arg == "--": break
+    if arg == "--verify-only":
+      raise newException(ValueError, "--verify-only must be spelled " &
+        "--verify-only=<path>; the separate-word form is refused")
+  if values.len > 1:
+    raise newException(ValueError, "--verify-only is given " & $values.len &
+      " times; it is taken exactly once")
+  if values[0].len == 0:
+    raise newException(ValueError, "--verify-only has an empty value")
+  values[0]
+
 proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
   ## ``repro hooks dispatch <hook-name> [--repo-root=PATH]
   ## [--refs-file=PATH] -- [hook args...]``. Invoked by the managed
@@ -30723,6 +30755,10 @@ proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
     raise newException(ValueError,
       "unsupported hook name for dispatch: " & hookName &
         " (expected one of: " & VcsHookNames.join(", ") & ")")
+  if c.verifyOnly.len > 0 and hookName != "pre-push":
+    stderr.writeLine("repro hooks: --verify-only is a pre-push option; " &
+      "refusing " & hookName)
+    return 1
   # The standard dispatch shape: ``--repo-root=PATH`` and (for pre-push)
   # ``--refs-file=PATH``, optionally followed by ``--`` and the hook's own
   # positional arguments. The values are handed to the gate as the
@@ -30798,6 +30834,34 @@ proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
     # path, so only a proven readable file whose exact byte length is zero is
     # an empty-stream no-op. An omitted flag, a nonexistent path, or an
     # unreadable file is a broken protocol boundary and must fail closed.
+    #
+    # §18.2 — verify-only comes from the command line ONLY: before `--`,
+    # once, never empty. Never from git configuration or the environment.
+    var verifyOnly = ""
+    try:
+      verifyOnly = singleVerifyOnlyValue(c.verifyOnly)
+    except ValueError as err:
+      stderr.writeLine("repro hooks: " & err.msg & "; refusing the push")
+      return 1
+    for arg in hookArgs:
+      if arg.startsWith("--verify-only"):
+        stderr.writeLine("repro hooks: --verify-only after `--` is refused " &
+          "(it is an option before `--`); refusing the push")
+        return 1
+    let gateRefusal = gateUserVerifyOnlyRefusal(verifyOnly)
+    if gateRefusal.len > 0:
+      stderr.writeLine("repro hooks: " & gateRefusal)
+      return 1
+    when not defined(windows):
+      if verifyOnly.len > 0:
+        # Before the first read: a refs file the gate user could write could
+        # change between the reads below and the gate's own.
+        try:
+          checkRefsFilePath(refsFile, loadGateRunner())
+        except HandoffError as e:
+          stderr.writeLine("repro hooks: " & e.msg & "; refusing the " &
+            "verify-only push")
+          return 1
     if refsFile.len == 0:
       stderr.writeLine(
         "repro hooks: pre-push protocol requires an existing readable refs file")
@@ -30814,7 +30878,54 @@ proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
         "repro hooks: pre-push protocol requires an existing readable refs file")
       return 1
     if refsBytes.len == 0:
+      if verifyOnly.len > 0:
+        # A verify-only run with nothing to verify hands off nothing; exit 0
+        # here would read as a gate that passed.
+        stderr.writeLine("repro hooks: verify-only was given no ref lines; " &
+          "refusing (a runner synthesizes the line it wants checked)")
+        return 1
       return 0
+    when not defined(windows):
+      # §18.5: recognised by the destination namespace only, before anything
+      # else runs (no hooks-path repair, no lock refresh, no publication), and
+      # from any repository, the queue's bare hold.git included.
+      if verifyOnly.len > 0:
+        # Landing-queue refs carry no code and so no record, and judging
+        # them would ask the remote, which verify-only never contacts
+        # (§18.2): any update to one refuses, before git runs. An exit 0
+        # with nothing handed off would read as a gate that passed.
+        for line in refsBytes.splitLines():
+          let f = line.split(' ')
+          if f.len == 4 and f[2].startsWith("refs/landing/"):
+            stderr.writeLine("repro hooks: " & f[2] & " is a landing-queue " &
+              "ref; a push of landing-queue refs has no records to hand " &
+              "off; refusing the verify-only push")
+            return 1
+      if verifyOnly.len == 0 and hookArgs.len == 2:
+        var updates: seq[LandingUpdate]
+        var wellFormed = true
+        for line in refsBytes.splitLines():
+          if line.len == 0: continue
+          let f = line.split(' ')
+          if f.len != 4:
+            wellFormed = false
+            break
+          updates.add(LandingUpdate(localRef: f[0], localOid: f[1],
+            remoteRef: f[2], remoteOid: f[3]))
+        if wellFormed:
+          let landingRepo = if repoRoot.len > 0: repoRoot else: getCurrentDir()
+          let verdict = judgeLandingPush(
+            ensureGitToolResolvable(tpmPathOnly, getEnv("PATH")).binaryPath,
+            landingRepo, hookArgs[1], updates)
+          case verdict.kind
+          of lvAccepted:
+            echo "repro check: OK (landing-queue refs only)"
+            return 0
+          of lvRefused:
+            stderr.writeLine("repro check: push REFUSED (landing-queue " &
+              "refs): " & verdict.reason)
+            return 1
+          of lvNotLanding: discard
     # STAND-DOWN AT THE PUBLICATION BOUNDARY. `CLI/hooks.md` § "Contract
     # Handshake And Stand-Down" requires a hook that cannot answer to be inert
     # AND SAY SO rather than fall through to acting. A gate that is not
@@ -30830,6 +30941,37 @@ proc runHooksDispatchCommand(c: ReproCommandLineHooksDispatch): int =
     # the refs being pushed may carry exactly those commits.
     let prePushRepoRoot =
       if repoRoot.len > 0: repoRoot else: getCurrentDir()
+    if verifyOnly.len > 0:
+      # Verify-only writes nothing under the workspace: no hooks-path
+      # repair, no capability, no certificate push, no dispatch report.
+      # The refusal half of the repair still holds: a relative hooks path
+      # whose main worktree cannot be found refuses here too.
+      block hooksPathRefusal:
+        let top = gitTopLevel(prePushRepoRoot)
+        if top.len == 0: break hooksPathRefusal
+        let read = hooksGitQuery(["-C", top, "config", "--get",
+          "core.hooksPath"])
+        if read.code != 0: break hooksPathRefusal
+        let current = read.output.strip()
+        if current.len == 0 or current.isAbsolute: break hooksPathRefusal
+        if gitMainWorktreeTop(top).len == 0:
+          stderr.writeLine("repro hooks: core.hooksPath " & current &
+            " is relative and the main worktree of " & top & " cannot be " &
+            "found; refusing the verify-only push")
+          return 1
+      if hookArgs.len != 2:
+        stderr.writeLine("repro hooks: pre-push protocol 2 requires Git's " &
+          "remote name and location")
+        return 1
+      if protocol != PrePushProtocolVersion:
+        stderr.writeLine("repro hooks: hook protocol mismatch; refusing the " &
+          "verify-only push")
+        return 1
+      var vcheck = CheckArgs(mode: cmPrePush, currentRepo: repoRoot,
+        pushedRefsPath: refsFile, toolProvisioning: tpmPathOnly,
+        verifyOnly: verifyOnly)
+      resolveCheckScope(vcheck)
+      return runCheckCommand(vcheck, hookArgs[0], hookArgs[1])
     let pathRepair = ensureWorktreeSafeHooksPath(prePushRepoRoot)
     let repairLine = hooksPathRepairReport(prePushRepoRoot, pathRepair)
     if repairLine.len > 0:
@@ -30994,6 +31136,13 @@ proc runHooksProtocolCommand(c: ReproCommandLineHooksProtocol): int =
   if c.require.len == 0:
     raise newException(ValueError,
       "repro hooks protocol requires exactly --require=2")
+  when defined(windows):
+    # §18.2: this build refuses every verify-only pre-push here, so it does
+    # not claim the support the probe asks about.
+    if c.requireVerifyOnly:
+      stderr.writeLine("repro hooks protocol: verify-only pre-push is not " &
+        "supported on Windows")
+      return 1
   if c.hookContract.isSome:
     # One implementation of the verdict, shared with every in-process asker
     # (`hooks ensure`'s preflight, `health`'s skew check, the migration
@@ -63491,6 +63640,11 @@ type
 
   WorkspaceLockOutcome* = object
     report*: WorkspaceLockReport
+    computedRelPath*: string
+    computedBody*: string
+      ## With ``WorkspaceLockArgs.noWrite`` (§18 verify-only): the record's
+      ## store-relative path and the exact bytes that would be published —
+      ## the already-published bytes when an identical record exists.
     deferredParticipation: seq[DeferredParticipationWrite]
     pinCheckouts: Table[string, LockPinCheckout]
       ## Declared repo PATH → ``LockPinCheckout``, for every declared repo.
@@ -63659,6 +63813,23 @@ type
     projectName: string
     recordStoreRoot: string
     triggerRepo: string
+    triggerPathIsGateClone: bool
+      ## §18.2 verify-only: ``triggerRepoPath`` is the gate's own clone of
+      ## the trigger checkout at one first-parent commit. Its identity is
+      ## the trigger's (already resolved as ``triggerRepo``); the clone has
+      ## no remote of its own, so it is not matched against the declared
+      ## repo paths again.
+    siblingPinsAtCommit: bool
+      ## §18.2 verify-only, a record below the pushed tip: every sibling is
+      ## read at ``siblingPins`` (the pins of the committed lock AT the
+      ## commit), never at its checkout's ``HEAD``. A sibling with no pin is
+      ## recorded under ``[extensions] unpinned_repos``; a pin whose commit
+      ## the sibling's checkout lacks refuses (verify-only never fetches).
+    siblingPins: Table[string, string]
+      ## Declared repo name -> the revision the commit's committed lock pins.
+    committedLockAtCommit: bool
+      ## Whether the commit carries a committed lock at all (only the
+      ## unpinned reason differs).
     triggerRepoPath: string
       ## RA-30 — the ON-DISK path of the repo whose commit triggered this
       ## lock, for callers that know the directory but not the manifest
@@ -63695,6 +63866,9 @@ type
     # the legacy whole-workspace refusal (explicit ``repro workspace lock``
     # and post-commit keep that behavior).
     dirtyScopeNames: HashSet[string]
+    noWrite: bool
+      ## §18 verify-only: compute the record, write nothing (no lock file, no
+      ## draft sweep, no sentinel); the bytes come back on the outcome.
     sweepKeepRelPaths: seq[string]
       ## Records the caller is about to publish, which this write's orphan
       ## sweep must leave in place whatever it finds (the pre-push gate's range
@@ -63883,7 +64057,8 @@ type
 
 proc pickTriggerRepo(resolved: ResolvedProject;
                      explicit, explicitPath, workspaceRoot: string;
-                     identity: GitToolIdentity):
+                     identity: GitToolIdentity;
+                     pathIsGateClone = false):
     ResolvedRepo =
   ## Choose the repo whose commit anchors the lock filename.
   ##
@@ -63912,7 +64087,7 @@ proc pickTriggerRepo(resolved: ResolvedProject;
   if explicit.len > 0:
     for index, repo in resolved.repos:
       if repo.name == explicit:
-        if explicitPath.len > 0:
+        if explicitPath.len > 0 and not pathIsGateClone:
           let matched = resolveRepoWorktreeMatch(
             identity, workspaceRoot, resolved.repos, explicitPath)
           if not matched.found or matched.repoIndex != index:
@@ -64178,6 +64353,21 @@ proc sweepOrphanedLockDrafts*(identity: GitToolIdentity;
   except CatchableError as err:
     result.diagnostics.add("lock draft sweep aborted: " & err.msg)
 
+proc siblingHasCommit(identity: GitToolIdentity; checkout,
+    sha: string): bool =
+  ## Whether ``checkout`` is a repository that already holds ``sha`` as a
+  ## COMMIT object (a tag's id is not a commit pin). Answered from the
+  ## objects present: no lazy fetch and no transport (§18.2: verify-only
+  ## never fetches). ``sha`` is a validated full sha, never an option.
+  if not discoverGitWorktree(identity, checkout).ok:
+    return false
+  var env = scrubbedGitRepositoryEnv()
+  env["GIT_NO_LAZY_FETCH"] = "1"
+  env["GIT_ALLOW_PROTOCOL"] = ""
+  let kind = gitRunSeparated(identity.binaryPath, ["-C", checkout,
+    "cat-file", "-t", sha], env)
+  kind.code == 0 and kind.output.strip() == "commit"
+
 proc executeWorkspaceLock(args: WorkspaceLockArgs;
     deferParticipation = false): WorkspaceLockOutcome =
   ## End-to-end driver. (1) Resolve the project / compose layers.
@@ -64204,7 +64394,8 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
   # checkout that actually fired the hook. Reading the workspace's primary
   # checkout here can capture a different branch and HEAD.
   let triggerRepo = pickTriggerRepo(resolved, args.triggerRepo,
-    args.triggerRepoPath, args.workspaceRoot, identity)
+    args.triggerRepoPath, args.workspaceRoot, identity,
+    args.triggerPathIsGateClone)
 
   # Observation pass. We gather all three values for every repo in
   # one walk so the dirty refusal can land alongside the trigger-
@@ -64258,6 +64449,7 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
   # membership commit touching no manifest fragment, refused because some
   # unrelated sibling had edits in its tree.
   let scopeDirty = args.dirtyScopeIsExplicit or args.dirtyScopeNames.len > 0
+  var unpinnedEntries: seq[WorkspaceLockUnmaterializedReport]
   for repo in resolved.repos:
     let repoPath =
       if args.triggerRepoPath.len > 0 and repo.name == triggerRepo.name:
@@ -64267,6 +64459,38 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
     let inDirtyScope = (not scopeDirty) or repo.name in args.dirtyScopeNames
     result.pinCheckouts[repo.path] = LockPinCheckout(checkout: repoPath,
       gitRemote: gitRemoteNameFor(repo))
+    if args.siblingPinsAtCommit and repo.name != triggerRepo.name:
+      # §18.2: "computed at that commit" holds for the siblings too. A
+      # sibling is read at the pin of the commit's committed lock, never at
+      # its checkout's HEAD, so every run over the commit records the same
+      # coordinates. Only the revision comes from the lock (candidate
+      # content): the checkout is the workspace's.
+      if repo.name notin args.siblingPins:
+        unpinnedEntries.add(WorkspaceLockUnmaterializedReport(
+          name: repo.name, path: repo.path,
+          reason:
+            if args.committedLockAtCommit:
+              "the committed lock at this commit does not pin it"
+            else:
+              "this commit carries no committed lock"))
+        continue
+      # Lower-cased as every committed-lock reader takes a revision; then a
+      # full SHA-1 or nothing, before it reaches a git argument.
+      let pin = args.siblingPins[repo.name].toLowerAscii()
+      if pin.len != 40 or not pin.allCharsInSet({'0'..'9', 'a'..'f'}):
+        raise newException(ValueError, "sibling '" & repo.name &
+          "' is pinned at " & escape(args.siblingPins[repo.name]) &
+          " by the committed lock at this commit, which is not a full sha")
+      if not siblingHasCommit(identity, repoPath, pin):
+        raise newException(ValueError, "sibling '" & repo.name &
+          "' is pinned at " & pin & " by the committed lock at this " &
+          "commit, and its checkout '" & repoPath & "' is missing or does " &
+          "not have that commit. Verify-only never fetches: the queue " &
+          "fetches every sibling from its pinned URL before the gate runs, " &
+          "so fetch '" & repo.name & "' there and run the gate again")
+      headShas[repo.path] = pin
+      observedRoots[repo.name] = repoPath
+      continue
     if not discoverGitWorktree(identity, repoPath).ok:
       report.unmaterialized.add(WorkspaceLockUnmaterializedReport(
         name: repo.name, path: repo.path,
@@ -64379,7 +64603,8 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
   # route (no configured route, and no store checkout) must never silently go
   # public-only; warn (once) and name the remedy. Best-effort — never blocks
   # the lock.
-  maybeWarnLegacyManifestWithoutTeamRoute(args.workspaceRoot, composed)
+  if not args.noWrite:
+    maybeWarnLegacyManifestWithoutTeamRoute(args.workspaceRoot, composed)
   # Carried into the report so every surface can tell a public-only workspace
   # (no route, no store, nothing to record — §10) apart from a routed one whose
   # per-repo writes went elsewhere or were deferred. Without it the two are
@@ -64397,6 +64622,17 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
     resolved = manifestRepos,
     headShasByPath = headShas,
     currentBranchesByPath = currentBranches)
+
+  # §18.2: siblings the commit's committed lock does not pin, named without
+  # a revision (never at a HEAD).
+  for entry in unpinnedEntries:
+    var remoteName = ""
+    for repo in resolved.repos:
+      if repo.path == entry.path:
+        remoteName = repo.projectRemote
+        break
+    lock.unpinned.add(WorkspaceLockUnmaterializedEntry(name: entry.name,
+      path: entry.path, remoteName: remoteName, reason: entry.reason))
 
   # Carry the unobserved repos into the document itself. The report alone
   # is not enough: the report is consumed by whoever ran the command, and
@@ -64632,8 +64868,15 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
             "; that record is published history and is kept as-is — anchor " &
             "the new workspace state at a commit that did change: `" &
             remedy & "`")
+        if args.noWrite:
+          result.computedBody = existingBody
+    elif args.noWrite:
+      result.computedBody = serializeLockToToml(lock)
     else:
       writeLockFile(lock, lockPath)
+  if args.noWrite and partitionRecordPresent:
+    result.computedRelPath = lockFileRepoRelativePath(resolved.projectName,
+      triggerRepo.name, triggerSha)
   if partitionRecordPresent:
     report.lockFilePath = lockPath
     report.replacedExistingEntry = lockAlreadyExisted
@@ -64674,7 +64917,7 @@ proc executeWorkspaceLock(args: WorkspaceLockArgs;
   # where it is. Post-commit therefore stays unable to fail on its account.
   # Post-commit's stand-down during a rebase/sequencer run happens before this
   # writer is invoked at all, so a commit that is mid-rewrite is never judged.
-  if recordStoreRoot.len > 0:
+  if recordStoreRoot.len > 0 and not args.noWrite:
     var justWritten: seq[string]
     if lockRelForTracking.len > 0:
       justWritten.add(lockRelForTracking)
@@ -64793,6 +65036,11 @@ type
   LockPublishResult* = object
     outcome*: LockPublishOutcome
     diagnostic*: string
+    refused*: bool
+      ## With ``lpoFailed``: the failure is a verdict on the records or the
+      ## store (a collision, a hook refusal, an unverified tip, a rewritten
+      ## remote), not a transient one. ``repro records publish`` maps it to
+      ## exit 2 and every other failure to exit 75 (§18.4).
     verifiedLocalHead*: string
       ## Non-empty only when a local-only backend HEAD was proven to be a
       ## valid additions-only lock chain before a transport failure. Callers
@@ -65785,9 +66033,14 @@ proc lockChainAddedPaths(identity: GitToolIdentity; repoRoot, base,
   if diff.code != 0: return (false, @[])
   (true, diff.output.split('\0').filterIt(it.len > 0))
 
+type LockTipGuard* = proc (oid: string): tuple[ok: bool; reason: string] {.closure.}
+  ## Called on every store tip the publisher fetched, before it commits on it
+  ## or replays onto it (the store verification of Workspace-Manifests.md): a refusal ends the publication, refused.
+
 proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
     target: LockUpstream;
-    expected: openArray[ExpectedLockRecord]): LockPublishResult =
+    expected: openArray[ExpectedLockRecord];
+    tipGuard: LockTipGuard = nil): LockPublishResult =
   ## Complete or resume a lock publication from observed Git state. Success is
   ## reported only after re-fetching the exact upstream ref and proving both
   ## local-HEAD reachability and every expected lock blob at the immutable tip.
@@ -65872,6 +66125,13 @@ proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
     result.diagnostic = fetched.diagnostic
     return
   var base = fetched.oid
+  if tipGuard != nil:
+    let guarded = tipGuard(base)
+    if not guarded.ok:
+      result.refused = true
+      result.diagnostic = "the record store tip " & base & " does not " &
+        "verify: " & guarded.reason
+      return
   let initialHeadRes = gitRunPlainQuery(identity,
     ["-C", repoRoot, "rev-parse", "HEAD^{commit}"])
   if initialHeadRes.code != 0:
@@ -65931,6 +66191,7 @@ proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
     let collision = publishedLockKeyCollision(identity, repoRoot, base,
       added.paths, target.display)
     if collision.len > 0:
+      result.refused = true
       result.diagnostic = collision
       return
     let replayed = rebaseVerifiedLockChain(identity, repoRoot, chainBase.base,
@@ -66018,6 +66279,7 @@ proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
         target.branch & " failed; verified local lock-only commit retained; "
       let refusal = pushOutputHookRefusalLines(pushRes.output)
       let transcript = pushOutputOneLine(pushRes.output)
+      result.refused = refusal.len > 0
       result.diagnostic =
         if refusal.len > 0:
           attempted & "REFUSED BY THE MANAGED HOOKS of the lock backend " &
@@ -66046,6 +66308,7 @@ proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
     if gitRunPlain(identity,
         ["-C", repoRoot, "merge-base", "--is-ancestor", base,
          advanced.oid]).code != 0:
+      result.refused = true
       result.diagnostic = "remote moved non-fast-forward during lock publication"
       return
 
@@ -66097,8 +66360,18 @@ proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
     let collision = publishedLockKeyCollision(identity, repoRoot,
       advanced.oid, racedPaths.paths, target.display)
     if collision.len > 0:
+      result.refused = true
       result.diagnostic = collision
       return
+    # Store verification: every commit between the previous base and the fetched tip
+    # verifies before anything is replayed onto it.
+    if tipGuard != nil:
+      let guarded = tipGuard(advanced.oid)
+      if not guarded.ok:
+        result.refused = true
+        result.diagnostic = "the record store advanced to " & advanced.oid &
+          ", which does not verify; nothing was replayed: " & guarded.reason
+        return
 
     let rebased = rebaseVerifiedLockChain(identity, repoRoot, base,
       advanced.oid, operationExpected)
@@ -66117,7 +66390,8 @@ proc publishVerifiedLockState(identity: GitToolIdentity; repoRoot: string;
 proc publishWorkspaceLock*(identity: GitToolIdentity;
                            manifestRepoRoot: string;
                            exactExpected: seq[ExpectedLockRecord] = @[];
-                           withheldRelPaths: seq[string] = @[]):
+                           withheldRelPaths: seq[string] = @[];
+                           tipGuard: LockTipGuard = nil):
                            LockPublishResult =
   ## RA-7. Commit the staged-under-``locks/`` subtree and push it to the
   ## manifest repo's upstream. Best-effort: never raises. See the block
@@ -66438,7 +66712,7 @@ proc publishWorkspaceLock*(identity: GitToolIdentity;
     expected.add(inferred.get())
 
   result = publishVerifiedLockState(identity, manifestRepoRoot,
-    upstream.target, expected)
+    upstream.target, expected, tipGuard)
 
   # RA-32 — the one case where a refusal genuinely does hold up unrelated
   # records: a non-canonical record that is already COMMITTED sits in the ahead
@@ -66534,6 +66808,9 @@ type
       ## the operator is told.
     baseOid*: string
     upstreamDisplay*: string
+
+when not defined(windows):
+  include repro_cli_support/records_publish
 
 proc lockMigrationNothingToDo*(plan: LockMigrationPlan): bool =
   plan.ok and plan.steps.len == 0
@@ -74065,6 +74342,12 @@ type
     ## form is written to ``<workspaceRoot>/.repro/build/reports/check-report.json``
     ## and (with ``--json``) also echoed to stdout.
     mode*: string
+    handoffTip*: tuple[relPath, body: string]
+      ## §18 verify-only: the record this check would have published for
+      ## the trigger repo's HEAD, computed with nothing written.
+    verifyLockArgs: WorkspaceLockArgs
+      ## §18 verify-only: the lock computation the tip's record came from,
+      ## re-run at each first-parent commit below the tip.
     workspaceRoot*: string
     project*: string
     activeBranch*: string
@@ -74350,6 +74633,7 @@ proc checkArgsOf*(c: ReproCommandLineCheck): CheckArgs =
   result.workspaceRoot = c.workspaceRoot
   result.currentRepo = c.currentRepo
   result.pushedRefsPath = c.pushedRefs
+  result.verifyOnly = singleVerifyOnlyValue(c.verifyOnly)
   result.toolProvisioning =
     if c.toolProvisioning.len > 0: parseToolProvisioning(c.toolProvisioning)
     else: tpmPathOnly
@@ -83093,7 +83377,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
     ## Durable stores are the final gate side effect. Certificates and every
     ## read-only policy run first; only a passing report may execute putLock.
     applyCertificateGate()
-    if result.exitCode == 0:
+    if result.exitCode == 0 and parsed.verifyOnly.len == 0:
       result.deferredPublishWrites = deferredParticipation
       result.participation = executeParticipationWrites(deferredParticipation)
       applyParticipationTierPolicy(result)
@@ -84089,6 +84373,7 @@ proc executeCheckPrePush(parsed: CheckArgs;
   # particular".
   lockArgs.triggerOutsideEveryPartition =
     currentRepoName.len == 0 and currentIsMembershipRepo
+  lockArgs.noWrite = parsed.verifyOnly.len > 0
   let recordStoreRoot = pickRecordStoreRoot(lockArgs, workspaceLocal)
   # MO-2 — manifest-optional gate. When the workspace has NO resolved manifest
   # checkout on disk (a committed-lock-only / manifest-less workspace), there
@@ -84511,8 +84796,8 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # stages every untracked canonical record. Sweep here too, so "every
     # publication is preceded by a sweep" holds on both arms rather than only
     # on the one that writes. Resolved through the same checkouts this gate
-    # observed.
-    if recordStoreRoot.len > 0:
+    # observed. Verify-only writes nothing, so it never sweeps.
+    if recordStoreRoot.len > 0 and not lockArgs.noWrite:
       var observedRoots = initTable[string, string]()
       for obs in observations:
         if obs.hasGit and obs.headSha.len > 0:
@@ -84560,6 +84845,26 @@ proc executeCheckPrePush(parsed: CheckArgs;
     result.lockUpdate.indexFilePath = ""
     result.lockUpdate.triggerRepo = latest.lockKey.repo
     result.lockUpdate.triggerSha = latest.lockKey.sha
+    if lockArgs.noWrite:
+      # §18 verify-only: the handoff needs the record's bytes even when the
+      # lock is already current; computed (or read back, when published)
+      # with nothing written.
+      try:
+        let computed = executeWorkspaceLock(lockArgs,
+          deferParticipation = true)
+        if computed.report.exitCode != 0:
+          raise newException(ValueError, "lock writer exited with code " &
+            $computed.report.exitCode)
+        result.handoffTip = (computed.computedRelPath, computed.computedBody)
+        result.verifyLockArgs = lockArgs
+      except CatchableError as err:
+        result.lockUpdate.kind = cluFailed
+        result.lockUpdate.diagnostic = err.msg
+        result.failures.add(CheckFailure(repo: "", property: "lock-failure",
+          remediation: "investigate the lock writer error, then re-run",
+          evidence: err.msg))
+        result.exitCode = 2
+        return
   else:
     # Create or refresh the lock via the M11 driver. The driver writes
     # the lock TOML, updates the index, and returns a structured report
@@ -84633,6 +84938,10 @@ proc executeCheckPrePush(parsed: CheckArgs;
     # single-tier shape (``recordRoutedParticipation`` returns ``@[]``), so this
     # is byte-identical to pre-HL-3 there.
     deferredParticipation = lockOutcome.deferredParticipation
+    if lockArgs.noWrite:
+      result.handoffTip = (lockOutcome.computedRelPath,
+        lockOutcome.computedBody)
+      result.verifyLockArgs = lockArgs
 
   # ---- 5. M26: lock visibility (public locks must not reference -----------
   # private-only repos) ----------------------------------------------------
@@ -85085,6 +85394,8 @@ proc runRecordStorePrePushGuard(repoRoot, refsFile, remoteLocation: string): int
       published[path][objectId] = update.remoteRef
   0
 
+include repro_cli_support/verify_only_handoff
+
 proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
                       hookRemoteLocation = "";
                       publicationMembers: seq[HookPublicationMember] = @[];
@@ -85103,8 +85414,20 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
   var parsed = parsed
   parsed.hookRemoteName = hookRemoteName
   parsed.hookRemoteLocation = hookRemoteLocation
+  if parsed.verifyOnly.len > 0 and parsed.mode != cmPrePush:
+    stderr.writeLine("repro check: --verify-only is a pre-push option")
+    return 2
   case parsed.mode
   of cmPrePush:
+    # §18.2: the gate user's pre-push refuses without --verify-only, and a
+    # verify-only path is checked before any stage runs. A refusal here
+    # removes nothing: the path has not passed its checks.
+    let preflight = verifyOnlyPreflight(parsed)
+    if preflight.len > 0:
+      stderr.writeLine("repro check: push REFUSED (verify-only): " & preflight)
+      return 2
+    if parsed.verifyOnly.len > 0:
+      enterVerifyOnlyReadOnlyMode()
     # A malformed pre-push stream is an unconditional protocol refusal, even
     # outside an initialized workspace and even when HEAD is already published.
     # Parse before the historical non-workspace no-op below.
@@ -85132,6 +85455,11 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
         return 2
     if isRecordStoreCheckout(if parsed.currentRepo.len > 0:
         parsed.currentRepo else: getCurrentDir()):
+      if parsed.verifyOnly.len > 0:
+        # Verify-only never reports a gate that did not run as a pass.
+        stderr.writeLine("repro check: push REFUSED (verify-only): the " &
+          "pushed repo is a record store, which has no workspace gate to run")
+        return 2
       stderr.writeLine("repro check: record store is not a workspace; pre-push workspace gate is a no-op")
       return 0
     # RA-10: no-op outside any workspace. A managed pre-push hook may be
@@ -85151,6 +85479,11 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
     # builds there use the mini-workspace's checkouts, so it was also what
     # made its pushes ungated. Refuse, name the root, and give the remedy.
     if not isInitializedWorkspace(parsed.workspaceRoot):
+      if parsed.verifyOnly.len > 0:
+        stderr.writeLine("repro check: push REFUSED (verify-only): " &
+          parsed.workspaceRoot & " is not an initialized workspace, so the " &
+          "gate cannot run and there are no records to hand off")
+        return 2
       # HL-11 §16.3 — except H1 and H2. They are rules for every repo that has
       # the locks, with no workspace exemption, and they need only the recipe
       # and the locks the pushed revision carries (read from `HEAD`), so a
@@ -85215,8 +85548,17 @@ proc runCheckCommand*(parsed: CheckArgs; hookRemoteName = "";
     try:
       report = executeCheckPrePush(parsed, publicationMembers, publicationWorkspace)
     except CatchableError as err:
+      when not defined(windows):
+        if parsed.verifyOnly.len > 0:
+          removePartialHandoff(parsed.verifyOnly)
       stderr.writeLine("repro check: error: " & err.msg)
       return 1
+    when not defined(windows):
+      # §18.2: verify-only stops here. No publication, no report file, no
+      # failure report: the handoff (or the refusal on stdout/stderr) is
+      # its only output.
+      if parsed.verifyOnly.len > 0:
+        return finishVerifyOnly(parsed, report)
     # RA-7 / RA-21: on a passing pre-push gate (and only then), PUBLISH the
     # lock — commit + push the ``locks/`` subtree to the manifest repo's
     # upstream so the reproducible state actually reaches teammates. The
@@ -121735,6 +122077,16 @@ proc runReproCommandLine(programName: string; args: seq[string];
     except ValueError as err:
       stderr.writeLine("repro check: " & err.msg)
       return 1
+    if parsed.verifyOnly.len > 0:
+      # §18.2: verify-only hands off the push's destination as remote_url.
+      # The dispatcher has it from git (`-- <remote> <url>`); a hand-run
+      # `repro check` has no push and so no destination. Refused before any
+      # check runs, rather than after all of them on an empty remote_url.
+      stderr.writeLine("repro check: push REFUSED (verify-only): " &
+        "`repro check` has no push destination for the handoff; select " &
+        "verify-only through `repro hooks dispatch pre-push " &
+        "--verify-only=<path> ... -- <remote> <url>`")
+      return 2
     try:
       return runCheckCommand(parsed)
     except CatchableError as err:
@@ -121835,6 +122187,23 @@ proc runReproCommandLine(programName: string; args: seq[string];
       stderr.writeLine("repro gateway: error: " & err.msg &
         "; REJECTING (fail closed)")
       return 1
+  of ReproCommandLineCommand.records:
+    # ``repro records publish``: the non-evaluating publisher of a
+    # verify-only gate's lock-record handoff (Unified-Locking-And-Hooks.md
+    # §18.4). Exit 0 published, 2 refused (never retried), 75 retry.
+    when defined(windows):
+      stderr.writeLine("repro records publish: not supported on Windows")
+      return 2
+    else:
+      case conf.records.command
+      of ReproCommandLineRecordsCommand.publish:
+        let c = conf.records.publish
+        return runRecordsPublishCommand(RecordsPublishArgs(file: c.file,
+          repo: c.repo, project: c.project, repoName: c.repoName, sha: c.sha,
+          refName: c.refName, oldSha: c.old, revisions: c.revision,
+          remoteUrl: c.remoteUrl, fileOwner: c.fileOwner,
+          fileGroup: c.fileGroup, fileMode: c.fileMode,
+          store: c.store, siblings: c.sibling))
   of ReproCommandLineCommand.locking:
     # ``repro locking <verb>``: the
     # ``explain`` introspection verb reports each repo's resolved ``(tier,

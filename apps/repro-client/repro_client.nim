@@ -340,6 +340,30 @@ proc anchoredEnginePath(path: string): string =
   if path.isAbsolute: normalizedPath(path)
   else: normalizedPath(getCurrentDir() / path)
 
+proc isVerifyOnlyArgv(args: seq[string]): bool =
+  ## A verify-only pre-push, which runs only its own install's engine
+  ## (Unified-Locking-And-Hooks.md §18.2).
+  ##
+  ## For a ``hooks`` or ``check`` command line the words after the first
+  ## ``--`` count too. The parser takes the word after an option that wants
+  ## a value even when it is ``--`` (``--phase -- --verify-only=<path> ...
+  ## -- <remote> <url>``), so stopping there could miss the word that
+  ## selected verify-only; the run itself then refuses that command line.
+  ## Any other command stops at the first ``--``: what follows is another
+  ## program's argv (``repro run -- <tool> ...``), whose environment this
+  ## must not change.
+  var gate = false
+  var pastSeparator = false
+  for arg in args:
+    if arg == "--" and not pastSeparator:
+      if not gate: return false
+      pastSeparator = true
+    elif not pastSeparator and (arg == "hooks" or arg == "check"):
+      gate = true
+    elif arg == "--verify-only" or arg.startsWith("--verify-only="):
+      return true
+  false
+
 proc resolveFullCli(): string =
   ## The engine image this client defers to. Empty when none can be named —
   ## the caller then has nothing to fall back to and says so.
@@ -655,6 +679,11 @@ proc main(): int =
   let devEnvNoOp = tryDevEnvExportFastPath(args)
   if devEnvNoOp.handled:
     return devEnvNoOp.exitCode
+  if isVerifyOnlyArgv(args):
+    # No override chooses another build for a verify-only run: this
+    # install's own engine runs it.
+    for name in [FullCliEnvVar, PublicCliEnvVar, "REPROBUILD_REPRO"]:
+      delEnv(name)
   let fullCli = resolveFullCli()
   if fullCli.len == 0 or not shouldRouteToDaemon(args):
     handOver(fullCli, args)

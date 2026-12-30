@@ -1894,7 +1894,7 @@ const
     ReproCommandGroup(title: "Dependencies & Workspaces",
       primary: @["develop", "add", "why", "lock", "workspace"],
       secondary: @["tool", "remove", "sync", "pull", "branch", "switch", "push",
-        "check", "hooks", "locking", "flake", "gateway", "bundle",
+        "check", "records", "hooks", "locking", "flake", "gateway", "bundle",
         "catalog", "nimble"]),
     ReproCommandGroup(title: "Machines & Diagnostics",
       primary: @["home", "system", "infra", "health"],
@@ -3149,8 +3149,41 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           "containing the current directory)"
       flag pushedRefs is string,
         help = "The file holding the ref lines git gives a pre-push hook"
+      flag verifyOnly is seq[string], valueName = "PATH",
+        help = "Refused here: `repro check` has no push destination for " &
+          "the handoff. Use `repro hooks dispatch pre-push " &
+          "--verify-only=PATH ... -- <remote> <url>`"
       `checkTools`
       `checkReport`
+    subcmd "records", help = "Publish lock records handed off by a " &
+        "verify-only gate":
+      subcmd "publish", help = "Publish a lock-record handoff file " &
+          "without evaluating any recipe":
+        pos file is string, help = "The handoff file (the caller's own copy)"
+        flag repo is string, valueName = "URL-PREFIX",
+          help = "The url-prefix name of the pushed repository's own " &
+            "lock entry"
+        flag project is string,
+          help = "The project its lock records are filed under"
+        flag repoName is string,
+          help = "The repository name its lock records are filed under"
+        flag sha is string, help = "The pushed tip the gate gated"
+        flag refName is string, perSource = [cli = "ref"],
+          help = "The ref of the gated update"
+        flag old is string, help = "The ref's value before the update"
+        flag revision is seq[string],
+          help = "A first-parent commit of the update below the tip " &
+            "(repeatable, in first-parent order)"
+        flag remoteUrl is string, help = "The push's destination URL"
+        flag fileOwner is string, help = "The handoff file's required owner"
+        flag fileGroup is string, help = "The handoff file's required group"
+        flag fileMode is string, help = "The handoff file's required mode"
+        flag store is string, valueName = "CHECKOUT",
+          help = "The queue's record store checkout"
+        flag sibling is seq[string], valueName = "NAME=URL-PREFIX=CHECKOUT=URL",
+          help = "A sibling repo a record may pin: its name, its " &
+            "url-prefix name, the queue's checkout of it and its remote's " &
+            "URL (repeatable)"
     subcmd "hooks", help = "Install, repair or remove the managed hooks":
       subcmd "ensure",
           help = "Install or repair the managed hooks (idempotent)":
@@ -3171,6 +3204,8 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "The contract token the hook body carries"
         boolFlag requireSourceComponent is bool,
           help = "Require source-component capabilities"
+        boolFlag requireVerifyOnly is bool,
+          help = "Require verify-only pre-push support (`--verify-only`)"
       # What a managed hook body runs: `hooks dispatch <hook> --repo-root R
       # [--refs-file F --protocol=2] [--phase=P --dispatcher-displaced=D]
       # -- <git's hook arguments>`.
@@ -3184,6 +3219,9 @@ proc reproCommandLineDescription*(): NimNode {.compileTime.} =
           help = "The pre-commit phase: `refresh` or `certificate-gate`"
         flag dispatcherDisplaced is string,
           help = "`1` when the dispatcher runs displaced as `<hook>.legacy`"
+        flag verifyOnly is seq[string], valueName = "PATH",
+          help = "pre-push only: check without publishing, handing the " &
+            "lock records off to this file"
         pos hookName is string,
           help = "The hook: pre-commit, pre-push, post-commit, post-merge " &
             "or post-checkout"
