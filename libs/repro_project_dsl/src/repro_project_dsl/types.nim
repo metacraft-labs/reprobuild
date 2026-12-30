@@ -66,6 +66,17 @@ template registerExtension*[T](id: string) =
     )
     extensionRegistry[id] = m
 
+const HookAdmissionNameChars* =
+  {'a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.'}
+  ## What a hook admission's lane may hold. The DSL, the interface artifact's
+  ## reader and the hook writer all judge by this one set.
+
+proc isHookAdmissionLane*(lane: string): bool =
+  ## Empty is the commit's own session group.
+  for ch in lane:
+    if ch notin HookAdmissionNameChars: return false
+  true
+
 type
   BuildActionPayloadError* = object of CatchableError
 
@@ -1471,6 +1482,7 @@ type
       ## daemon has learned the stage's peak (``expectMem = "8GiB"``).
     lane*: string
       ## The session group the step runs in, or "" for the commit's own.
+      ## Holds ``HookAdmissionNameChars`` only.
 
   PackageDef* = object
     packageName*: string

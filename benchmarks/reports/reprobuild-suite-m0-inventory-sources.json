@@ -27160,7 +27160,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_interface_artifacts/tests/t_vcs_hook_admission_codec.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -67941,7 +67941,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_rqe_m29_hook_admission.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

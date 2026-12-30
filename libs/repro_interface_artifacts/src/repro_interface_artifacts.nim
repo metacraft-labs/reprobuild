@@ -1797,6 +1797,11 @@ proc leadingNumber(text: string; at: int): int =
     inc i
   if i == at: -1 else: value
 
+type HookAdmissionLaneError* = object of EnvelopeError
+  ## The artifact declares a hook admission lane outside
+  ## ``HookAdmissionNameChars``. A type of its own, so ``repro hooks ensure``
+  ## can tell it from an artifact it cannot read.
+
 type InterfaceEnvelopeSkew* = object
   ## An envelope NEWER than the engine that read it, as reported by
   ## ``unsupportedInterfaceEnvelopeMessage``.
@@ -3273,6 +3278,15 @@ proc decodeProjectInterfaceArtifact*(bytes: openArray[
   if version >= 8'u16:
     result.projectInterface.standardBuildEligible =
       readByte(bytes, pos) != 0'u8
+  # Last, so that a damaged artifact fails as one and only a whole artifact
+  # is refused for its lane.
+  for admission in result.projectInterface.vcsHookAdmissions:
+    if not isHookAdmissionLane(admission.lane):
+      var refused = newException(HookAdmissionLaneError,
+        "the hook admission lane " & strutils.escape(admission.lane) &
+        " may hold letters, digits, '-', '_' and '.' only")
+      refused.kind = eeMalformed
+      raise refused
 
 proc encodeProviderCompileArtifact*(artifact: ProviderCompileArtifact): seq[byte] =
   var payload: seq[byte] = @[]
