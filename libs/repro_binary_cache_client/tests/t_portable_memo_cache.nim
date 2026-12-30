@@ -809,6 +809,7 @@ suite "Cache-Scope P3.3 — remote memoization plane":
     require publishMemo(on("evicted-own-2"), rootsOf(p), second).slot == 1
     # Slot 0 evicted: a path set slot 1 holds already is not written again.
     evict(firstPayloads)
+    waitForNextSecond()
     check publishMemo(on("evicted-own-3"), rootsOf(p), second).slot == 1
     check remoteCandidatePathSets(on("evicted-own-4"), weak).len == 1
     # Both evicted: the first one takes another path set, by naming the
