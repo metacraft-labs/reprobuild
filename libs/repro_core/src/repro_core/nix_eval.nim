@@ -510,9 +510,15 @@ proc nixPureFlakeEvalNixRefusal*(nix, expressionFile: string): string =
     "names in its argv. " & found & " " & nix & ", and " & why & ", so the " &
     "engine would refuse the edge it built, after the build had run " &
     "(Edge-Derived-Identities.md §5.3). Remedy: set REPRO_FOREIGN_ENV_NIX " &
-    "to the " & PortableNixStoreDir & " path of the real Nix client (the " &
-    "program a wrapper script starts), and keep any setting the wrapper " &
-    "makes, such as NIX_REMOTE=daemon, in the environment."
+    "to the resolved path below " & PortableNixStoreDir & " of the real Nix " &
+    "client, the program a wrapper script starts (`readlink -f` of it; the " &
+    "variable is used as given, not resolved through links, so a profile " &
+    "link such as ~/.nix-profile/bin/nix is refused too), and keep any " &
+    "setting the wrapper makes, such as NIX_REMOTE=daemon, in the " &
+    "environment. A Nix installed outside the store, such as a " &
+    "distribution's /usr/bin/nix, has no such path: install a Nix into the " &
+    "store (`nix profile install nixpkgs#nix`, or the multi-user installer) " &
+    "and name the resolved path of its bin/nix."
 
 proc nixPureFlakeEvalArgvParts*(argv: openArray[string]):
     tuple[ok: bool; isolator, nix: string] =

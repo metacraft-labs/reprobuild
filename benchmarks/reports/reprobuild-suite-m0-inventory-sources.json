@@ -39308,7 +39308,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_tool_profiles/tests/t_pure_flake_eval_refuses_a_nix_outside_the_store.nim",
       "sourceSuiteCount": 2,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -78280,7 +78280,7 @@
       "requiresReproBinary": true,
       "source": "tests/unit/t_provider_compile_failure_says_how_the_action_ended.nim",
       "sourceSuiteCount": 4,
-      "staticCaseCount": 9,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

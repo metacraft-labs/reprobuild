@@ -16,7 +16,9 @@
 ##
 ## What is asserted, through the real `repro exec -- true`:
 ##   * a `nix` first on PATH that is a script, and a recipe whose Nix tool is
-##     a pure locked flake: the command fails, its output names the script,
+##     a pure locked flake (on a host that can isolate its evaluation; one
+##     that cannot re-evaluates it, and the case is skipped, saying so): the
+##     command fails, its output names the script,
 ##     says it is a script and not below `/nix/store`, and names
 ##     `REPRO_FOREIGN_ENV_NIX`; the script never starts the edge's evaluation
 ##     or its fetch, no engine action launched (no per-action log), and no
@@ -44,6 +46,7 @@
 import repro_test_support/binary_cache_route
 import std/[os, osproc, strtabs, strutils, tempfiles, unittest]
 
+import repro_core/nix_eval
 import repro_core/process_env
 import repro_core/process_streams
 import repro_test_support/reasoned_skip
@@ -160,21 +163,29 @@ suite "repro exec and a nix-eval edge it cannot run":
         writeScript(script, "echo \"$*\" >> " & quoteShell(log) & "\n" &
           "export NIX_REMOTE=daemon\n" &
           "exec " & quoteShell(nix) & " \"$@\"\n")
-        let ran = exec(dir, root / "store", pathFront = bin)
-        checkpoint ran.output
-        check ran.exitCode != 0
-        check script in ran.output
-        check "is a script" in ran.output
-        check "not below /nix/store" in ran.output
-        check "REPRO_FOREIGN_ENV_NIX" in ran.output
-        let starts = if fileExists(log): readFile(log) else: ""
-        checkpoint "script starts:\n" & starts
-        check "--write-to" notin starts
-        check "flake archive" notin starts
-        let logs = actionLogs(dir / ".repro")
-        checkpoint "action logs: " & $logs
-        check logs.len == 0
-        check providerArtifacts(dir / ".repro").len == 0
+        # The same probe planning runs (§5.3): a host that cannot isolate a
+        # pure evaluation (no user namespaces, IPv6 off) re-evaluates every
+        # flake, by any Nix, and has nothing to refuse.
+        if hostNixEvalIsolator(script).executable.len == 0:
+          skip("[host N/A] this host cannot isolate a pure evaluation, so " &
+            "the flake is re-evaluated (Edge-Derived-Identities.md §5.3) " &
+            "and a script is no reason to refuse it")
+        else:
+          let ran = exec(dir, root / "store", pathFront = bin)
+          checkpoint ran.output
+          check ran.exitCode != 0
+          check script in ran.output
+          check "is a script" in ran.output
+          check "not below /nix/store" in ran.output
+          check "REPRO_FOREIGN_ENV_NIX" in ran.output
+          let starts = if fileExists(log): readFile(log) else: ""
+          checkpoint "script starts:\n" & starts
+          check "--write-to" notin starts
+          check "flake archive" notin starts
+          let logs = actionLogs(dir / ".repro")
+          checkpoint "action logs: " & $logs
+          check logs.len == 0
+          check providerArtifacts(dir / ".repro").len == 0
 
   test "a blocked provider compile prints the blocking edge's own reason":
     when not defined(linux):

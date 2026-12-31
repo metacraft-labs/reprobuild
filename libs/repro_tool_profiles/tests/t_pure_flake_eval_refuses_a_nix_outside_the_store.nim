@@ -19,7 +19,9 @@
 ##   * `REPRO_FOREIGN_ENV_NIX` naming the real client's store path is
 ##     planned as before: mode 1, the edge runs and declares that path;
 ##   * a `nix` on PATH that is a link into the store is planned as before,
-##     by the store path the link reaches.
+##     by the store path the link reaches;
+##   * `REPRO_FOREIGN_ENV_NIX` naming such a link is refused: the override is
+##     used as given, and the message asks for the resolved path.
 ## A host that cannot isolate the evaluation re-evaluates it (mode 2), a
 ## fallback §5.3 specifies, and the script then is no reason to refuse.
 ##
@@ -199,6 +201,38 @@ suite "a pure flake's nix-eval edge needs a Nix below the store":
         check realNix in eval.argv
         check realNix in eval.inputs
 
+  test "REPRO_FOREIGN_ENV_NIX naming a link into the store is refused":
+    # The override is used as given, not resolved through links (a test
+    # interposes a wrapper through it), so a profile link such as
+    # ~/.nix-profile/bin/nix names a path outside the store. The message
+    # says to name the resolved path.
+    when not defined(linux):
+      skip(LinuxOnlyReason)
+    else:
+      if not realNix.startsWith("/nix/store/"):
+        skip(NoStoreNixReason)
+      elif hostNixEvalIsolator(realNix).executable.len == 0:
+        skip("[host N/A] this host cannot isolate a pure evaluation, so " &
+          "every flake is re-evaluated (§5.3) and mode 1 is not planned")
+      else:
+        let root = createTempDir("repro-t-nix-script-", "")
+        defer: removeDir(root)
+        let expression = flakeFixture(root)
+        let link = root / "profile" / "bin" / "nix"
+        createDir(link.parentDir)
+        createSymlink(realNix, link)
+        var refusal = ""
+        withEnv("REPRO_FOREIGN_ENV_NIX", link):
+          try:
+            discard nixEvalEdges(expression, root / "store")
+          except OSError as err:
+            refusal = err.msg
+        checkpoint "refusal: " & refusal
+        check link in refusal
+        check "REPRO_FOREIGN_ENV_NIX names" in refusal
+        check "resolved path below /nix/store" in refusal
+        check "readlink -f" in refusal
+
 suite "the refusal's own rule":
 
   test "a store path is accepted, a script, a relative path and a " &
@@ -217,6 +251,10 @@ suite "the refusal's own rule":
         let scripted = nixPureFlakeEvalNixRefusal(script, "/x/default.nix")
         check "is a script" in scripted
         check "/x/default.nix" in scripted
+        check "resolved path below /nix/store" in scripted
+        # What a user whose Nix is not in the store at all can do.
+        check "/usr/bin/nix" in scripted
+        check "nix profile install nixpkgs#nix" in scripted
         check "not an absolute path" in
           nixPureFlakeEvalNixRefusal("nix", "/x/default.nix")
         check "no such file" in nixPureFlakeEvalNixRefusal(

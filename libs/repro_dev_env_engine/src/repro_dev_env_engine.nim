@@ -2,6 +2,7 @@ import std/[options, os, sets, strutils, tables, times]
 
 import repro_build_engine
 import repro_core
+import repro_core/url_redaction
 import repro_dev_env_artifacts
 import repro_dev_env_engine/cache_key as devEnvCacheKey
 export devEnvCacheKey.PromptWatchEntry, devEnvCacheKey.promptWatchManifestPathFor,
@@ -223,27 +224,104 @@ proc actionById(run: BuildRunResult; id: string): ActionResult =
       return item
   ActionResult(id: id)
 
-const BlockingEdgeReportLimit* = 4096
-  ## The most bytes of a blocking edge's own report that a provider-compile
-  ## failure carries (`describeBlockingEdge`). The report goes to the
-  ## caller's stderr, which is often a CI log, and an edge's output can be
-  ## large; its whole output stays in the engine's per-action logs.
+const
+  BlockingEdgeReportLimit* = 4096
+    ## The most bytes of a blocking edge's own text that a provider-compile
+    ## failure carries (`describeBlockingEdge`): the engine's causes and the
+    ## edge's stderr and stdout together. Not counted: the head line naming
+    ## the edge, the `stderr:`/`stdout:` labels, and the lines naming its log
+    ## files. The report goes to the caller's stderr, which is often a CI
+    ## log, and an edge's output can be large.
+  BlockingEdgeCauseLimit = 1024
+    ## The share of the causes (reason, diagnostics, missing outputs), so
+    ## that long diagnostics never push the edge's own error out.
+  BlockingEdgeStdoutLimit = 512
+    ## The share of stdout; stderr, where tools write their error, has the
+    ## rest.
+  BoundedHeadShare = 4
+    ## A bounded text keeps its first 1/BoundedHeadShare and its end.
+  Utf8MaxContinuation = 3
+    ## The most continuation bytes one UTF-8 character has. A cut moves at
+    ## most this far to reach a character's first byte; in text that is not
+    ## UTF-8 it stops there.
 
-proc boundedText(text: string; limit: int): string =
-  ## `text`, or its first `limit` bytes and how many were left out.
-  if limit <= 0 or text.len <= limit:
+proc isUtf8Continuation(text: string; at: int): bool =
+  at > 0 and at < text.len and (ord(text[at]) and 0xC0) == 0x80
+
+proc utf8StartAtOrBefore(text: string; at: int): int =
+  ## `at`, moved back to the first byte of the UTF-8 character it is in.
+  result = max(0, min(at, text.len))
+  var steps = 0
+  while steps < Utf8MaxContinuation and isUtf8Continuation(text, result):
+    dec result
+    inc steps
+
+proc utf8StartAtOrAfter(text: string; at: int): int =
+  ## `at`, moved on to the first byte of the next UTF-8 character when it is
+  ## inside one.
+  result = max(0, min(at, text.len))
+  var steps = 0
+  while steps < Utf8MaxContinuation and isUtf8Continuation(text, result):
+    inc result
+    inc steps
+
+proc boundedText*(text: string; limit: int): string =
+  ## `text` in at most `limit` bytes: the whole of it when it fits, nothing
+  ## when `limit` is not positive. Otherwise its head and its end, with a
+  ## line between them saying how many bytes were left out; the end is kept
+  ## because tools write progress first and their error last (a failing
+  ## `nix build` lists every path it fetched before `error:`). A limit too
+  ## small for that line keeps only the end, with no line. Every cut falls
+  ## on a UTF-8 character's border, so the result can be shorter than
+  ## `limit`, never longer.
+  if limit <= 0:
+    return ""
+  if text.len <= limit:
     return text
-  text[0 ..< limit] & "\n... (" & $(text.len - limit) & " more bytes)"
+  # The marker's count is at most text.len, so this is its largest size.
+  let markerLen = len("\n...  bytes left out ...\n") + len($text.len)
+  if limit < markerLen + 2:
+    return text[utf8StartAtOrAfter(text, text.len - limit) .. ^1]
+  let room = limit - markerLen
+  let headEnd = utf8StartAtOrBefore(text, room div BoundedHeadShare)
+  let tailStart = max(headEnd,
+    utf8StartAtOrAfter(text, text.len - (room - headEnd)))
+  text[0 ..< headEnd] & "\n... " & $(tailStart - headEnd) &
+    " bytes left out ...\n" & text[tailStart .. ^1]
+
+proc thisRunsActionLog(item: ActionResult; path: string): bool =
+  ## Whether `path` is a log this run of `item` wrote, with something in it.
+  ## Only an action launched without a lease writes these files, and that
+  ## launch empties both before the action starts; a leased launch, a hit
+  ## or a blocked action leaves whatever an earlier run wrote, so those are
+  ## never named.
+  if not item.launched or item.runQuotaBackend != "runquota-bypass":
+    return false
+  try:
+    getFileSize(extendedPath(path)) > 0
+  except OSError:
+    false
 
 proc describeBlockingEdge*(item: ActionResult;
-                           limit = BlockingEdgeReportLimit): string =
+                           limit = BlockingEdgeReportLimit;
+                           cacheRoot = ""): string =
   ## The report of the edge that blocked another, for a caller that would
   ## otherwise print only its name. Unlike `describeFailedAction`, the
   ## engine's own causes come FIRST and are never left out because the edge
   ## wrote output: the reason a recognised edge was refused is an evidence
   ## diagnostic, and a Nix behind network isolation always warns on stderr
-  ## that it has no Internet access, which hid that reason before. Bounded
-  ## by `limit` bytes, the causes before the output.
+  ## that it has no Internet access, which hid that reason before.
+  ##
+  ## The edge's text is bounded by `limit` bytes (see
+  ## `BlockingEdgeReportLimit` for what is counted) in shares, so neither
+  ## part pushes the other out: the causes, stdout, and stderr with the
+  ## rest; each part that is cut keeps its end (`boundedText`), and a part
+  ## whose share is used up is left out. When this run wrote the edge's
+  ## per-action logs under `cacheRoot` and they are not empty, they are
+  ## named (`thisRunsActionLog`); a leased run writes none, so a report may
+  ## name no log. URL credentials are hidden (`redactUrlCredentials`): this
+  ## text reaches CI logs, and a fetch's output can quote a URL with its
+  ## token.
   var head = item.id & " " & $item.status
   if item.status == asBlocked and item.blockedBy.len > 0:
     head.add(" (blocked by " & item.blockedBy & ")")
@@ -251,29 +329,50 @@ proc describeBlockingEdge*(item: ActionResult;
     head.add(" (killed by signal " & $item.termSignal & ")")
   elif item.launched:
     head.add(" (exit code " & $item.exitCode & ")")
-  var parts = @[head]
+  var causes: seq[string]
   if item.reason.len > 0 and item.status != asBlocked:
-    parts.add("reason: " & item.reason)
+    causes.add("reason: " & item.reason)
   if item.evidence.diagnostics.len > 0:
-    parts.add(item.evidence.diagnostics.join("\n"))
+    causes.add(item.evidence.diagnostics.join("\n"))
   if item.missingOutputs.len > 0:
-    parts.add("declared outputs not produced: " &
+    causes.add("declared outputs not produced: " &
       item.missingOutputs.join(", "))
-  if item.stderr.len > 0:
-    parts.add("stderr:\n" & item.stderr.strip(leading = false))
-  if item.stdout.len > 0:
-    parts.add("stdout:\n" & item.stdout.strip(leading = false))
-  if parts.len == 1 and item.status != asBlocked:
+  let budget = max(0, limit)
+  let causeText = boundedText(redactUrlCredentials(causes.join("\n")),
+    min(BlockingEdgeCauseLimit, budget))
+  let outText = boundedText(
+    redactUrlCredentials(item.stdout.strip(leading = false)),
+    min(BlockingEdgeStdoutLimit, budget - causeText.len))
+  let errText = boundedText(
+    redactUrlCredentials(item.stderr.strip(leading = false)),
+    budget - causeText.len - outText.len)
+  var parts = @[head]
+  if causeText.len > 0:
+    parts.add(causeText)
+  if errText.len > 0:
+    parts.add("stderr:\n" & errText)
+  if outText.len > 0:
+    parts.add("stdout:\n" & outText)
+  let saidNothing = causes.len == 0 and item.stdout.strip.len == 0 and
+    item.stderr.strip.len == 0
+  if saidNothing and item.status != asBlocked:
     parts.add("the edge recorded no reason and wrote nothing; rerun with " &
       "`repro build --log=actions` for its trace")
-  boundedText(parts.join("\n"), limit)
+  if cacheRoot.len > 0:
+    for (name, path) in [
+        ("stderr", bypassActionStderrLogPath(cacheRoot, item.id)),
+        ("stdout", bypassActionStdoutLogPath(cacheRoot, item.id))]:
+      if thisRunsActionLog(item, path):
+        parts.add("this run's whole " & name & ": " & path)
+  parts.join("\n")
 
-proc providerCompileFailure*(run: BuildRunResult): string =
+proc providerCompileFailure*(run: BuildRunResult; cacheRoot = ""): string =
   ## The first failed or blocked action of a provider-compile run. When it is
   ## blocked, the edge that blocked it is reported too, with its own reason
-  ## (`describeBlockingEdge`), following a chain of blocked edges to the one
-  ## that failed: "blocked by <edge>" alone sends the reader to a log file
-  ## a CI job does not keep.
+  ## (`describeBlockingEdge`, its per-action logs named from `cacheRoot`),
+  ## following a chain of blocked edges to the one that failed: "blocked by
+  ## <edge>" alone sends the reader to a log file a CI job does not keep.
+  ## Only the first failed or blocked action is reported.
   for item in run.results:
     if item.status in {asFailed, asBlocked}:
       result = describeFailedAction(item)
@@ -287,7 +386,7 @@ proc providerCompileFailure*(run: BuildRunResult): string =
           if other.id == blocker:
             found = true
             result.add("\nthe edge that blocked it: " &
-              describeBlockingEdge(other))
+              describeBlockingEdge(other, cacheRoot = cacheRoot))
             blocker = if other.status == asBlocked: other.blockedBy else: ""
             break
         if not found:
@@ -309,13 +408,14 @@ proc providerCompileEdgeRunOf*(run: BuildRunResult): ProviderCompileEdgeRun =
   result.provenance = "the run has no __repro_provider_compile action"
 
 proc providerCompileFailureWithLog*(run: BuildRunResult;
-                                    artifactPath: string): string =
+                                    artifactPath: string;
+                                    cacheRoot = ""): string =
   ## `providerCompileFailure` for a caller that has the provider artifact
   ## path: the report is also written to `provider-compile-failure.log`
   ## beside that artifact and the returned text names the file, so every
   ## provider-compile failure leaves something a consumer can open.
   recordEdgeFailure(parentDir(artifactPath), "provider-compile-failure",
-    providerCompileFailure(run))
+    providerCompileFailure(run, cacheRoot))
 
 proc providerCompileBuildAction(plan: ProviderCompilePlan;
                                 modulePath, interfacePath, artifactPath,
@@ -1318,7 +1418,8 @@ proc computeDevEnvEdge*(config: DevEnvEdgeConfig): DevEnvEdgeResult =
         edgeStats[].providerBuildLaunched or edgeAction[].launched
       if run.hasFailedActions():
         raiseDevEnvEdge(recordEdgeFailure(outDir,
-          "provider-compile-failure", providerCompileFailure(run)))
+          "provider-compile-failure",
+          providerCompileFailure(run, config.cacheRoot)))
       if not fileExists(extendedPath(artifactPath)):
         raiseDevEnvEdge("provider compile edge did not write artifact: " &
           artifactPath)
