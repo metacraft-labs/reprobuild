@@ -47,7 +47,9 @@
 ## does after it. Nothing else.
 
 import std/[os, sequtils, strutils, times, unittest]
+from std/posix import geteuid
 
+import repro_test_support/reasoned_skip
 import repro_addon/attestation
 import repro_addon/cli
 import repro_addon/evidence as addonEvidence
@@ -77,9 +79,47 @@ proc leaveAside(site: CustodySite; name: string): string =
 proc notAcknowledged(): tuple[ok: bool; why: string] =
   (false, "1 record(s) still queued: the sink did not acknowledge")
 
+proc classifiedAsRemoved(aside, dir: string): bool =
+  var r: UninstallResult
+  classifyLeftAside(r, @[aside], dir, keepStore = false)
+  r.removed.len > 0
+
 let override = UninstallOptions(discardUnacknowledgedStoreEvidence: true)
 
 suite "the A11 code review's fifth round":
+  test "0: store evidence that cannot be listed is not discarded":
+    # Mode 0300: it cannot be listed, and what is in it opens by name.
+    if geteuid() == 0:
+      skip("root is not kept out by a file mode")
+    else:
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      for options in [UninstallOptions(),
+                       UninstallOptions(discardStoreEvidence: true), override]:
+        let site = scratchSite("unlisted", root / "unlisted" / "none")
+        let aside = leaveAside(site, "1-a")
+        let dir = asideRoot(site)
+        var g: typeof(storeEvidenceGate(site, options, notAcknowledged))
+        var countedAsRemoved = true
+        try:
+          setFilePermissions(dir, {fpUserWrite, fpUserExec})
+          g = storeEvidenceGate(site, options, notAcknowledged,
+                                overrideDir = root / "unlisted" / "log")
+          # Mode 0400: it cannot be asked about.
+          setFilePermissions(dir, {fpUserRead})
+          countedAsRemoved = classifiedAsRemoved(aside, dir)
+        finally:
+          setFilePermissions(dir, Open)
+        checkpoint g.errors.join("\n")
+        check g.errors.anyIt("cannot be listed" in it and dir in it)
+        check g.errors.anyIt(it == "nothing was removed")
+        check g.overrideRecord.len == 0
+        check dirExists(aside)
+        # What cannot be asked about is not reported as removed.
+        check not countedAsRemoved
+        # Control: listed again, it is named.
+        check aside in pendingStoreEvidence(site)
+        removeDir(root / "unlisted")
+
   test "1: without the attestation key the override refuses and names it":
     let missing = root / "keyless" / "agent" / "attestation.key"
     let site = scratchSite("keyless", missing)

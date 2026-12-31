@@ -3,7 +3,7 @@
     "graphOwnedHelperArtifacts": 38,
     "nimTestBinaries": 3794,
     "pureUnitConsolidationGroups": 110,
-    "pureUnitTests": 956,
+    "pureUnitTests": 955,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
     "testEntries": 3861
   },
@@ -77,7 +77,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 12,
+      "count": 11,
       "defines": [],
       "dependencyShape": [
         "repro_addon"
@@ -94,7 +94,6 @@
         "libs/repro_addon/tests/t_addon_floor_round22.nim",
         "libs/repro_addon/tests/t_addon_image_assembly_cleanup.nim",
         "libs/repro_addon/tests/t_addon_preflight_needs_a_c_compiler.nim",
-        "libs/repro_addon/tests/t_addon_review_round5.nim",
         "libs/repro_addon/tests/t_addon_ship_migration_round26.nim"
       ],
       "targetOs": "soAny"
@@ -2129,8 +2128,8 @@
       "graph-fixture": 37,
       "integration": 2160,
       "platform/destructive": 237,
-      "pure unit": 956,
-      "unclassified": 471
+      "pure unit": 955,
+      "unclassified": 472
     },
     "graphOwnedTestArtifacts": [
       {
@@ -12658,18 +12657,19 @@
     },
     {
       "binary": "build/test-bin/t_addon_review_round5",
-      "class": "pure unit",
-      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
-        "repro_addon"
+        "repro_addon",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_review_round5.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -12723,13 +12723,14 @@
         "repro_core",
         "repro_infra",
         "repro_profile",
-        "repro_profile_intent"
+        "repro_profile_intent",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_root_snapshot.nim",
       "sourceSuiteCount": 10,
-      "staticCaseCount": 48,
+      "staticCaseCount": 49,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -12781,13 +12782,14 @@
         "repro_addon",
         "repro_deploy_agent",
         "repro_infra",
-        "repro_peer_cache"
+        "repro_peer_cache",
+        "repro_test_support"
       ],
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 14,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -20860,7 +20862,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 5,
+      "staticCaseCount": 6,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

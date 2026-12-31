@@ -71,3 +71,20 @@ proc listDirectory*(dir: string): seq[ListedEntry] {.gcsafe.} =
           kind: (if kind == pcDir: leDirectory else: leOther)))
     except OSError as err:
       raiseOSError(OSErrorCode(err.errorCode), dir)
+
+proc entryExists*(path: string): bool =
+  ## Whether anything is at `path`, a link that leads nowhere included.
+  ## `false` means that the system said so. Raises `OSError` naming `path`
+  ## when it would not say, for example because a directory on the way cannot
+  ## be searched; `std/os.fileExists` and `dirExists` answer `false` then.
+  when defined(posix):
+    var st: Stat
+    if lstat(path.cstring, st) == 0:
+      return true
+    let code = osLastError()
+    if cint(code) notin [ENOENT, ENOTDIR]:
+      raiseOSError(code, path)
+    false
+  else:
+    # Windows' answer is taken as it comes.
+    fileExists(path) or dirExists(path) or symlinkExists(path)

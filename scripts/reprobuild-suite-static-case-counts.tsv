@@ -138,13 +138,13 @@ libs/repro_addon/tests/t_addon_review_findings.nim	nim	17
 libs/repro_addon/tests/t_addon_review_round2.nim	nim	9
 libs/repro_addon/tests/t_addon_review_round3.nim	nim	8
 libs/repro_addon/tests/t_addon_review_round4.nim	nim	6
-libs/repro_addon/tests/t_addon_review_round5.nim	nim	5
+libs/repro_addon/tests/t_addon_review_round5.nim	nim	6
 libs/repro_addon/tests/t_addon_review_round8.nim	nim	42
 libs/repro_addon/tests/t_addon_rollback_pauses_before_commit.nim	nim	12
-libs/repro_addon/tests/t_addon_root_snapshot.nim	nim	48
+libs/repro_addon/tests/t_addon_root_snapshot.nim	nim	49
 libs/repro_addon/tests/t_addon_secret_declarations.nim	nim	5
 libs/repro_addon/tests/t_addon_secret_files_created_private_and_never_through_symlinks.nim	nim	6
-libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim	nim	14
+libs/repro_addon/tests/t_addon_secrets_envelopes_and_rotation.nim	nim	18
 libs/repro_addon/tests/t_addon_service_floor.nim	nim	33
 libs/repro_addon/tests/t_addon_ship_lock_round29.nim	nim	3
 libs/repro_addon/tests/t_addon_ship_migration_round26.nim	nim	8
@@ -561,7 +561,7 @@ libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim	nim	3
 libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim	nim	4
 libs/repro_core/tests/t_canonical_work_dir.nim	nim	26
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
-libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim	nim	5
+libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim	nim	6
 libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim	nim	2
 libs/repro_core/tests/t_engine_build_info.nim	nim	5
 libs/repro_core/tests/t_exit_status_is_not_narrowed.nim	nim	4

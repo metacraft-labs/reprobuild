@@ -80,6 +80,7 @@
 
 import std/[algorithm, os, sets, strutils, sysrand]
 
+import repro_core/directory_listing
 import repro_infra/addon_diagnostics
 import repro_infra/apply_lock
 import repro_infra/gen_envelope
@@ -348,8 +349,8 @@ proc readGenerationSnapshotKey*(stateDir, generationId: string):
   ## A generation without the file owns no snapshot: ("", true).
   if generationId.len == 0: return ("", true)
   let p = generationSnapshotPath(stateDir, generationId)
-  if not fileExists(p) and not symlinkExists(p): return ("", true)
   try:
+    if not entryExists(p): return ("", true)
     let k = readFile(p).strip()
     if isSnapshotKey(k): (k, true) else: ("", false)
   except IOError, OSError:
@@ -540,14 +541,22 @@ proc retainedOwners*(stateDir: string; current, previous: string;
   ## makes the result not ``known``.
   result.known = true
   let gens = stateDir / "generations"
-  if not dirExists(gens): return
+  var entries: seq[ListedEntry]
+  try:
+    if not entryExists(gens): return
+    entries = listDirectory(gens)
+  except OSError as e:
+    result.known = false
+    result.unknown.add("the generations in " & gens & " cannot be listed (" &
+      e.msg.splitLines()[0].strip() & ")")
+    return
   var keep = initHashSet[string]()
   for g in retainedIds: keep.incl(g)
   if current.len > 0: keep.incl(current)
   if previous.len > 0: keep.incl(previous)
-  for kind, d in walkDir(gens):
-    if kind != pcDir: continue
-    let id = extractFilename(d)
+  for entry in entries:
+    if entry.kind == leOther: continue
+    let id = entry.name
     if storeListed and id notin keep: continue
     let k = readGenerationSnapshotKey(stateDir, id)
     if not k.known:
@@ -578,8 +587,8 @@ proc markerOwners*(stateDirs: openArray[string]): SnapshotOwners =
   ## ``known``.
   result.known = true
   for d in stateDirs:
-    if not hasPendingMarker(d): continue
     try:
+      if not entryExists(pendingMarkerPath(d)): continue
       let m = readPendingMarker(d)
       if m.rootSnapshot.len > 0: result.keys.incl(m.rootSnapshot)
       when not mutated("snapshot-sweep-ignores-revert-marker"):
@@ -587,7 +596,7 @@ proc markerOwners*(stateDirs: openArray[string]): SnapshotOwners =
     except CatchableError as e:
       result.known = false
       result.unknown.add("the pending marker in " & d & " is unreadable (" &
-        e.msg & ")")
+        e.msg.splitLines().join(" ").strip() & ")")
 
 proc storeGenerationRoots*(): tuple[ok: bool; ids: seq[string]] =
   ## The generation ids the store holds roots for; ``ok`` false when the

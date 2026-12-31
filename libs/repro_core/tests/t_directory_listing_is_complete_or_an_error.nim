@@ -56,6 +56,24 @@ suite "a directory listing is complete or an error":
     except OSError as err:
       check missing in err.msg
 
+  test "what is there, what is not, and what the system will not say":
+    let dir = createTempDir("repro-listing-", "")
+    writeFile(dir / "inside", "")
+    check entryExists(dir)
+    check entryExists(dir / "inside")
+    check not entryExists(dir / "absent")
+    check not entryExists(dir / "inside" / "below-a-file")
+    if modesBind():
+      createSymlink(dir / "nowhere", dir / "dangling")
+      check entryExists(dir / "dangling")
+      setFilePermissions(dir, {})
+      try:
+        expect OSError:
+          discard entryExists(dir / "inside")
+      finally:
+        setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
+    removeDir(dir)
+
   test "a directory that cannot be opened is an error that names it":
     if not modesBind():
       skip("needs POSIX file modes and an account that is not root")

@@ -41,6 +41,7 @@
 
 import std/[os, posix, strutils, unittest]
 
+import repro_test_support/reasoned_skip
 import repro_infra/profile
 import repro_deploy_agent/secrets
 import repro_peer_cache/auth as peerAuth
@@ -251,6 +252,160 @@ suite "envelopes and rotation":
     check not fileExists(secretsSourcePath(stateDir))
     check fileExists(generationEnvelopeOf(stateDir, "g1"))
     check fileExists(latestEnvelopePath(b.layout))
+
+  test "the old key stays while the generations' copies cannot all be found":
+    # One closed old generation (mode 000: its copy cannot be asked about):
+    # the commit goes through and only the old key's retirement waits. A
+    # generations directory that cannot be listed (mode 0300) keeps the new
+    # generation's copy from being written too, so there everything waits.
+    if geteuid() == 0:
+      skip("root is not kept out by a file mode")
+    else:
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      for closeOne in [false, true]:
+        checkpoint("one generation closed: " & $closeOne)
+        let b = newBed("unlisted")
+        let stateDir = b.root / "state"
+        let gens = stateDir / "generations"
+        let gen1 = gens / "g1"
+        defer:
+          setFilePermissions(gens, Open)
+          setFilePermissions(gen1, Open)
+          removeDir(b.root)
+        createDir(gen1)
+        createDir(gens / "g2")
+        createDir(stateDir / "addon")
+        let oldPub = b.pubOf(recipientKeyPath(b.layout))
+        writeEnvelopeFile(b.layout, generationEnvelopePath(gen1),
+                          env(oldPub, [("web/a", "v1")]))
+        writeRetained(b.layout, env(oldPub, [("web/a", "v1")]))
+        let oldScalar = readFile(recipientKeyPath(b.layout))
+        discard rotateRecipientKey(b.layout)
+        stageEnvelope(b.layout,
+          env(b.pubOf(nextRecipientKeyPath(b.layout)), [("web/a", "v2")]), A)
+        writeFile(secretsSourcePath(stateDir), stagedEnvelopePath(b.layout) &
+          "\n" & sha256OfFile(stagedEnvelopePath(b.layout)) & "\n")
+
+        if closeOne: setFilePermissions(gen1, {})
+        else: setFilePermissions(gens, {fpUserWrite, fpUserExec})
+        expect OSError:
+          discard envelopeCopies(stateDir)
+        commitSecretsOf(stateDir, b.layout, "g2")
+        setFilePermissions(gens, Open)
+        setFilePermissions(gen1, Open)
+        # Nothing was retired. The record stays only for a commit that was
+        # not made; the rotation needs none.
+        check readFile(recipientKeyPath(b.layout)) == oldScalar
+        check fileExists(nextRecipientKeyPath(b.layout))
+        check fileExists(secretsSourcePath(stateDir)) == not closeOne
+        check fileExists(generationEnvelopeOf(stateDir, "g2")) == closeOne
+        check fileExists(stagedEnvelopePath(b.layout)) == not closeOne
+
+        if closeOne:
+          # A value put meanwhile, and a retry that still cannot finish:
+          # the retry copies nothing over it.
+          let put = env(b.pubOf(nextRecipientKeyPath(b.layout)),
+                        [("web/a", "v3")])
+          writeRetained(b.layout, put)
+          writeEnvelopeFile(b.layout, generationEnvelopeOf(stateDir, "g2"), put)
+          let bytes = readFile(generationEnvelopeOf(stateDir, "g2"))
+          setFilePermissions(gen1, {})
+          commitSecretsOf(stateDir, b.layout, "g2")
+          setFilePermissions(gen1, Open)
+          check readFile(recipientKeyPath(b.layout)) == oldScalar
+          check readFile(generationEnvelopeOf(stateDir, "g2")) == bytes
+
+        # Once they can be listed the retry finishes the rotation, and the
+        # old generation's copy opens with the new key.
+        commitSecretsOf(stateDir, b.layout, "g2")
+        check not fileExists(nextRecipientKeyPath(b.layout))
+        let (present, e1) = readEnvelopeFile(b.layout,
+          generationEnvelopePath(gen1))
+        check present
+        check openEnvelope(b.layout, e1).entries.len == 1
+        check fileExists(generationEnvelopeOf(stateDir, "g2"))
+        check not fileExists(secretsSourcePath(stateDir))
+
+  test "a rotation waits for a commit that has not kept its envelope":
+    # A rollback to g1's secrets whose own copy cannot be written: its record
+    # names g1's copy by digest, so that copy must not be re-sealed yet.
+    if geteuid() == 0:
+      skip("root is not kept out by a file mode")
+    else:
+      let b = newBed("record-first")
+      let stateDir = b.root / "state"
+      let gen1 = stateDir / "generations" / "g1"
+      let gen3 = stateDir / "generations" / "g3"
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      defer:
+        setFilePermissions(gen3, Open)
+        removeDir(b.root)
+      for d in [gen1, gen3, stateDir / "addon"]: createDir(d)
+      let copy1 = generationEnvelopePath(gen1)
+      writeEnvelopeFile(b.layout, copy1,
+        env(b.pubOf(recipientKeyPath(b.layout)), [("web/a", "v1")]))
+      let oldScalar = readFile(recipientKeyPath(b.layout))
+      discard rotateRecipientKey(b.layout)
+      writeRetained(b.layout,
+        env(b.pubOf(nextRecipientKeyPath(b.layout)), [("web/a", "v2")]))
+      writeFile(secretsSourcePath(stateDir),
+        copy1 & "\n" & sha256OfFile(copy1) & "\n")
+      let sealed1 = readFile(copy1)
+      setFilePermissions(gen3, {fpUserRead, fpUserExec})
+      commitSecretsOf(stateDir, b.layout, "g3")
+      finishRotationOf(stateDir, b.layout, "g3")
+      check readFile(recipientKeyPath(b.layout)) == oldScalar
+      check readFile(copy1) == sealed1
+      check fileExists(secretsSourcePath(stateDir))
+      setFilePermissions(gen3, Open)
+      # The commit is made with g1's secrets, and then the rotation finished.
+      commitSecretsOf(stateDir, b.layout, "g3")
+      check not fileExists(nextRecipientKeyPath(b.layout))
+      discard materialiseFromEnvelope(b.layout, A, generationEnvelopePath(gen3))
+      check readFile(b.layout.runDir / "web" / "a") == "v1"
+
+  test "a rotation waits for a staged envelope; a tick's start finishes it":
+    let b = newBed("staged-first")
+    defer: removeDir(b.root)
+    let stateDir = b.root / "state"
+    createDir(stateDir / "generations" / "g1")
+    let oldPub = b.pubOf(recipientKeyPath(b.layout))
+    let oldScalar = readFile(recipientKeyPath(b.layout))
+    discard rotateRecipientKey(b.layout)
+    writeRetained(b.layout,
+      env(b.pubOf(nextRecipientKeyPath(b.layout)), [("web/a", "v2")]))
+    # Sealed to the old key: a producer that has not seen the next one.
+    stageEnvelope(b.layout, env(oldPub, [("web/a", "v3")]), A)
+    retryPendingSecretsCommit(stateDir, b.layout)
+    check readFile(recipientKeyPath(b.layout)) == oldScalar
+    discardStaged(b.layout)
+    retryPendingSecretsCommit(stateDir, b.layout)
+    check readFile(recipientKeyPath(b.layout)) != oldScalar
+    check not fileExists(nextRecipientKeyPath(b.layout))
+
+  test "without a rotation a closed old generation holds no commit back":
+    if geteuid() == 0:
+      skip("root is not kept out by a file mode")
+    else:
+      let b = newBed("closed-old")
+      let stateDir = b.root / "state"
+      let gen1 = stateDir / "generations" / "g1"
+      defer:
+        setFilePermissions(gen1, {fpUserRead, fpUserWrite, fpUserExec})
+        removeDir(b.root)
+      createDir(gen1)
+      createDir(stateDir / "generations" / "g2")
+      createDir(stateDir / "addon")
+      stageEnvelope(b.layout,
+        env(b.pubOf(recipientKeyPath(b.layout)), [("web/a", "v2")]), A)
+      writeFile(secretsSourcePath(stateDir), stagedEnvelopePath(b.layout) &
+        "\n" & sha256OfFile(stagedEnvelopePath(b.layout)) & "\n")
+      setFilePermissions(gen1, {})
+      commitSecretsOf(stateDir, b.layout, "g2")
+      check fileExists(generationEnvelopeOf(stateDir, "g2"))
+      check fileExists(latestEnvelopePath(b.layout))
+      check not fileExists(stagedEnvelopePath(b.layout))
+      check not fileExists(secretsSourcePath(stateDir))
 
   test "a recorded source that changed since is not kept as the generation's":
     let b = newBed("changed")
