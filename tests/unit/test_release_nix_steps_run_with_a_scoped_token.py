@@ -38,9 +38,15 @@ action runs it with `bash -eo pipefail -c`), and fail on any finding at
 warning level or above. shellcheck must be on PATH (the dev shell and the
 `just lint` hook carry it); without it the test fails rather than skips.
 
-Every job that runs setup-dev-env mints the token it clones siblings with
-(`build-release`, `build-addon-static`). Each of those mints names exactly
-the private repositories of `.github/sibling-repos` and this one.
+Every job that runs setup-dev-env (`build-release`, `build-addon-static`)
+selects by name the siblings it builds from (`scripts/select_siblings.sh`),
+none of them private, and mints a read-only token for this repository alone.
+It passes `repositories:` to setup-dev-env too: without it that action runs in
+its compatibility mode and leaves the token to the job's later steps. The
+other mints name their repositories as well: `publish-nix-cache`'s names this
+one only (everything its package build fetches is public), and the package
+publisher's names the one repository it dispatches to. No job mints a token
+for every repository the App can see.
 
 What the reader cannot see, by construction: Nix started through a variable
 (`$n build`), through another tool (`just <recipe>`, a repository script), or
@@ -63,8 +69,8 @@ APP_ID = "${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}"
 APP_KEY = "${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}"
 EXPECTED_REPOSITORIES = "reprobuild"
 # The private repositories of .github/sibling-repos. Privacy is not in the
-# file, so a sibling that turns private must be added here and to the job's
-# first token, whose list is these and this repository.
+# file, so a sibling that turns private must be added here. No release job
+# selects one of these.
 PRIVATE_SIBLINGS = {"codetracer-native-recorder", "infra"}
 WINDOWS_ONLY = "matrix.os-name == 'windows'"
 # Steps the rule must reach, as a floor for the reader: the two long ones and
@@ -180,11 +186,30 @@ def _jobs(text: str) -> list:
     return re.findall(r"^  ([A-Za-z0-9_-]+):\n", body, re.M)
 
 
+def _setup_dev_env_calls(text: str) -> list:
+    """[(job, step)] of every setup-dev-env call."""
+    return [(job, step) for job in _jobs(text)
+            for _, step in _steps(_job(text, job))
+            if (_field(step, "uses") or "").startswith(
+                "metacraft-labs/metacraft-github-actions/setup-dev-env@")]
+
+
 def _setup_dev_env_jobs(text: str) -> list:
-    return [job for job in _jobs(text)
-            if any((_field(step, "uses") or "").startswith(
-                "metacraft-labs/metacraft-github-actions/setup-dev-env@")
-                for _, step in _steps(_job(text, job)))]
+    return [job for job, _ in _setup_dev_env_calls(text)]
+
+
+SELECT = re.compile(r"scripts/select_siblings\.sh((?:\s+\\?\s*[A-Za-z0-9._-]+)+)\)")
+
+
+def _selected_siblings(text: str, job: str) -> list:
+    """The names the job's `siblings` step passes to select_siblings.sh."""
+    steps = [step for _, step in _steps(_job(text, job)) if _field(step, "id") == "siblings"]
+    if len(steps) != 1:
+        raise AssertionError(f"{job} has {len(steps)} steps with id siblings, not one")
+    called = SELECT.findall(_code(steps[0]))
+    if len(called) != 1:
+        raise AssertionError(f"{job} calls select_siblings.sh {len(called)} times, not once")
+    return called[0].replace("\\", " ").split()
 
 
 SHELLCHECK_SEVERITY = "warning"
@@ -214,14 +239,14 @@ def _sibling_repositories() -> list:
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def _bare_nix_steps(text: str) -> list:
+def _bare_nix_steps(text: str, job: str = JOB) -> list:
     """Names of POSIX steps that run Nix themselves, outside a scoped call."""
-    return [name for name, step in _steps(_job(text, JOB))
+    return [name for name, step in _steps(_job(text, job))
             if not _is_refresh(step) and not _windows_only(step) and _runs_nix(step)]
 
 
-def _refresh_calls(text: str) -> list:
-    return [(name, step) for name, step in _steps(_job(text, JOB)) if _is_refresh(step)]
+def _refresh_calls(text: str, job: str = JOB) -> list:
+    return [(name, step) for name, step in _steps(_job(text, job)) if _is_refresh(step)]
 
 
 class ReleaseNixStepsRunWithAScopedToken(unittest.TestCase):
@@ -267,21 +292,96 @@ class ReleaseNixStepsRunWithAScopedToken(unittest.TestCase):
                    if "REPRO_PKG_SIGNING_P12_BASE64" in _secrets(step)]
         self.assertEqual(len(signing), 1, signing)
 
-    def test_the_first_token_names_the_private_siblings_and_this_repository(self):
-        siblings = _sibling_repositories()
-        self.assertGreater(len(siblings), 10, siblings)
-        self.assertLessEqual(PRIVATE_SIBLINGS, set(siblings))
-        named = _first_token_repositories(self.text)
-        self.assertEqual(len(named), len(set(named)), named)
-        self.assertEqual(set(named), {"reprobuild", *PRIVATE_SIBLINGS})
+    def test_the_first_token_names_this_repository_only_and_reads(self):
+        for job in _setup_dev_env_jobs(self.text):
+            self.assertEqual(_first_token_repositories(self.text, job), [EXPECTED_REPOSITORIES], job)
+            mint = [step for _, step in _steps(_job(self.text, job))
+                    if (_field(step, "uses") or "").startswith("actions/create-github-app-token@")]
+            # setup-dev-env refuses a token that can write.
+            self.assertEqual(_with(mint[0]).get("permission-contents"), "read", job)
 
-    def test_every_job_that_clones_siblings_names_the_same_repositories(self):
-        jobs = _setup_dev_env_jobs(self.text)
-        self.assertEqual(set(jobs), {"build-release", "build-addon-static"}, jobs)
-        for job in jobs:
-            named = _first_token_repositories(self.text, job)
-            self.assertEqual(len(named), len(set(named)), (job, named))
-            self.assertEqual(set(named), {"reprobuild", *PRIVATE_SIBLINGS}, job)
+    def test_setup_dev_env_keeps_the_token_to_its_own_steps(self):
+        calls = _setup_dev_env_calls(self.text)
+        self.assertEqual({job for job, _ in calls}, {"build-release", "build-addon-static"})
+        for job, step in calls:
+            self.assertEqual(_with(step).get("repositories"), EXPECTED_REPOSITORIES, job)
+
+    def test_every_job_that_clones_siblings_selects_known_public_ones(self):
+        listed = _sibling_repositories()
+        self.assertGreater(len(listed), 10, listed)
+        self.assertLessEqual(PRIVATE_SIBLINGS, set(listed))
+        for job, step in _setup_dev_env_calls(self.text):
+            selected = _selected_siblings(self.text, job)
+            self.assertGreater(len(selected), 5, (job, selected))
+            self.assertEqual(len(selected), len(set(selected)), (job, selected))
+            self.assertEqual(set(selected) - set(listed), set(), job)
+            self.assertEqual(set(selected) & PRIVATE_SIBLINGS, set(), job)
+            # An empty or missing input would clone every listed sibling.
+            self.assertEqual(_with(step).get("siblings"), "${{ steps.siblings.outputs.entries }}", job)
+            # What the dev shell is pointed at must be there.
+            overrides = re.findall(r"=\.\./(\S+)", _with(step).get("flake-override-inputs", ""))
+            self.assertGreater(len(overrides), 5, job)
+            self.assertLessEqual(set(overrides), set(selected), job)
+
+    def test_a_build_job_uploads_nothing_to_the_nix_cache(self):
+        # setup-dev-env starts its watcher only when it is given `attic-cache`.
+        for job, step in _setup_dev_env_calls(self.text):
+            inputs = _with(step)
+            self.assertIn("attic-token", inputs, job)
+            self.assertNotIn("attic-cache", inputs, job)
+
+    def test_every_mint_names_its_repositories(self):
+        jobs = re.findall(r"^  ([a-z][a-z0-9-]*):$", self.text, re.M)
+        minted = [(job, _with(step).get("repositories", "").split())
+                  for job in jobs for _, step in _steps(_job(self.text, job))
+                  if (_field(step, "uses") or "").startswith("actions/create-github-app-token@")]
+        self.assertEqual(minted, [
+            ("build-release", [EXPECTED_REPOSITORIES]),
+            ("build-addon-static", [EXPECTED_REPOSITORIES]),
+            ("publish-nix-cache", [EXPECTED_REPOSITORIES]),
+            ("publish-release", ["metacraft-desktop-packages"]),
+        ])
+
+    def test_a_release_job_builds_from_fixed_revisions_only(self):
+        # A bare entry is cloned at repro.lock's revision; `name=ref` at the ref.
+        text = (ROOT / ".github" / "sibling-repos").read_text(encoding="utf-8")
+        entries = dict((line.split("=", 1) + [""])[:2] for line in text.splitlines()
+                       if line and not line.startswith("#"))
+        for job in _setup_dev_env_jobs(self.text):
+            for name in _selected_siblings(self.text, job):
+                self.assertRegex(entries[name], r"\A(?:[0-9a-f]{40})?\Z", (job, name))
+            clones = [_field(step, "name") for _, step in _steps(_job(self.text, job))
+                      if re.search(r"^\s*(?:&\s*)?git (?:\S+ )*clone\b", step, re.M)]
+            self.assertEqual(clones, [], job)
+
+    def test_the_selection_prints_the_listed_entries_and_refuses_an_unknown_name(self):
+        def select(*names):
+            return subprocess.run(["bash", str(ROOT / "scripts" / "select_siblings.sh"), *names],
+                                  capture_output=True, text=True)
+        lines = (ROOT / ".github" / "sibling-repos").read_text(encoding="utf-8").splitlines()
+        for job in _setup_dev_env_jobs(self.text):
+            names = _selected_siblings(self.text, job)
+            done = select(*names)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual([e.split("=")[0] for e in done.stdout.split()], names)
+            self.assertLessEqual(set(done.stdout.split()), set(lines))
+        unknown = select("runquota", "no-such-sibling")
+        self.assertEqual((unknown.returncode, unknown.stdout), (1, ""))
+        self.assertIn("no-such-sibling", unknown.stderr)
+        self.assertEqual(select().returncode, 2)
+
+    def test_the_static_add_on_build_runs_nix_in_a_scoped_call(self):
+        job = "build-addon-static"
+        self.assertEqual(_bare_nix_steps(self.text, job), [])
+        calls = _refresh_calls(self.text, job)
+        self.assertEqual([name for name, _ in calls], ["Build the static add-on binaries"])
+        for name, step in calls:
+            inputs = _with(step)
+            self.assertTrue(_runs_nix(inputs.get("run", "")), name)
+            self.assertEqual(inputs.get("repositories"), EXPECTED_REPOSITORIES, name)
+            self.assertEqual(inputs.get("contents-permission", "read"), "read", name)
+            self.assertEqual(_secrets(step), {"CI_TOKEN_PROVIDER_APP_ID", "CI_TOKEN_PROVIDER_PRIVATE_KEY"}, name)
+            self.assertEqual(_shellcheck(inputs["run"]), "", name)
 
     def test_every_call_script_passes_shellcheck(self):
         scripts = [(name, _with(step).get("run", "")) for name, step in self.calls]
@@ -304,7 +404,7 @@ class ReleaseNixStepsRunWithAScopedToken(unittest.TestCase):
         with_secret = step.replace("        with:\n",
                                    "        env:\n          K: ${{ secrets.REPRO_NOTARY_API_KEY_P8 }}\n        with:\n", 1)
         self.assertIn("REPRO_NOTARY_API_KEY_P8", _secrets(with_secret))
-        unnamed = re.sub(r"\n          repositories: \|\n(?:            [^\n]*\n)+", "\n", self.text, count=1)
+        unnamed = re.sub(r"\n          repositories: [^\n]*", "", self.text, count=1)
         self.assertNotEqual(unnamed, self.text, "the control found no repositories list to remove")
         self.assertEqual(_first_token_repositories(unnamed), [])
 

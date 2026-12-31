@@ -20328,10 +20328,13 @@ proc unobservableRootImageNote(action: BuildAction;
     # reader thinking the discards were needed) bought for nothing.
     result = ""
 
-proc bypassActionStdoutLogPath(cacheRoot, actionId: string): string =
+proc bypassActionStdoutLogPath*(cacheRoot, actionId: string): string =
+  ## Where an action launched without a lease leaves its whole stdout. A
+  ## report that quotes only part of it names this file (when it exists).
   bypassActionLogDir(cacheRoot) / (actionId & ".stdout.log")
 
-proc bypassActionStderrLogPath(cacheRoot, actionId: string): string =
+proc bypassActionStderrLogPath*(cacheRoot, actionId: string): string =
+  ## Where an action launched without a lease leaves its whole stderr.
   bypassActionLogDir(cacheRoot) / (actionId & ".stderr.log")
 
 proc stripMonitorBanner*(captured: string): string =

@@ -197,7 +197,8 @@ const ArchBootVariance* = ["active-units:dev-disk-by*.swap", "mounts:/dev",
                           "sysctl:user.max_fanotify_marks",
                           "active-units:snapperd.service",
                           "active-units:NetworkManager-dispatcher.service",
-                          "active-units:efi.mount", "mounts:/efi#*"]
+                          "active-units:efi.mount", "mounts:/efi#*",
+                          "active-units:repro-addon-boot-confirm.service"]
   ## Fingerprint records two boots of the same Arch-family guest differ in
   ## that no switch makes (measured 2026-11-17 across reboots and resets in
   ## the AR4 gates): the zram swap device the Omarchy VM's zram generator
@@ -214,7 +215,17 @@ const ArchBootVariance* = ["active-units:dev-disk-by*.swap", "mounts:/dev",
   ## boot as across two it is a matter of timing; so is whether
   ## NetworkManager's dispatcher is up, which D-Bus starts on a network
   ## event and which exits when idle (measured in the Omarchy VM's
-  ## reference fingerprint of the hard-reset gate). The Debian gates'
+  ## reference fingerprint of the hard-reset gate). And whether the
+  ## add-on's boot-confirm unit is active: it runs only at boot, on a boot
+  ## that finds a pending marker (``ConditionPathExists=``), and stays
+  ## active after it has run (``RemainAfterExit=yes``), so its state says
+  ## which boot the guest is in, not which generation it runs (spec §13
+  ## decision 196: a switch and a recovery leave the boot-only units
+  ## alone). Whether the marker is still there when the unit checks its
+  ## condition depends on how a revert ends, so two generations' records
+  ## of it differ across a reboot (AR5's guard gate, 2026-12-27: six of its
+  ## states differed on that line alone). Only that unit: every other
+  ## unit's state still counts. The Debian gates'
   ## ``BootVariance`` is the same idea for their bases.
 
 proc archBaseNamed*(name: string): BaseImage =

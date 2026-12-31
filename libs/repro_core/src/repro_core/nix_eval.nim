@@ -466,6 +466,60 @@ proc nixPureFlakeEvalArgv*(nix, flakeDir, outputPath, isolator: string;
     installable: nixFlakeInstallable(flakeDir, system))
   nixEvalIsolationPrefix(isolator) & @[nix] & nixEvalArgs(plan, outputPath)
 
+proc nixPureFlakeEvalNixRefusal*(nix, expressionFile: string): string =
+  ## Why `nix` cannot run a mode-1 `nix-eval` edge, or "" when it can.
+  ##
+  ## The engine accepts that edge's tree as evidence only when the Nix it runs
+  ## is an absolute path below the Nix store (`isNixPureFlakeEvalEdge`,
+  ## Edge-Derived-Identities.md §5.3, the amendment "the `nix-eval` edge as
+  ## built"). It judges that when it grades the run, after everything the
+  ## edge depends on has been built, and an edge it refuses fails. The edge
+  ## is therefore refused when it is planned, with the same rule: a Nix
+  ## outside the store (a wrapper script such as a container image's
+  ## `/usr/local/bin/nix`, or an installation that is not in the store) is
+  ## not the program the edge's key and argv name, whatever it runs.
+  ##
+  ## Only the path is judged. The content of a script is not read to find the
+  ## Nix it starts: what it runs is up to the script, at every run. Its first
+  ## two bytes are read only to name it a script in the message.
+  if nix.isAbsolute and nix.startsWith(PortableNixStoreDir & "/") and
+      fileExists(nix):
+    return ""
+  let found =
+    if getEnv("REPRO_FOREIGN_ENV_NIX") == nix: "REPRO_FOREIGN_ENV_NIX names"
+    else: "The nix found on PATH, resolved through its links, is"
+  var why =
+    if not nix.isAbsolute: "it is not an absolute path"
+    elif not nix.startsWith(PortableNixStoreDir & "/"):
+      "it is not below " & PortableNixStoreDir
+    else: "no such file exists"
+  if nix.isAbsolute and not nix.startsWith(PortableNixStoreDir & "/"):
+    try:
+      var f: File
+      if open(f, nix):
+        defer: close(f)
+        var head: array[2, char]
+        if readChars(f, head) == 2 and head == ['#', '!']:
+          why = "it is a script, not Nix itself, and is not below " &
+            PortableNixStoreDir
+    except IOError, OSError:
+      discard
+  "tool-resolution failed: " & expressionFile & " is a pure locked flake, " &
+    "and its nix-eval edge must run the host's Nix by its " &
+    PortableNixStoreDir & " path, which the edge declares as an input and " &
+    "names in its argv. " & found & " " & nix & ", and " & why & ", so the " &
+    "engine would refuse the edge it built, after the build had run " &
+    "(Edge-Derived-Identities.md §5.3). Remedy: set REPRO_FOREIGN_ENV_NIX " &
+    "to the resolved path below " & PortableNixStoreDir & " of the real Nix " &
+    "client, the program a wrapper script starts (`readlink -f` of it; the " &
+    "variable is used as given, not resolved through links, so a profile " &
+    "link such as ~/.nix-profile/bin/nix is refused too), and keep any " &
+    "setting the wrapper makes, such as NIX_REMOTE=daemon, in the " &
+    "environment. A Nix installed outside the store, such as a " &
+    "distribution's /usr/bin/nix, has no such path: install a Nix into the " &
+    "store (`nix profile install nixpkgs#nix`, or the multi-user installer) " &
+    "and name the resolved path of its bin/nix."
+
 proc nixPureFlakeEvalArgvParts*(argv: openArray[string]):
     tuple[ok: bool; isolator, nix: string] =
   ## The isolator and the Nix an argv shaped like `nixPureFlakeEvalArgv`

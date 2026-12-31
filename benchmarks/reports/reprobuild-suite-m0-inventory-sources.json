@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3789,
+    "nimTestBinaries": 3792,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 958,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3856
+    "testEntries": 3859
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2128,10 +2128,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2157,
+      "integration": 2159,
       "platform/destructive": 237,
       "pure unit": 958,
-      "unclassified": 467
+      "unclassified": 468
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2363,9 +2363,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3789,
+    "nimTestBinaryCount": 3792,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3856
+    "testEntryCount": 3859
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -10994,8 +10994,8 @@
       "owner": "libs/repro_addon",
       "requiresReproBinary": false,
       "source": "libs/repro_addon/tests/t_addon_arch_acceptance.nim",
-      "sourceSuiteCount": 5,
-      "staticCaseCount": 18,
+      "sourceSuiteCount": 8,
+      "staticCaseCount": 42,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -39413,6 +39413,26 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_pure_flake_eval_refuses_a_nix_outside_the_store",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_build_engine",
+        "repro_core",
+        "repro_test_support",
+        "repro_tool_profiles"
+      ],
+      "owner": "libs/repro_tool_profiles",
+      "requiresReproBinary": false,
+      "source": "libs/repro_tool_profiles/tests/t_pure_flake_eval_refuses_a_nix_outside_the_store.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_realization_selection",
       "class": "pure unit",
       "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
@@ -64923,6 +64943,25 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_producer_runtime_tools_resolve_only_for_a_target_that_names_it",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_producer_runtime_tools_resolve_only_for_a_target_that_names_it.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_production_policy_rejects_all_software_roots",
       "class": "integration",
       "classificationReason": "e2e/integration path or requires the repro binary",
@@ -66765,6 +66804,26 @@
       "source": "tests/integration/t_repro_exec_delivers_posix_signals.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_repro_exec_reports_a_nix_eval_edge_it_cannot_run",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_dsl_stdlib",
+        "repro_project_dsl",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": true,
+      "source": "tests/integration/t_repro_exec_reports_a_nix_eval_edge_it_cannot_run.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 2,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -78592,8 +78651,8 @@
       "owner": "tests/unit",
       "requiresReproBinary": true,
       "source": "tests/unit/t_provider_compile_failure_says_how_the_action_ended.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 6,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -80720,7 +80779,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_release_nix_steps_run_with_a_scoped_token.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 13,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
