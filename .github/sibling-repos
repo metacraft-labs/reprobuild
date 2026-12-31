@@ -109,7 +109,9 @@ reprobuild-test-adapters
 # linked by repro_cli_support. config.nims puts `../test-certificates-tools/src`
 # on the --path when TEST_CERTIFICATES_TOOLS_SRC is unset.
 test-certificates-tools
-reprobuild-ct-test-runner=dev
+# The revision flake.lock pins: a release job clones this sibling, and an
+# archive must not carry whatever a branch names on the day it is built.
+reprobuild-ct-test-runner=bb7a4b6ed4466f39292da4b819ed35a4ceb938ef
 
 # The reprobuild-packages catalog. A `uses:` name the stdlib does not bundle is
 # looked up in a `reprobuild-packages` checkout beside the consuming project

@@ -310,6 +310,25 @@ proc corpus(): seq[Vector] =
   result.add Vector(name: "unsorted capability array", op: "plan-id",
     input: hexOf(encodeDeterministic(p.planItemWith("capabilities", cArray([
       cText("system.generation:stage"), cText("build.run:hello")])))))
+  # The order of the table of capabilities is not the order of a plan.
+  result.add Vector(name: "capabilities in the vocabulary's order",
+    op: "plan-id",
+    input: hexOf(encodeDeterministic(p.planItemWith("capabilities", cArray([
+      cText("source.write:hello"), cText("build.run:hello"),
+      cText("system.generation:stage")])))))
+  result.add Vector(name: "a capability listed twice", op: "plan-id",
+    input: hexOf(encodeDeterministic(p.planItemWith("capabilities", cArray([
+      cText("build.run:hello"), cText("build.run:hello")])))))
+  # Grants without a scope, one text that begins with another, and a scope
+  # beyond ASCII, whose bytes sort after every ASCII letter.
+  var shapes = p
+  shapes.declaredCapabilities = @[
+    parseGrant("context.file:/home/\u00fc/a"),
+    parseGrant("context.file:/home/u/a/b"),
+    parseGrant("context.file:/home/u/a"), parseGrant("context.active-app"),
+    parseGrant("build.run:hello2"), parseGrant("build.run:hello")]
+  result.add Vector(name: "capabilities in the order of their text",
+                    op: "plan-id", input: hexOf(encodePlan(shapes)))
   result.add Vector(name: "unknown operation kind", op: "plan-id",
     input: hexOf(encodeDeterministic(p.planItemWith("operations", cArray([
       cMap([tp("kind", cText("system.exec")), tp("target", cText("x")),
@@ -485,6 +504,17 @@ suite "M7 — agent protocol v1 conformance vectors":
     # Set order does not move the identity; operation order does.
     check committed[0].expect == committed[1].expect
     check committed[0].expect != committed[2].expect
+    # The first plan holds capabilities whose text order is not the
+    # vocabulary's, and lists them in text order.
+    let caps = decodeItem(unhex(committed[0].input)).field("capabilities")
+    check caps.elems.mapIt(it.text) == @["build.run:hello",
+      "source.write:hello", "system.generation:stage"]
+    for v in committed:
+      if v.name == "capabilities in the order of their text":
+        check decodeItem(unhex(v.input)).field("capabilities").elems.mapIt(
+          it.text) == @["build.run:hello", "build.run:hello2",
+            "context.active-app", "context.file:/home/u/a",
+            "context.file:/home/u/a/b", "context.file:/home/\u00fc/a"]
 
 # ---------------------------------------------------------------------
 # The message vectors against a real host.

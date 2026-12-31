@@ -13,11 +13,13 @@
 ## connection is attached to, not a session id in the request, decides
 ## whose authority is used.
 
-import std/[algorithm, os, sets, strutils, tables, times]
+import std/[algorithm, os, sequtils, sets, strutils, tables, times]
 
 import cbor
 
 import nimcrypto/[hmac, sha2, sysrand]
+
+import repro_core/durable_replace
 
 import ./[types, capabilities, canonical, audit, paths]
 
@@ -284,6 +286,10 @@ proc randomHex(n: int): string =
     result.add "0123456789abcdef"[int(x shr 4)]
     result.add "0123456789abcdef"[int(x and 0xf)]
 
+const StateVersion = 1'u64
+  ## The form of the persisted state. A state without a version has the same
+  ## form and is read; a later version refuses to load.
+
 proc encodeState(h: Host): seq[byte] =
   ## The persisted host state, deterministic CBOR.
   var sessions, workspaces, intents, admitted: seq[CborItem]
@@ -307,7 +313,8 @@ proc encodeState(h: Host): seq[byte] =
     intents.add cBytes(encodeIntent(i))
   for p in h.admitted:
     admitted.add cText(p)
-  encodeDeterministic(cMap([tp("sessions", cArray(sessions)),
+  encodeDeterministic(cMap([tp("version", cUInt(StateVersion)),
+    tp("sessions", cArray(sessions)),
     tp("workspaces", cArray(workspaces)), tp("intents", cArray(intents)),
     tp("admitted", cArray(admitted)), tp("counter", cUInt(uint64(h.counter)))]))
 
@@ -322,19 +329,17 @@ proc storeContextItem(h: Host; hex: string; item: ContextItem) =
   if dir.len == 0:
     return
   createDir(dir)
-  let tmp = dir / (hex & ".tmp")
-  writeFile(tmp, encodeContextItem(item).toStr)
-  moveFile(tmp, dir / hex)
+  replaceFileDurably(dir / hex, encodeContextItem(item),
+                     tmpPath = dir / (hex & ".tmp"))
 
 proc persist(h: Host) =
-  ## Write the state atomically (write, flush, rename) before the change it
-  ## records is acknowledged.
+  ## Write the state atomically and durably before the change it records is
+  ## acknowledged. A failure raises, leaves the state as it was and leaves
+  ## no temporary file.
   if h.statePath.len == 0:
     return
-  let bytes = encodeState(h)
-  let tmp = h.statePath & ".tmp"
-  writeFile(tmp, bytes.toStr)
-  moveFile(tmp, h.statePath)
+  replaceFileDurably(h.statePath, encodeState(h),
+                     tmpPath = h.statePath & ".tmp")
 
 proc persistBestEffort(h: Host) =
   ## Persist for an action that only takes authority away: the action has
@@ -345,11 +350,28 @@ proc persistBestEffort(h: Host) =
   except IOError, OSError:
     discard
 
-proc loadState(h: Host) =
+template persistOrUndo(h: Host; undo: untyped) =
+  ## Persist a change that gives authority or takes in content. When the
+  ## state cannot be written, `undo` takes the change out of memory and the
+  ## request refuses, so a refused request has no effect. `undo` also
+  ## records that (`recordUndone`), after the record of the change.
+  try:
+    h.persist()
+  except IOError, OSError:
+    undo
+    refuse(arOperationFailed, "the host could not save the change")
+
+proc loadState(h: Host): seq[tuple[session, intent, item, grant: string]] =
+  ## Restores the state and returns what a session refers to and the host
+  ## could not restore. A host reads every state it wrote, so no count of
+  ## the state is bounded here.
   # The state is this host's own file and grows with its sessions' history,
   # so the bound of a frame does not apply to it.
   let v = decodeRecord(readFile(h.statePath).toBytes, maxBytes = high(int))
-  for e in asArray(v.field("sessions"), "sessions", MaxSessionsPerUser * 64):
+  let version = v.field("version")
+  if not version.isNil and asUInt(version, "version") > StateVersion:
+    refuse(arMalformed, "the state was written by a later host")
+  for e in asArray(v.field("sessions"), "sessions", high(int)):
     var s = Session(id: asText(e.field("id"), "id"),
       provider: asText(e.field("provider"), "provider"),
       secretDigest: asDigest(e.field("secret"), "secret"),
@@ -371,16 +393,20 @@ proc loadState(h: Host) =
         # An item whose stored bytes are gone or do not match is not
         # restored: delivering it refuses, and the host does not re-read
         # the path to make up for it.
+        var restored = false
         try:
           let item = decodeContextItem(
             readFile(h.contextDir / hex).toBytes)
           if contextItemId(item).hex == hex and item.sessionId == s.id:
             s.items[asText(it.field("grant"), "grant")] = hex
             h.contextItems[hex] = item
+            restored = true
         except AgentRefusal, IOError, OSError:
           discard
+        if not restored:
+          result.add (s.id, "", hex, asText(it.field("grant"), "grant"))
     h.sessions[s.id] = s
-  for e in asArray(v.field("workspaces"), "workspaces", 1 shl 16):
+  for e in asArray(v.field("workspaces"), "workspaces", high(int)):
     let w = Workspace(id: asText(e.field("id"), "id"),
       sessionId: asText(e.field("session"), "session"),
       package: asText(e.field("package"), "package"),
@@ -399,10 +425,42 @@ proc loadState(h: Host) =
     for hex in s.intents:
       if h.intentsById.hasKey(hex):
         known.incl hex
+      else:
+        result.add (s.id, hex, "", "")
     s.intents = known
-  for p in asArray(v.field("admitted"), "admitted", 1024):
+  for p in asArray(v.field("admitted"), "admitted", high(int)):
     h.admitted.incl asText(p, "provider")
   h.counter = int(asUInt(v.field("counter"), "counter"))
+
+proc dropContextItems(h: Host; s: Session; only = "") =
+  ## Forget a session's captured items (all, or the one of grant `only`)
+  ## once nothing may receive them: the session ended or the grant was
+  ## revoked. Best effort on disk, like every withdrawal.
+  var gone: seq[string]
+  for g, hex in s.items:
+    if only.len == 0 or g == only:
+      gone.add g
+  for g in gone:
+    let hex = s.items[g]
+    s.items.del g
+    h.contextItems.del hex
+    if h.contextDir.len > 0:
+      try: removeFile(h.contextDir / hex)
+      except OSError: discard
+
+proc replayRevocations(h: Host) =
+  ## A revocation takes effect even when the state cannot be saved, so the
+  ## state may be older than one the log holds. Grants are fixed at a
+  ## session's creation, so applying a revocation again changes nothing.
+  for r in h.audit.records:
+    if r.family != "session" or r.decision != "revoke" or
+        not h.sessions.hasKey(r.sessionId):
+      continue
+    let s = h.sessions[r.sessionId]
+    if r.kind == "revoke" and s.state != ssClosed:
+      s.state = ssRevoked
+    elif r.kind == "revoke-grant":
+      s.grants.keepItIf($it != r.grant)
 
 proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
               clock: Clock = systemClock; statePath = ""): Host =
@@ -422,7 +480,23 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
   if randomBytes(result.bootKey) != result.bootKey.len:
     raise newException(OSError, "system random source failed")
   if statePath.len > 0 and fileExists(statePath):
-    result.loadState()
+    let missing = result.loadState()
+    result.replayRevocations()
+    for s in result.sessions.values:
+      # What a session may no longer receive is not kept for it.
+      let live = s.state in {ssActive, ssSuspended} and clock() < s.expiresAt
+      for grant in toSeq(s.items.keys):
+        if not live or s.grants.allIt($it != grant):
+          result.dropContextItems(s, only = grant)
+    for lost in missing:
+      let s = result.sessions[lost.session]
+      if lost.item.len > 0 and (s.state notin {ssActive, ssSuspended} or
+          clock() >= s.expiresAt or s.grants.allIt($it != lost.grant)):
+        continue # dropped on purpose, when the session or the grant ended
+      discard result.audit.appendWithdrawal(AuditRecord(time: clock(),
+        sessionId: s.id, provider: s.provider,
+        family: "session", kind: "restart", decision: "not-restored",
+        intentId: lost.intent, grant: lost.grant, resultDigest: lost.item))
     for id, s in result.sessions:
       if s.state == ssActive:
         s.state = ssSuspended
@@ -431,7 +505,10 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
         discard result.audit.appendWithdrawal(AuditRecord(time: clock(),
           sessionId: id, provider: s.provider, family: "session",
           kind: "restart", decision: "recover"))
-    result.persistBestEffort()
+    # A record that is still owed exists only in memory. Until it is
+    # written, the state keeps naming what could not be restored.
+    if not result.audit.owes:
+      result.persistBestEffort()
 
 proc newConnection*(channel: AgentChannel): Connection =
   Connection(channel: channel)
@@ -474,6 +551,26 @@ proc recordWithdrawal(h: Host; conn: Connection; family, kind,
     sessionId: sid, provider: provider, family: family, kind: kind,
     decision: decision, reason: reason, planId: plan, grant: grant))
 
+template forSession(conn: Connection; sid: string; body: untyped) =
+  ## Run `body`, which records what the consent surface did to session
+  ## `sid`: its connection is attached to none, and a record names one.
+  let attachedTo = conn.sessionId
+  conn.sessionId = sid
+  try:
+    body
+  finally:
+    conn.sessionId = attachedTo
+
+proc recordUndone(h: Host; conn: Connection; sessionId, family, kind: string;
+                  intent = ""; grant = "") =
+  ## Record that a change the log already holds was taken back, because the
+  ## host could not save it.
+  let provider =
+    if h.sessions.hasKey(sessionId): h.sessions[sessionId].provider else: ""
+  discard h.audit.appendWithdrawal(AuditRecord(time: h.clock(),
+    sessionId: sessionId, provider: provider, family: family, kind: kind,
+    decision: "undone", reason: "not saved", intentId: intent, grant: grant))
+
 template audited(h: Host; conn: Connection; family, kind: string;
                  body: untyped): untyped =
   ## Run `body`; a refusal it raises is recorded before it propagates, so
@@ -493,22 +590,6 @@ proc requireChannel(conn: Connection; ch: AgentChannel; what: string) =
   if conn.channel != ch:
     refuse(arWrongChannel, what & " is only accepted on the " & $ch &
       " channel")
-
-proc dropContextItems(h: Host; s: Session; only = "") =
-  ## Forget a session's captured items (all, or the one of grant `only`)
-  ## once nothing may receive them: the session ended or the grant was
-  ## revoked. Best effort on disk, like every withdrawal.
-  var gone: seq[string]
-  for g, hex in s.items:
-    if only.len == 0 or g == only:
-      gone.add g
-  for g in gone:
-    let hex = s.items[g]
-    s.items.del g
-    h.contextItems.del hex
-    if h.contextDir.len > 0:
-      try: removeFile(h.contextDir / hex)
-      except OSError: discard
 
 proc expireIfDue(h: Host; s: Session) =
   ## At its expiry a session closes from any non-terminal state.
@@ -603,10 +684,13 @@ proc admitProvider*(h: Host; conn: Connection; provider: string;
     conn.requireChannel(chConsent, "provider admission")
     if not isIdentifier(provider):
       refuse(arMalformed, "provider name " & provider.escape)
-    h.admitted.incl provider
     discard h.record(conn, "session", "admit", "admit", grant = provider,
                      resultDigest = conformanceEvidence.hex)
-    h.persist()
+    let known = provider in h.admitted
+    h.admitted.incl provider
+    h.persistOrUndo:
+      h.recordUndone(conn, "", "session", "admit", grant = provider)
+      if not known: h.admitted.excl provider
 
 proc isAdmitted*(h: Host; provider: string): bool = provider in h.admitted
 
@@ -639,13 +723,22 @@ proc createSession*(h: Host; conn: Connection; provider: string;
       secretDigest: secretDigestOf(secret), state: ssActive,
       grants: sortedUnique(grants), expiresAt: h.clock() + lifetimeSeconds,
       desktop: conn.desktop)
-    let saved = conn.sessionId
-    conn.sessionId = sid
-    for g in sortedUnique(grants):
-      discard h.record(conn, "session", "create", "grant", grant = $g)
-    discard h.record(conn, "session", "create", "allowed")
-    conn.sessionId = saved
-    h.persist()
+    var logged = false
+    try:
+      conn.forSession(sid):
+        for g in sortedUnique(grants):
+          discard h.record(conn, "session", "create", "grant", grant = $g)
+          logged = true
+        discard h.record(conn, "session", "create", "allowed")
+    except AgentRefusal, IOError, OSError:
+      # A session the log does not hold was never created.
+      if logged:
+        h.recordUndone(conn, sid, "session", "create")
+      h.sessions.del sid
+      raise
+    h.persistOrUndo:
+      h.recordUndone(conn, sid, "session", "create")
+      h.sessions.del sid
     (sid, secret)
 
 proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
@@ -681,12 +774,21 @@ proc captureIntent*(h: Host; conn: Connection; sessionId, text: string;
     let iid = intentId(intent).hex
     # Recorded first: an intent the log cannot take is refused, and must
     # not reach the provider when it next attaches.
-    discard h.record(conn, "intent", "capture", "allowed", intent = iid)
+    conn.forSession(sessionId):
+      discard h.record(conn, "intent", "capture", "allowed", intent = iid)
+    let (known, last, planned) = (iid in s.intents, s.lastIntent,
+                                  s.plannedSinceIntent)
     s.intents.incl iid
     s.lastIntent = iid
     s.plannedSinceIntent = false
     h.intentsById[iid] = intent
-    h.persist()
+    h.persistOrUndo:
+      h.recordUndone(conn, sessionId, "intent", "capture", intent = iid)
+      s.lastIntent = last
+      s.plannedSinceIntent = planned
+      if not known:
+        s.intents.excl iid
+        h.intentsById.del iid
     h.emit(sessionId, HostEvent(kind: heIntentCaptured,
                                 intent: intentId(intent), text: text,
                                 context: intent.contextItems))
@@ -736,12 +838,18 @@ proc captureContextFile*(h: Host; conn: Connection; sessionId, path: string;
                            digest: id(ContextBytesContext, bytes),
                            capturedAt: h.clock(), bytes: @bytes)
     let hex = contextItemId(item).hex
-    discard h.record(conn, "context", "capture", "allowed", grant = $grant,
-                     resultDigest = item.digest.hex)
-    h.storeContextItem(hex, item)
+    conn.forSession(sessionId):
+      discard h.record(conn, "context", "capture", "allowed", grant = $grant,
+                       resultDigest = item.digest.hex)
     s.items[$grant] = hex
     h.contextItems[hex] = item
-    h.persist()
+    try:
+      h.storeContextItem(hex, item)
+      h.persist()
+    except IOError, OSError:
+      h.recordUndone(conn, sessionId, "context", "capture", grant = $grant)
+      h.dropContextItems(s, only = $grant)
+      refuse(arOperationFailed, "the host could not save the change")
     item
 
 proc contextItemOf*(h: Host; sessionId: string; grant: Grant): string =
@@ -805,11 +913,9 @@ proc captureFeedback*(h: Host; conn: Connection; sessionId,
   ## anything: it is an intent, and an intent executes nothing.
   h.audited(conn, "intent", "feedback"):
     let intent = h.captureIntent(conn, sessionId, text)
-    let saved = conn.sessionId
-    conn.sessionId = sessionId
-    discard h.record(conn, "intent", "feedback", "feedback",
-                     plan = planIdHex, intent = intentId(intent).hex)
-    conn.sessionId = saved
+    conn.forSession(sessionId):
+      discard h.record(conn, "intent", "feedback", "feedback",
+                       plan = planIdHex, intent = intentId(intent).hex)
     intent
 
 proc cancelRunning(h: Host; conn: Connection; sessionId, why: string;
@@ -838,8 +944,9 @@ proc revokeGrant*(h: Host; conn: Connection; sessionId: string; g: Grant) =
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
-    h.recordWithdrawal(conn, "session", "revoke-grant", "revoke",
-                       grant = $g)
+    conn.forSession(sessionId):
+      h.recordWithdrawal(conn, "session", "revoke-grant", "revoke",
+                         grant = $g)
     let i = s.grants.find(g)
     if i >= 0:
       s.grants.delete(i)
@@ -856,7 +963,8 @@ proc revokeSession*(h: Host; conn: Connection; sessionId: string) =
     if not h.sessions.hasKey(sessionId):
       refuse(arSessionUnknown, sessionId)
     let s = h.sessions[sessionId]
-    h.recordWithdrawal(conn, "session", "revoke", "revoke")
+    conn.forSession(sessionId):
+      h.recordWithdrawal(conn, "session", "revoke", "revoke")
     if s.state != ssClosed:
       s.state = ssRevoked
     h.dropContextItems(s)
@@ -954,7 +1062,7 @@ proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
       refuse(arSessionSecretMismatch, sessionId)
     if s.state in {ssActive, ssSuspended} and h.clock() >= s.expiresAt:
       h.expireIfDue(s)
-      h.persist()
+      h.persistBestEffort()
       refuse(arSessionNotLive, "session " & sessionId & " expired")
     let old = s.attachment
     if not old.isNil and old != conn and s.state == ssActive:
@@ -973,17 +1081,37 @@ proc attach*(h: Host; conn: Connection; sessionId, secret: string) =
       old.sessionId = ""
       if not old.closer.isNil:
         old.closer()
-    if s.state == ssSuspended:
-      s.state = ssActive
+    template detachAgain() =
+      # As if the connection had been lost at once: a live session waits for
+      # another attachment, and this connection may try again.
+      if s.state == ssActive:
+        conn.sessionId = sessionId
+        h.recordWithdrawal(conn, "session", "attach", "suspend",
+                           reason = "the attachment did not complete")
+        s.state = ssSuspended
+        h.bumpEpoch(s)
+      s.attachment = nil
+      conn.sessionId = ""
+    try:
+      if s.state == ssSuspended:
+        # Active only once that is recorded: a refused attempt must not
+        # cost a second record, which may use the audit reserve.
+        conn.sessionId = sessionId
+        discard h.record(conn, "session", "attach", "recover")
+        s.state = ssActive
+      discard h.requireLive(sessionId)
       conn.sessionId = sessionId
-      discard h.record(conn, "session", "attach", "recover")
-    discard h.requireLive(sessionId)
-    conn.sessionId = sessionId
-    inc s.attachGen
-    s.attachment = conn
-    discard h.record(conn, "session", "attach", "allowed",
-                     reason = "attachment " & $s.attachGen)
-    h.persist()
+      inc s.attachGen
+      s.attachment = conn
+      discard h.record(conn, "session", "attach", "allowed",
+                       reason = "attachment " & $s.attachGen)
+      h.persist()
+    except AgentRefusal:
+      detachAgain()
+      raise
+    except IOError, OSError:
+      detachAgain()
+      refuse(arOperationFailed, "the host could not save the change")
 
 proc attachedIntents*(h: Host; conn: Connection): seq[Intent] =
   ## What a provider that just attached learns of its session: the intents,
@@ -1058,13 +1186,11 @@ proc approvePlan*(h: Host; conn: Connection; planIdHex: string;
       operations: p.approvalRequired, epoch: s.epoch, issuedAt: now,
       expiresAt: min(now + lifetimeSeconds, s.expiresAt))
     a.mac = h.approvalMac(a)
+    conn.forSession(s.id):
+      discard h.record(conn, "approval", "approve", "approve",
+                       plan = planIdHex, intent = p.plan.intentId.hex,
+                       approval = a.approvalId)
     h.approvals[a.approvalId] = a
-    let saved = conn.sessionId
-    conn.sessionId = s.id
-    discard h.record(conn, "approval", "approve", "approve",
-                     plan = planIdHex, intent = p.plan.intentId.hex,
-                     approval = a.approvalId)
-    conn.sessionId = saved
     h.emit(s.id, HostEvent(kind: hePlanDecided, plan: p.id, approved: true,
                            approval: a.approvalId))
     a.approvalId

@@ -1,13 +1,15 @@
-"""The four tree-derived suite artifacts must never be text-merged.
+"""The tree-derived suite artifacts must never be text-merged.
 
 WHAT THIS GUARDS
 
 `repro_tests.nim`, `scripts/reprobuild-test-shape-parity.tsv`,
-`scripts/reprobuild-suite-static-case-counts.tsv` and
-`benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` are pure
-functions of the tree: `scripts/generate_test_edges.nim` and
-`scripts/reprobuild_suite_inventory.py` derive every byte of them from the
-test sources the tree contains. Their correct post-merge value is therefore a
+`scripts/reprobuild-suite-static-case-counts.tsv`,
+`benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` and
+`benchmarks/reports/ct-test-surface-addressability.json` are functions of the
+tree: `scripts/generate_test_edges.nim`,
+`scripts/reprobuild_suite_inventory.py` and
+`scripts/ct_test_surface_addressability.py` derive them from the test sources
+the tree contains; the last one also records which `ct-test` build measured them. Their correct post-merge value is therefore a
 function of the MERGED TREE and not of the two edits, so a three-way text
 merge of them produces a document no generator ever emitted.
 
@@ -26,7 +28,7 @@ and that is the point -- a wrong value reaches a shared branch with nothing at
 the merge to notice it, and surfaces later as a gate failure attributed to
 whoever branched next.
 
-`.gitattributes` marks all four `-merge`, so git refuses instead of guessing.
+`.gitattributes` marks all of them `-merge`, so git refuses instead of guessing.
 This file pins that the refusal is real and that the mark is on every
 artifact that needs it.
 
@@ -69,6 +71,15 @@ inventory = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = inventory
 SPEC.loader.exec_module(inventory)
 
+SURFACE_PATH = REPO_ROOT / "scripts" / "ct_test_surface_addressability.py"
+SURFACE_SPEC = importlib.util.spec_from_file_location(
+    "ct_test_surface_addressability", SURFACE_PATH
+)
+assert SURFACE_SPEC is not None and SURFACE_SPEC.loader is not None
+surface = importlib.util.module_from_spec(SURFACE_SPEC)
+sys.modules[SURFACE_SPEC.name] = surface
+SURFACE_SPEC.loader.exec_module(surface)
+
 
 EDGE_GENERATOR = REPO_ROOT / "scripts" / "generate_test_edges.nim"
 GITATTRIBUTES = REPO_ROOT / ".gitattributes"
@@ -110,9 +121,13 @@ def declared_generated_artifacts():
 
     DERIVED, never listed. A hand-maintained list beside a hand-maintained
     `.gitattributes` is two copies of the same fact and no way to notice they
-    have parted; this reads one of them out of the Python generator's own path
-    constants and the other out of the Nim generator's `const` block, so a
-    fifth artifact cannot be added without this test seeing it.
+    have parted; this reads the paths out of the Python generators' own
+    constants and the Nim generator's `const` block, so an artifact one of
+    these generators gains cannot arrive without this test seeing it.
+
+    `surface.MARKDOWN_RELATIVE` is left out on purpose: people write the prose
+    around its generated block, so a regeneration does not resolve a conflict
+    in it, and the push-time `--check` refuses a blended block.
     """
     nim = EDGE_GENERATOR.read_text(encoding="utf-8")
     from_nim = set()
@@ -127,6 +142,7 @@ def declared_generated_artifacts():
         inventory.SOURCE_INVENTORY_PATH.as_posix(),
         inventory.STATIC_CASE_COUNTS_PATH.as_posix(),
         inventory.SHAPE_PARITY_PATH.as_posix(),
+        surface.ARTIFACT_RELATIVE.as_posix(),
     }
     return from_nim | from_python
 
@@ -551,14 +567,14 @@ class MarkedArtifactSetTests(unittest.TestCase):
     """The mark is on every generated artifact, and on nothing else."""
 
     def test_every_artifact_the_generators_write_is_marked_unmergeable(self):
-        """A fifth generated artifact cannot arrive unprotected.
+        """A new generated artifact cannot arrive unprotected.
 
         The set is read from the generators' own path constants, so this is not
         a second list to keep in step -- it is the first list, asked of the code
         that owns it.
         """
         declared = declared_generated_artifacts()
-        self.assertEqual(len(declared), 4, sorted(declared))
+        self.assertEqual(len(declared), 5, sorted(declared))
         missing = sorted(declared - marked_unmergeable())
         self.assertEqual(
             missing,
@@ -607,7 +623,7 @@ class MarkedArtifactSetTests(unittest.TestCase):
 class ResolutionPathTests(unittest.TestCase):
     """A guaranteed conflict needs a one-command remedy, or it is a tax."""
 
-    def test_the_justfile_regenerates_all_four_artifacts(self):
+    def test_the_justfile_regenerates_every_marked_artifact(self):
         """Wiring asserted at the call site. A remedy nothing offers is advice."""
         justfile = (REPO_ROOT / "Justfile").read_text(encoding="utf-8")
         self.assertIn(f"\n{REGEN_RECIPE}:\n", justfile)
@@ -616,11 +632,18 @@ class ResolutionPathTests(unittest.TestCase):
         self.assertIn(inventory.SHAPE_PARITY_REGENERATE_COMMAND, recipe)
         self.assertIn("--write-static-case-counts", recipe)
         self.assertIn("--write-inventory-sources", recipe)
+        self.assertIn(surface.REGENERATE_COMMAND, recipe)
         # The edge generator must run FIRST: both inventory writers read the
         # repro_tests.nim it produces.
         self.assertLess(
             recipe.index(inventory.SHAPE_PARITY_REGENERATE_COMMAND),
             recipe.index("--write-static-case-counts"),
+        )
+        # The surface ledger comes LAST: it refuses to measure against a stale
+        # inventory.
+        self.assertLess(
+            recipe.index("--write-inventory-sources"),
+            recipe.index(surface.REGENERATE_COMMAND),
         )
 
     def test_the_attributes_file_names_that_recipe(self):

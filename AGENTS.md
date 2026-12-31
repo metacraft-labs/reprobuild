@@ -62,10 +62,11 @@
   sibling pin files.
 - JSON may be emitted for inspection and benchmark output, but it must not be
   used as an on-disk source of truth.
-- The four tree-derived suite artifacts — `repro_tests.nim`,
+- The five tree-derived suite artifacts — `repro_tests.nim`,
   `scripts/reprobuild-test-shape-parity.tsv`,
-  `scripts/reprobuild-suite-static-case-counts.tsv` and
-  `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` — are
+  `scripts/reprobuild-suite-static-case-counts.tsv`,
+  `benchmarks/reports/reprobuild-suite-m0-inventory-sources.json` and
+  `benchmarks/reports/ct-test-surface-addressability.json` — are
   `-merge` in `.gitattributes`. When a merge, rebase or cherry-pick leaves one
   of them unmerged, run `just regen-suite-artifacts` and `git add` the result.
   Never pick a side, never hand-edit, and never reach for `-X ours`/`-X theirs`
