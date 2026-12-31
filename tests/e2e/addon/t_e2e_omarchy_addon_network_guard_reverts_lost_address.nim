@@ -68,6 +68,10 @@ type Bed = ref object
   step: StepFn
   n: int
 
+const PlantedActiveUnit = "active-units\trepro-addon-planted-left-active.service\tactive"
+  ## A fingerprint record no guest has: a unit that is not boot-only,
+  ## active (the record form ``fingerprint.nim`` writes for active units).
+
 proc g(b: Bed): Guest = b.nb.om
 proc mux(b: Bed; s: string; t = 600): ExecOut = b.nb.muxExec(s, t)
 
@@ -155,6 +159,13 @@ proc reverted(b: Bed; c, reasonHas: string; undo: proc() = nil) =
   let id = identityReport(b.fA, f, @RebootVariance)
   b.step("(" & c & ") the fingerprint equals the previous generation's",
          id.ok, id.text)
+  # Negative control of the comparison itself: the boot variance excuses
+  # the boot-confirm unit only. A unit that is not boot-only, left active
+  # after the revert, is still a difference.
+  let planted = identityReport(b.fA, f & "\n" & PlantedActiveUnit,
+                               @RebootVariance)
+  b.step("(" & c & ") a unit left active after the revert is still a " &
+         "difference", not planted.ok, planted.text)
   b.rbA = rb.len
   b.rbSeen = rb
 
