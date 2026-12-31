@@ -75,8 +75,8 @@ const M9_5GraduatedTools = @[
   LinuxSliceExpectation(tool: "cabal", versionPrefix: "3.16.1.0",
     expectedUrlMarker: "cabal-install-3.16.1.0-x86_64-linux-deb10.tar.xz",
     expectedBinSubstring: "cabal"),
-  LinuxSliceExpectation(tool: "node", versionPrefix: "24.16.0",
-    expectedUrlMarker: "node-v24.16.0-linux-x64.tar.xz",
+  LinuxSliceExpectation(tool: "node", versionPrefix: "24.24.0",
+    expectedUrlMarker: "node-v24.24.0-linux-x64.tar.xz",
     expectedBinSubstring: "node"),
   # zig carries the Linux slice for BOTH 0.16.0 and 0.13.0 versions.
   LinuxSliceExpectation(tool: "zig", versionPrefix: "0.16.0",

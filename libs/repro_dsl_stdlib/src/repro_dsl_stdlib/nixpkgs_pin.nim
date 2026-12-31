@@ -27,7 +27,9 @@
 ## ABI reason documented both in that file and in the audit's exemption list.
 ## Diverging is meant to be possible; it is meant to be *deliberate and
 ## visible*, which a literal in the entry alongside a comment achieves and a
-## silently stale copy of a shared string does not.
+## silently stale copy of a shared string does not. ``NodeNixpkgsRev`` below is
+## the one divergence shared by several entries (``node``, ``npm``, ``npx``),
+## so it is named here once rather than pasted into each of them.
 
 const
   CanonicalNixpkgsRev* = "addf7cf5f383a3101ecfba091b98d0a1263dc9b8"
@@ -36,3 +38,19 @@ const
 
   CanonicalNixpkgsNarHash* = "sha256-hM20uyap1a0M9d344I692r+ik4gTMyj60cQWO+hAYP8="
     ## The NAR hash of the tree at ``CanonicalNixpkgsRev``. Bump with the rev.
+
+  NodeNixpkgsRev* = "505a3d0ea1cff0c36bfe65abd7497257969d9071"
+    ## The nixpkgs commit (nixos-26.05) the ``nixpkgs#nodejs`` arms of
+    ## ``node``, ``npm`` and ``npx`` resolve against instead of
+    ## ``CanonicalNixpkgsRev``. At this commit ``nodejs`` is 24.22.3, built
+    ## with brotli 1.2.1; the canonical pin's ``nodejs`` is 22.21.1, built
+    ## with brotli 1.1.0. The three packages are listed in the audit's
+    ## ``CanonicalPinExemptions``.
+    ##
+    ## REMOVE this pin, and the three exemptions, when ``CanonicalNixpkgsRev``
+    ## moves to a commit whose ``nodejs`` is built with brotli 1.2.1 or newer:
+    ## the three arms then go back to ``CanonicalNixpkgsRev``.
+
+  NodeNixpkgsNarHash* = "sha256-e0jogXX42wvpUDI79vi/0GgBs1K/xAJu6daHdp/55ac="
+    ## The NAR hash of the tree at ``NodeNixpkgsRev``. Bump with the rev,
+    ## and remove with it.

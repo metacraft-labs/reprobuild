@@ -2,7 +2,7 @@
   "dependency_closure": [
     {"distro": "linux-graphics", "name": "libpng16-16", "snapshot": "ubuntu/jammy/20250507T000000Z"},
     {"distro": "linux-graphics", "name": "zlib1g", "snapshot": "ubuntu/jammy/20221017T000000Z"},
-    {"distro": "linux-graphics", "name": "libbrotli1", "snapshot": "ubuntu/jammy/20220422T000000Z"}
+    {"distro": "linux-graphics", "name": "libbrotli1", "snapshot": "ubuntu/jammy/20261101T000000Z"}
   ],
   "format_version": 1,
   "linux_version_banner": "libfreetype.so.6",

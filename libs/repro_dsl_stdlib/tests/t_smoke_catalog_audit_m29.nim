@@ -137,6 +137,15 @@ const CanonicalPinExemptions = [
   # anticipates: a single coherent snapshot for the rest of the catalog,
   # with this one ABI-driven divergence documented + exempted explicitly.
   "accountsservice",
+  # ``node``, ``npm`` and ``npx`` resolve ``nixpkgs#nodejs`` at
+  # ``NodeNixpkgsRev`` (nixos-26.05), whose ``nodejs`` is built with brotli
+  # 1.2.1; the canonical rev's is built with 1.1.0. They reference the shared
+  # ``NodeNixpkgsRev`` const rather than literals. Remove these three when
+  # ``CanonicalNixpkgsRev`` moves to a commit whose ``nodejs`` is built with
+  # brotli 1.2.1 or newer (see ``nixpkgs_pin``).
+  "node",
+  "npm",
+  "npx",
   # ``nim`` is no longer here. From 2026-11-24 it was pinned to the snapshot
   # that carries Nim 2.2.10 (the operator's decision for recipe compilation),
   # and that snapshot's Nim wrapper built every C unit with ITS gcc and glibc,
@@ -246,15 +255,36 @@ suite "M29 Part B — catalog audit":
     # through the shared const", i.e. has someone re-introduced a literal.
     # A pasted literal is the regression; catching it early is what keeps the
     # guarantee structural rather than conventional.
+    var nodePinned = 0
     for entry in catalogFiles():
       let body = readCatalogLiterals(entry.path)
       if "\"nixpkgs#" notin body:
         # Local expression (stylus-style) — skip the rev pin check.
         continue
+      if entry.name in ["node", "npm", "npx"]:
+        # Their exemption holds only while each of them goes through
+        # ``NodeNixpkgsRev``; one that fell back to a literal or to the
+        # canonical rev would leave the exemption covering nothing.
+        checkpoint "entry: " & entry.name & " (" & entry.path & ")"
+        check entry.name in CanonicalPinExemptions
+        check "nixpkgsRev = NodeNixpkgsRev" in body
+        check "nixpkgsNarHash = NodeNixpkgsNarHash" in body
+        check "nixpkgsRev = CanonicalNixpkgsRev" notin body
+        check "nixpkgsRev = \"" notin body
+        # Node's Windows archives (zip and 7z) keep node.exe, npm.cmd and
+        # npx.cmd at their root and have no ``bin/`` directory, so a Windows
+        # arm that names a ``bin/`` executable can never be realized.
+        for arm in body.split("tarball url")[1 .. ^1]:
+          if "os = \"windows\"" in arm:
+            checkpoint "windows arm: " & arm.strip().splitLines()[0]
+            check "Path = \"bin/" notin arm
+            check "Executable = \"bin/" notin arm
+        inc nodePinned
       if entry.name in CanonicalPinExemptions:
         # Graduated per-package pin (see CanonicalPinExemptions) — a
-        # documented, ABI-driven divergence from the coherent snapshot. These
-        # write their own literals on purpose, so they are exempt from the
+        # documented divergence from the coherent snapshot. These write their
+        # own literals, or reference a pin of their own (``NodeNixpkgsRev``,
+        # checked above), so they are exempt from the
         # must-reference-the-const rule too.
         continue
       checkpoint "entry: " & entry.name & " (" & entry.path & ")"
@@ -265,6 +295,7 @@ suite "M29 Part B — catalog audit":
       # exactly the failure this suite exists to prevent.
       check "nixpkgsRev = \"" & CanonicalNixpkgsRev & "\"" notin body
       check "nixpkgsNarHash = \"" & CanonicalNixpkgsNarHash & "\"" notin body
+    check nodePinned == 3
 
   test "the shared pin module holds well-formed values":
     # Cheap shape check on the single declaration everything now depends on.
@@ -273,6 +304,9 @@ suite "M29 Part B — catalog audit":
     check CanonicalNixpkgsRev.len == 40
     check CanonicalNixpkgsRev.allCharsInSet(HexDigits)
     check CanonicalNixpkgsNarHash.startsWith("sha256-")
+    check NodeNixpkgsRev.len == 40
+    check NodeNixpkgsRev.allCharsInSet(HexDigits)
+    check NodeNixpkgsNarHash.startsWith("sha256-")
 
   test "no duplicate catalog entries (case-folded basename)":
     var seen: seq[string] = @[]

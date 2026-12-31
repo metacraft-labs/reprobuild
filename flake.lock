@@ -2218,6 +2218,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-node": {
+      "locked": {
+        "lastModified": 1798352416,
+        "narHash": "sha256-e0jogXX42wvpUDI79vi/0GgBs1K/xAJu6daHdp/55ac=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "505a3d0ea1cff0c36bfe65abd7497257969d9071",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "505a3d0ea1cff0c36bfe65abd7497257969d9071",
+        "type": "github"
+      }
+    },
     "nixpkgs-unstable": {
       "locked": {
         "lastModified": 1777954456,
@@ -2606,6 +2622,7 @@
           "nixos-modules",
           "nixpkgs-unstable"
         ],
+        "nixpkgs-node": "nixpkgs-node",
         "reprobuild-brew-packages-src": "reprobuild-brew-packages-src",
         "reprobuild-ct-test-runner-src": "reprobuild-ct-test-runner-src",
         "reprobuild-nix-packages-src": "reprobuild-nix-packages-src",

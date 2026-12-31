@@ -70,9 +70,12 @@ import repro_dsl_stdlib/nixpkgs_pin
 
 package npm:
   provisioning:
+    # Node's own nixpkgs pin (``NodeNixpkgsRev``), not the canonical one.
+    # Back to ``CanonicalNixpkgsRev`` when that pin's ``nodejs`` is built
+    # with brotli 1.2.1 or newer (see ``nixpkgs_pin``).
     nixPackage "nixpkgs#nodejs", executablePath = "bin/npm",
-      nixpkgsRev = CanonicalNixpkgsRev,
-      nixpkgsNarHash = CanonicalNixpkgsNarHash
+      nixpkgsRev = NodeNixpkgsRev,
+      nixpkgsNarHash = NodeNixpkgsNarHash
     # Windows: npm ships as part of the Node.js zip from ScoopInstaller/
     # Main's `nodejs` app; npm.cmd lives at the prefix root alongside
     # node.exe. The same stanza node.nim and npx.nim carry — without it a
@@ -88,22 +91,22 @@ package npm:
     # at the same URL); the only difference is ``executablePath`` which
     # picks the ``npm`` / ``npm.cmd`` shim out of the shared archive.
     # Same shape as npx.nim. Sha256 + URL come from
-    # https://nodejs.org/dist/v24.16.0/SHASUMS256.txt.
+    # https://nodejs.org/dist/v24.24.0/SHASUMS256.txt.
     # ``version`` is npm's, not Node's: a ``uses "npm >=10"`` ranges over
-    # npm. 11.13.0 is read from ``lib/node_modules/npm/package.json``
+    # npm. 11.21.3 is read from ``lib/node_modules/npm/package.json``
     # (``node_modules/npm/package.json`` in the zip) of each pinned archive.
-    tarball url = "https://nodejs.org/dist/v24.16.0/node-v24.16.0-win-x64.zip",
-      sha256 = "edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56",
+    tarball url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-x64.zip",
+      sha256 = "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
       archiveType = "zip",
       stripComponents = 1,
       executablePath = "npm.cmd",
-      version = "11.13.0",
-      packageId = "node@24.16.0",
+      version = "11.21.3",
+      packageId = "node@24.24.0",
       cpu = "x86_64",
       os = "windows",
-      lockIdentity = "tarball:node@24.16.0:sha256:edaca9bd58ec8e92037dac4e877d52f6b8f430b81c18b57e264b4e2fb111cd56"
-    tarball url = "https://nodejs.org/dist/v24.16.0/node-v24.16.0-linux-x64.tar.xz",
-      sha256 = "d804845d34eddc21dc1092b519d643ef40b1f58ec5dec5c22b1f4bd8fabde6c9",
+      lockIdentity = "tarball:node@24.24.0:sha256:97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc"
+    tarball url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
+      sha256 = "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
       archiveType = "tar.xz",
       stripComponents = 1,
       executablePath = "lib/node_modules/npm/bin/npm-cli.js",
@@ -113,13 +116,13 @@ package npm:
       prune = "lib/node_modules/npm/bin/npm.cmd",
       prune = "lib/node_modules/npm/bin/npx",
       prune = "lib/node_modules/npm/bin/npx.cmd",
-      version = "11.13.0",
-      packageId = "node@24.16.0",
+      version = "11.21.3",
+      packageId = "node@24.24.0",
       cpu = "x86_64",
       os = "linux",
-      lockIdentity = "tarball:node@24.16.0:sha256:d804845d34eddc21dc1092b519d643ef40b1f58ec5dec5c22b1f4bd8fabde6c9"
-    tarball url = "https://nodejs.org/dist/v24.16.0/node-v24.16.0-darwin-arm64.tar.gz",
-      sha256 = "39189dab4eeb15706c424af0ac08a3044c9e48f7db12a7d77f6b7aafc7dd5df6",
+      lockIdentity = "tarball:node@24.24.0:sha256:e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
+    tarball url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz",
+      sha256 = "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
       archiveType = "tar.gz",
       stripComponents = 1,
       executablePath = "lib/node_modules/npm/bin/npm-cli.js",
@@ -129,13 +132,13 @@ package npm:
       prune = "lib/node_modules/npm/bin/npm.cmd",
       prune = "lib/node_modules/npm/bin/npx",
       prune = "lib/node_modules/npm/bin/npx.cmd",
-      version = "11.13.0",
-      packageId = "node@24.16.0",
+      version = "11.21.3",
+      packageId = "node@24.24.0",
       cpu = "aarch64",
       os = "macos",
-      lockIdentity = "tarball:node@24.16.0:sha256:39189dab4eeb15706c424af0ac08a3044c9e48f7db12a7d77f6b7aafc7dd5df6"
-    tarball url = "https://nodejs.org/dist/v24.16.0/node-v24.16.0-darwin-x64.tar.gz",
-      sha256 = "298b4c7b3cb80765c8703e42b90324a4ece3b6634947b89e769c3c980ab55185",
+      lockIdentity = "tarball:node@24.24.0:sha256:a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+    tarball url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-x64.tar.gz",
+      sha256 = "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
       archiveType = "tar.gz",
       stripComponents = 1,
       executablePath = "lib/node_modules/npm/bin/npm-cli.js",
@@ -145,8 +148,8 @@ package npm:
       prune = "lib/node_modules/npm/bin/npm.cmd",
       prune = "lib/node_modules/npm/bin/npx",
       prune = "lib/node_modules/npm/bin/npx.cmd",
-      version = "11.13.0",
-      packageId = "node@24.16.0",
+      version = "11.21.3",
+      packageId = "node@24.24.0",
       cpu = "x86_64",
       os = "macos",
-      lockIdentity = "tarball:node@24.16.0:sha256:298b4c7b3cb80765c8703e42b90324a4ece3b6634947b89e769c3c980ab55185"
+      lockIdentity = "tarball:node@24.24.0:sha256:584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272"
