@@ -7,6 +7,9 @@
 import std/[os, sequtils, tempfiles, unittest]
 
 import repro_remix
+import repro_test_support/reasoned_skip
+when defined(posix):
+  from std/posix import geteuid
 import repro_remix_registry
 import ../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 
@@ -16,6 +19,11 @@ proc kid(k: PeerKeypair): Digest32 = Digest32(keyIdOf(k))
 proc bytesOf(s: string): seq[byte] = s.mapIt(byte(ord(it)))
 
 let logKey = generateKeypair()
+
+proc modesBind(): bool =
+  ## Whether a file mode keeps this process out of a directory.
+  when defined(posix): geteuid() != 0
+  else: false
 
 proc frame(t: MessageType; payload: seq[byte]): seq[byte] =
   encodeMessage(BoundaryMessage(msgType: t, intake: "i", rateKey: "k", payload: payload))
@@ -84,6 +92,101 @@ suite "Remix registry — restart and crash recovery":
     check after.treeSize > before.treeSize
     check verifyConsistency(before.treeSize, after.treeSize, before.rootHash,
       after.rootHash, reg.log.consistencyProof(int(before.treeSize), int(after.treeSize)))
+
+  test "a registrar does not start on a log it cannot list":
+    # Mode 0300: the names cannot be listed, the records open by name.
+    if not modesBind():
+      skip("needs POSIX file modes and an account that is not root")
+    else:
+      let root = createTempDir("remix-restart-", "")
+      let logDir = dirs(root).dataDir / "log"
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      defer: removeDir(root)
+      let reg = newRegistrar(dirs(root), logKey)
+      let spool = initSpool(dirs(root).spoolDir)
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      discard reg.tick()
+      let record = logDir / "000000000000"
+      let first = readFile(record)
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      setFilePermissions(logDir, {fpUserWrite, fpUserExec})
+      var refused = false
+      try:
+        let blind = newRegistrar(dirs(root), logKey)
+        discard blind.tick()
+      except CatchableError:
+        refused = true
+      finally:
+        setFilePermissions(logDir, Open)
+      check readFile(record) == first
+      check refused
+      # Control: listed again, the message is admitted after the first record.
+      let again = newRegistrar(dirs(root), logKey)
+      discard again.tick()
+      check readFile(record) == first
+      check fileExists(logDir / "000000000001")
+
+  test "a message whose record cannot be written is taken up after a restart":
+    if not modesBind():
+      skip("needs POSIX file modes and an account that is not root")
+    else:
+      let root = createTempDir("remix-restart-", "")
+      let logDir = dirs(root).dataDir / "log"
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      defer: removeDir(root)
+      let reg = newRegistrar(dirs(root), logKey)
+      let spool = initSpool(dirs(root).spoolDir)
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      discard reg.tick()
+      let signed = latestCheckpoint(root)
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      setFilePermissions(logDir, {fpUserRead, fpUserExec})
+      try:
+        # The second time too, although nothing new was delivered.
+        for _ in 1 .. 2:
+          expect CatchableError:
+            discard reg.tick()
+      finally:
+        setFilePermissions(logDir, Open)
+      check latestCheckpoint(root).treeSize == signed.treeSize
+      let again = newRegistrar(dirs(root), logKey)
+      let o = again.tick()
+      check o.len == 1
+      check o.len == 1 and o[0].admitted
+      check latestCheckpoint(root).treeSize == signed.treeSize + 1
+
+  test "a publication that cannot list the earlier checkpoints is not made":
+    if not modesBind():
+      skip("needs POSIX file modes and an account that is not root")
+    else:
+      let root = createTempDir("remix-restart-", "")
+      let cfg = dirs(root)
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      proc generations(): int =
+        for kind, path in walkDir(cfg.publishDir, checkDir = true):
+          if kind == pcDir: inc result
+      let reg = newRegistrar(cfg, logKey)
+      let spool = initSpool(cfg.spoolDir)
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      discard reg.tick()
+      let before = latestCheckpoint(root)
+      let made = generations()
+      let earlier = cfg.publishDir / expandSymlink(cfg.publishDir / "current") /
+        "v1" / "checkpoint"
+      discard spool.deliver("i", frame(mtSubmitRelease, genesis(generateKeypair())))
+      setFilePermissions(earlier, {fpUserWrite, fpUserExec})
+      try:
+        for _ in 1 .. 2: discard reg.tick()
+      finally:
+        setFilePermissions(earlier, Open)
+      check latestCheckpoint(root).treeSize == before.treeSize
+      check generations() == made
+      # Control: listed again, the next one has both checkpoints.
+      discard reg.tick()
+      check latestCheckpoint(root).treeSize == before.treeSize + 1
+      check fileExists(cfg.publishDir / "current" / "v1" / "checkpoint" /
+        $before.treeSize)
+      removeDir(root)
 
   test "a registrar that published more than once publishes and proves after a restart":
     let root = createTempDir("remix-restart-", "")

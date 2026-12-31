@@ -83,6 +83,7 @@
 
 import std/[algorithm, options, os, sequtils, strutils, tables, times]
 
+import repro_core/directory_listing
 import repro_core/host_apply_lock
 from repro_core/link_target import readSymlinkTarget
 from repro_core/paths import extendedPath
@@ -879,21 +880,24 @@ proc readStagedBootId*(stateDir: string): string =
 proc currentPathFor*(stateDir: string): string =
   stateDir / CurrentSymlinkName
 
+proc generationNumbers*(stateDir: string): seq[int] =
+  ## The number of every integer-named directory in
+  ## ``<state>/generations/``, ascending; none when that is absent. Raises
+  ## ``OSError`` when it cannot be known that these are all of them: the next
+  ## number, the boot menu and what may be removed are read from it. An entry
+  ## the system does not describe counts as a directory.
+  let root = extendedPath(generationsRoot(stateDir))
+  if not entryExists(root): return
+  for entry in listDirectory(root):
+    if entry.kind == leOther: continue
+    let n = try: parseInt(entry.name)
+            except ValueError: continue
+    if n notin result: result.add n      # `1` and `01` name one number
+  result.sort()
+
 proc highestExistingGeneration*(stateDir: string): int =
-  ## Scan ``<state>/generations/`` for integer-named directories. The
-  ## generation number is the highest integer found; ``0`` if the
-  ## directory is empty or absent.
-  result = 0
-  let root = generationsRoot(stateDir)
-  if not dirExists(extendedPath(root)): return
-  for kind, path in walkDir(extendedPath(root)):
-    if kind != pcDir: continue
-    let name = path.lastPathPart
-    try:
-      let n = parseInt(name)
-      if n > result: result = n
-    except ValueError:
-      discard
+  ## The highest number in use (``generationNumbers``); ``0`` for none.
+  for n in generationNumbers(stateDir): result = max(result, n)
 
 proc loadPreviousManifest*(stateDir: string): SystemConfigManifest =
   ## Load the most recent generation's manifest (or return the empty
@@ -902,7 +906,7 @@ proc loadPreviousManifest*(stateDir: string): SystemConfigManifest =
   if n == 0:
     return newEmptyManifest()
   let mp = generationDirFor(stateDir, n) / ManifestFileName
-  if not fileExists(extendedPath(mp)):
+  if not entryExists(extendedPath(mp)):
     return newEmptyManifest()
   let body = readFile(extendedPath(mp))
   parseManifest(body)
@@ -946,9 +950,11 @@ proc resolveApplyContext*(cfg: SystemConfig; opts: ApplyOptions): ApplyContext =
   if result.options.runtimeDir.len == 0:
     result.options.runtimeDir = defaultRuntimeDir()
   result.previousManifest = loadPreviousManifest(result.options.stateDir)
+  # Counted from the directories: the newest one may have no manifest.
   let prevN = if result.previousManifest.isEmptyManifest: 0
               else: result.previousManifest.generationNumber
-  result.nextGenerationNumber = prevN + 1
+  result.nextGenerationNumber = 1 +
+    max(prevN, highestExistingGeneration(result.options.stateDir))
   result.nextGenerationDir = generationDirFor(
     result.options.stateDir, result.nextGenerationNumber)
 
@@ -1248,7 +1254,7 @@ proc confirmStagedGeneration*(stateDir: string;
   ## generation is the one running. If no staged generation is flagged,
   ## this is a no-op. Every other outcome leaves both files as they are.
   let stagedPath = stagedNextPathFor(stateDir)
-  if not fileExists(extendedPath(stagedPath)):
+  if not entryExists(extendedPath(stagedPath)):
     return
   let raw = readFile(extendedPath(stagedPath)).strip()
   let n = try: parseInt(raw)
@@ -1257,7 +1263,7 @@ proc confirmStagedGeneration*(stateDir: string;
     removeFile(extendedPath(stagedPath))
     return
   let genDir = generationDirFor(stateDir, n)
-  if not dirExists(extendedPath(genDir)):
+  if not entryExists(extendedPath(genDir)):
     removeFile(extendedPath(stagedPath))
     return
   result.generationNumber = n
@@ -1287,6 +1293,8 @@ type
     rrkMalformed = "malformed"     ## manifest.txt exists but does not
                                     ## parse (or carries no generation
                                     ## number).
+    rrkUnreadable = "unreadable"   ## it could not be read whether the
+                                   ## generation is whole; never removed
     rrkOrphanStaged = "orphan-staged"
                                     ## staged-next records a generation
                                     ## number whose on-disk directory is
@@ -1311,13 +1319,15 @@ proc isLikelyIncompleteGenerationDir(p: string): bool =
   ## Heuristic: a "partial" generation dir is one whose ``manifest.txt``
   ## file is missing. We deliberately do NOT delete a generation that
   ## merely has a sub-tree we don't understand — only the missing
-  ## manifest tells us the apply was interrupted mid-write.
-  not fileExists(extendedPath(p / ManifestFileName))
+  ## manifest tells us the apply was interrupted mid-write. Raises
+  ## ``OSError`` when it cannot be asked whether the manifest is there.
+  not entryExists(extendedPath(p / ManifestFileName))
 
 proc isManifestParsable(path: string): bool =
-  if not fileExists(extendedPath(path)): return false
+  ## Raises ``IOError`` when the manifest cannot be read: what cannot be read
+  ## is not known to be malformed.
+  let body = readFile(extendedPath(path))
   try:
-    let body = readFile(extendedPath(path))
     let m = parseManifest(body)
     return m.generationNumber > 0
   except CatchableError:
@@ -1334,17 +1344,32 @@ proc repairPartialApply*(stateDir: string;
   ## ``dryRun = true`` reports what would be removed without touching
   ## the filesystem; the CLI ``reproos-rebuild repair --dry-run`` flag
   ## maps onto this.
+  ##
+  ## A generation whose manifest cannot be asked for or read is reported as
+  ## ``rrkUnreadable`` and stays. Raises ``OSError`` when the generations
+  ## cannot be listed.
   let root = generationsRoot(stateDir)
-  if not dirExists(extendedPath(root)):
+  if not entryExists(extendedPath(root)):
     return
-  for kind, path in walkDir(extendedPath(root)):
-    if kind != pcDir: continue
-    let name = path.lastPathPart
+  for entry in listDirectory(extendedPath(root)):
+    if entry.kind == leOther: continue
+    let path = root / entry.name
     var n: int
-    try: n = parseInt(name)
+    try: n = parseInt(entry.name)
     except ValueError: continue
     let manifestPath = path / ManifestFileName
-    if isLikelyIncompleteGenerationDir(path):
+    var incomplete, parsable = false
+    try:
+      incomplete = isLikelyIncompleteGenerationDir(path)
+      if not incomplete: parsable = isManifestParsable(manifestPath)
+    except OSError, IOError:
+      result.findings.add RepairFinding(kind: rrkUnreadable,
+        generationNumber: n, path: path,
+        detail: "manifest.txt could not be read (" &
+          getCurrentExceptionMsg().splitLines()[0].strip() &
+          "); the generation is kept")
+      continue
+    if incomplete:
       var finding = RepairFinding(kind: rrkPartial,
         generationNumber: n, path: path,
         detail: "manifest.txt missing — apply crashed mid-write")
@@ -1357,7 +1382,7 @@ proc repairPartialApply*(stateDir: string;
           finding.detail.add " (removal failed: " & e.msg & ")"
       result.findings.add finding
       continue
-    if not isManifestParsable(manifestPath):
+    if not parsable:
       var finding = RepairFinding(kind: rrkMalformed,
         generationNumber: n, path: path,
         detail: "manifest.txt failed to parse")
@@ -1372,13 +1397,15 @@ proc repairPartialApply*(stateDir: string;
   # Orphan staged-next: the staged flag references a directory that
   # vanished (e.g. operator wiped <state>/generations/<N>/ manually).
   let stagedPath = stagedNextPathFor(stateDir)
-  if fileExists(extendedPath(stagedPath)):
+  if entryExists(extendedPath(stagedPath)):
     let raw = readFile(extendedPath(stagedPath)).strip()
     let n = try: parseInt(raw) except ValueError: 0
     if n > 0:
       let genDir = generationDirFor(stateDir, n)
-      if not dirExists(extendedPath(genDir)) or
-         not fileExists(extendedPath(genDir / ManifestFileName)):
+      # A generation that cannot be asked is reported above and stays staged.
+      let gone = try: not entryExists(extendedPath(genDir / ManifestFileName))
+                 except OSError: false
+      if gone:
         var finding = RepairFinding(kind: rrkOrphanStaged,
           generationNumber: n, path: stagedPath,
           detail: "staged-next points at " & genDir &
@@ -1394,7 +1421,9 @@ proc repairPartialApply*(stateDir: string;
 
 proc readCurrentGeneration*(stateDir: string): int =
   ## Returns the confirmed-current generation number, or 0 if no
-  ## generation is currently confirmed.
+  ## generation is currently confirmed. Raises ``OSError`` or ``IOError``
+  ## when the pointer is there and cannot be read: what it names is protected
+  ## by it.
   ##
   ## ``rotateCurrentPointer`` writes ``<state>/current`` as a POSIX
   ## symlink to the generation directory on Unix and as a plain text
@@ -1405,13 +1434,12 @@ proc readCurrentGeneration*(stateDir: string): int =
   ## the link target rather than the file body.
   let curPath = currentPathFor(stateDir)
   let extPath = extendedPath(curPath)
+  if not entryExists(extPath): return 0
   var last: string
   if symlinkExists(extPath):
     # POSIX symlink: the target's last path component is the generation
     # directory name (the integer generation number).
-    let target =
-      try: readSymlinkTarget(extPath)
-      except OSError: return 0
+    let target = readSymlinkTarget(extPath)
     last = target.strip().lastPathPart
   elif fileExists(extPath):
     # Windows / symlink-fallback text file: the body is the generation
@@ -1444,7 +1472,7 @@ proc planApplyRecord*(cfg: SystemConfig;
   ## B3 P2 risk #4: lazily reaps any half-written generation
   ## directories before computing ``nextGenerationNumber`` so a prior
   ## crash mid-apply cannot leak a stale slot that biases the next
-  ## generation number.
+  ## generation number. A slot that cannot be removed keeps its number.
   # Resolve the state directory eagerly so we can take the lock against
   # the same path the rest of the pipeline writes into.
   var resolvedOpts = opts
@@ -1471,6 +1499,9 @@ proc planApplyRecord*(cfg: SystemConfig;
       ctx.nextGenerationDir = generationDirFor(
         ctx.options.stateDir, ctx.nextGenerationNumber)
       return recordGeneration(noop, ctx)
+    if entryExists(extendedPath(ctx.nextGenerationDir)):
+      raise newException(OSError, ctx.nextGenerationDir &
+        " is there already; a generation is never written over another")
     let diff = planTransitions(ctx.previousManifest, cfg)
     let applied = applyTransitions(diff, ctx, desired)
     return recordGeneration(applied, ctx)

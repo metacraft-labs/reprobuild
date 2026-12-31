@@ -16,6 +16,8 @@
 import std/[algorithm, os, strutils, tables, times]
 
 import ssz_serialization
+import repro_core/directory_listing
+from repro_core/durable_replace import replaceFileDurably
 import repro_remix
 import ../../../repro_peer_cache/src/repro_peer_cache/auth as peerAuth
 
@@ -118,6 +120,9 @@ type
     refusal*: RemixRefusal
     detail*: string
 
+  LogFault* = object of CatchableError
+    ## A record could not be written to the registrar's log.
+
   Registrar* = ref object
     cfg*: RegistrarConfig
     spool: Spool
@@ -126,6 +131,8 @@ type
     records: seq[seq[byte]]
     unplaced: seq[string]
       ## Files in the policy inbox that were reported for having no place.
+    logFault: string
+      ## Why a record could not be written; empty while the log is whole.
     refusedPolicy: seq[string]
       ## Files in a mirror's policy inbox that were reported as refused.
     policyLoaded: int
@@ -430,6 +437,19 @@ proc publish(r: Registrar) =
   # delete a generation readers may still be using.
   let genName = "gen-" & $size & "-" & $getTime().toUnix & "-" &
                 $getTime().nanosecond & "-" & $getCurrentProcessId()
+  # Earlier checkpoints and consistency proofs stay servable. Listed before
+  # anything is made: a new generation without them must not replace this one.
+  let previous = r.lastGeneration
+  var carried: seq[(string, string)]
+  if entryExists(previous):
+    let prevGen = r.cfg.publishDir / expandSymlink(previous)
+    for sub in ["v1/checkpoint", "v1/consistency", "v1/index", "v1/policy",
+                "v1/keys", "v1/owners"]:
+      if not entryExists(prevGen / sub): continue
+      for entry in listDirectory(prevGen / sub):
+        let src = prevGen / sub / entry.name
+        if entry.kind != leDirectory and not symlinkExists(src):
+          carried.add (src, sub / entry.name)
   r.genDir = r.cfg.publishDir / genName
   removeDir(r.genDir)
   createDir(r.genDir)
@@ -512,18 +532,10 @@ proc publish(r: Registrar) =
   r.publishFile("v1/index/latest", indexBytes)
   r.publishFile("v1/checkpoint/" & $size, cpBytes)
   r.publishFile("v1/checkpoint/latest", cpBytes)
-  # Earlier checkpoints and consistency proofs stay servable.
-  let previous = r.lastGeneration
-  if symlinkExists(previous):
-    let prevGen = r.cfg.publishDir / expandSymlink(previous)
-    for sub in ["v1/checkpoint", "v1/consistency", "v1/index", "v1/policy",
-                "v1/keys", "v1/owners"]:
-      if dirExists(prevGen / sub):
-        createDir(r.genDir / sub)
-        for kind, f in walkDir(prevGen / sub):
-          let dst = r.genDir / sub / f.extractFilename
-          if kind == pcFile and not fileExists(dst):
-            copyFile(f, dst)
+  for (src, rel) in carried:
+    let dst = r.genDir / rel
+    createDir(dst.parentDir)
+    if not fileExists(dst): copyFile(src, dst)
   let link = r.cfg.publishDir / ("current.tmp-" & $getCurrentProcessId())
   if symlinkExists(link): removeFile(link)
   createSymlink(genName, link)
@@ -547,11 +559,19 @@ proc reload(r: Registrar) =
   ## its namespace claims. Records were admitted before they were written,
   ## so nothing here re-validates; a record that no longer decodes is a
   ## corrupt store and stops the registrar rather than being skipped.
+  ## So is a log that cannot be listed: what follows the records it holds is
+  ## numbered from them.
   let logDir = r.cfg.dataDir / "log"
-  if not dirExists(logDir): return
+  if not entryExists(logDir): return
   var files: seq[string]
-  for kind, path in walkDir(logDir):
-    if kind == pcFile: files.add path
+  for entry in listDirectory(logDir):
+    let path = logDir / entry.name
+    # What an interrupted `replaceFileDurably` left; it is no record yet.
+    if entry.name.startsWith(".") and entry.name.endsWith(".tmp"): continue
+    if entry.kind == leUnknown:
+      raise newException(IOError, "registrar log: cannot tell what " & path &
+        " is: " & entry.reason)
+    if entry.kind == leOther and not symlinkExists(path): files.add path
   files.sort(cmp)
   for i, path in files:
     if path.extractFilename != align($i, 12, '0'):
@@ -599,10 +619,11 @@ proc reload(r: Registrar) =
           r.statements.mgetOrPut(st.subject, @[]).add pos
     else: discard
   let blobDir = r.cfg.dataDir / "blobs"
-  if dirExists(blobDir):
-    for kind, path in walkDir(blobDir):
-      let name = path.extractFilename
-      if kind != pcFile or name.endsWith(".tmp") or name.len != 64: continue
+  if entryExists(blobDir):
+    for entry in listDirectory(blobDir):
+      let name = entry.name
+      let path = blobDir / name
+      if entry.kind == leDirectory or symlinkExists(path) or name.endsWith(".tmp") or name.len != 64: continue
       var d: Digest32
       for j in 0 ..< 32: d[j] = byte(parseHexInt(name[2 * j .. 2 * j + 1]))
       r.blobSizes[d] = uint64(getFileSize(path))
@@ -611,10 +632,10 @@ proc reload(r: Registrar) =
   # The sizes signed before: whoever holds one of those checkpoints asks for
   # the proof that this log extends it, and takes its absence for a split.
   let signed = r.lastGeneration / "v1" / "checkpoint"
-  if dirExists(signed):
-    for kind, path in walkDir(signed):
-      let name = path.extractFilename
-      if kind == pcFile and name.len in 1 .. 18 and name.allCharsInSet(Digits):
+  if entryExists(signed):
+    for entry in listDirectory(signed):
+      let name = entry.name
+      if entry.kind != leDirectory and name.len in 1 .. 18 and name.allCharsInSet(Digits):
         let size = uint64(parseBiggestInt(name))
         if size > 0: r.publishedSizes.add size
     r.publishedSizes.sort
@@ -651,14 +672,27 @@ proc newRegistrar*(cfg: RegistrarConfig; logKey: PeerKeypair): Registrar =
   if reason.len > 0: result.holdBack(reason)
 
 proc appendRecord(r: Registrar; env: Envelope): uint64 =
+  ## The record is on disk before anything here counts it, so what is signed
+  ## is what a restart reads. Raises ``LogFault`` when it cannot be written.
   let bytes = encodeEnvelope(env)
   let id = envelopeIdentity(env)
+  if r.logFault.len > 0: raise newException(LogFault, r.logFault)
+  doAssert r.log.size == r.records.len, "the log and its records are out of step"
+  let path = r.cfg.dataDir / "log" / align($r.records.len, 12, '0')
+  try:
+    createDir(r.cfg.dataDir / "log")
+    if entryExists(path):
+      raise newException(IOError, path &
+        " is there already; a record is never written over another")
+    # Aside, synced, then renamed: the log never has a part of a record.
+    replaceFileDurably(path, strOf(bytes))
+  except OSError, IOError:
+    r.logFault = "registrar log: " & getCurrentExceptionMsg()
+    raise newException(LogFault, r.logFault)
   let pos = r.log.append(logLeaf(env.recordKind, id, bytes))
   r.records.add bytes
   r.kinds.add env.recordKind
   r.byIdentity[id] = pos
-  createDir(r.cfg.dataDir / "log")
-  writeFile(r.cfg.dataDir / "log" / align($pos, 12, '0'), strOf(bytes))
   r.dirty = true
   uint64(pos)
 
@@ -964,6 +998,10 @@ proc process(r: Registrar; name: string; bytes: seq[byte]): Outcome =
     result.admitted = false
     result.refusal = e.reason
     result.detail = e.msg
+  except LogFault:
+    # Nothing is wrong with the message: it stays claimed, and the registrar
+    # that is started next takes it up again.
+    raise
   except CatchableError as e:
     # Anything else is a registrar fault on hostile input: capture it and
     # refuse the message, never let it stop the registrar.
@@ -1006,11 +1044,13 @@ proc drainPolicyInbox(r: Registrar) =
   ## mirror's sync fetches such a statement again. A mirror also stops at a
   ## statement that it refuses and keeps it: if a later one were logged, the
   ## order would be lost for good.
-  if r.cfg.policyInbox.len == 0 or not dirExists(r.cfg.policyInbox): return
+  if r.cfg.policyInbox.len == 0 or not entryExists(r.cfg.policyInbox): return
   let mirror = r.isMirror
   proc waiting(): seq[string] =
-    for kind, path in walkDir(r.cfg.policyInbox):
-      if kind != pcFile or not path.endsWith(".stmt"): continue
+    for entry in listDirectory(r.cfg.policyInbox):
+      let path = r.cfg.policyInbox / entry.name
+      if entry.kind == leDirectory or not path.endsWith(".stmt") or
+          symlinkExists(path): continue
       if path.extractFilename.hasPlace:
         result.add path
         continue
@@ -1040,7 +1080,12 @@ proc tick*(r: Registrar): seq[Outcome] =
   ## messages; a release that only lacks blobs is deferred, not refused,
   ## until `MaxDeferTicks` pass. A mirror whose log isn't confirmed, or
   ## lacks a statement of its upstream's, takes in no release and serves
-  ## nothing.
+  ## nothing. Raises ``LogFault`` when a record could not be written, and from
+  ## then on: what this registrar holds may be ahead of its log. A new one
+  ## starts from the log.
+  if r.logFault.len > 0:
+    if r.isMirror: r.holdBack(r.logFault)
+    raise newException(LogFault, r.logFault)
   # The spool is looked at before the policy inbox: a mirror's sync hands
   # over the policy first, so a release that is seen here has its block in
   # the inbox already. The other way around, a release could be published
@@ -1118,5 +1163,9 @@ proc tick*(r: Registrar): seq[Outcome] =
       r.serveAgain()
       r.dirty = false
     except CatchableError as e:
-      # The previous generation stays current; the fault is evidence.
+      # The previous generation stays current; the fault is evidence. What
+      # was made of the new one goes, or each try would leave its own.
       r.capture("publish-fault", $e.name, @[])
+      if r.genDir.len > 0 and r.genDir.extractFilename notin r.generations:
+        try: removeDir(r.genDir)
+        except OSError: discard
