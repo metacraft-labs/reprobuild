@@ -109,13 +109,14 @@ package node:
     # GM4b: archive realizations formerly held by the retired
     # `VersionedProvisioning` catalog record (see the conflict notes
     # in the Gradual-Nix-To-Reprobuild-Migration GM4b milestone).
+    # Like the x86_64 zip, the archive keeps ``node.exe``, ``npm.cmd`` and
+    # ``npx.cmd`` at the root of ``node-v24.24.0-win-arm64/``; it has no
+    # ``bin/`` directory (the retired record's ``bin/*`` names came from
+    # Scoop's ``post_install`` hook).
     tarball url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-arm64.7z",
       sha256 = "8a861af8c2373c650aede186bad0c46bd87994cc36fe764be46aa17ac2c66f48",
       archiveType = "7z",
-      executablePath = "bin/node.exe",
-      extraExecutable = "bin/npm.cmd",
-      extraExecutable = "bin/npx.cmd",
-      extraExecutable = "node.exe",
+      executablePath = "node.exe",
       extraExecutable = "npm.cmd",
       extraExecutable = "npx.cmd",
       version = "24.24.0",

@@ -271,6 +271,14 @@ suite "M29 Part B — catalog audit":
         check "nixpkgsNarHash = NodeNixpkgsNarHash" in body
         check "nixpkgsRev = CanonicalNixpkgsRev" notin body
         check "nixpkgsRev = \"" notin body
+        # Node's Windows archives (zip and 7z) keep node.exe, npm.cmd and
+        # npx.cmd at their root and have no ``bin/`` directory, so a Windows
+        # arm that names a ``bin/`` executable can never be realized.
+        for arm in body.split("tarball url")[1 .. ^1]:
+          if "os = \"windows\"" in arm:
+            checkpoint "windows arm: " & arm.strip().splitLines()[0]
+            check "Path = \"bin/" notin arm
+            check "Executable = \"bin/" notin arm
         inc nodePinned
       if entry.name in CanonicalPinExemptions:
         # Graduated per-package pin (see CanonicalPinExemptions) — a
