@@ -80738,7 +80738,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_release_nix_steps_run_with_a_scoped_token.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 13,
+      "staticCaseCount": 19,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

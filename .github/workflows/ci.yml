@@ -1085,27 +1085,10 @@ jobs:
             github.com/metacraft-labs/codetracer-native-backend=${{ steps.ci_token_build.outputs.token }}
             github.com/metacraft-labs/codetracer-visual-replay=${{ steps.ci_token_build.outputs.token }}
             github.com/metacraft-labs/lldb-sys.rs=${{ steps.ci_token_build.outputs.token }}
-          REPRO_PUBLISH_KEY: ${{ secrets.REPRO_PUBLISH_KEY }}
-          REPRO_PUBLISH_CERT: ${{ secrets.REPRO_PUBLISH_CERT }}
         run: |
           set -euo pipefail
           repro_root="${{ github.workspace }}"
           ct_root="$(cd "$repro_root/../codetracer" && pwd)"
-          # R4: when a CI publisher key is configured (repo/org secret), publish
-          # the `repro build` action outputs to the fleet binary cache so other
-          # machines get cache hits. Fork PRs receive no secrets -> the vars stay
-          # empty -> reprobuild's engine publisher stays disabled (no publish).
-          if [ -n "${REPRO_PUBLISH_KEY:-}" ] && [ -n "${REPRO_PUBLISH_CERT:-}" ]; then
-            umask 077
-            printf '%s' "$REPRO_PUBLISH_KEY" > "$RUNNER_TEMP/repro-publish.key"
-            printf '%s' "$REPRO_PUBLISH_CERT" > "$RUNNER_TEMP/repro-publish.cert"
-            export REPRO_BINARY_CACHE_URL="https://repro-cache.metacraft-labs.com"
-            export REPRO_BINARY_CACHE_KEY_PATH="$RUNNER_TEMP/repro-publish.key"
-            export REPRO_BINARY_CACHE_CERT_PATH="$RUNNER_TEMP/repro-publish.cert"
-            echo "ct-build: repro binary-cache publish ENABLED -> $REPRO_BINARY_CACHE_URL"
-          else
-            echo "ct-build: no REPRO_PUBLISH_KEY; binary-cache publish disabled"
-          fi
           repro_bin="$repro_root/build/bin/repro"
           # Build only the `ct` target via codetracer's reprobuild.nim recipe.
           #    build-once.sh's reprobuild path (CODETRACER_REPROBUILD_LINUX=1)
@@ -1187,9 +1170,10 @@ jobs:
             CT_NIM_STEW_SRC="${CT_NIM_STEW_SRC:-}" \
             CT_NIM_RESULTS_SRC="${CT_NIM_RESULTS_SRC:-}" \
             CT_NIM_UNITTEST2_SRC="${CT_NIM_UNITTEST2_SRC:-}" \
-            REPRO_BINARY_CACHE_URL="${REPRO_BINARY_CACHE_URL:-}" \
-            REPRO_BINARY_CACHE_KEY_PATH="${REPRO_BINARY_CACHE_KEY_PATH:-}" \
-            REPRO_BINARY_CACHE_CERT_PATH="${REPRO_BINARY_CACHE_CERT_PATH:-}" \
+            REPRO_CACHE_DISABLE="1" \
+            REPRO_BINARY_CACHE_URL="" \
+            REPRO_BINARY_CACHE_KEY_PATH="" \
+            REPRO_BINARY_CACHE_CERT_PATH="" \
             direnv exec "$ct_root" just build-once ) 2>&1 | tee "$ct_build_log"
           ct_build_rc=${PIPESTATUS[0]}
           set -e
