@@ -17211,18 +17211,6 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
               producerRootAbs & "'s interface could not be loaded to bind " &
               "the declared executable / library to its output:\n" &
               err.msg, err)
-        if producerArtifact.projectInterface.runtimeToolUses.len > 0:
-          var runtimeArtifact = producerArtifact
-          runtimeArtifact.projectInterface.toolUses =
-            producerArtifact.projectInterface.runtimeToolUses
-          runtimeArtifact.projectInterface.runtimeToolUses = @[]
-          producerRuntimeIdentity = toolBuildIdentity(runtimeArtifact,
-            effectiveMode, storeRoot = producerOutDirBase / "runtime-tool-store",
-            pins = producerRuntimeProvisioningPins(runtimeArtifact,
-              producerRootAbs),
-            selections = activeToolModeSelections(runtimeArtifact,
-              effectiveMode),
-            storeRootFor = overriddenToolStoreRoot(""))
         # Decide whether the producer sub-build is required for the CONSUMED
         # artifact. A build is needed only when the producer exposes a
         # COMPILED artifact on disk:
@@ -17339,6 +17327,30 @@ proc executeBuildTarget(target: string; mode: ToolProvisioningMode;
         if producer.kind == pbkLockPinned:
           verifyLockPinnedProducerSource(producer.lockedDep, producerRootAbs,
             result.projectRoot)
+        # The producer's runtime tools (`runtimeDeps:`) are what its
+        # executables need when they run, and an executable reaches only the
+        # actions that name the producer. So they are resolved only when the
+        # selected closure names it (Cross-Repo-Source-Consumption §4.2
+        # point 5). A producer admitted above for its Nim source channel
+        # alone consumes no executable: resolving its runtime tools would
+        # resolve tools no selected action references (External-Package-
+        # Catalog-Adapters §"Which Tools A Build Realizes"), and under
+        # `--tool-provisioning=path` a runtime library with no
+        # environment-prefix arm, or a runtime program the host lacks, made
+        # every target of the consumer fail, a lint included.
+        if selectorInSelectedClosure and
+            producerArtifact.projectInterface.runtimeToolUses.len > 0:
+          var runtimeArtifact = producerArtifact
+          runtimeArtifact.projectInterface.toolUses =
+            producerArtifact.projectInterface.runtimeToolUses
+          runtimeArtifact.projectInterface.runtimeToolUses = @[]
+          producerRuntimeIdentity = toolBuildIdentity(runtimeArtifact,
+            effectiveMode, storeRoot = producerOutDirBase / "runtime-tool-store",
+            pins = producerRuntimeProvisioningPins(runtimeArtifact,
+              producerRootAbs),
+            selections = activeToolModeSelections(runtimeArtifact,
+              effectiveMode),
+            storeRootFor = overriddenToolStoreRoot(""))
         if needsProducerBuild:
           # A producer built in its store build root is shared by every
           # workspace on the host: one build of a revision at a time, and the

@@ -35449,6 +35449,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_tests_integration_g13",
     singleReason: ""),
   TestSpec(
+    source: "tests/integration/t_producer_runtime_tools_resolve_only_for_a_target_that_names_it.nim",
+    binary: "build/test-bin/t_producer_runtime_tools_resolve_only_for_a_target_that_names_it",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "module-level statement runs at every start-up: let producerRepro = producerReproTemplate.replace(\"MISSING_T..."),
+  TestSpec(
     source: "tests/integration/t_production_policy_rejects_all_software_roots.nim",
     binary: "build/test-bin/t_production_policy_rejects_all_software_roots",
     defines: @[],
