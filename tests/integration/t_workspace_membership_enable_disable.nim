@@ -228,6 +228,57 @@ suite "WV-1/WV-2 — workspace membership (enable / disable / ws alias)":
       check activeSet(fx) == @["alpha"]
       check fileExists(betaOnly / "local.txt")
 
+  test "t_workspace_disable_refuses_a_commit_only_at_a_detached_head":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      let fx = setupFixture(gitBin, "detached")
+      defer: removeDir(fx.scratch)
+
+      check runRepro(fx, ["workspace", "enable", "beta"]).code == 0
+      let betaOnly = fx.workspaceRoot / "beta-only"
+      let git = q(gitBin) & " -C " & q(betaOnly) &
+        " -c user.email=tester@example.invalid -c user.name=Tester "
+      discard requireGit(git & "checkout --detach")
+      writeFile(betaOnly / "local.txt", "work that exists only here\n")
+      discard requireGit(git & "add local.txt")
+      discard requireGit(git & "commit -m local-only")
+
+      let refused = runRepro(fx, ["workspace", "disable", "beta"])
+      checkpoint("output: " & refused.output)
+      check refused.code == 2
+      check refused.output.contains("detached HEAD")
+      check activeSet(fx) == @["alpha", "beta"]
+      check fileExists(betaOnly / "local.txt")
+
+      # Control: published, the same checkout goes without `--force`. Only
+      # when it is still there: the helper ends the whole program on an error.
+      if dirExists(betaOnly):
+        discard requireGit(git & "push origin HEAD:refs/heads/published")
+        check runRepro(fx, ["workspace", "disable", "beta"]).code == 0
+        check not dirExists(betaOnly)
+
+  test "t_workspace_disable_keeps_a_checkout_behind_a_link":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      let fx = setupFixture(gitBin, "link")
+      defer: removeDir(fx.scratch)
+
+      check runRepro(fx, ["workspace", "enable", "beta"]).code == 0
+      let kept = fx.workspaceRoot / "kept"
+      moveDir(fx.workspaceRoot / "beta-only", kept)
+      createSymlink(kept, fx.workspaceRoot / "beta-only")
+
+      let res = runRepro(fx, ["workspace", "disable", "beta", "--force"])
+      checkpoint("output: " & res.output)
+      check dirExists(kept / ".git")
+      check res.output.contains("link")
+      check res.code == 1
+      check activeSet(fx) == @["alpha"]
+
   test "t_workspace_enable_refuses_undefined_project":
     let gitBin = findExe("git")
     if gitBin.len == 0:

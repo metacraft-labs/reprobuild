@@ -73283,7 +73283,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_workspace_membership_enable_disable.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -73656,7 +73656,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_workspace_remove_prompts_on_dirty_and_refuses_in_non_tty.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 8,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
