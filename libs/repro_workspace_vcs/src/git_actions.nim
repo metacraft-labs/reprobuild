@@ -2322,6 +2322,11 @@ proc executeMergeFf(payload: GitVcsPayload;
   writeReceipt(receiptPath, receipt)
   succeeded()
 
+const ForceResetInPart* = "it was overwritten in part: "
+  ## Begins the diagnostic of a force reset whose `git reset --hard` ran and
+  ## whose `git clean` did not finish, so that its report does not say that
+  ## nothing was overwritten.
+
 proc executeForceReset(payload: GitVcsPayload;
                        cwd, receiptPath: string): ActionResult =
   ## RA-16 ``--force-sync`` — OVERWRITE a divergent / dirty / locally
@@ -2409,6 +2414,16 @@ proc executeForceReset(payload: GitVcsPayload;
   if payload.revision.len == 0:
     return failed("force-reset-no-revision",
       "force-reset requires a target revision to reset onto")
+  if not targetIsWorkspaceRoot:
+    # Asked before the reset, so that a refusal leaves the tree as it was,
+    # and asked again after it, because the reset changes which directories
+    # the index records as submodules.
+    let before = nestedCheckoutsWithin(payload.binaryPath, target)
+    if before.unread.len > 0:
+      return failed("force-reset-nested-checkouts-unknown",
+        "force-reset of " & target & " was refused before anything was " &
+          "changed, because " & unreadPathsRefusal(before.unread,
+            "run the command again"))
   let resetRes = runGit(payload,
     ["-C", target, "reset", "--hard", payload.revision])
   if resetRes.exitCode != 0:
@@ -2442,7 +2457,14 @@ proc executeForceReset(payload: GitVcsPayload;
     # not from the manifests, for the reason the rejected exclusion list
     # above was rejected: the planner does not know every checkout that
     # nests here.
-    let nested = nestedCheckoutsWithin(payload.binaryPath, target)
+    let inside = nestedCheckoutsWithin(payload.binaryPath, target)
+    if inside.unread.len > 0:
+      return failed("force-reset-clean-not-run",
+        ForceResetInPart & "`git reset --hard` set its tracked " &
+          "files to " & payload.revision & ", and repro did not run `git clean -ffdx`, because " &
+          unreadPathsRefusal(inside.unread,
+            "run the command again"))
+    let nested = inside.found
     var cleanArgs = @["-C", target, "clean", "-ffdx"]
     for rel in nested:
       cleanArgs.add("-e")
@@ -2454,7 +2476,7 @@ proc executeForceReset(payload: GitVcsPayload;
     let cleanRes = runGit(payload, cleanArgs)
     if cleanRes.exitCode != 0:
       return failed("force-reset-clean-failed",
-        "git clean -ffdx exited " & $cleanRes.exitCode & ": " &
+        ForceResetInPart & "git clean -ffdx exited " & $cleanRes.exitCode & ": " &
           cleanRes.output.trimmed)
   let headRes = resolveHeadSha(payload, target)
   if not headRes.ok:

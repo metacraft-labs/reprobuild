@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25715,
-      "suite": 5961
+      "case": 25734,
+      "suite": 5963
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30595,
+      "nim-unittest": 30616,
       "python-pytest": 7,
       "python-unittest": 1071
     },
-    "itemsTotal": 31676,
+    "itemsTotal": 31697,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -588,21 +588,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.29,
-    "caseItemsInCatalog": 25715,
-    "casesAddressableThroughTheSurface": 24343,
+    "caseItemsInCatalog": 25734,
+    "casesAddressableThroughTheSurface": 24362,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25679,
+    "distinctCaseIdentities": 25698,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3773,
-      "compared": 3784,
+      "agree": 3775,
+      "compared": 3786,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3784,
+    "sourcesAddressableThroughTheSurface": 3786,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3792,
-    "trackedStaticCaseCount": 24767
+    "trackedNimSuiteSources": 3794,
+    "trackedStaticCaseCount": 24786
   },
   "schemaVersion": 2,
   "surface": {
@@ -1159,6 +1159,7 @@
     "libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim",
     "libs/repro_core/tests/t_canonical_work_dir.nim",
     "libs/repro_core/tests/t_deps_refresh_check.nim",
+    "libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim",
     "libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim",
     "libs/repro_core/tests/t_engine_build_info.nim",
     "libs/repro_core/tests/t_exit_status_is_not_narrowed.nim",
@@ -2164,6 +2165,7 @@
     "libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim",
     "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
     "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
+    "libs/repro_workspace_vcs/tests/t_nested_checkouts_name_what_could_not_be_read.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
     "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",

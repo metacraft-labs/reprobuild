@@ -61605,7 +61605,10 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     let actionTag =
       if wasForceReset: "force_reset" else: syncActionTag(decision.action)
     let message =
-      if wasForceReset and status in ["failed", "refused"]:
+      if wasForceReset and status in ["failed", "refused"] and
+          diagnostic.startsWith(ForceResetInPart):
+        "force-sync did not finish '" & decision.path & "': " & diagnostic
+      elif wasForceReset and status in ["failed", "refused"]:
         # The overwrite line is a claim about what HAPPENED, so it may only be
         # printed when it did. A force-reset can be REFUSED by the executor —
         # `executeForceReset` locates its target relative to the workspace
@@ -63043,12 +63046,14 @@ proc workspaceRelKey(path: string): string =
     result.setLen(result.len - 1)
 
 proc nestedSurvivingCheckouts(workspaceRoot, treeRel: string;
-                              removedRels: openArray[string]): seq[string] =
+                              removedRels: openArray[string]):
+    NestedCheckouts =
   ## The checkouts and linked worktrees nested inside the tree at
   ## `treeRel` that are NOT among `removedRels` (the trees this command is
-  ## deleting), as workspace-relative paths. CLI/workspace.md §
-  ## "`repro workspace disable`": "A deleted tree never takes a nested
-  ## checkout with it". A non-empty answer refuses the deletion of that tree,
+  ## deleting), as workspace-relative paths, and what inside it could not be
+  ## read. CLI/workspace.md § "`repro workspace disable`": "A deleted tree
+  ## never takes a nested checkout with it". Either half, when it is not empty
+  ## (`refusesDeletion`), refuses the deletion of that tree,
   ## and `--force` does not override it: `--force` waives the work-loss gate
   ## of the tree being removed, and the nested checkout is not that tree.
   ##
@@ -63077,23 +63082,39 @@ proc nestedSurvivingCheckouts(workspaceRoot, treeRel: string;
     if base in seen:
       continue
     seen.add(base)
-    for rel in nestedCheckoutsWithin(gitBin, workspaceRoot / base):
+    let inside = nestedCheckoutsWithin(gitBin, workspaceRoot / base)
+    result.unread.add(inside.unread)
+    for rel in inside.found:
       let key = workspaceRelKey(base & "/" & rel)
       if key in removed:
         pending.add(key)
-      elif key notin result:
-        result.add(key)
+      elif key notin result.found:
+        result.found.add(key)
 
-proc nestedCheckoutRejection(treeRel: string; nested: seq[string]): string =
+proc refusesDeletion(nested: NestedCheckouts): bool =
+  ## Whether `nestedSurvivingCheckouts`' answer keeps the tree: a checkout
+  ## that stays is inside it, or it is not known whether one is.
+  nested.found.len > 0 or nested.unread.len > 0
+
+proc nestedCheckoutRejection(treeRel: string; inside: NestedCheckouts;
+                             again: string): string =
   ## The refusal for `nestedSurvivingCheckouts`' answer: the fact, then what
   ## to do (RA-28). Phrased to follow "its declared checkout path '<p>' ".
-  "contains the checkout" & (if nested.len > 1: "s " else: " ") &
+  ## `again` is the last step of the remedy for a path that was not read
+  ## (`unreadPathsRefusal`).
+  let nested = inside.found
+  if nested.len == 0:
+    return "is kept, because " & unreadPathsRefusal(inside.unread, again,
+      "`--force` does not override this")
+  result = "contains the checkout" & (if nested.len > 1: "s " else: " ") &
     nested.mapIt("'" & it & "'").join(", ") & " nested inside it, which " &
     (if nested.len > 1: "are" else: "is") & " not being removed, and " &
     "deleting '" & treeRel.strip() & "' would delete " &
     (if nested.len > 1: "them" else: "it") & " with every uncommitted file " &
     "and unpushed commit (`--force` does not override this). Move the " &
     "nested checkout out of the tree, or remove it first"
+  if inside.unread.len > 0:
+    result.add(". Besides, " & unreadPathsRefusal(inside.unread, again))
 
 proc branchConvergenceBlockers(identity: GitToolIdentity;
                                repoDir, branch, remoteName: string):
@@ -97614,7 +97635,11 @@ proc undeletableCheckoutDiagnostic(repo: ResolvedRepo; rejection: string;
      else: ", so " & (workspaceRoot / repo.path) &
        " IS the workspace root and removing it would delete the workspace " &
        "itself. ") &
-    "Nothing was removed for this repo. " & remedy
+    "Nothing was removed for this repo. " &
+    # A rejection that ends in a remedy of its own gets this one as the other
+    # way out.
+    (if "Remedy: " in rejection: remedy.replace("Remedy: to ", "Or, to ")
+     else: remedy)
 
 proc executeRemove(parsed: RemoveArgs): RemoveReport =
   result.workspaceRoot = parsed.workspaceRoot
@@ -97761,13 +97786,14 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
   # the remedy the diagnostic offers, not something to do unasked.
   let targetNested = nestedSurvivingCheckouts(parsed.workspaceRoot,
     target.path, gcPaths)
-  if targetNested.len > 0:
+  if targetNested.refusesDeletion:
     result.exitCode = 1
     result.declarationChanged = false
     result.repos.add(RemoveRepoEntry(
       name: target.name, path: target.path, effect: "refused",
       diagnostic: undeletableCheckoutDiagnostic(target,
-        nestedCheckoutRejection(target.path, targetNested),
+        nestedCheckoutRejection(target.path, targetNested,
+          "run this command again"),
         resolved.projectFile, parsed.workspaceRoot, landingStated = true)))
     return
 
@@ -97823,10 +97849,11 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
     # and let the rest of the GC stand, as for the rejections above.
     let nested = nestedSurvivingCheckouts(parsed.workspaceRoot, normalized,
       gcPaths)
-    if nested.len > 0:
+    if nested.refusesDeletion:
       inc refusedRemovals
       plan.add(GcEntry(repo: repo,
-        rejection: nestedCheckoutRejection(normalized, nested),
+        rejection: nestedCheckoutRejection(normalized, nested,
+          "run `repro workspace remove " & repo.name & "`"),
         landingStated: true))
       continue
     let repoPath = parsed.workspaceRoot / normalized
@@ -112682,11 +112709,13 @@ proc runWorkspaceDisableCommand*(c: ReproCommandLineWorkspaceDisable): int =
     # never asked. Refuse this tree and name B; the project is disabled
     # either way, as for the refusals above.
     let nested = nestedSurvivingCheckouts(workspaceRoot, normalized, orphaned)
-    if nested.len > 0:
+    if nested.refusesDeletion:
       inc removalFailures
       stderr.writeLine("repro workspace disable: refusing to remove the " &
         "declared checkout path '" & path & "' — it " &
-        nestedCheckoutRejection(normalized, nested) & ". The project is " &
+        nestedCheckoutRejection(normalized, nested,
+          "look whether a checkout is nested in it and delete '" &
+          normalized & "' by hand") & ". The project is " &
         "still disabled; this one checkout is left in place.")
       continue
     try:

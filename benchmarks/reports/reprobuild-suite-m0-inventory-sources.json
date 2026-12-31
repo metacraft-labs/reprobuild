@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3792,
+    "nimTestBinaries": 3794,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 956,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3859
+    "testEntries": 3861
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2127,10 +2127,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2159,
+      "integration": 2160,
       "platform/destructive": 237,
       "pure unit": 956,
-      "unclassified": 470
+      "unclassified": 471
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2362,9 +2362,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3792,
+    "nimTestBinaryCount": 3794,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3859
+    "testEntryCount": 3861
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -20841,6 +20841,24 @@
       "owner": "libs/repro_core",
       "requiresReproBinary": true,
       "source": "libs/repro_core/tests/t_deps_refresh_check.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_directory_listing_is_complete_or_an_error",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
@@ -39649,6 +39667,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_nested_checkouts_name_what_could_not_be_read",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_workspace_vcs",
+      "requiresReproBinary": false,
+      "source": "libs/repro_workspace_vcs/tests/t_nested_checkouts_name_what_could_not_be_read.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 11,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_published_detached_sibling_at_ancestor",
       "class": "integration",
       "classificationReason": "subprocess or repro CLI invocation in test body",
@@ -55821,7 +55856,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 11,
+      "staticCaseCount": 14,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

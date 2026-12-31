@@ -26,10 +26,21 @@
 ## must delete or reset A exactly as before, so a fix that simply stopped
 ## deleting would fail it.
 ##
+## A directory inside A that cannot be read may hold a checkout. The cases
+## named `..._an_unreadable_directory` give `app/tools/` the mode 000 and
+## expect each of the three commands to refuse before it deletes or resets
+## anything, and to name the directory. Their controls are the `..._control_...`
+## cases of `disable`, `remove` and `--force-sync`: a tree with nothing nested
+## is deleted or reset as before. The rule itself, with a directory that fails
+## for the search alone, is tested in
+## `libs/repro_workspace_vcs/tests/t_nested_checkouts_name_what_could_not_be_read.nim`.
+##
 ## Every case skips (rather than fails) when `git` is absent from PATH, matching
 ## the convention of the sibling workspace-sync tests.
 
 import std/[os, strutils, unittest]
+when defined(posix):
+  import std/posix
 import repro_test_support
 import repro_test_support/reasoned_skip
 import repro_workspace_manifests
@@ -116,6 +127,21 @@ template withGit(body: untyped) =
     skip("git is not on PATH; this case uses real Git repositories")
   else:
     body
+
+proc modesBind(): bool =
+  ## Whether a file mode keeps this process out of a directory.
+  when defined(posix): geteuid() != 0
+  else: false
+
+template withToolsUnreadable(l: Layout; body: untyped) =
+  ## Runs `body` while `app/tools/` has the mode 000.
+  setFilePermissions(l.tools, {})
+  try:
+    body
+  finally:
+    setFilePermissions(l.tools, {fpUserRead, fpUserWrite, fpUserExec})
+
+const RightsReason = "needs POSIX file modes and an account that is not root"
 
 suite "deleting a checkout never deletes a checkout nested inside it":
 
@@ -303,3 +329,73 @@ suite "deleting a checkout never deletes a checkout nested inside it":
       check dirExists(l.app / ".git")
       check fileExists(l.app / "README.md")
       check not dirExists(cloneStagingDir(l.app))
+
+  test "t_disable_keeps_a_tree_with_an_unreadable_directory":
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      withGit:
+        let l = newLayout(gitBin, "nest-disable-000", nested = true)
+        defer: removeDir(l.fx.scratch)
+        writeWorkspaceProjects(l.fx.workspaceRoot, @["P", "Q"])
+
+        var res: CmdResult
+        withToolsUnreadable(l):
+          res = l.repro(["workspace", "disable", "P", "--force"])
+        checkpoint("disable output:\n" & res.output)
+        check l.toolsIntact()
+        # A is whole: the deletion was not begun and then given up, which
+        # would also exit 1 and could leave these files by chance.
+        check "refusing to remove" in res.output
+        check "could not be read whether" in res.output
+        check "failed to remove" notin res.output
+        check dirExists(l.app / ".git")
+        check fileExists(l.app / "README.md")
+        check l.tools in res.output
+        check "Permission denied" in res.output
+        check res.code == 1
+        check readWorkspaceProjects(l.fx.workspaceRoot) == @["Q"]
+
+  test "t_remove_keeps_a_tree_with_an_unreadable_directory":
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      withGit:
+        let l = newLayout(gitBin, "nest-remove-000", nested = true)
+        defer: removeDir(l.fx.scratch)
+        writeWorkspaceProjects(l.fx.workspaceRoot, @["P"])
+
+        var res: CmdResult
+        withToolsUnreadable(l):
+          res = l.repro(["workspace", "remove", "app", "--force"])
+        checkpoint("remove output:\n" & res.output)
+        check l.toolsIntact()
+        check dirExists(l.app / ".git")
+        check fileExists(l.app / "README.md")
+        check l.tools in res.output
+        check "Permission denied" in res.output
+        check res.code == 1
+        # Refused before anything was mutated: the declaration is still there.
+        check "\"app\"" in readFile(l.fx.workspaceRoot / "projects" / "P.toml")
+
+  test "t_force_sync_changes_nothing_in_a_tree_with_an_unreadable_directory":
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      withGit:
+        let l = newLayout(gitBin, "nest-force-000", nested = true)
+        defer: removeDir(l.fx.scratch)
+        writeWorkspaceProjects(l.fx.workspaceRoot, @["P"])
+        l.dirtyApp()
+
+        var res: CmdResult
+        withToolsUnreadable(l):
+          res = l.fx.invokeSync(["--force-sync", "--yes"], projectName = "P")
+        checkpoint("force-sync output:\n" & res.output)
+        check l.toolsIntact()
+        # Neither the reset nor the clean has run.
+        check readFile(l.app / "README.md") == "edited\n"
+        check fileExists(l.app / "junk.txt")
+        check l.tools in res.output
+        check "Permission denied" in res.output
+        check res.code != 0
