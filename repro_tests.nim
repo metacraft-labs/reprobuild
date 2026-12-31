@@ -42769,6 +42769,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "",
     singleReason: "module-level statement runs at every start-up: let root = reproRoot()"),
   TestSpec(
+    source: "tests/unit/t_force_reset_report_says_what_the_reset_did.nim",
+    binary: "build/test-bin/t_force_reset_report_says_what_the_reset_did",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_tests_unit_g01",
+    singleReason: ""),
+  TestSpec(
     source: "tests/unit/t_fragment_beats_profile_beats_default_profile.nim",
     binary: "build/test-bin/t_fragment_beats_profile_beats_default_profile",
     defines: @[],

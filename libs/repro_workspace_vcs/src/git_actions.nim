@@ -2339,6 +2339,16 @@ const ForceResetInPart* = "it was overwritten in part: "
   ## whose `git clean` did not finish, so that its report does not say that
   ## nothing was overwritten.
 
+const
+  ForceResetFailedReason* = "force-reset-failed"
+    ## `git reset --hard` exited non-zero: it may have changed files already.
+  ForceResetCleanNotRunReason* = "force-reset-clean-not-run"
+    ## The tracked files were reset; `git clean` did not run.
+  ForceResetCleanFailedReason* = "force-reset-clean-failed"
+    ## The tracked files were reset; `git clean` failed.
+  ForceResetHeadProbeFailedReason* = "force-reset-head-probe-failed"
+    ## The reset and the clean ran; the probe of the result failed.
+
 proc executeForceReset(payload: GitVcsPayload;
                        cwd, receiptPath: string): ActionResult =
   ## RA-16 ``--force-sync`` — OVERWRITE a divergent / dirty / locally
@@ -2439,7 +2449,7 @@ proc executeForceReset(payload: GitVcsPayload;
   let resetRes = runGit(payload,
     ["-C", target, "reset", "--hard", payload.revision])
   if resetRes.exitCode != 0:
-    return failed("force-reset-failed",
+    return failed(ForceResetFailedReason,
       "git reset --hard " & payload.revision & " exited " &
         $resetRes.exitCode & ": " & resetRes.output.trimmed)
   # Remove untracked and ignored leftovers so the overwrite is complete —
@@ -2471,7 +2481,7 @@ proc executeForceReset(payload: GitVcsPayload;
     # nests here.
     let inside = nestedCheckoutsWithin(payload.binaryPath, target)
     if inside.unread.len > 0:
-      return failed("force-reset-clean-not-run",
+      return failed(ForceResetCleanNotRunReason,
         ForceResetInPart & "`git reset --hard` set its tracked " &
           "files to " & payload.revision & ", and repro did not run `git clean -ffdx`, because " &
           unreadPathsRefusal(inside.unread,
@@ -2487,12 +2497,12 @@ proc executeForceReset(payload: GitVcsPayload;
         "have deleted: " & nested.join(", ") & ". They were not reset."
     let cleanRes = runGit(payload, cleanArgs)
     if cleanRes.exitCode != 0:
-      return failed("force-reset-clean-failed",
+      return failed(ForceResetCleanFailedReason,
         ForceResetInPart & "git clean -ffdx exited " & $cleanRes.exitCode & ": " &
           cleanRes.output.trimmed)
   let headRes = resolveHeadSha(payload, target)
   if not headRes.ok:
-    return failed("force-reset-head-probe-failed", headRes.diagnostic)
+    return failed(ForceResetHeadProbeFailedReason, headRes.diagnostic)
   let receipt = renderForceResetReceipt(payload, headRes.sha)
   writeReceipt(receiptPath, receipt)
   if notice.len > 0:

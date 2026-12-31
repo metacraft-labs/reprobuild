@@ -60562,6 +60562,28 @@ proc resolveSyncBaseProject(args: WorkspaceSyncArgs; command: string;
     else:
       resolveWorkspaceSyncProject(resolveArgs, command)
 
+proc failedActionDiagnostic*(actionId: string; status: ActionStatus;
+                             reason, stderr: string): string =
+  ## The diagnostic a `repro sync` row carries for a checkout action that
+  ## did not succeed.
+  "action " & actionId & " status=" & $status & " reason=" & reason &
+    (if stderr.len > 0: " stderr=" & stderr else: "")
+
+proc forceResetFailureMessage*(path, reason, diagnostic: string): string =
+  ## The report line of a `--force-sync` reset that failed or was refused,
+  ## decided by the executor's ``reason``, not by the diagnostic's text:
+  ## the reset itself failed, or the probe after it did, so the tracked
+  ## files may have been overwritten; the tracked files were reset and
+  ## `git clean` did not run or failed; or it stopped before `git reset
+  ## --hard` ran, so nothing was overwritten.
+  case reason
+  of ForceResetCleanNotRunReason, ForceResetCleanFailedReason:
+    "force-sync did not finish '" & path & "': " & diagnostic
+  of ForceResetFailedReason, ForceResetHeadProbeFailedReason:
+    "force-sync may have overwritten '" & path & "': " & diagnostic
+  else:
+    "force-sync did NOT overwrite '" & path & "': " & diagnostic
+
 proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     prospectiveProjects: seq[string] = @[]): WorkspaceSyncOutcome =
   ## End-to-end driver. (1) Refresh manifest layers so the composer
@@ -61288,6 +61310,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   # ``executeWorkspaceInit``) so the per-repo report is rebuilt
   # independent of the engine's completion order.
   var checkoutStatus = initTable[int, (string, string)]()
+  # The executor's reason for each checkout action that did not succeed,
+  # so the report can tell what a failed force reset did.
+  var checkoutFailReason = initTable[int, string]()
   if checkoutActions.len > 0:
     if emitProgress:
       stderr.writeLine("workspace sync: updating " & $checkoutActions.len &
@@ -61418,10 +61443,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
             (if outcome.stderr.len > 0: outcome.stderr.strip()
               else: outcome.reason) & " — remedy: " & remedy)
       else:
-        checkoutStatus[repoIdx] = ("failed",
-          "action " & a.id & " status=" & $outcome.status &
-          " reason=" & outcome.reason &
-          (if outcome.stderr.len > 0: " stderr=" & outcome.stderr else: ""))
+        checkoutStatus[repoIdx] = ("failed", failedActionDiagnostic(
+          a.id, outcome.status, outcome.reason, outcome.stderr))
+        checkoutFailReason[repoIdx] = outcome.reason
 
   # HL-7 (§8.4 capstone) — reconstruct a FRESHLY-CLONED repo AT ITS DURABLE
   # LOCKED REVISION. A ``git clone --branch <branch>`` lands the new checkout on
@@ -61609,19 +61633,17 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     let actionTag =
       if wasForceReset: "force_reset" else: syncActionTag(decision.action)
     let message =
-      if wasForceReset and status in ["failed", "refused"] and
-          diagnostic.startsWith(ForceResetInPart):
-        "force-sync did not finish '" & decision.path & "': " & diagnostic
-      elif wasForceReset and status in ["failed", "refused"]:
+      if wasForceReset and status in ["failed", "refused"]:
         # The overwrite line is a claim about what HAPPENED, so it may only be
         # printed when it did. A force-reset can be REFUSED by the executor —
         # `executeForceReset` locates its target relative to the workspace
         # root first, and a target OUTSIDE the workspace is refused outright —
         # and reporting "force-sync overwrote '<path>'" on that row would
-        # describe a destructive act that was deliberately not performed.
-        # Defer to the executor's diagnostic, which names the offender and the
-        # remedy.
-        "force-sync did NOT overwrite '" & decision.path & "': " & diagnostic
+        # describe a destructive act that was deliberately not performed. The
+        # executor's reason says how far it got; its diagnostic names the
+        # offender and the remedy.
+        forceResetFailureMessage(decision.path,
+          checkoutFailReason.getOrDefault(repoIdx), diagnostic)
       elif wasForceReset and diagnostic.len > 0:
         # Succeeded, but PARTIALLY: the workspace root repo's tracked set was
         # reset and the `git clean -ffdx` half was skipped on purpose. Saying

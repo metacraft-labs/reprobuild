@@ -72,6 +72,9 @@ suite "a directory listing is complete or an error":
           discard entryExists(dir / "inside")
       finally:
         setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
+    else:
+      skip("the dangling link and the unreadable directory need POSIX " &
+        "file modes and an account that is not root")
     removeDir(dir)
 
   test "only an empty directory is removed":
@@ -90,6 +93,9 @@ suite "a directory listing is complete or an error":
           removeEmptyDirectory(dir / "full")
       finally:
         setFilePermissions(dir / "full", {fpUserRead, fpUserWrite, fpUserExec})
+    else:
+      skip("the directory that cannot be listed needs POSIX file modes and " &
+        "an account that is not root")
     check fileExists(dir / "full" / "inside")
     removeDir(dir)
 
