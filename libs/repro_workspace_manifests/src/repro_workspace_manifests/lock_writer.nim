@@ -122,6 +122,12 @@ type
       ## ``[extensions] unmaterialized_repos``. Empty for a fully
       ## materialized workspace, which emits no ``[extensions]`` table
       ## at all — so every such lock is byte-identical to before.
+    unpinned*: seq[WorkspaceLockUnmaterializedEntry]
+      ## Siblings a verify-only record below the pushed tip names without a
+      ## revision, because that commit's committed lock pins none for them
+      ## (Unified-Locking-And-Hooks.md §18.2), serialized under
+      ## ``[extensions] unpinned_repos`` in the same shape. Empty, and
+      ## absent from the document, everywhere else.
 
 # ---- helpers ---------------------------------------------------------------
 
@@ -320,8 +326,9 @@ proc serializeLockToToml*(lock: WorkspaceLockFile): string =
   #
   # Emitted only when there is something to say, so a fully materialized
   # workspace produces byte-identical output to before.
-  if lock.unmaterialized.len > 0:
+  if lock.unmaterialized.len > 0 or lock.unpinned.len > 0:
     result.add("\n[extensions]\n")
+  if lock.unmaterialized.len > 0:
     result.add("unmaterialized_repos = [\n")
     for entry in lock.unmaterialized:
       if entry.name.len == 0:
@@ -334,6 +341,24 @@ proc serializeLockToToml*(lock: WorkspaceLockFile): string =
           schemaLockV1, schemaLockV1,
           "serializeLockToToml refuses to emit an unmaterialized entry " &
             "with empty path")
+      result.add("  { name = \"")
+      result.add(tomlEscape(entry.name))
+      result.add("\", path = \"")
+      result.add(tomlEscape(entry.path))
+      result.add("\", remote = \"")
+      result.add(tomlEscape(entry.remoteName))
+      result.add("\", reason = \"")
+      result.add(tomlEscape(entry.reason))
+      result.add("\" },\n")
+    result.add("]\n")
+  if lock.unpinned.len > 0:
+    result.add("unpinned_repos = [\n")
+    for entry in lock.unpinned:
+      if entry.name.len == 0 or entry.path.len == 0:
+        raiseManifestError("", "extensions.unpinned_repos[]",
+          schemaLockV1, schemaLockV1,
+          "serializeLockToToml refuses to emit an unpinned entry " &
+            "with an empty name or path")
       result.add("  { name = \"")
       result.add(tomlEscape(entry.name))
       result.add("\", path = \"")

@@ -140,16 +140,24 @@ proc encodeGrant*(g: Grant): CborItem = cText($g)
 proc decodeGrant*(v: CborItem): Grant =
   parseGrant(asText(v, "grant"))
 
+proc inTextOrder(gs: seq[Grant]): seq[Grant] =
+  ## The set in the order a plan encodes it: ascending by the bytes of the
+  ## grants' text, as context entries are, each grant once. Not the order
+  ## of `sortedUnique`, which follows the vocabulary: a provider written
+  ## from the specification does not know that one.
+  result = sortedUnique(gs)
+  result.sort(proc (a, b: Grant): int = cmp($a, $b))
+
 proc encodeGrants*(gs: seq[Grant]): CborItem =
   var items: seq[CborItem]
-  for g in sortedUnique(gs):
+  for g in inTextOrder(gs):
     items.add encodeGrant(g)
   cArray(items)
 
 proc decodeGrants*(v: CborItem; what: string; maxLen: int): seq[Grant] =
   for e in asArray(v, what, maxLen):
     result.add decodeGrant(e)
-  if result != sortedUnique(result):
+  if result != inTextOrder(result):
     refuse(arMalformed, what & " is not sorted and unique")
 
 proc hasItem*(e: ContextEntry): bool =

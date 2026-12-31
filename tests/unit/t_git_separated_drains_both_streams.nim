@@ -23,8 +23,12 @@
 ##      lets go: a background process it leaves holding both pipes (git's
 ##      detached automatic maintenance) does not hold the reader, and what
 ##      the child wrote before exiting is still returned.
+##   9. A ``deadline`` cuts off a child that does not finish: it is killed
+##      once the instant has passed, the run is reported ``timedOut`` with
+##      code -1 and what it wrote before then, and ``gitRunSeparated`` fails
+##      saying so. A child that finishes first is not touched.
 ##
-## THE STAND-IN CHILDREN, AND WHY THEY ARE JUSTIFIED. Properties 1-5 and 8 drive
+## THE STAND-IN CHILDREN, AND WHY THEY ARE JUSTIFIED. Properties 1-5, 8 and 9 drive
 ## ``/bin/sh -c '<script>'`` rather than git, because the drain is
 ## program-agnostic and git cannot be made to write a chosen number of bytes
 ## to each stream, a chosen byte sequence without a trailing newline, or an
@@ -155,3 +159,40 @@ suite "git_separated drains stdout and stderr apart":
       check run.code == 4
       check run.stdoutText == "answer"
       check run.stderrText == "warn"
+
+  test "a deadline kills a child that does not finish":
+    when defined(windows):
+      skip("the stand-in child is a /bin/sh script")
+    else:
+      # `exec` makes the sleeping process the child itself, so the kill
+      # reaches it and nothing is left holding the pipes.
+      let started = getMonoTime()
+      let run = runSeparated(Sh, ["-c", "printf partial; exec sleep 60"],
+        nil, deadline = epochTime() + 0.5)
+      let elapsed = getMonoTime() - started
+      check run.timedOut
+      check run.code == -1
+      check run.stdoutText == "partial"
+      check elapsed < initDuration(seconds = 10)
+
+  test "a child that finishes before its deadline is not cut short " &
+      "(vacuity guard)":
+    when defined(windows):
+      skip("the stand-in child is a /bin/sh script")
+    else:
+      let run = runSeparated(Sh, ["-c", "sleep 1; printf done; exit 3"],
+        nil, deadline = epochTime() + 30.0)
+      check not run.timedOut
+      check run.code == 3
+      check run.stdoutText == "done"
+
+  test "a git run past its deadline fails and says so":
+    when defined(windows):
+      skip("the stand-in child is a /bin/sh script")
+    else:
+      let started = getMonoTime()
+      let res = gitRunSeparated(Sh, ["-c", "exec sleep 60"], nil,
+        deadline = epochTime() + 0.5)
+      check getMonoTime() - started < initDuration(seconds = 10)
+      check res.code == -1
+      check "did not finish in time" in res.diagnostic

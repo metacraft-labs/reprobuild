@@ -1293,20 +1293,23 @@ fmt: format
 regen-reprobuild-dsl-modules:
     python3 ./scripts/generate_reprobuild_dsl_modules.py
 
-# Regenerate the four tracked artifacts that are pure functions of the tree:
+# Regenerate the five tracked artifacts that are functions of the tree:
 # repro_tests.nim, scripts/reprobuild-test-shape-parity.tsv,
-# scripts/reprobuild-suite-static-case-counts.tsv and
-# benchmarks/reports/reprobuild-suite-m0-inventory-sources.json.
+# scripts/reprobuild-suite-static-case-counts.tsv,
+# benchmarks/reports/reprobuild-suite-m0-inventory-sources.json and
+# benchmarks/reports/ct-test-surface-addressability.json (with the generated
+# block of the .md beside it). Run it in the dev shell, which has `ct-test`.
 #
-# THIS IS HOW YOU RESOLVE A CONFLICT IN THEM. Those four paths are `-merge`
+# THIS IS HOW YOU RESOLVE A CONFLICT IN THEM. Those five paths are `-merge`
 # in `.gitattributes` (read the block at the top of that file for why), so a
 # merge, rebase or cherry-pick where both sides moved one of them stops with
 # the path unmerged instead of text-merging a derived file into something no
 # generator ever produced. There is nothing to resolve by hand: run this, then
-# `git add` the four paths. The order matters -- the edge generator writes
-# repro_tests.nim, and both inventory writers read it.
+# `git add` the five paths and the .md. The order matters -- the edge generator
+# writes repro_tests.nim, both inventory writers read it, and the last step
+# refuses to measure against a stale inventory.
 #
-# Not part of `just lint`, deliberately: lint CHECKS these (four gates, see
+# Not part of `just lint`, deliberately: lint CHECKS these (five gates, see
 # the `lint` recipe) and a lint that silently rewrote them would turn every
 # staleness into a no-op and leave nothing for the gates to catch.
 regen-suite-artifacts:
@@ -1314,6 +1317,7 @@ regen-suite-artifacts:
     nim r scripts/generate_test_edges.nim 2>&1 | tee test-logs/regen-suite-artifacts.log
     python3 ./scripts/reprobuild_suite_inventory.py --write-static-case-counts 2>&1 | tee -a test-logs/regen-suite-artifacts.log
     python3 ./scripts/reprobuild_suite_inventory.py --write-inventory-sources 2>&1 | tee -a test-logs/regen-suite-artifacts.log
+    python3 scripts/ct_test_surface_addressability.py 2>&1 | tee -a test-logs/regen-suite-artifacts.log
 
 # The release step: move every version declaration, then record the
 # managed-hook contract tokens this tree generates as release v<version>

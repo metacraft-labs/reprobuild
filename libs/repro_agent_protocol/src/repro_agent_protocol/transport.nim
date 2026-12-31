@@ -169,6 +169,23 @@ proc toWire(payload: seq[byte]): string =
   for i, b in f:
     result[i] = char(b)
 
+const
+  MaxPendingBytes* = 2 * MaxFrameBytes
+    ## How much of one connection may wait in the host: requests that are
+    ## read but not handled, and, counted apart, answers and events the
+    ## peer has not taken. It leaves room for a request of any size.
+    ##
+    ## The host never stops reading, because a cancellation and the peer's
+    ## end must be noticed while a request executes. So a peer that has
+    ## more requests waiting than this is disconnected. Answers the peer
+    ## does not read hold back its further requests, and end the connection
+    ## at twice the bound, which only events and answers to `plan.cancel`,
+    ## neither of which waits, can reach.
+  PendingItemCost* = 1024
+    ## Counted for each waiting item beside its bytes, so that the bound
+    ## limits their number too: a small frame costs the host far more than
+    ## its length.
+
 type ConnState = ref object
   server: HostServer
   sock: Stream
@@ -177,30 +194,61 @@ type ConnState = ref object
   busy: bool   ## a request of this connection is being handled
   closed: bool
   sending: Future[void] ## the last queued send; sends are chained in order
+  waiting: int ## cost of the queued requests
+  unsent: int  ## cost of the answers and events not yet sent
+  room: Future[void] ## pending while `drain` waits for `unsent` to shrink
+
+proc madeRoom(st: ConnState) =
+  ## Wake `drain`, if it waits.
+  let room = st.room
+  st.room = nil
+  if not room.isNil and not room.finished:
+    room.complete()
+
+proc drop(st: ConnState) =
+  ## End the connection: forget its queued requests and end the read in
+  ## `serve`, which closes it and tells the host.
+  if st.closed:
+    return
+  st.closed = true
+  st.queue.clear()
+  st.waiting = 0
+  st.madeRoom()
+  when defined(windows):
+    st.sock.closeStream()
+  else:
+    discard posix.shutdown(st.sock.getFd, SHUT_RDWR)
 
 proc sendAfter(st: ConnState; prev: Future[void]; data: string) {.async.} =
   if not prev.isNil:
     await prev
-  if st.closed:
-    return
-  try:
-    await st.sock.sendBytes(data)
-  except CatchableError:
-    st.closed = true
+  if not st.closed:
+    try:
+      await st.sock.sendBytes(data)
+    except CatchableError:
+      st.drop()
+  st.unsent -= data.len + PendingItemCost
+  st.madeRoom()
 
 proc send(st: ConnState; payload: seq[byte]) =
   if st.closed:
     return
-  st.sending = st.sendAfter(st.sending, toWire(payload))
+  let data = toWire(payload)
+  if st.unsent + data.len + PendingItemCost > 2 * MaxPendingBytes:
+    st.drop()
+    return
+  st.unsent += data.len + PendingItemCost
+  st.sending = st.sendAfter(st.sending, data)
 
 proc answer(st: ConnState; req: seq[byte]) =
   try:
     st.send(st.server.host.handleMessage(st.conn, req))
   except CatchableError:
-    st.closed = true # a response larger than a frame: drop the peer
+    st.drop() # a response larger than a frame: drop the peer
 
-proc drain(st: ConnState) =
-  ## Handle the queued requests in order. Runs from the dispatcher (never
+proc drain(st: ConnState) {.async.} =
+  ## Handle the queued requests in order, each once the peer has taken
+  ## enough of the answers before it. Runs from the dispatcher (never
   ## inside `serve`'s own frame), so `serve` keeps reading while a request
   ## executes.
   if st.busy:
@@ -208,18 +256,28 @@ proc drain(st: ConnState) =
   st.busy = true
   try:
     while st.queue.len > 0 and not st.closed:
-      st.answer(st.queue.popFirst())
+      if st.unsent > MaxPendingBytes:
+        if st.room.isNil:
+          st.room = newFuture[void]("agent protocol: room")
+        await st.room
+        continue
+      let req = st.queue.popFirst()
+      st.waiting -= req.len + PendingItemCost
+      st.answer(req)
   finally:
     st.busy = false
 
 proc enqueue(st: ConnState; req: seq[byte]) =
   if requestKind(req) == "plan.cancel":
     st.answer(req)
+  elif st.waiting + req.len + PendingItemCost > MaxPendingBytes:
+    st.drop()
   else:
     st.queue.addLast req
+    st.waiting += req.len + PendingItemCost
     if not st.busy:
       callSoon(proc () {.gcsafe.} =
-        {.cast(gcsafe).}: st.drain())
+        {.cast(gcsafe).}: asyncCheck st.drain())
 
 proc serve(s: HostServer; sock: Stream; channel: AgentChannel;
            first: seq[byte]; peerPid: int) {.async.} =
@@ -237,26 +295,20 @@ proc serve(s: HostServer; sock: Stream; channel: AgentChannel;
       {.cast(gcsafe).}: st.send(encodeEvent(e))
   st.conn.closer = proc () {.gcsafe.} =
     # Another connection replaced this one as its session's attachment.
-    # Queued requests are dropped; shutting the socket down ends the read
-    # below, which closes it.
-    st.closed = true
-    st.queue.clear()
-    when defined(windows):
-      sock.closeStream()
-    else:
-      discard posix.shutdown(sock.getFd, SHUT_RDWR)
+    {.cast(gcsafe).}: st.drop()
   try:
     if first.len > 0:
       st.enqueue(first)
     while not s.closed and not st.closed:
       let req = await readFrame(sock)
-      if req.len == 0:
+      if req.len == 0 or st.closed:
         break
       st.enqueue(req)
   except CatchableError:
     discard # a broken connection ends the session's attachment below
   finally:
     st.closed = true
+    st.madeRoom()
     s.host.disconnect(st.conn)
     sock.closeStream()
 

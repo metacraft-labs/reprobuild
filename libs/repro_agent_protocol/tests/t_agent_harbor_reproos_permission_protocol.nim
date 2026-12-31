@@ -814,9 +814,250 @@ suite "M0 — privilege escalation":
     check got.len > 0
     check got[^1].text.startsWith(align($(count - 1), 8, '0'))
     check got.allIt(it.text != "unreadable")
+    # What was left out is in the log, once: the state no longer names it.
+    proc notRestored(h: Host): seq[string] =
+      h.audit.records.filterIt(it.decision == "not-restored").mapIt(it.intentId)
+    check h.notRestored == @[ids[0].text]
+    h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                clock = testClock, statePath = statePath)
+    check h.notRestored == @[ids[0].text]
+    let again = newConnection(chProvider).tap(h)
+    h.attach(again, sid, secret)
     # Another capture still works, and is the newest.
     discard h.captureIntent(consent.tap(h), sid, "the last")
-    check h.attachedIntents(conn)[^1].text == "the last"
+    check h.attachedIntents(again)[^1].text == "the last"
+
+  test "a host restarts over more ended sessions than may be live":
+    let dir = scratch / "many-sessions"
+    let statePath = dir / "state.cbor"
+    let backend = FixtureBackend(active: "gen-1")
+    createDir(dir)
+    var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                    clock = testClock, statePath = statePath)
+    let consent = newConnection(chConsent).tap(h)
+    let (ended, _) = h.createSession(consent, "agent-harbor", @[])
+    h.revokeSession(consent, ended)
+    let (sid, secret) = h.createSession(consent, "agent-harbor", @[])
+    var state = decodeItem(readFile(statePath).toBytes)
+    let one = state.field("sessions").elems.filterIt(
+      it.field("id").text == ended)[0]
+    let count = MaxSessionsPerUser * 64 + 1
+    for i in 0 ..< count:
+      state.field("sessions").elems.add cMap([
+        tp("id", cText("s0-" & $i)), tp("provider", one.field("provider")),
+        tp("secret", one.field("secret")), tp("state", one.field("state")),
+        tp("grants", one.field("grants")), tp("epoch", one.field("epoch")),
+        tp("intents", one.field("intents")), tp("items", one.field("items")),
+        tp("desktop", one.field("desktop")),
+        tp("expires", one.field("expires"))])
+    writeFile(statePath, encodeDeterministic(state).toStr)
+    for restart in 1 .. 2:
+      h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                  clock = testClock, statePath = statePath)
+      let conn = newConnection(chProvider).tap(h)
+      h.attach(conn, sid, secret)
+      check h.attachedIntents(conn).len == 0
+      refuses(arSessionNotLive):
+        discard h.captureIntent(consent.tap(h), "s0-0", "ended")
+
+  test "a revocation the host could not save holds after a restart":
+    let dir = scratch / "unsaved-revocation"
+    let statePath = dir / "state.cbor"
+    let backend = FixtureBackend(active: "gen-1")
+    let notes = dir / "notes.txt"
+    createDir(dir)
+    writeFile(notes, "as selected")
+    let held = g("context.file:" & notes)
+    proc start(): Host =
+      newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+              clock = testClock, statePath = statePath)
+    var h = start()
+    let consent = newConnection(chConsent).tap(h)
+    let (whole, wholeSecret) = h.createSession(consent, "agent-harbor", @[held])
+    let (part, partSecret) = h.createSession(consent, "agent-harbor",
+      @[held, g("context.selection")])
+    for sid in [whole, part]:
+      discard h.captureContextFile(consent, sid, notes, "as selected".toBytes)
+    createDir(statePath & ".tmp")
+    h.revokeSession(consent, whole)
+    h.revokeGrant(consent, part, held)
+    removeDir(statePath & ".tmp")
+    # Every record about a session names it.
+    check h.audit.records.filterIt(it.decision == "revoke").mapIt(
+      (it.kind, it.sessionId, it.provider)) == @[
+        ("revoke", whole, "agent-harbor"),
+        ("revoke-grant", part, "agent-harbor")]
+    check h.audit.records.filterIt(it.family == "context").mapIt(
+      it.sessionId) == @[whole, part]
+    h = start()
+    refuses(arSessionNotLive):
+      h.attach(newConnection(chProvider).tap(h), whole, wholeSecret)
+    h.attach(newConnection(chProvider).tap(h), part, partSecret)
+    refuses(arCapabilityNotHeld):
+      discard h.captureContextFile(consent.tap(h), part, notes,
+                                   "as selected".toBytes)
+    discard h.captureIntent(consent, part, "still served",
+      @[ContextEntry(grant: g("context.selection"))])
+    # Their files were dropped on purpose, which is no loss to report.
+    check h.audit.records.countIt(it.decision == "not-restored") == 0
+
+  test "a captured file that is gone is reported, and an older state is read":
+    let dir = scratch / "lost-file"
+    let statePath = dir / "state.cbor"
+    let backend = FixtureBackend(active: "gen-1")
+    let notes = dir / "notes.txt"
+    createDir(dir)
+    writeFile(notes, "as selected")
+    proc start(): Host =
+      newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+              clock = testClock, statePath = statePath)
+    var h = start()
+    let consent = newConnection(chConsent).tap(h)
+    let (sid, secret) = h.createSession(consent, "agent-harbor",
+                                        @[g("context.file:" & notes)])
+    let item = contextItemId(h.captureContextFile(consent, sid, notes,
+                                                  "as selected".toBytes)).hex
+    removeFile(statePath & ".context" / item)
+    # The form before states named their version.
+    let state = decodeItem(readFile(statePath).toBytes)
+    writeFile(statePath, encodeDeterministic(cMap([
+      tp("sessions", state.field("sessions")),
+      tp("workspaces", state.field("workspaces")),
+      tp("intents", state.field("intents")),
+      tp("admitted", state.field("admitted")),
+      tp("counter", state.field("counter"))])).toStr)
+    for restart in 1 .. 2:
+      h = start()
+      h.attach(newConnection(chProvider).tap(h), sid, secret)
+      check h.audit.records.filterIt(it.decision == "not-restored").mapIt(
+        (it.sessionId, it.grant, it.resultDigest)) ==
+          @[(sid, "context.file:" & notes, item)]
+
+  test "an attachment the audit log refused is not served":
+    let dir = scratch / "refused-attach"
+    let backend = FixtureBackend(active: "gen-1")
+    createDir(dir)
+    let h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                    clock = testClock)
+    let consent = newConnection(chConsent).tap(h)
+    let (sid, secret) = h.createSession(consent, "agent-harbor",
+                                        EditGrants.mapIt(g(it)))
+    let intent = h.captureIntent(consent, sid, "x")
+    let conn = newConnection(chProvider).tap(h)
+    let (space, reserve) = (h.audit.freeSpace, h.audit.reserveBytes)
+    h.audit.freeSpace = proc (dir: string): int64 {.gcsafe.} = reserve
+    refuses(arBoundsExceeded): h.attach(conn, sid, secret)
+    # The session is suspended now. Further attempts the log refuses write
+    # nothing: the reserve is kept for withdrawals.
+    let count = h.audit.records.len
+    for attempt in 1 .. 3:
+      refuses(arBoundsExceeded): h.attach(conn, sid, secret)
+    check h.audit.records.len == count
+    # Nor does a session whose creation the log refused exist.
+    let sessions = h.sessionsOf(consent)
+    for attempt in 1 .. MaxSessionsPerUser:
+      refuses(arBoundsExceeded):
+        discard h.createSession(consent, "agent-harbor", EditGrants.mapIt(g(it)))
+    check h.sessionsOf(consent) == sessions
+    h.audit.freeSpace = space
+    refuses(arNotAttached): discard h.submitPlan(conn,
+      Plan(sessionId: sid, intentId: intentId(intent)))
+    h.attach(conn, sid, secret)
+
+  when defined(linux):
+    test "a full device never replaces the saved state":
+      let dir = scratch / "full-device"
+      let statePath = dir / "state.cbor"
+      let backend = FixtureBackend(active: "gen-1")
+      createDir(dir)
+      let h = newHost(backend, dir / "workspaces",
+                      auditPath = dir / "audit.log", clock = testClock,
+                      statePath = statePath)
+      let consent = newConnection(chConsent).tap(h)
+      let (sid, _) = h.createSession(consent, "agent-harbor", @[])
+      let saved = readFile(statePath)
+      proc intact(): bool =
+        # Reads one byte more than expected at most: a host that moved the
+        # link into place would leave an endless file.
+        var got = newString(saved.len + 1)
+        let f = open(statePath)
+        defer: f.close()
+        got.setLen(f.readChars(got))
+        got == saved
+      createSymlink("/dev/full", statePath & ".tmp")
+      refuses(arOperationFailed): discard h.captureIntent(consent, sid, "x")
+      check intact()
+      check not symlinkExists(statePath & ".tmp")
+      removeFile(statePath & ".tmp")
+      createSymlink("/dev/full", statePath & ".tmp")
+      h.revokeSession(consent, sid) # takes effect all the same
+      check intact()
+      refuses(arSessionNotLive): discard h.captureIntent(consent, sid, "x")
+
+  test "a state a later host wrote is not read":
+    let dir = scratch / "later-state"
+    let statePath = dir / "state.cbor"
+    let backend = FixtureBackend(active: "gen-1")
+    createDir(dir)
+    let later = encodeDeterministic(cMap([
+      tp("version", cUInt(2)), tp("sessions", cArray([])),
+      tp("workspaces", cArray([])), tp("intents", cArray([])),
+      tp("admitted", cArray([])), tp("counter", cUInt(0))])).toStr
+    writeFile(statePath, later)
+    refuses(arMalformed):
+      discard newHost(backend, dir / "workspaces", clock = testClock,
+                      statePath = statePath)
+    check readFile(statePath) == later # nor written over
+
+  test "a change the host cannot save is refused and has no effect":
+    let dir = scratch / "unsaved"
+    let statePath = dir / "state.cbor"
+    let backend = FixtureBackend(active: "gen-1")
+    let notes = dir / "notes.txt"
+    createDir(dir)
+    writeFile(notes, "as selected")
+    var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                    clock = testClock, statePath = statePath)
+    let consent = newConnection(chConsent).tap(h)
+    let (sid, secret) = h.createSession(consent, "agent-harbor",
+                                        @[g("context.file:" & notes)])
+    discard h.captureIntent(consent, sid, "saved")
+    let conn = newConnection(chProvider).tap(h)
+    createDir(statePath & ".tmp") # the next state cannot be written
+    refuses(arOperationFailed): h.attach(conn, sid, secret)
+    removeDir(statePath & ".tmp")
+    h.attach(conn, sid, secret) # the same connection may try again
+    let attached = readFile(statePath)
+    createDir(statePath & ".tmp")
+    refuses(arOperationFailed): discard h.captureIntent(consent, sid, "lost")
+    refuses(arOperationFailed):
+      discard h.captureContextFile(consent, sid, notes, "as selected".toBytes)
+    refuses(arOperationFailed):
+      discard h.createSession(consent, "agent-harbor", @[])
+    refuses(arOperationFailed):
+      h.admitProvider(consent, "alt", default(Digest32))
+    check readFile(statePath) == attached
+    # The log says of each that it was taken back, and of the attachment
+    # that the session was suspended.
+    check h.audit.records.filterIt(it.decision == "undone").mapIt(
+      it.family & "." & it.kind) == @["intent.capture", "context.capture",
+        "session.create", "session.admit"]
+    check h.audit.records.countIt(it.decision == "suspend" and
+      it.sessionId == sid) == 1
+    check h.attachedIntents(conn).mapIt(it.text) == @["saved"]
+    check h.contextItemOf(sid, g("context.file:" & notes)) == ""
+    check toSeq(walkDir(statePath & ".context")).len == 0
+    check not h.isAdmitted("alt")
+    removeDir(statePath & ".tmp")
+    # The same requests are served once the state can be written.
+    discard h.captureContextFile(consent, sid, notes, "as selected".toBytes)
+    discard h.captureIntent(consent, sid, "later")
+    h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
+                clock = testClock, statePath = statePath)
+    let back = newConnection(chProvider).tap(h)
+    h.attach(back, sid, secret)
+    check h.attachedIntents(back).mapIt(it.text) == @["saved", "later"]
+    check h.audit.verify
 
   test "unknown protocol versions, families and request kinds refuse":
     let f = newFixture("versions")

@@ -30,6 +30,7 @@ import ./process_close
 
 when defined(windows):
   import std/winlean
+  from std/times import epochTime   # the deadline; POSIX asks the drain
 else:
   import ./process_exec
 
@@ -37,7 +38,8 @@ type
   SeparatedRun* = object
     ## One finished child, its two output streams kept apart.
     code*: int
-      ## The exit status; ``-1`` when the run was cut short (``truncated``).
+      ## The exit status; ``-1`` when the run was cut short (``truncated``
+      ## or ``timedOut``).
     stdoutText*: string
       ## stdout, byte for byte.
     stderrText*: string
@@ -45,10 +47,13 @@ type
     truncated*: bool
       ## stdout passed ``maxStdoutBytes``; the child was killed and
       ## ``stdoutText`` holds the first ``maxStdoutBytes + 1`` or more bytes.
+    timedOut*: bool
+      ## The child had not exited by the caller's ``deadline``; it was
+      ## killed, and the two texts hold what it wrote before that.
 
 proc runSeparated*(program: string; args: openArray[string];
                    env: StringTableRef; workingDir = ""; input = "";
-                   maxStdoutBytes = -1): SeparatedRun =
+                   maxStdoutBytes = -1; deadline = 0.0): SeparatedRun =
   ## Start ``program`` with ``args`` (no shell; ``PATH`` is searched only for
   ## a bare name, as ``startProcess``'s ``poUsePath`` does) under ``env``
   ## (``nil``: this process's environment), in ``workingDir`` (empty: this
@@ -61,6 +66,11 @@ proc runSeparated*(program: string; args: openArray[string];
   ## ``maxStdoutBytes`` >= 0 stops reading once stdout exceeds it: the child
   ## is killed and ``truncated`` set, so an oversized answer is never
   ## buffered whole.
+  ##
+  ## ``deadline`` > 0 is an ``epochTime()`` instant: a child still running
+  ## then is killed, ``timedOut`` is set and ``code`` is -1. A caller that
+  ## must answer within a bound (a hook check that refuses when it cannot
+  ## finish) passes one; 0 (the default) waits for as long as the child runs.
   ##
   ## Raises ``OSError`` when the child cannot be started (as ``startProcess``
   ## does) or a pipe read fails.
@@ -106,6 +116,9 @@ proc runSeparated*(program: string; args: openArray[string];
         if overLimit():
           result.truncated = true
           break
+        if deadline > 0.0 and epochTime() >= deadline:
+          result.timedOut = true
+          break
         # Only consult the exit code once BOTH pipes are momentarily empty,
         # so everything the child buffered before exiting is still collected.
         if moved: continue
@@ -120,12 +133,13 @@ proc runSeparated*(program: string; args: openArray[string];
       var sinks = ["", ""]
       let drained = drainPipesUntilChildExits(process,
         [process.outputHandle.cint, process.errorHandle.cint], sinks,
-        maxFirstBytes = maxStdoutBytes)
+        maxFirstBytes = maxStdoutBytes, deadline = deadline)
       result.stdoutText = move sinks[0]
       result.stderrText = move sinks[1]
       result.truncated = drained.truncated
+      result.timedOut = drained.timedOut
       result.code = drained.exitCode
-    if result.truncated:
+    if result.truncated or result.timedOut:
       process.kill()
       discard process.waitForExit()
       result.code = -1
@@ -134,7 +148,7 @@ proc runSeparated*(program: string; args: openArray[string];
 
 proc gitRunSeparated*(gitBin: string; args: openArray[string];
                       env: StringTableRef; exactStdout = false;
-                      workingDir = ""; input = ""):
+                      workingDir = ""; input = ""; deadline = 0.0):
     tuple[code: int; output: string; diagnostic: string] =
   ## Invoke ``gitBin`` with ``args`` under ``env`` for an answer that will be
   ## PARSED, keeping git's stderr OUT of ``output``.
@@ -164,11 +178,15 @@ proc gitRunSeparated*(gitBin: string; args: openArray[string];
   ## ``input`` is written to the child's stdin, which is then closed, before
   ## its output is read -- keep it to what the command consumes without
   ## answering line by line (``--stdin`` id lists), as ``execCmdEx`` does.
+  ##
+  ## ``deadline`` is ``runSeparated``'s: a git still running at that
+  ## ``epochTime()`` instant is killed, and the run fails (``code`` -1) with
+  ## a ``diagnostic`` that says it did not finish in time.
   discard exactStdout
   var run: SeparatedRun
   try:
     run = runSeparated(gitBin, args, env, workingDir = workingDir,
-      input = input)
+      input = input, deadline = deadline)
   except CatchableError as err:
     result.code = -1
     result.diagnostic = "cannot run " & gitBin & ": " & err.msg
@@ -176,3 +194,7 @@ proc gitRunSeparated*(gitBin: string; args: openArray[string];
   result.code = run.code
   result.output = run.stdoutText
   result.diagnostic = (run.stderrText & run.stdoutText).strip()
+  if run.timedOut:
+    let said = result.diagnostic
+    result.diagnostic = gitBin & " did not finish in time" &
+      (if said.len > 0: ": " & said else: "")

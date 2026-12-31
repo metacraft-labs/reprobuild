@@ -3196,6 +3196,11 @@ proc extendedStatusQuery*(repoPath, trunkBranch: string;
     queryAheadBehind: queryAheadBehind, queryUnmerged: queryUnmerged,
     queryFileDetails: queryFileDetails)
 
+var gitQueriesNeverFetch* = false
+  ## Set for a verify-only pre-push (Unified-Locking-And-Hooks.md §18.2):
+  ## every query answers from the refs and objects present and never fetches
+  ## into the repository it reads.
+
 proc queryGitState*(query: GitQueryAction;
                     identity: GitToolIdentity): GitQueryResult =
   ## Execute a read-only VCS query against the identity-bound git
@@ -3224,7 +3229,7 @@ proc queryGitState*(query: GitQueryAction;
         diagnostic: res.diagnostic)
   of gqkIsPublished:
     let res = remoteBranchContainsHead(payload, query.repoPath,
-      query.remoteName, query.localOnly)
+      query.remoteName, query.localOnly or gitQueriesNeverFetch)
     if res.ok:
       result = GitQueryResult(status: gqsOk, isPublished: res.published,
         publishedScope: res.scopedRemote)
