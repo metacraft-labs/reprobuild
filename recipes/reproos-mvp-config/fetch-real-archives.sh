@@ -27,9 +27,12 @@ log() { echo "[x1-fetch] $*" >&2; }
 # ---------------------------------------------------------------------------
 # apt: snapshot.debian.org via JSON API. Pinned to first_seen archive.
 #
-# Format: <pkg> <ver-encoded> <expected-sha256>
+# Format: <pkg>|<ver-encoded>|<archive-name>[|<expected-sha256>]
 # We resolve the SHA1 file-hash on the fly; SHA256 is recorded once for
-# repeatability via SHA256SUMS at end.
+# repeatability via SHA256SUMS at end. An entry that carries the fourth
+# field is verified against it: a mismatch removes the file and stops the
+# run. The file may come from the `debian` or the `debian-security`
+# archive (a +debNNuN build may exist only in the latter).
 # ---------------------------------------------------------------------------
 
 APT_PKGS=(
@@ -104,7 +107,7 @@ APT_EXTRA_PKGS=(
   "libcom-err2|1.47.0-2|libcom-err2_1.47.0-2_amd64.deb"
   "libkrb5support0|1.20.1-2%2Bdeb12u3|libkrb5support0_1.20.1-2+deb12u3_amd64.deb"
   "libssl3|3.0.16-1~deb12u1|libssl3_3.0.16-1~deb12u1_amd64.deb"
-  "libbrotli1|1.0.9-2%2Bb6|libbrotli1_1.0.9-2+b6_amd64.deb"
+  "libbrotli1|1.0.9-2%2Bdeb12u1|libbrotli1_1.0.9-2+deb12u1_amd64.deb|e27b3d655fa6fadd7a56f706687e94573c0af68b7d6df394a32a381a3a6c6d8b"
   "libpsl5|0.21.2-1|libpsl5_0.21.2-1_amd64.deb"
   "libzstd1|1.5.4%2Bdfsg2-5|libzstd1_1.5.4+dfsg2-5_amd64.deb"
   "libnl-3-200|3.7.0-0.2%2Bb1|libnl-3-200_3.7.0-0.2+b1_amd64.deb"
@@ -127,10 +130,37 @@ DNF_EXTRA_PKGS=(
   "libcap|libcap|2.69|3.fc40|x86_64|libcap-2.69-3.fc40.x86_64.rpm"
 )
 
+# Stop unless $1 has sha256 $2 (no-op when $2 is empty). A mismatching
+# file is removed so a re-run fetches it again.
+verify_apt_sha256() {
+  local file="$1" want="$2" got
+  [ -n "$want" ] || return 0
+  got=$(sha256sum "$file" | awk '{print $1}')
+  if [ "$got" != "$want" ]; then
+    rm -f "$file"
+    log "    FAIL: $(basename "$file") has sha256 $got, expected $want"
+    exit 1
+  fi
+}
+
+# build-mvp-multi-iso.sh takes the first `<pkg>_<digit>...` file it finds,
+# so an older version left beside the pinned one would shadow it.
+remove_other_apt_versions() {
+  local pkg="$1" keep="$2" f
+  for f in "$OUT_DIR/apt/${pkg}_"[0-9]*; do
+    [ -f "$f" ] || continue
+    [ "$(basename "$f")" = "$keep" ] && continue
+    log "  apt:$pkg removing superseded $(basename "$f")"
+    rm -f "$f"
+  done
+}
+
 fetch_apt_one() {
-  local pkg="$1" ver="$2" expected_name="$3"
+  local pkg="$1" ver="$2" expected_name="$3" expected_sha256="${4:-}"
   local out="$OUT_DIR/apt/$expected_name"
+  remove_other_apt_versions "$pkg" "$expected_name"
   if [ -f "$out" ]; then
+    verify_apt_sha256 "$out" "$expected_sha256"
     log "  apt:$pkg already vendored ($(basename "$out"), $(stat -c%s "$out") bytes)"
     return 0
   fi
@@ -144,9 +174,9 @@ d = json.load(sys.stdin)
 fi = d.get('fileinfo', {})
 for h, entries in fi.items():
   for e in entries:
-    if 'amd64' in e['name'] and e['archive_name']=='debian':
+    if 'amd64' in e['name'] and e['archive_name'] in ('debian', 'debian-security'):
       print(h); sys.exit(0)
-    if e['name'].endswith('_all.deb') and e['archive_name']=='debian':
+    if e['name'].endswith('_all.deb') and e['archive_name'] in ('debian', 'debian-security'):
       print(h); sys.exit(0)
 sys.exit(1)
 " 2>/dev/null) || {
@@ -158,6 +188,7 @@ sys.exit(1)
     log "    FAIL: download failed (sha1=$sha1)"
     return 1
   }
+  verify_apt_sha256 "$out" "$expected_sha256"
   log "    OK $expected_name ($(stat -c%s "$out") bytes)"
 }
 
@@ -247,16 +278,16 @@ fetch_pacman_one() {
 
 log "fetching apt packages (snapshot.debian.org)..."
 for spec in "${APT_PKGS[@]}"; do
-  IFS='|' read -r pkg ver name <<<"$spec"
-  fetch_apt_one "$pkg" "$ver" "$name" || log "WARN apt:$pkg skipped"
+  IFS='|' read -r pkg ver name sha <<<"$spec"
+  fetch_apt_one "$pkg" "$ver" "$name" "$sha" || log "WARN apt:$pkg skipped"
 done
 for spec in "${APT_PYTHON_PKGS[@]}"; do
-  IFS='|' read -r pkg ver name <<<"$spec"
-  fetch_apt_one "$pkg" "$ver" "$name" || log "WARN apt:$pkg skipped"
+  IFS='|' read -r pkg ver name sha <<<"$spec"
+  fetch_apt_one "$pkg" "$ver" "$name" "$sha" || log "WARN apt:$pkg skipped"
 done
 for spec in "${APT_EXTRA_PKGS[@]}"; do
-  IFS='|' read -r pkg ver name <<<"$spec"
-  fetch_apt_one "$pkg" "$ver" "$name" || log "WARN apt:$pkg skipped"
+  IFS='|' read -r pkg ver name sha <<<"$spec"
+  fetch_apt_one "$pkg" "$ver" "$name" "$sha" || log "WARN apt:$pkg skipped"
 done
 
 log "fetching dnf packages (kojipkgs.fedoraproject.org)..."
