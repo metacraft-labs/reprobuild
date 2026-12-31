@@ -2224,13 +2224,16 @@ test "incomplete name" and:
         expected_rebased_source_counts = {
             # At 4f7d8624d7 the binary and source scan agree on nine cases,
             # including compressed publication and transparent extraction.
+            # 10, not 9: 12a9acd89 adds a case.
             "libs/repro_binary_cache_client/tests/"
-            "test_publish_in_process.nim": 9,
+            "test_publish_in_process.nim": 10,
             # The 13-case catalog includes client-over-daemon precedence,
             # defaults, namespace coverage and exact restoration of an unset;
             # de93be9f adds the 14th: the caller's IN_AGENT_SHELL governs the
             # progress default, not the daemon's.
-            "libs/repro_cli_support/tests/t_daemon_carried_environment.nim": 14,
+            # 18, not 14: d85fc0f21 and 2bfb62238 add one case each,
+            # 6c8ff2324 two.
+            "libs/repro_cli_support/tests/t_daemon_carried_environment.nim": 18,
             "libs/repro_resources/tests/"
             "t_attr_missing_interface_diagnostic.nim": 1,
             "libs/repro_resources/tests/t_attr_ssz_envelope_roundtrip.nim": 3,
@@ -2263,7 +2266,9 @@ test "incomplete name" and:
             "t_repro_test_runner_consumes_result_document.nim": 4,
             "tests/integration/"
             "t_repro_test_runner_suiteless_case_round_trip.nim": 1,
-            "tests/unit/t_declared_package_deps_from_recipe.nim": 6,
+            # 11, not 6: 5a732e6e4 (6 -> 9), d25382789 (9 -> 10) and
+            # cb7974afc (10 -> 11).
+            "tests/unit/t_declared_package_deps_from_recipe.nim": 11,
         }
         for source, expected in expected_m2_step2_sources.items():
             with self.subTest(m2_source=source):
@@ -2382,6 +2387,7 @@ test "incomplete name" and:
             # the one way this file's per-source pins can fail silently. The
             # binary is rebuilt and the source's static scan independently
             # reads 14, so the two surfaces now agree.
+            # 1/25, not 1/16: 65ba27cfd (16 -> 22) and cdba0c879 (22 -> 25).
             "tests/integration/"
             "t_branch_forks_new_workspace_on_feature_branch.nim": {
                 "binary": "build/test-bin/"
@@ -2402,7 +2408,7 @@ test "incomplete name" and:
                 # never reached this line to report it. Exactly the shape the
                 # comment at the M19b entry below warns about: a stale pin
                 # hiding until something ahead of it stops failing.
-                "sourceCaseCount": 16,
+                "sourceCaseCount": 25,
                 "class": "integration",
             },
             "recipes/packages/source/grub/test_grub_source.nim": {
@@ -2443,20 +2449,22 @@ test "incomplete name" and:
             # The `repro infra apply` hung-lock-owner gate. Spawns a real
             # child process that holds the apply lock, so it classifies as
             # integration rather than pure unit.
+            # 2/12, not 1/5: b6c84ec36 adds a second suite and seven cases.
             "tests/unit/t_infra_apply_lock_hung_owner.nim": {
                 "binary": "build/test-bin/t_infra_apply_lock_hung_owner",
                 "language": "nim",
-                "sourceSuiteCount": 1,
-                "sourceCaseCount": 5,
+                "sourceSuiteCount": 2,
+                "sourceCaseCount": 12,
                 "class": "integration",
             },
+            # 1/2, not 1/1: d45357a7d adds a case.
             "tests/integration/"
             "t_is_published_accepts_any_remote_name.nim": {
                 "binary": "build/test-bin/"
                 "t_is_published_accepts_any_remote_name",
                 "language": "nim",
                 "sourceSuiteCount": 1,
-                "sourceCaseCount": 1,
+                "sourceCaseCount": 2,
                 "class": "integration",
             },
             "libs/repro_interface_artifacts/tests/"
@@ -2593,13 +2601,14 @@ test "incomplete name" and:
                 "sourceCaseCount": 5,
                 "class": "integration",
             },
+            # 1/6, not 1/4: 963f87c74 adds two cases.
             "tests/integration/"
             "t_workspace_membership_enable_disable.nim": {
                 "binary": "build/test-bin/"
                 "t_workspace_membership_enable_disable",
                 "language": "nim",
                 "sourceSuiteCount": 1,
-                "sourceCaseCount": 4,
+                "sourceCaseCount": 6,
                 "class": "integration",
             },
             # The regression guard for a suite-body `echo` corrupting a
@@ -2690,13 +2699,17 @@ test "incomplete name" and:
             # Upstream 3b338d82c/e106faf6e extends two already-enrolled
             # runtime-loader sources by exactly three catalog cases. Pin both
             # source-to-binary mappings so the aggregate +3 cannot hide drift.
+            # 2/33, not 2/31: 67048eaad adds two cases (posix-gated, so they
+            # register on Linux and Darwin).
             "tests/unit/t_m9r14e_3_action_env_threading.nim": {
                 "binary": "build/test-bin/t_m9r14e_3_action_env_threading",
                 "language": "nim",
                 "sourceSuiteCount": 2,
-                "sourceCaseCount": 31,
+                "sourceCaseCount": 33,
                 "class": "pure unit",
             },
+            # 1/18, not 1/11: f14b62dac, 2f0db5f72 and 38ce5971c add one case
+            # each, af149cb62 four (posix-gated).
             "libs/repro_build_engine/tests/"
             "test_tool_identity_env_plumbing.nim": {
                 "binary": "build/test-bin/test_tool_identity_env_plumbing",
@@ -2704,7 +2717,7 @@ test "incomplete name" and:
                 "sourceSuiteCount": 1,
                 # The current catalog has 11 cases. Requiring the real repro
                 # binary makes this integration coverage under the classifier.
-                "sourceCaseCount": 11,
+                "sourceCaseCount": 18,
                 "class": "integration",
             },
             # Upstream 11cea6789 enrolls six one-case develop-selection
@@ -2880,11 +2893,19 @@ test "incomplete name" and:
                 "sourceCaseCount": 12,
                 "class": "pure unit",
             },
+            # 16/115, not 15/110: c155b87b8 adds the member
+            # t_catalog_launcher_toolchain (-> 16/115), then 6585f8e2a (+1),
+            # 84145f988 (-4), 152054ffb (+1, through merge 2a12c635d),
+            # 220244c1c (+1) and 8bf5fbc3c (+1).
+            # The class stays "pure unit" and fails for now. The scan reads
+            # c155b87b8's two-line bracket import as a bare `elixir` (the
+            # stdlib's own module), and behind that the member
+            # t_smoke_catalog_audit_m29 spawns a subprocess since 8bf5fbc3c.
             "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim": {
                 "binary": "build/test-bin/bundle_repro_dsl_stdlib_catalogs_pure_unit",
                 "language": "nim",
-                "sourceSuiteCount": 15,
-                "sourceCaseCount": 110,
+                "sourceSuiteCount": 16,
+                "sourceCaseCount": 115,
                 "class": "pure unit",
             },
             "libs/repro_interface_artifacts/tests/"
@@ -2904,13 +2925,14 @@ test "incomplete name" and:
                 "sourceCaseCount": 20,
                 "class": "graph-fixture",
             },
+            # 1/13, not 1/12: 53ddb5bcc adds a case.
             "tests/unit/t_m9r14c_1_autotools_parallel_make.nim": {
                 "binary": "build/test-bin/"
                 "t_m9r14c_1_autotools_parallel_make",
                 "language": "nim",
                 "sourceSuiteCount": 1,
                 # 10 -> 12, agreed by the built binary and the static baseline.
-                "sourceCaseCount": 12,
+                "sourceCaseCount": 13,
                 "class": "platform/destructive",
             },
             # The post-commit publication-reporting guard (M19b). An EXISTING
@@ -2948,12 +2970,13 @@ test "incomplete name" and:
             # is unconditional -- it `skip()`s when `git` is absent rather
             # than declaring itself away -- so it moves Linux and Darwin
             # alike and the exact platform delta is untouched.
+            # 2/15, not 2/14: ff50abc8f adds a case.
             "t_workspace_post_commit_lock_refresh_is_best_effort.nim": {
                 "binary": "build/test-bin/"
                 "t_workspace_post_commit_lock_refresh_is_best_effort",
                 "language": "nim",
                 "sourceSuiteCount": 2,
-                "sourceCaseCount": 14,
+                "sourceCaseCount": 15,
                 "class": "integration",
             },
             # The `repro develop --all` post-condition added by this branch.
@@ -3085,30 +3108,34 @@ test "incomplete name" and:
         # Upstream 84dd86a35 adds three membership-model integration sources.
         # Pin each generated edge and catalog independently so their +3 graph
         # entries and +14 cases cannot be hidden in aggregate count bumps.
-        for source, binary, cases in (
+        for source, binary, suites, cases in (
             (
                 "tests/integration/"
                 "t_membership_model_fork_upstream_remote_alignment.nim",
                 "t_membership_model_fork_upstream_remote_alignment",
+                1,
                 2,
             ),
             (
                 "tests/integration/"
                 "t_membership_model_resolves_sets_and_prefixes.nim",
                 "t_membership_model_resolves_sets_and_prefixes",
+                1,
                 8,
             ),
             (
                 "tests/integration/t_membership_model_sets_cli.nim",
                 "t_membership_model_sets_cli",
-                # Fresh catalog and source baseline at 606a both report six.
-                6,
+                # Six at 606a; then f0f1fdac4 (1/6 -> 1/7), 1acfba8e8
+                # (1/7 -> 2/8) and 47e04595d (2/8 -> 2/9).
+                2,
+                9,
             ),
         ):
             expected_enrollments[source] = {
                 "binary": "build/test-bin/" + binary,
                 "language": "nim",
-                "sourceSuiteCount": 1,
+                "sourceSuiteCount": suites,
                 "sourceCaseCount": cases,
                 "class": "integration",
             }
@@ -3169,7 +3196,8 @@ test "incomplete name" and:
             self.assertFalse(spec.requires_repro_binary)
             self.assertEqual(spec.target_os, "soAny")
 
-        # The catalog audit is still five exact cases, now enumerated by its
+        # The catalog audit is seven exact cases (five, then 220244c1c and
+        # 8bf5fbc3c add one each), now enumerated by its
         # declared bundle. Requiring the member and its qualified identities
         # prevents moving it out of the graph or hiding its loss in a total.
         audit_source = "libs/repro_dsl_stdlib/tests/t_smoke_catalog_audit_m29.nim"
@@ -3187,6 +3215,8 @@ test "incomplete name" and:
             "M29 Part B — catalog audit::every nixpkgs# entry references the canonical pin, not a copy of it",
             "M29 Part B — catalog audit::the shared pin module holds well-formed values",
             "M29 Part B — catalog audit::no duplicate catalog entries (case-folded basename)",
+            "M29 Part B — catalog audit::each stdlib Nix expression is a pure locked flake or re-evaluated",
+            "M29 Part B — catalog audit::every file of a stdlib Nix expression is tracked, not git-ignored",
         })
 
         # Exact generated-graph specification counts. An omitted, duplicated,
