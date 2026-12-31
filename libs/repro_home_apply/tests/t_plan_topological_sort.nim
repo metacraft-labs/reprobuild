@@ -155,7 +155,7 @@ suite "M0 — plan.nim topological sort over realize ops":
       pkg("git", "2.54.0"),
       pkg("gh", "2.93.0"),
       pkg("just", "1.51.0"),
-      pkg("node", "24.16.0"),
+      pkg("node", "24.24.0"),
       pkg("python3", "3.14.5"),
       pkg("nim", "2.2.10"),
       pkg("gcc", "15.2.0"),

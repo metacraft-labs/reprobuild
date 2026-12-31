@@ -20,6 +20,14 @@
     # and consumers evaluate this flake with it
     # (scripts/check_flake_evaluates_with_oldest_nix.sh).
     nixpkgs.follows = "nixos-modules/nixpkgs-unstable";
+    # The dev shell's Node.js only (`nodejs` in `devShells.default` below),
+    # locked by revision (nixos-26.05). Its nodejs is 24.22.3, built with
+    # brotli 1.2.1; `nixpkgs`' is 24.14.1, built with brotli 1.2.0. The
+    # catalog's `node` / `npm` / `npx` arms pin the same commit
+    # (`NodeNixpkgsRev` in libs/repro_dsl_stdlib/src/repro_dsl_stdlib/nixpkgs_pin.nim).
+    # REMOVE this input when `nixpkgs` above gives a nodejs built with
+    # brotli 1.2.1 or newer; the shell then takes `pkgs.nodejs` again.
+    nixpkgs-node.url = "github:NixOS/nixpkgs/505a3d0ea1cff0c36bfe65abd7497257969d9071";
     flake-parts.follows = "nixos-modules/flake-parts";
     git-hooks.follows = "nixos-modules/git-hooks-nix";
     # `bundlers` is the official NixOS bundler collection (the same set
@@ -3423,7 +3431,8 @@
               # node is also the tree-sitter generator's JavaScript runtime
               # (below). (Safe now that the test runner isolates git config —
               # adding shells no longer perturbs the gpg-signing tests.)
-              pkgs.nodejs
+              # From the `nixpkgs-node` input, not `pkgs`: see that input.
+              inputs.nixpkgs-node.legacyPackages.${system}.nodejs
               # The typed tree-sitter generation controls execute the real
               # generator, including JavaScript grammar evaluation via node.
               pkgs.tree-sitter
