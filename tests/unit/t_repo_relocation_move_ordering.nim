@@ -33,6 +33,8 @@
 
 import repro_test_support/reasoned_skip
 import std/[os, osproc, sequtils, strutils, tempfiles, unittest]
+when defined(posix):
+  from std/posix import geteuid
 import repo_relocation, git_tool
 
 proc q(value: string): string = quoteShell(value)
@@ -88,6 +90,18 @@ proc expectLocalStateGitDoesNotReport(path: string) =
   when defined(posix):
     check fpUserExec in getFilePermissions(path / "data" / "run.sh")
     check fpUserExec in getFilePermissions(path / ".git" / "hooks" / "pre-commit")
+
+const
+  RightsReason = "needs POSIX file modes and an account that is not root"
+  Open: set[FilePermission] = {fpUserRead, fpUserWrite, fpUserExec}
+  Unlisted: set[FilePermission] = {fpUserWrite, fpUserExec}
+    ## Its names cannot be listed; its files open by name.
+  Closed: set[FilePermission] = {}
+
+proc modesBind(): bool =
+  ## Whether a file mode keeps this process out of a directory.
+  when defined(posix): geteuid() != 0
+  else: false
 
 suite "repo_relocation — the move, and the order of it":
 
@@ -442,6 +456,120 @@ suite "repo_relocation — the move, and the order of it":
         check fileExists(source / "readonly-0" / "f")
         check not dirExists(destination)
 
+  test "t_relocate_leaves_a_destination_that_was_there_as_it_was":
+    ## Occupied and readable, not listable (mode 0300: its files still open by
+    ## name) and closed (mode 000). `rename` refuses each of them, so the copy
+    ## fallback is what decides. The directory is not this move's: nothing in
+    ## it is replaced or removed and its mode stays.
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH; this case uses real Git repositories")
+    elif not modesBind():
+      skip(RightsReason)
+    else:
+      for mode in [Open, Unlisted, Closed]:
+        checkpoint("mode " & $mode)
+        let scratch = createTempDir("repro-reloc-occupied-", "")
+        let source = scratch / "old-name"
+        let destination = scratch / "new-name"
+        defer:
+          if dirExists(destination):
+            setFilePermissions(destination, Open)
+          removeDir(scratch)
+        seedCheckout(gitBin, source)
+        createDir(destination)
+        writeFile(destination / "notes.txt", "someone's notes\n")
+        # A name the checkout has too.
+        writeFile(destination / "tracked.txt", "someone's file\n")
+        setFilePermissions(destination, mode)
+
+        let probe = RelocationGitProbe(
+          identity: resolveGitTool(tpmPathOnly, getEnv("PATH")))
+        let before = captureCheckoutState(probe, source)
+        check before.ok
+        let moved = relocateCheckout(probe, source, destination, before)
+        checkpoint("diagnostic: " & moved.diagnostic)
+        check getFilePermissions(destination) == mode
+        setFilePermissions(destination, Open)
+        check fileExists(destination / "notes.txt")
+        check readFile(destination / "tracked.txt") == "someone's file\n"
+        check toSeq(walkDir(destination)).len == 2
+        check not moved.ok
+        check "nothing was copied" in moved.diagnostic
+        check fileExists(source / "untracked.txt")
+
+  test "t_relocate_failed_copy_keeps_an_empty_destination_that_was_there":
+    ## An empty directory may be used. When the copy into it fails it is still
+    ## not this move's to remove.
+    let gitBin = findExe("git")
+    if gitBin.len == 0 or not dirExists("/dev/shm"):
+      skip("requires Git and a second filesystem at /dev/shm")
+    else:
+      let scratch = createTempDir("repro-reloc-xdev-empty-", "")
+      let otherFs = createTempDir("repro-reloc-xdev-empty-", "", "/dev/shm")
+      defer:
+        removeDir(scratch)
+        removeDir(otherFs)
+      let srcDev = execCmdEx("stat -c %d " & q(scratch)).output.strip()
+      let dstDev = execCmdEx("stat -c %d " & q(otherFs)).output.strip()
+      if srcDev == dstDev:
+        skip("temporary directory and /dev/shm are on the same filesystem")
+      else:
+        let probe = RelocationGitProbe(
+          identity: resolveGitTool(tpmPathOnly, getEnv("PATH")))
+        let source = scratch / "old-name"
+        let destination = otherFs / "new-name"
+        seedCheckout(gitBin, source)
+        createDir(destination)
+        check execCmdEx("mkfifo " & q(source / "a-fifo")).exitCode == 0
+        let before = captureCheckoutState(probe, source)
+        check before.ok
+        let moved = relocateCheckout(probe, source, destination, before)
+        checkpoint("diagnostic: " & moved.diagnostic)
+        check not moved.ok
+        check dirExists(destination)
+        check "was there before" in moved.diagnostic
+        check fileExists(source / "untracked.txt")
+
+  test "t_relocate_across_filesystems_refuses_a_directory_it_cannot_list":
+    ## A copy that takes such a directory for an empty one also compares equal
+    ## to it, and the report would then call the copy verified.
+    let gitBin = findExe("git")
+    if gitBin.len == 0 or not dirExists("/dev/shm"):
+      skip("requires Git and a second filesystem at /dev/shm")
+    elif not modesBind():
+      skip(RightsReason)
+    else:
+      let scratch = createTempDir("repro-reloc-xdev-unlisted-", "")
+      let otherFs = createTempDir("repro-reloc-xdev-unlisted-", "", "/dev/shm")
+      let source = scratch / "old-name"
+      let unlisted = source / "unlisted"
+      defer:
+        for dir in [unlisted, otherFs / "new-name" / "unlisted"]:
+          if dirExists(dir):
+            setFilePermissions(dir, Open)
+        removeDir(scratch)
+        removeDir(otherFs)
+      let srcDev = execCmdEx("stat -c %d " & q(scratch)).output.strip()
+      let dstDev = execCmdEx("stat -c %d " & q(otherFs)).output.strip()
+      if srcDev == dstDev:
+        skip("temporary directory and /dev/shm are on the same filesystem")
+      else:
+        let probe = RelocationGitProbe(
+          identity: resolveGitTool(tpmPathOnly, getEnv("PATH")))
+        let destination = otherFs / "new-name"
+        seedCheckout(gitBin, source)
+        createDir(unlisted)
+        writeFile(unlisted / "notes.txt", "only here\n")
+        setFilePermissions(unlisted, Unlisted)
+        let before = captureCheckoutState(probe, source)
+        check before.ok
+        let moved = relocateCheckout(probe, source, destination, before)
+        checkpoint("diagnostic: " & moved.diagnostic)
+        check not moved.ok
+        check readFile(unlisted / "notes.txt") == "only here\n"
+        check not dirExists(destination)
+
   test "t_relocate_refuses_the_copy_fallback_when_the_capture_failed":
     ## INVARIANT 3. A capture that could not be taken cannot be compared, and
     ## proceeding to delete the source on an unverifiable copy is the one
@@ -544,8 +672,8 @@ suite "repo_relocation — the move, and the order of it":
 
       createDir(scratch / "empty-dir")
       check checkoutSubstance(probe, scratch / "empty-dir") == csNotAGitRepo
-      check directoryIsEmpty(scratch / "empty-dir")
-      check not directoryIsEmpty(scratch / "plain")
+      check directoryContents(scratch / "empty-dir").state == dcEmpty
+      check directoryContents(scratch / "plain").state == dcOccupied
 
       # The shape a FAILED CLONE leaves: a git repo with no commits, no
       # branches, no stashes and a clean tree. Skipped, never refused.

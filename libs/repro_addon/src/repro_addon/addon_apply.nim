@@ -5628,6 +5628,28 @@ proc selectSecretsSource(stateDir: string; l: SecretsLayout;
     discard
   latestEnvelopePath(l)
 
+proc finishRotationOf*(stateDir: string; l: SecretsLayout;
+                       generationId: string) =
+  ## ``finishRotation`` with this host's paths, for a commit, a tick and a
+  ## re-assert. It needs no record: whether a rotation is due and can be
+  ## finished is read from the keys and the envelopes. A failure is reported
+  ## and undoes nothing; the next of the three asks again.
+  var waits = ""
+  try:
+    # A commit that has not kept its envelope yet names it by path and
+    # digest; re-sealing the copies would change it under the retry.
+    if readSecretsSource(stateDir).len > 0:
+      waits = "a committed generation has not kept its own envelope yet"
+    else: waits = finishRotation(l, stateDir,
+      (if generationId.len > 0: generationEnvelopeOf(stateDir, generationId)
+       else: ""), ledgerCopyPath(stateDir), seamStateDir = stateDir)
+  except CatchableError as e:
+    waits = e.msg.splitLines().join(" ").strip()
+  if waits.len > 0:
+    stderr.writeLine("repro-addon: the recipient key's rotation is not finished: " &
+      waits &
+      "; asked again by the next tick or re-assert")
+
 proc commitSecretsOf*(stateDir: string; l: SecretsLayout; generationId: string) =
   ## What a committed switch keeps of its secrets (``commitEnvelope``), from
   ## the source it recorded; idempotent, and a no-op once the record is
@@ -5645,9 +5667,8 @@ proc commitSecretsOf*(stateDir: string; l: SecretsLayout; generationId: string) 
     source = ""
   if generationId.len > 0:
     try:
-      var reseal = envelopeCopies(stateDir)
       commitEnvelope(l, source, generationEnvelopeOf(stateDir, generationId),
-        reseal, ledgerCopyPath(stateDir), seamStateDir = stateDir)
+        [], ledgerCopyPath(stateDir), seamStateDir = stateDir, retire = false)
     except CatchableError as e:
       # The record stays: the next tick or re-assert retries the copy.
       stderr.writeLine("repro-addon: keeping the generation's secrets: " &
@@ -5655,6 +5676,7 @@ proc commitSecretsOf*(stateDir: string; l: SecretsLayout; generationId: string) 
       return
   if fileExists(secretsSourcePath(stateDir)):
     removeFile(secretsSourcePath(stateDir))
+  finishRotationOf(stateDir, l, generationId)
 
 proc unitFileChanged*(isNew: bool; verdict: string;
                       prevSha256, renderedSha256: string;

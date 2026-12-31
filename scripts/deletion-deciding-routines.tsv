@@ -1,0 +1,21 @@
+# Routines whose answer decides what is deleted, overwritten or kept.
+# scripts/check_silent_directory_walks.py refuses a directory walk in them
+# that does not say when it could not read a directory.
+# <path>	<routine, or * for the whole file>	<what the answer decides>
+libs/repro_core/src/repro_core/directory_listing.nim	*	the listing itself
+libs/repro_workspace_vcs/src/nested_checkouts.nim	*	whether a tree may be deleted or cleaned
+libs/repro_workspace_vcs/src/repo_relocation.nim	*	where a checkout may be moved, and what a failed move removes
+libs/repro_workspace_vcs/src/git_actions.nim	*	whether a clone may take its target, and what a force reset cleans
+libs/repro_cli_support/src/repro_cli_support.nim	repoRemovalBlockers	whether a checkout is removed without --force
+libs/repro_cli_support/src/repro_cli_support.nim	nestedSurvivingCheckouts	whether a tree may be deleted
+libs/repro_addon/src/repro_addon/addon_secrets.nim	envelopeCopies	which sealed copies are re-sealed before a key is retired
+libs/repro_addon/src/repro_addon/store_custody.nim	directoriesIn	which store evidence uninstall names before it removes it
+libs/repro_addon/src/repro_addon/root_snapshot.nim	retainedOwners	which root snapshots are kept
+libs/repro_system_apply/src/repro_system_apply/pipeline.nim	generationNumbers	the next generation number, the boot menu and what may be removed
+libs/repro_system_apply/src/repro_system_apply/pipeline.nim	repairPartialApply	which generations are removed before an apply
+libs/repro_system_apply/src/repro_system_apply/grub.nim	enumerateGenerations	the entries of the boot menu
+libs/repro_remix_registry/src/repro_remix_registry/registrar.nim	appendRecord	the number the next log record is written under
+libs/repro_remix_registry/src/repro_remix_registry/registrar.nim	reload	the number the next log record is written under, and which sizes were signed
+libs/repro_remix_registry/src/repro_remix_registry/registrar.nim	publish	which signed checkpoints and proofs stay servable before the older generation is removed
+libs/repro_remix_registry/src/repro_remix_registry/registrar.nim	drainPolicyInbox	the order in which policy statements are logged, for good
+libs/repro_remix_registry/src/repro_remix_registry/boundary.nim	recoverClaimed	which claimed messages are processed again; nothing looks for them later

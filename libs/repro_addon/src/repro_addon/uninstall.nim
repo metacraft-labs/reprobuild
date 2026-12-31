@@ -45,6 +45,7 @@
 
 import std/[algorithm, json, os, posix, sequtils, sets, strutils, times]
 
+import repro_core/directory_listing
 import repro_core/host_apply_lock
 import repro_infra/addon_diagnostics
 
@@ -1108,6 +1109,12 @@ proc writeDiscardMarker*(custody: CustodySite; signer: TextSigner;
   writer(path & DiscardRecordSigExt, signWith(signer, text) & "\n")
   writer(path, text)
 
+proc mayBeThere(path: string): bool =
+  ## False only when the system says that nothing is at ``path``: a path it
+  ## would not describe is not counted as removed.
+  try: entryExists(path)
+  except OSError: true
+
 proc validDiscardMarker*(custody: CustodySite; intentPath, intentText,
                          hostKeyHex: string; intentObjects: seq[string]):
     tuple[ok: bool; why: string; removed, kept: seq[string]] =
@@ -1144,8 +1151,8 @@ proc validDiscardMarker*(custody: CustodySite; intentPath, intentText,
       return (false, path & " does not account for exactly the objects " &
         "of " & intentPath, @[], @[])
   for o in result.removed:
-    if fileExists(o) or dirExists(o) or symlinkExists(o):
-      return (false, o & " is on disk again", @[], @[])
+    if mayBeThere(o):
+      return (false, o & " is on disk again, or cannot be asked about", @[], @[])
   result.ok = true
 
 proc unfinishedDiscardIntent*(custody: CustodySite;
@@ -1185,6 +1192,13 @@ proc unfinishedDiscardIntent*(custody: CustodySite;
     result.objects = objects
     return
 
+proc refuseUnlistedEvidence(errors: var seq[string]; e: ref OSError) =
+  ## What is not known cannot be named, so it is not discarded.
+  errors.add("the store evidence cannot be listed (" &
+    e.msg.splitLines().join(" ").strip() & "), so what uninstall would " &
+    "remove cannot be named; clear the cause, then run uninstall again")
+  errors.add("nothing was removed")
+
 proc storeEvidenceGate*(custody: CustodySite; opts: UninstallOptions;
                         ship: proc (): tuple[ok: bool; why: string];
                         overrideDir = UninstallOverrideDir;
@@ -1206,7 +1220,10 @@ proc storeEvidenceGate*(custody: CustodySite; opts: UninstallOptions;
   ##   signed local record of everything discarded unshipped is written
   ##   (and returned, for the caller to print). Nothing is lost silently,
   ##   and the operator is never stuck.
-  result.pending = pendingStoreEvidence(custody)
+  try: result.pending = pendingStoreEvidence(custody)
+  except OSError as e:
+    refuseUnlistedEvidence(result.errors, e)
+    return
   if result.pending.len == 0:
     # Nothing is left to discard, but an earlier run may have removed the
     # evidence and failed to write its completion, keeping the state and
@@ -1225,7 +1242,10 @@ proc storeEvidenceGate*(custody: CustodySite; opts: UninstallOptions;
   let discarding = opts.discardStoreEvidence or
                    opts.discardUnacknowledgedStoreEvidence
   when not mutated("uninstall-discards-unrecorded"):
-    discard recordUnreportedStoreEvidence(custody)
+    try: discard recordUnreportedStoreEvidence(custody)
+    except OSError as e:
+      refuseUnlistedEvidence(result.errors, e)
+      return
   let shipped = ship()
   if not discarding and not mutated("uninstall-discards-evidence-silently"):
     for e in result.pending:
@@ -1286,7 +1306,7 @@ proc classifyLeftAside*(r: var UninstallResult; pending: seq[string];
   ## completed" and the removal error is reported (decision 113).
   for e in pending:
     if not e.startsWith(asideDir): continue
-    if dirExists(e):
+    if mayBeThere(e):
       when mutated("discard-failed-removal-counted-as-kept"):
         r.keptEvidence.add(e)               # FALSIFIER: dirExists alone
       else:
@@ -1294,8 +1314,8 @@ proc classifyLeftAside*(r: var UninstallResult; pending: seq[string];
         else:
           # Round 10: named, not silently left out of both lists.
           r.leftAside.add(e)
-          r.errors.add(e & ": store evidence left aside is still there " &
-            "after the store's removal; it was neither discarded nor kept " &
+          r.errors.add(e & ": store evidence left aside is still there, " &
+            "or cannot be asked about, after the store's removal; it was neither discarded nor kept " &
             "(no --keep-store)")
     else:
       r.removed.add(e & " (store evidence left aside)")
@@ -1324,7 +1344,7 @@ proc finishDiscard*(r: var UninstallResult; custody: CustodySite;
       kept.add(o)               # decision 148: kept, as its marker records
     elif o in r.keptEvidence and (r.keepStore or mutated("finish-trusts-kept-list")):
       kept.add(o)
-    elif fileExists(o) or dirExists(o) or symlinkExists(o):
+    elif mayBeThere(o):
       when not mutated("discard-completed-objects-present"):
         return
     else: removed.add(o)
@@ -1871,8 +1891,9 @@ proc removeStateEvidence*(r: var UninstallResult; entries: seq[string];
     when mutated("evidence-reported-removed-unchecked"):
       r.removed.add(e & " (store evidence)")   # FALSIFIER: unchecked
     else:
-      if dirExists(e) or fileExists(e) or symlinkExists(e):
-        r.errors.add(e & ": store evidence still on disk after its removal")
+      if mayBeThere(e):
+        r.errors.add(e & ": store evidence still on disk, or not to be asked about, after " &
+          "its removal")
         result = true
       else:
         r.removed.add(e & " (store evidence)")
@@ -1918,7 +1939,15 @@ proc pendingSwitchRefusal*(stateDir: string;
   ## past: a live owner holds that lock, and the uninstall would not have
   ## got it (``ELockTimeout``).
   for dir in guardStateDirs(stateDir, pointer, pointerOwner):
-    if not hasPendingMarker(dir): continue
+    try:
+      if not entryExists(pendingMarkerPath(dir)): continue
+    except OSError as e:
+      # Another account than root is kept out of the add-on's state by its
+      # mode, and changes nothing on this host.
+      if geteuid() != 0: continue
+      return "it cannot be known whether a switch is pending: " &
+        e.msg.splitLines().join(" ").strip() &
+        "; clear the cause, then uninstall. Nothing was changed"
     var what = ""
     try:
       let m = readPendingMarker(dir)
@@ -1999,7 +2028,11 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
   # Nothing pending before the gate, and an intent after it: an earlier
   # run's intent that carries a valid discard marker, which this run
   # completes and did not write (§13 decision 148).
-  let nothingPending = pendingStoreEvidence(custody).len == 0
+  var nothingPending = false
+  try: nothingPending = pendingStoreEvidence(custody).len == 0
+  except OSError as e:
+    refuseUnlistedEvidence(result.errors, e)
+    return
   var ship = opts.ship
   if ship == nil:
     ship = proc (): tuple[ok: bool; why: string] = shipEvidenceNow(stateDir)
@@ -2010,8 +2043,7 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
     # have written a signed intent.
     if refuseCorruptInputs(result, pb, ledgerCopyPath(stateDir)): return
   let evidenceKept = gate.pending
-  let evidenceAtStart = evidenceKept.filterIt(
-    fileExists(it) or dirExists(it) or symlinkExists(it))
+  let evidenceAtStart = evidenceKept.filterIt(mayBeThere(it))
   result.overrideRecord = gate.overrideRecord
   result.overrideRecordText = gate.overrideRecordText
   result.keepStore = opts.keepStore
@@ -2381,7 +2413,14 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
   # (round 11): an entry that cannot be removed (an immutable file) makes
   # the uninstall incomplete like a failed store removal, and the state
   # with the attestation key must still be there for the second run.
-  if removeStateEvidence(result, evidenceEntries(custodySite(stateDir))):
+  let stateEvidence =
+    try: evidenceEntries(custodySite(stateDir))
+    except OSError as e:
+      result.errors.add("the store evidence cannot be listed: " &
+        e.msg.splitLines().join(" ").strip())
+      discard keepStateWhenIncomplete(result, l, stateDir)
+      return
+  if removeStateEvidence(result, stateEvidence):
     discard keepStateWhenIncomplete(result, l, stateDir)
     return
   # Everything the discard removes is gone: the completion is written now,
@@ -2458,7 +2497,14 @@ proc runAddonUninstall*(opts: UninstallOptions): UninstallResult =
   # (b) and 166): the token carries every one, so a re-run never rmdirs
   # one, and their mode and owner are put back before the ledger copy
   # goes.
+  let evidenceLeft =
+    try: evidenceEntries(custodySite(stateDir))
+    except OSError as e:
+      result.errors.add("the store evidence cannot be listed: " &
+        e.msg.splitLines().join(" ").strip())
+      discard keepStateWhenIncomplete(result, l, stateDir)
+      return
   removeStateRoot(result, stateRoot, ledgerCopyPath(stateDir),
-                  evidenceEntries(custodySite(stateDir)),
+                  evidenceLeft,
                   preBootstrap = kept, tokenPath = tokenPath,
                   inputs = pb.inputs)

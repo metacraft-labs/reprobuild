@@ -37,6 +37,7 @@
 
 import std/[algorithm, os, strutils, times]
 
+import repro_core/directory_listing
 import ./boot_files
 import ./booted
 import ./pipeline
@@ -178,17 +179,14 @@ proc enumerateGenerations*(stateDir: string): seq[GrubGenerationInput] =
   ## parse each ``manifest.txt``, and return the per-generation
   ## ``GrubGenerationInput`` records the GRUB generator consumes.
   ## Generations whose manifest is missing or malformed are silently
-  ## skipped — the caller (the CLI) decides whether to warn.
-  let root = generationsRoot(stateDir)
-  if not dirExists(root): return
-  for kind, path in walkDir(root):
-    if kind != pcDir: continue
-    let name = path.lastPathPart
-    var n: int
-    try: n = parseInt(name)
-    except ValueError: continue
+  ## skipped — the caller (the CLI) decides whether to warn. Raises
+  ## ``OSError`` or ``IOError`` when the generations cannot be listed, or the
+  ## manifest of one cannot be asked for or read: a menu made from the rest
+  ## would lack entries.
+  for n in generationNumbers(stateDir):
+    let path = generationDirFor(stateDir, n)
     let mp = path / ManifestFileName
-    if not fileExists(mp): continue
+    if not entryExists(mp): continue
     let manifest = parseManifest(readFile(mp))
     var input = GrubGenerationInput(number: n,
       activationTimestamp: manifest.activationTimestamp,

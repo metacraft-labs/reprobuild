@@ -9,12 +9,29 @@
 ## `readCurrentGeneration` accepts, the GRUB menu titles, and the
 ## apply lock's mutual exclusion, timeout and release.
 
-import std/[os, strutils, tempfiles, unittest]
+import std/[algorithm, os, strutils, tempfiles, unittest]
 
 import repro_system_apply
+import repro_test_support/reasoned_skip
+when defined(posix):
+  from std/posix import geteuid
+
+const RightsReason = "needs POSIX file modes and an account that is not root"
+
+proc modesBind(): bool =
+  ## Whether a file mode keeps this process out.
+  when defined(posix): geteuid() != 0
+  else: false
 
 proc freshState(label: string): string =
   createTempDir("b2-state-", "-" & label)
+
+proc numbersIn(state: string): seq[int] =
+  ## The generations on disk, read here and not by the code under test.
+  for kind, name in walkDir(generationsRoot(state), relative = true,
+      checkDir = true):
+    if kind == pcDir: result.add parseInt(name)
+  result.sort()
 
 proc writeCfg(dir, body: string): SystemConfig =
   createDir(dir)
@@ -37,6 +54,7 @@ proc bootStaged(state: string): ConfirmResult =
 const
   OneUser = "system s:\n  kernel = k\n  users:\n    user \"bob\":\n      shell = bash\n"
   TwoUsers = OneUser & "    user \"amy\":\n      shell = bash\n"
+  ThreeUsers = TwoUsers & "    user \"cid\":\n      shell = bash\n"
 
 suite "B2 apply: rendered files":
 
@@ -194,6 +212,89 @@ suite "B2 state dir: generations on disk and repair":
     createDir(generationDirFor(state, 4))
     check loadPreviousManifest(state).isEmptyManifest
     removeDir(state)
+
+  test "generations that cannot be listed stop an apply before it writes":
+    # Mode 0300: the names cannot be listed, what is there opens by name.
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      let state = freshState("unlisted")
+      defer: removeDir(state)
+      discard planApplyRecord(writeCfg(state / "cfg", OneUser), optsFor(state))
+      discard bootStaged(state)
+      discard planApplyRecord(writeCfg(state / "cfg", TwoUsers),
+        optsFor(state, 1_700_000_100))
+      let first = generationDirFor(state, 1) / ManifestFileName
+      let before = readFile(first)
+      let root = generationsRoot(state)
+      setFilePermissions(root, {fpUserWrite, fpUserExec})
+      try:
+        expect OSError:
+          discard highestExistingGeneration(state)
+        expect OSError:
+          discard enumerateGenerations(state)
+        expect OSError:
+          discard planApplyRecord(writeCfg(state / "cfg", ThreeUsers),
+            optsFor(state, 1_700_000_200))
+      finally:
+        setFilePermissions(root, {fpUserRead, fpUserWrite, fpUserExec})
+      check readFile(first) == before
+      check numbersIn(state) == @[1, 2]
+      # Control: listed again, the next one gets the next number.
+      discard planApplyRecord(writeCfg(state / "cfg", ThreeUsers),
+        optsFor(state, 1_700_000_200))
+      check readFile(first) == before
+      check numbersIn(state) == @[1, 2, 3]
+
+  test "repair keeps a generation whose manifest cannot be read":
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      let state = freshState("repair-unreadable")
+      defer: removeDir(state)
+      discard planApplyRecord(writeCfg(state / "cfg", OneUser), optsFor(state))
+      let dir = generationDirFor(state, 1)
+      let manifest = dir / ManifestFileName
+      let body = readFile(manifest)
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      # The manifest closed, then the whole generation.
+      for closed in [manifest, dir]:
+        checkpoint(closed)
+        let was = getFilePermissions(closed)
+        setFilePermissions(closed, {})
+        var r: RepairResult
+        try:
+          r = repairPartialApply(state)
+        finally:
+          if dirExists(closed) or fileExists(closed):
+            setFilePermissions(closed, if closed == dir: Open else: was)
+        check r.removedCount == 0
+        check r.findings.len >= 1
+        if r.findings.len >= 1:
+          check $r.findings[0].kind == "unreadable"
+        # It is staged, and stays so.
+        check fileExists(stagedNextPathFor(state))
+        check fileExists(manifest) and readFile(manifest) == body
+
+  test "a generation that cannot be removed keeps its number":
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      let state = freshState("unremovable")
+      defer: removeDir(state)
+      discard planApplyRecord(writeCfg(state / "cfg", OneUser), optsFor(state))
+      let first = generationDirFor(state, 1) / ManifestFileName
+      let before = readFile(first)
+      # Half written, and mode 0300: its file cannot be found to be removed.
+      let half = generationDirFor(state, 5)
+      createDir(half)
+      writeFile(half / "part", "x")
+      setFilePermissions(half, {fpUserWrite, fpUserExec})
+      defer: setFilePermissions(half, {fpUserRead, fpUserWrite, fpUserExec})
+      discard planApplyRecord(writeCfg(state / "cfg", TwoUsers),
+        optsFor(state, 1_700_000_100))
+      check readFile(first) == before
+      check numbersIn(state) == @[1, 5, 6]
 
   test "repair dryRun reports a partial generation but leaves it in place":
     let state = freshState("repair-dry")

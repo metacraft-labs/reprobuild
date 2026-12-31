@@ -12,12 +12,11 @@
 ## The gate is `repoRemovalBlockers` — the same work-loss test `repro
 ## workspace disable` runs before an `rm -rf`, reused rather than reimplemented
 ## so the two verbs can never drift into disagreeing about what "work that
-## exists nowhere else" means. It is reused with ONE addition, because it has a
-## structural blind spot here: its unpushed-commit probe is `rev-list
-## --branches --not --remotes`, and a commit made while HEAD is detached
-## belongs to no branch, so `--branches` does not cover it. That is precisely
-## the commit reattaching would strand in the reflog, so it gets its own probe
-## and its own case below.
+## exists nowhere else" means. It leaves out one question here, the recovery
+## refs, which moving HEAD does not touch. A commit made while HEAD is detached
+## belongs to no branch, so `rev-list --branches --not --remotes` does not
+## cover it. That is precisely the commit reattaching would strand in the
+## reflog, so the gate has its own probe for it and there is a case below.
 ##
 ## Asserted:
 ##   1. A checkout with UNCOMMITTED changes is skipped, not migrated: HEAD
@@ -25,8 +24,7 @@
 ##      names the blocker and a remedy, and the exit code is 2.
 ##   2. A checkout with UNPUSHED commits on a local branch is skipped the same
 ##      way.
-##   3. A checkout whose commits exist ONLY at the detached HEAD is skipped —
-##      the case the reused gate cannot see on its own.
+##   3. A checkout whose commits exist ONLY at the detached HEAD is skipped.
 ##   4. A checkout with a STASH entry is skipped.
 ##   5. A repo whose HEAD is deferred still has its REMOTES reconciled in the
 ##      same pass. Renaming a remote cannot lose a commit, so gating it behind

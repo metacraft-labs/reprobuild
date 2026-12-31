@@ -15,6 +15,7 @@
 import std/[algorithm, os, strutils, times]
 
 import ssz_serialization
+import repro_core/directory_listing
 import repro_remix
 
 const
@@ -190,7 +191,9 @@ proc recoverClaimed*(s: Spool) =
   ## Interior side, at start: messages claimed before a crash and never
   ## retired go back to `new/` to be processed again. Admission is
   ## idempotent by identity, so a message that was in fact admitted before
-  ## the crash is answered from the log, not logged twice.
-  for kind, path in walkDir(s.root / "cur"):
-    if kind == pcFile:
-      moveFile(path, s.root / "new" / path.extractFilename)
+  ## the crash is answered from the log, not logged twice. Raises ``OSError``
+  ## when they cannot be listed: nothing would look for them again.
+  for entry in listDirectory(s.root / "cur"):
+    let path = s.root / "cur" / entry.name
+    if entry.kind != leDirectory and not symlinkExists(path):
+      moveFile(path, s.root / "new" / entry.name)

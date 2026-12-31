@@ -69,7 +69,10 @@ proc doubleMain(a: DoubleArgs) {.thread.} =
       sinceTick += 5
       if sinceTick >= a.tickMs:
         sinceTick = 0
-        discard reg.tick()
+        try: discard reg.tick()
+        except LogFault as e:
+          stderr.writeLine "registrar stopped: " & e.msg
+          break
     intake.close()
     rf.close()
 

@@ -980,6 +980,86 @@ suite "B3 contract: a menu that does not boot":
     check not fileExists(stagedNextPathFor(state))
     check grubDefault(state / "boot") == "set default=\"reproos-gen-2\""
 
+  test "a switch that cannot list the generations changes nothing":
+    let state = withInstallerMenu("c-refuse-unlisted", [true, true, true])
+    let root = generationsRoot(state)
+    let menu = readFile(state / "boot" / "grub" / "grub.cfg")
+    let staged = readFile(stagedNextPathFor(state))
+    # Mode 0300: the names cannot be listed, what is there opens by name.
+    setFilePermissions(root, {fpUserWrite, fpUserExec})
+    var listed = false
+    for _ in walkDir(root): listed = true
+    if listed:                                  # root, or Windows
+      setFilePermissions(root, {fpUserRead, fpUserWrite, fpUserExec})
+      skip("this account can list a directory without the right to")
+    else:
+      var watchdog: AutoRollbackOptions
+      watchdog.stateDir = state
+      watchdog.bootDir = state / "boot"
+      try:
+        expect OSError:
+          discard switchGeneration(1, switchOpts(state, state / "boot"))
+        expect OSError:
+          discard bootFailureAutoRollback(watchdog)
+      finally:
+        setFilePermissions(root, {fpUserRead, fpUserWrite, fpUserExec})
+      check readFile(state / "boot" / "grub" / "grub.cfg") == menu
+      check readFile(stagedNextPathFor(state)) == staged
+      check readCurrentGeneration(state) == 2
+
+  test "a generation that cannot be read does not hold a staged one in place":
+    # Generation 1, which is another one, or 3, the staged one, is closed.
+    # The menu keeps its entries and goes back to generation 2.
+    for (confirming, shut) in [(false, 1), (true, 1), (false, 3), (true, 3)]:
+      let state = withInstallerMenu("c-give-up-" & $confirming & $shut,
+        [true, true, true])
+      let menu = state / "boot" / "grub" / "grub.cfg"
+      writeFile(menu, generateGrubMenu(enumerateGenerations(state), 3))
+      let closed = generationDirFor(state, shut)
+      setFilePermissions(closed, {})
+      if fileExists(closed / ManifestFileName):   # root, or Windows
+        setFilePermissions(closed, {fpUserRead, fpUserWrite, fpUserExec})
+        skip("this account can read a directory without the right to")
+        break
+      try:
+        if confirming:
+          let r = confirmBootedGeneration(ConfirmOptions(stateDir: state,
+            bootDir: state / "boot",
+            boot: RunningBoot(generation: 2, bootId: "a later boot"),
+            lockTimeoutSeconds: 1))
+          check r.kind == ckOtherGeneration
+        else:
+          discard switchGeneration(2, switchOpts(state, state / "boot"))
+      finally:
+        setFilePermissions(closed, {fpUserRead, fpUserWrite, fpUserExec})
+      check grubDefault(state / "boot") == "set default=\"reproos-gen-2\""
+      check "--id 'reproos-gen-" & $shut & "'" in readFile(menu)
+      check not fileExists(stagedNextPathFor(state))
+
+  test "gc drops nothing when a manifest cannot be read":
+    let state = withInstallerMenu("c-gc-unread", [true, true, true])
+    let closed = generationDirFor(state, 3) / ManifestFileName
+    let was = getFilePermissions(closed)
+    setFilePermissions(closed, {})
+    var file: File
+    if open(file, closed):                      # root, or Windows
+      close(file)
+      setFilePermissions(closed, was)
+      skip("this account can read a file without the right to")
+    else:
+      var go: GcOptions
+      go.stateDir = state
+      go.olderThan = initDuration(seconds = 0)
+      try:
+        expect IOError:
+          discard gcGenerations(go)
+      finally:
+        setFilePermissions(closed, was)
+      check dirExists(generationDirFor(state, 1))
+      # Control: readable again, the oldest one goes.
+      discard gcGenerations(go)
+      check not dirExists(generationDirFor(state, 1))
+
   test "a drop that cannot write the menu keeps the generation staged":
     # Without the flag a second try would find nothing to do, and GRUB
     # would still start the staged generation.

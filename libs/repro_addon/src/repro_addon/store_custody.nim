@@ -38,6 +38,7 @@
 import std/[algorithm, os, strutils, tables, times]
 from std/posix import nil
 
+import repro_core/directory_listing
 import repro_local_store/store
 
 import ./evidence
@@ -510,11 +511,19 @@ proc markRecorded*(entry: string) =
     try: writeFileAtomic(entry / "recorded", "", 0o600)
     except CatchableError: discard
 
-proc evidenceEntries*(site: CustodySite): seq[string] =
-  if dirExists(site.evidenceDir):
-    for kind, d in walkDir(site.evidenceDir):
-      if kind == pcDir: result.add(d)
+proc directoriesIn(dir: string): seq[string] =
+  ## Every directory in ``dir``; none when it is not there. An entry the
+  ## system does not describe counts as one. Raises ``OSError`` when ``dir``
+  ## cannot be listed.
+  if entryExists(dir):
+    for entry in listDirectory(dir):
+      if entry.kind != leOther: result.add(dir / entry.name)
   result.sort()
+
+proc evidenceEntries*(site: CustodySite): seq[string] =
+  ## Every store-evidence entry. Raises ``OSError`` when they cannot be
+  ## listed: uninstall names each before it removes any.
+  directoriesIn(site.evidenceDir)
 
 proc recordRecovered*(site: CustodySite; obj: StoreObjectRef;
                       expected, observed, entry, source: string) =
@@ -600,12 +609,7 @@ proc pendingStoreEvidence*(site: CustodySite): seq[string] =
   ## view, which uninstall must not enter (it unmounts the store).
   result = evidenceEntries(site)
   when not mutated("uninstall-ignores-asides"):
-    if dirExists(asideRoot(site)):
-      var asides: seq[string]
-      for kind, d in walkDir(asideRoot(site)):
-        if kind == pcDir: asides.add(d)
-      asides.sort()
-      result.add(asides)
+    result.add(directoriesIn(asideRoot(site)))
 
 proc uninstallRecordedPath(site: CustodySite): string =
   site.stateDir / "addon" / "store-evidence-reported"
@@ -618,7 +622,8 @@ proc recordUnreportedStoreEvidence*(site: CustodySite): int =
   ## the store: the aside's digest is computed where it lies, nothing is
   ## moved (uninstall must not enter the store's writable view). Each is
   ## reported once (``store-evidence-reported``, beside the state). Returns
-  ## how many records it wrote.
+  ## how many records it wrote. Raises ``OSError``, with nothing recorded,
+  ## when the objects cannot be listed.
   when mutated("uninstall-discards-unrecorded"):
     return 0
   var done = initTable[string, bool]()
@@ -628,21 +633,23 @@ proc recordUnreportedStoreEvidence*(site: CustodySite): int =
       if l.strip().len > 0: done[l.strip()] = true
   except IOError, OSError: discard
   var added: seq[string]
-  if dirExists(asideRoot(site)):
-    for kind, d in walkDir(asideRoot(site)):
-      if kind != pcDir or d in done: continue
-      let path = try: readFile(d & ".from").strip() except CatchableError: ""
-      let observed = try: storeTreeDigest(d) except CatchableError: "(unreadable)"
-      discard recordEvidence(EvidenceEvent(detector: edStore,
-        category: ecDetection, trigger: "store-recovery-interrupted",
-        fields: @[("path", path), ("observedDigest", observed),
-                  ("evidence", d),
-                  ("message", path & ": a recovery was interrupted; the " &
-                   "altered object was left aside at " & d & ", and " &
-                   "uninstall is about to discard it")], attest: true),
-        site.evidence)
-      added.add(d)
-  for entry in evidenceEntries(site):
+  # Both are listed before anything is recorded.
+  let asides = directoriesIn(asideRoot(site))
+  let entries = evidenceEntries(site)
+  for d in asides:
+    if d in done: continue
+    let path = try: readFile(d & ".from").strip() except CatchableError: ""
+    let observed = try: storeTreeDigest(d) except CatchableError: "(unreadable)"
+    discard recordEvidence(EvidenceEvent(detector: edStore,
+      category: ecDetection, trigger: "store-recovery-interrupted",
+      fields: @[("path", path), ("observedDigest", observed),
+                ("evidence", d),
+                ("message", path & ": a recovery was interrupted; the " &
+                 "altered object was left aside at " & d & ", and " &
+                 "uninstall is about to discard it")], attest: true),
+      site.evidence)
+    added.add(d)
+  for entry in entries:
     if fileExists(entry / "recorded") or entry in done: continue
     var path, expected, observed = ""
     try:
@@ -676,7 +683,10 @@ proc flushUnrecorded*(site: CustodySite) =
   ## Entries a crash left without their DET-AO-5 record (filed, the record
   ## not yet written): written now.
   if mutated("custody-skips-unrecorded"): return
-  for entry in evidenceEntries(site):
+  let entries =
+    try: evidenceEntries(site)
+    except OSError: return      # nothing is removed here; the next run asks
+  for entry in entries:
     if fileExists(entry / "recorded") or not fileExists(entry / "record"):
       continue
     var path, expected, observed = ""
