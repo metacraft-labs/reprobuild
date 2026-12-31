@@ -450,15 +450,45 @@ IMPORT_LINE_RE = re.compile(
 )
 
 
+def import_clause_with_continuations(text: str, clause: str, end: int) -> str:
+    """Join the lines an import clause continues onto.
+
+    `IMPORT_LINE_RE` stops at the end of its line, but Nim lets an import run
+    on while a `[` group is open or the line ends in a comma:
+
+        import repro_dsl_stdlib/packages/[zig, elixir, llvm_objdump, ldd,
+          llvm_mingw]
+
+    Read line by line, that clause has no closing `]`, so its group is never
+    expanded, the comma split yields a bare `elixir`, and `llvm_mingw` is
+    never seen: a repository module reads as an unrecognized one, and a
+    module on a continuation line escapes the allowlist. Each following line
+    is taken, without its comment, for as long as either condition holds.
+    """
+    while clause.count("[") > clause.count("]") or clause.endswith(","):
+        line_start = text.find("\n", end)
+        if line_start < 0:
+            break
+        line_end = text.find("\n", line_start + 1)
+        if line_end < 0:
+            line_end = len(text)
+        clause = f"{clause} {text[line_start + 1:line_end].split('#', 1)[0].strip()}".strip()
+        end = line_end
+    return clause
+
+
 def imported_module_roots(text: str) -> list[str]:
     """Every module name a source imports, one entry per name.
 
     Handles `import std/[a, b]`, `import std/a`, `import a, b`,
-    `from x import y`, `import a as b`, and quoted relative paths.
+    `from x import y`, `import a as b`, and quoted relative paths, also when
+    the clause continues onto the following lines.
     """
     roots: list[str] = []
     for match in IMPORT_LINE_RE.finditer(text):
-        clause = match.group(1).strip()
+        clause = import_clause_with_continuations(
+            text, match.group(1).strip(), match.end()
+        )
         clause = re.sub(r"\s+as\s+\w+", "", clause)
         clause = re.sub(r"\s+except\b.*$", "", clause)
         # `from x import y` names the module in `x`; `y` is a symbol, not a

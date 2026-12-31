@@ -2897,10 +2897,9 @@ test "incomplete name" and:
             # t_catalog_launcher_toolchain (-> 16/115), then 6585f8e2a (+1),
             # 84145f988 (-4), 152054ffb (+1, through merge 2a12c635d),
             # 220244c1c (+1) and 8bf5fbc3c (+1).
-            # The class stays "pure unit" and fails for now. The scan reads
-            # c155b87b8's two-line bracket import as a bare `elixir` (the
-            # stdlib's own module), and behind that the member
-            # t_smoke_catalog_audit_m29 spawns a subprocess since 8bf5fbc3c.
+            # The class stays "pure unit" and fails for now: the member
+            # t_smoke_catalog_audit_m29 spawns a subprocess (execCmdEx)
+            # since 8bf5fbc3c.
             "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim": {
                 "binary": "build/test-bin/bundle_repro_dsl_stdlib_catalogs_pure_unit",
                 "language": "nim",
@@ -10315,6 +10314,86 @@ class ShapeParityGateTests(unittest.TestCase):
         self.assertIn("parity_status", text)
         justfile = (REPO_ROOT / "Justfile").read_text(encoding="utf-8")
         self.assertIn("--check-shape-parity", justfile)
+
+
+class NimContinuedImportScanTests(unittest.TestCase):
+    """An import clause that runs onto the next line is read whole.
+
+    The scan used to read one import per line. The member
+    t_catalog_launcher_toolchain.nim writes its catalog import over two
+    lines, so the scan saw a bare `elixir` (the stdlib's own catalog module)
+    and refused the whole bundle as unclassified (it stays unclassified,
+    now for a real reason: one of its members starts a process). The
+    remaining cases check that reading continuation lines only ever adds
+    modules to the scan: an outside module that follows a continued group
+    is still refused, and a forbidden or unknown module on a continuation
+    line is now seen.
+    """
+
+    SOURCE = "libs/repro_dsl_stdlib/tests/t_continued_import_probe.nim"
+
+    def verdict(self, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / self.SOURCE
+            path.parent.mkdir(parents=True)
+            (root / "libs" / "repro_dsl_stdlib" / "src").mkdir(parents=True)
+            path.write_text(text, encoding="utf-8")
+            spec = inventory.TestSpec(
+                source=self.SOURCE,
+                binary="",
+                defines=[],
+                requires_repro_binary=False,
+                target_os="soAny",
+                language="nim",
+            )
+            return inventory.pure_unit_verdict(root, spec, text)
+
+    def test_a_group_continued_onto_the_next_line_is_expanded(self):
+        text = (
+            "import std/unittest\n"
+            "import repro_dsl_stdlib/packages/[zig, elixir, llvm_objdump, llvm_strip, ldd,\n"
+            "  llvm_mingw]\n"
+        )
+        self.assertEqual(
+            inventory.imported_module_roots(text),
+            [
+                "std/unittest",
+                "repro_dsl_stdlib/packages/zig",
+                "repro_dsl_stdlib/packages/elixir",
+                "repro_dsl_stdlib/packages/llvm_objdump",
+                "repro_dsl_stdlib/packages/llvm_strip",
+                "repro_dsl_stdlib/packages/ldd",
+                "repro_dsl_stdlib/packages/llvm_mingw",
+            ],
+        )
+        pure, reason = self.verdict(text)
+        self.assertTrue(pure, reason)
+
+    def test_an_outside_import_after_a_continued_group_is_still_refused(self):
+        pure, reason = self.verdict(
+            "import std/[unittest,\n"
+            "  strutils]\n"
+            "import chronos\n"
+        )
+        self.assertFalse(pure)
+        self.assertIn("imports `chronos`, which this scan does not recognize", reason)
+
+    def test_a_forbidden_module_on_a_continuation_line_is_seen(self):
+        pure, reason = self.verdict(
+            "import std/[unittest,\n"
+            "  osproc]\n"
+        )
+        self.assertFalse(pure)
+        self.assertIn("imports `osproc`, which grants out-of-process reach", reason)
+
+    def test_an_outside_module_after_a_trailing_comma_is_seen(self):
+        pure, reason = self.verdict(
+            "import std/unittest,\n"
+            "  chronos\n"
+        )
+        self.assertFalse(pure)
+        self.assertIn("imports `chronos`, which this scan does not recognize", reason)
 
 
 class PythonImportScanTests(unittest.TestCase):

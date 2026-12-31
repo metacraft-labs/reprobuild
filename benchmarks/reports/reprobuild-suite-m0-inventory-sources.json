@@ -3,7 +3,7 @@
     "graphOwnedHelperArtifacts": 38,
     "nimTestBinaries": 3789,
     "pureUnitConsolidationGroups": 110,
-    "pureUnitTests": 956,
+    "pureUnitTests": 958,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
     "testEntries": 3856
   },
@@ -77,7 +77,7 @@
       "targetOs": "soAny"
     },
     {
-      "count": 12,
+      "count": 13,
       "defines": [],
       "dependencyShape": [
         "repro_addon"
@@ -93,6 +93,7 @@
         "libs/repro_addon/tests/t_addon_floor_round15.nim",
         "libs/repro_addon/tests/t_addon_floor_round22.nim",
         "libs/repro_addon/tests/t_addon_image_assembly_cleanup.nim",
+        "libs/repro_addon/tests/t_addon_plan_json_has_no_rendered_sections.nim",
         "libs/repro_addon/tests/t_addon_preflight_needs_a_c_compiler.nim",
         "libs/repro_addon/tests/t_addon_review_round5.nim",
         "libs/repro_addon/tests/t_addon_ship_migration_round26.nim"
@@ -2129,8 +2130,8 @@
       "graph-fixture": 37,
       "integration": 2157,
       "platform/destructive": 237,
-      "pure unit": 956,
-      "unclassified": 469
+      "pure unit": 958,
+      "unclassified": 467
     },
     "graphOwnedTestArtifacts": [
       {
@@ -12412,8 +12413,8 @@
     },
     {
       "binary": "build/test-bin/t_addon_plan_json_has_no_rendered_sections",
-      "class": "unclassified",
-      "classificationReason": "imports `base_identity`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -13912,7 +13913,7 @@
     {
       "binary": "build/test-bin/t_publish_never_replaces_another_producers_entry",
       "class": "unclassified",
-      "classificationReason": "imports `httpclient`, which grants out-of-process reach",
+      "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -16983,8 +16984,8 @@
     },
     {
       "binary": "build/test-bin/t_plan_units",
-      "class": "unclassified",
-      "classificationReason": "imports `directive_record`, which this scan does not recognize; refusing to call it pure rather than assuming it is",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -17608,7 +17609,7 @@
     {
       "binary": "build/test-bin/t_audit_holds_at_the_gate_rate",
       "class": "unclassified",
-      "classificationReason": "spawns a subprocess (through `libs/repro_peer_cache/tests/m7_test_pki.nim`)",
+      "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -19295,7 +19296,7 @@
     {
       "binary": "build/test-bin/t_revocation_takes_effect_on_the_next_frame",
       "class": "unclassified",
-      "classificationReason": "spawns a subprocess (through `libs/repro_peer_cache/tests/m7_test_pki.nim`)",
+      "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -22366,7 +22367,7 @@
     {
       "binary": "build/test-bin/t_signer_closes_after_its_early_returns",
       "class": "unclassified",
-      "classificationReason": "imports `net`, which grants out-of-process reach",
+      "classificationReason": "imports `asyncdispatch`, which grants out-of-process reach",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -43150,7 +43151,7 @@
     {
       "binary": "build/test-bin/bundle_repro_dsl_stdlib_catalogs_pure_unit",
       "class": "unclassified",
-      "classificationReason": "imports `elixir`, which this scan does not recognize; refusing to call it pure rather than assuming it is (through `libs/repro_dsl_stdlib/tests/t_catalog_launcher_toolchain.nim`)",
+      "classificationReason": "spawns a subprocess (through `libs/repro_dsl_stdlib/tests/t_smoke_catalog_audit_m29.nim`)",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -74817,7 +74818,7 @@
     {
       "binary": "build/test-bin/t_binary_decoder_profile_nested_counts",
       "class": "unclassified",
-      "classificationReason": "imports `winlean`, which grants out-of-process reach (through `libs/repro_tool_profiles/src/repro_tool_profiles/executable_evidence.nim`)",
+      "classificationReason": "spawns a subprocess (through `libs/repro_tool_profiles/src/repro_tool_profiles/archive_steps.nim`)",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [],
@@ -80824,7 +80825,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/test_reprobuild_suite_inventory.py",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 122,
+      "staticCaseCount": 126,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
