@@ -2412,13 +2412,14 @@ test "incomplete name" and:
                 "sourceCaseCount": 2,
                 "class": "pure unit",
             },
+            # 8, not 7: c7f40491 adds the record-store push case.
             "libs/repro_cli_support/tests/"
             "t_lock_publish_push_race_classification.nim": {
                 "binary": "build/test-bin/"
                 "t_lock_publish_push_race_classification",
                 "language": "nim",
                 "sourceSuiteCount": 1,
-                "sourceCaseCount": 7,
+                "sourceCaseCount": 8,
                 "class": "pure unit",
             },
             # RA-32 — the lock record's repo component is ONE path
@@ -2844,13 +2845,15 @@ test "incomplete name" and:
             # behavior. Pin the exact source, generated binary, catalog size,
             # and classification so aggregate movement cannot mask a missing
             # or weakened enrollment.
+            # 4 suites and 15 cases, not 1 and 7: d7b19c32 added three
+            # suites and eight cases; the static count already records it.
             "tests/integration/"
             "t_linked_worktree_pre_push_repository_env.nim": {
                 "binary": "build/test-bin/"
                 "t_linked_worktree_pre_push_repository_env",
                 "language": "nim",
-                "sourceSuiteCount": 1,
-                "sourceCaseCount": 7,
+                "sourceSuiteCount": 4,
+                "sourceCaseCount": 15,
                 "class": "integration",
             },
             # Upstream 19613ab39 adds one graph member for the routed-lock
@@ -3029,8 +3032,10 @@ test "incomplete name" and:
             "libs/repro_project_dsl/tests/dsl_port/"
             "t_dsl_versions_expression_values.nim":
                 ("t_dsl_versions_expression_values", 1, 7, "pure unit"),
+            # a7f14925 adds a fourth suite that runs the emitted stage-copy
+            # script with the host's `sh`: a subprocess, so integration.
             "tests/unit/t_library_stage_alias.nim":
-                ("t_library_stage_alias", 3, 3, "pure unit"),
+                ("t_library_stage_alias", 4, 4, "integration"),
         }
         for source, (binary, suites, cases, classification) in (
             recovered_unregistered.items()
@@ -3050,10 +3055,12 @@ test "incomplete name" and:
         expected_enrollments[
             "tests/unit/t_configure_build_tree_cleanup.nim"
         ] = {
+            # 2 suites and 13 cases: c03f0d0a adds the opt-out of the baked
+            # build LD_LIBRARY_PATH.
             "binary": "build/test-bin/t_configure_build_tree_cleanup",
             "language": "nim",
-            "sourceSuiteCount": 1,
-            "sourceCaseCount": 12,
+            "sourceSuiteCount": 2,
+            "sourceCaseCount": 13,
             "defines": ["reproProviderMode"],
             "class": "integration",
         }
