@@ -14644,7 +14644,7 @@ proc runVerifiedProviderCompileEdge(plan: ProviderCompilePlan;
       observe(run)
     if run.hasFailedActions():
       raise newException(OSError, providerCompileFailureWithLog(run,
-        artifactPath))
+        artifactPath, edgeConfig.cacheRoot))
     if not fileExists(extendedPath(artifactPath)):
       raise newException(IOError,
         "provider compile edge did not write artifact: " & artifactPath)
