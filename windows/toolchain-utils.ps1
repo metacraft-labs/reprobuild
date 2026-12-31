@@ -624,10 +624,20 @@ function Download-File {
 }
 
 function Download-String {
-  param([Parameter(Mandatory = $true)][string]$Url)
+  ## The body of $Url as text. $Attempts and $TimeoutSeconds let a caller that
+  ## has another source to try give up on this one quickly; the defaults keep
+  ## the six retries every other caller relies on. A $TimeoutSeconds of 0 keeps
+  ## Invoke-WebRequest's own default.
+  param(
+    [Parameter(Mandatory = $true)][string]$Url,
+    [ValidateRange(1, 20)][int]$Attempts = 6,
+    [ValidateRange(0, 600)][int]$TimeoutSeconds = 0
+  )
 
-  $content = Invoke-WithRetry -Script {
-    (Invoke-WebRequest -Uri $Url -UseBasicParsing).Content
+  $request = @{ Uri = $Url; UseBasicParsing = $true }
+  if ($TimeoutSeconds -gt 0) { $request.TimeoutSec = $TimeoutSeconds }
+  $content = Invoke-WithRetry -Attempts $Attempts -Script {
+    (Invoke-WebRequest @request).Content
   }
 
   if ($content -is [byte[]]) {

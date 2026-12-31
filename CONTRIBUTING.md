@@ -109,6 +109,17 @@ separately to fetch the pinned archive from the official HTTPS mirrors and
 verify checksum rejection. The live check requires network access and fails
 when no mirror can supply the pinned bytes.
 
+## Windows Nim Download Checks
+
+`windows/ensure-nim.ps1` fetches the official x64 Nim archive from
+nim-lang.org and, when that address cannot supply it, from the `downloads`
+release of `nim-lang/website` on GitHub. `NIM_WIN_X64_SHA256` decides for
+both; the `.sha256` file beside the archive is a cross-check that refuses a
+disagreeing pin but is not required. Run `windows/tests/test-nim-mirrors.ps1`
+with PowerShell (`pwsh` on Linux works too) to check the fallback, refusals
+of a wrong archive or a disagreeing checksum file, a missing checksum file,
+and the bound on a stalled first address, against a local HTTP fixture.
+
 `windows/tests/test-openssl-redirects.ps1` uses an owned local HTTPS server
 with an ephemeral certificate. A scoped handler-construction override trusts
 only that exact certificate while retaining hostname, validity and chain-error

@@ -313,6 +313,10 @@ jobs:
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File {0}
         run: .\windows\tests\test-openssl-mirrors.ps1
 
+      - name: Verify the Nim archive's second address and pin checks
+        shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File {0}
+        run: .\windows\tests\test-nim-mirrors.ps1
+
       - name: Verify live pinned OpenSSL mirror downloads
         shell: powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File {0}
         run: .\windows\tests\test-openssl-mirrors-live.ps1

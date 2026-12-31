@@ -9,6 +9,78 @@ function ConvertTo-NimFileArch {
   }
 }
 
+function Get-NimPrebuiltX64Sources {
+  ## Where the official x64 archive and its `.sha256` sidecar are fetched, in
+  ## the order they are tried. nim-lang.org publishes them; the `downloads`
+  ## release of the nim-lang/website repository carries the same files under
+  ## the same names, so it serves when nim-lang.org cannot be reached.
+  ## NIM_WIN_X64_SHA256 decides for every source, so the second address adds
+  ## no trust and changes no install identity (`nim.source` names the asset
+  ## and its SHA256, never a URL).
+  ## https://github.com/nim-lang/website/releases/tag/downloads
+  param([Parameter(Mandatory = $true)][string]$Asset)
+
+  $bases = @(
+    "https://nim-lang.org/download/",
+    "https://github.com/nim-lang/website/releases/download/downloads/"
+  )
+  return @{
+    ArchiveUrls = @($bases | ForEach-Object { "$_$Asset" })
+    SidecarUrls = @($bases | ForEach-Object { "$_$Asset.sha256" })
+  }
+}
+
+function Get-NimPrebuiltArchive {
+  ## Fetch the pinned Nim archive to $OutFile and cross-check it.
+  ##
+  ## The archive comes from the first source that supplies bytes matching
+  ## $ExpectedSha256 (Download-VerifiedFileFromMirrors: one attempt per source,
+  ## each bounded by $TimeoutSeconds, nothing kept that fails the hash), so an
+  ## unreachable first address costs one bounded attempt, not six retries.
+  ##
+  ## The sidecar is a cross-check of the pin, not the check itself. When no
+  ## source supplies it, the install goes on on the pin alone, with a warning.
+  ## When one does, it must name $Asset and agree with the pin; otherwise the
+  ## archive is refused, as it always was.
+  param(
+    [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string[]]$ArchiveUrls,
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$SidecarUrls,
+    [Parameter(Mandatory = $true)][string]$Asset,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedSha256,
+    [Parameter(Mandatory = $true)][string]$OutFile,
+    [ValidateRange(1, 600)][int]$TimeoutSeconds = 180,
+    [ValidateRange(1, 600)][int]$SidecarTimeoutSeconds = 30
+  )
+
+  Download-VerifiedFileFromMirrors -Urls $ArchiveUrls -OutFile $OutFile `
+    -ExpectedSha256 $ExpectedSha256 -TimeoutSeconds $TimeoutSeconds
+
+  $shaText = $null
+  foreach ($url in $SidecarUrls) {
+    try {
+      $shaText = Download-String -Url $url -Attempts 1 -TimeoutSeconds $SidecarTimeoutSeconds
+      break
+    } catch {
+      Write-Warning "ensure-nim: could not fetch the checksum file '$url': $($_.Exception.Message)"
+    }
+  }
+  if ($null -eq $shaText) {
+    Write-Warning ("ensure-nim: no source supplied '$Asset.sha256'; '$Asset' matched " +
+                   "the pinned SHA256 $($ExpectedSha256.ToLowerInvariant()), which decides.")
+    return
+  }
+  try {
+    $expectedFromSidecar = Get-ExpectedSha256 -ShaSource $shaText -AssetName $Asset
+    if ($expectedFromSidecar.ToLowerInvariant() -ne $ExpectedSha256.ToLowerInvariant()) {
+      throw "Pinned Nim SHA256 '$ExpectedSha256' does not match upstream sidecar '$expectedFromSidecar' for '$Asset'."
+    }
+  } catch {
+    # A refused archive is not left where the caller would extract it.
+    Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
+    throw
+  }
+}
+
 function Get-NimSourceCompilerHint {
   $hints = New-Object System.Collections.Generic.List[string]
   $ccValue = [Environment]::GetEnvironmentVariable("CC")
@@ -232,9 +304,7 @@ function Ensure-NimPrebuilt {
   } else {
     $nimArch = ConvertTo-NimFileArch -Arch $Arch
     $asset = "nim-$version`_$nimArch.zip"
-    $shaAsset = "$asset.sha256"
-    $zipUrl = "https://nim-lang.org/download/$asset"
-    $shaUrl = "https://nim-lang.org/download/$shaAsset"
+    $sources = Get-NimPrebuiltX64Sources -Asset $asset
   }
   $nimVersionRoot = Join-Path $Root "nim/$version"
   $prebuiltRoot = Join-Path $nimVersionRoot "prebuilt"
@@ -277,12 +347,21 @@ function Ensure-NimPrebuilt {
   New-Item -ItemType Directory -Force -Path $prebuiltRoot | Out-Null
   $tempZip = Join-Path $env:TEMP $asset
 
-  Download-File -Url $zipUrl -OutFile $tempZip
+  if ($Arch -eq "arm64") {
+    Download-File -Url $zipUrl -OutFile $tempZip
+  } else {
+    # Fetches, verifies against the pin and cross-checks the sidecar; it
+    # removes $tempZip itself when it refuses.
+    Get-NimPrebuiltArchive -ArchiveUrls $sources.ArchiveUrls -SidecarUrls $sources.SidecarUrls `
+      -Asset $asset -ExpectedSha256 $archiveSha256 -OutFile $tempZip
+  }
   try {
-    $shaText = Download-String -Url $shaUrl
-    $expectedFromSidecar = Get-ExpectedSha256 -ShaSource $shaText -AssetName $asset
-    if ($expectedFromSidecar.ToLowerInvariant() -ne $archiveSha256.ToLowerInvariant()) {
-      throw "Pinned Nim SHA256 '$archiveSha256' does not match upstream sidecar '$expectedFromSidecar' for '$asset'."
+    if ($Arch -eq "arm64") {
+      $shaText = Download-String -Url $shaUrl
+      $expectedFromSidecar = Get-ExpectedSha256 -ShaSource $shaText -AssetName $asset
+      if ($expectedFromSidecar.ToLowerInvariant() -ne $archiveSha256.ToLowerInvariant()) {
+        throw "Pinned Nim SHA256 '$archiveSha256' does not match upstream sidecar '$expectedFromSidecar' for '$asset'."
+      }
     }
     Assert-FileSha256 -Path $tempZip -Expected $archiveSha256
 
