@@ -399,3 +399,57 @@ suite "deleting a checkout never deletes a checkout nested inside it":
         check l.tools in res.output
         check "Permission denied" in res.output
         check res.code != 0
+
+  test "t_clone_refuses_a_target_that_cannot_be_listed":
+    ## Mode 0300: its names cannot be listed, its files open by name.
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      withGit:
+        let l = newLayout(gitBin, "unlisted-clone", nested = false,
+          cloneApp = false)
+        defer: removeDir(l.fx.scratch)
+        writeWorkspaceProjects(l.fx.workspaceRoot, @["P"])
+        createDir(l.app)
+        writeFile(l.app / "notes.txt", "nobody versioned this\n")
+
+        var res: CmdResult
+        setFilePermissions(l.app, {fpUserWrite, fpUserExec})
+        try:
+          res = l.fx.invokeSync(projectName = "P")
+        finally:
+          setFilePermissions(l.app, {fpUserRead, fpUserWrite, fpUserExec})
+        checkpoint("sync output:\n" & res.output)
+        check readFile(l.app / "notes.txt") == "nobody versioned this\n"
+        check not dirExists(l.app / ".git")
+        check res.code != 0
+        check "occupied" in res.output
+        check "could not be listed" in res.output
+        check not dirExists(cloneStagingDir(l.app))
+
+  test "t_disable_refuses_a_directory_that_cannot_be_listed":
+    ## No checkout is known to be there, so no work-loss probe applies; what
+    ## it holds is not known either. Without `--force` nothing changes.
+    if not modesBind():
+      skip(RightsReason)
+    else:
+      withGit:
+        let l = newLayout(gitBin, "unlisted-disable", nested = false,
+          cloneApp = false)
+        defer: removeDir(l.fx.scratch)
+        writeWorkspaceProjects(l.fx.workspaceRoot, @["P", "Q"])
+        createDir(l.app)
+        writeFile(l.app / "notes.txt", "nobody versioned this\n")
+
+        var res: CmdResult
+        setFilePermissions(l.app, {fpUserWrite, fpUserExec})
+        try:
+          res = l.repro(["workspace", "disable", "P"])
+        finally:
+          setFilePermissions(l.app, {fpUserRead, fpUserWrite, fpUserExec})
+        checkpoint("disable output:\n" & res.output)
+        check readFile(l.app / "notes.txt") == "nobody versioned this\n"
+        check "could not be listed" in res.output
+        check "chmod u+rwx" in res.output
+        check res.code == 2
+        check readWorkspaceProjects(l.fx.workspaceRoot) == @["P", "Q"]

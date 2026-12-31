@@ -1114,6 +1114,13 @@ lint:
     # neighbours.
     python3 ./scripts/check_pattern_kills.py --self-test 2>&1 | tee -a test-logs/lint.log
     python3 ./scripts/check_pattern_kills.py 2>&1 | tee -a test-logs/lint.log
+    # Refuse a directory walk that hides a failure in a routine whose answer
+    # decides what is deleted, overwritten or kept: `walkDir` yields nothing
+    # for a directory it cannot open, which reads as "nothing is there". The
+    # routines are named in scripts/deletion-deciding-routines.tsv. Self-test
+    # first. Source scan, no compiler.
+    python3 ./scripts/check_silent_directory_walks.py --self-test 2>&1 | tee -a test-logs/lint.log
+    python3 ./scripts/check_silent_directory_walks.py 2>&1 | tee -a test-logs/lint.log
     # Refuse `Stream.readAll` on a child's output or error stream, in product,
     # tool, test and benchmark code: it stops at the first short read, which
     # on a Windows pipe is the writer pausing (`dotnet msbuild -getProperty`

@@ -20862,7 +20862,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 6,
+      "staticCaseCount": 7,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -55858,7 +55858,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_deleting_a_checkout_keeps_a_checkout_nested_inside_it.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 14,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

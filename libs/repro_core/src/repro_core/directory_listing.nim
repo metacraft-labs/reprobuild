@@ -66,6 +66,7 @@ proc listDirectory*(dir: string): seq[ListedEntry] {.gcsafe.} =
     # open and for a read that fails before the last entry; the second error
     # does not name the directory.
     try:
+      # silent-walk-ok: Windows only, where it raises both errors.
       for kind, name in walkDir(dir, relative = true, checkDir = true):
         result.add(ListedEntry(name: name,
           kind: (if kind == pcDir: leDirectory else: leOther)))
@@ -88,3 +89,20 @@ proc entryExists*(path: string): bool =
   else:
     # Windows' answer is taken as it comes.
     fileExists(path) or dirExists(path) or symlinkExists(path)
+
+when defined(windows):
+  proc removeDirectoryW(path: WideCString): int32
+    {.stdcall, dynlib: "kernel32", importc: "RemoveDirectoryW".}
+
+proc removeEmptyDirectory*(dir: string) =
+  ## Remove `dir` with the one system call that refuses a directory with
+  ## anything in it, whether or not it can be listed. Raises `OSError` naming
+  ## `dir` when it was not removed. `std/os.removeDir` first removes what it
+  ## can list. On Windows a junction is removed too, whatever it leads to; the
+  ## caller excludes links.
+  when defined(posix):
+    if rmdir(dir.cstring) != 0:
+      raiseOSError(osLastError(), dir)
+  else:
+    if removeDirectoryW(newWideCString(dir)) == 0:
+      raiseOSError(osLastError(), dir)

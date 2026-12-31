@@ -74,6 +74,25 @@ suite "a directory listing is complete or an error":
         setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
     removeDir(dir)
 
+  test "only an empty directory is removed":
+    let dir = createTempDir("repro-listing-", "")
+    createDir(dir / "empty")
+    createDir(dir / "full")
+    writeFile(dir / "full" / "inside", "")
+    removeEmptyDirectory(dir / "empty")
+    check not dirExists(dir / "empty")
+    expect OSError:
+      removeEmptyDirectory(dir / "full")
+    if modesBind():
+      setFilePermissions(dir / "full", {fpUserWrite, fpUserExec})
+      try:
+        expect OSError:
+          removeEmptyDirectory(dir / "full")
+      finally:
+        setFilePermissions(dir / "full", {fpUserRead, fpUserWrite, fpUserExec})
+    check fileExists(dir / "full" / "inside")
+    removeDir(dir)
+
   test "a directory that cannot be opened is an error that names it":
     if not modesBind():
       skip("needs POSIX file modes and an account that is not root")

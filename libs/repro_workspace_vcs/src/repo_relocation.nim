@@ -989,6 +989,8 @@ proc grantOwnerAccessToDirectories(dir: string) =
       let mode = entryMode(dir)
       if (mode and 0o700) != 0o700:
         setEntryMode(dir, mode or 0o700)
+      # silent-walk-ok: what it misses keeps its mode, and `removeDir` then
+      # stops at it.
       for _, path in walkDir(dir, skipSpecial = false):
         if treeEntryKind(path) == tekDirectory:
           grantOwnerAccessToDirectories(path)

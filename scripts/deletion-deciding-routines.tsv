@@ -1,0 +1,13 @@
+# Routines whose answer decides what is deleted, overwritten or kept.
+# scripts/check_silent_directory_walks.py refuses a directory walk in them
+# that does not say when it could not read a directory.
+# <path>	<routine, or * for the whole file>	<what the answer decides>
+libs/repro_core/src/repro_core/directory_listing.nim	*	the listing itself
+libs/repro_workspace_vcs/src/nested_checkouts.nim	*	whether a tree may be deleted or cleaned
+libs/repro_workspace_vcs/src/repo_relocation.nim	*	where a checkout may be moved, and what a failed move removes
+libs/repro_workspace_vcs/src/git_actions.nim	*	whether a clone may take its target, and what a force reset cleans
+libs/repro_cli_support/src/repro_cli_support.nim	repoRemovalBlockers	whether a checkout is removed without --force
+libs/repro_cli_support/src/repro_cli_support.nim	nestedSurvivingCheckouts	whether a tree may be deleted
+libs/repro_addon/src/repro_addon/addon_secrets.nim	envelopeCopies	which sealed copies are re-sealed before a key is retired
+libs/repro_addon/src/repro_addon/store_custody.nim	directoriesIn	which store evidence uninstall names before it removes it
+libs/repro_addon/src/repro_addon/root_snapshot.nim	retainedOwners	which root snapshots are kept

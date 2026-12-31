@@ -40,6 +40,7 @@ import std/[os, osproc, strtabs, strutils]
 
 import repro_build_engine
 import repro_core/codec
+import repro_core/directory_listing
 import repro_core/remedy_words
 import repro_core/path_identity
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
@@ -1325,12 +1326,23 @@ proc cloneStagingPath*(target: string): string =
   head / ("." & tail & ".repro-clone-staging")
 
 proc isEmptyRealDir(path: string): bool =
-  ## A real directory (not a link to one) with no entries at all.
+  ## A real directory (not a link to one) that is known to have no entries:
+  ## one that cannot be listed is not.
   if symlinkExists(path) or not dirExists(path):
     return false
-  for _ in walkDir(path, checkDir = false):
-    return false
-  true
+  try: listDirectory(path).len == 0
+  except OSError: false
+
+proc occupantOf(path: string): string =
+  ## What is at an occupied clone target, for its refusal.
+  if symlinkExists(path): return "a symbolic link (or junction)"
+  if not dirExists(path): return "a file"
+  try:
+    discard listDirectory(path)
+    "a directory that is not a git checkout"
+  except OSError as err:
+    "a directory that could not be listed (" &
+      err.msg.splitLines()[0].strip() & ")"
 
 proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
   ## Clone `remoteUrl` to the checkout path. CLI/sync.md § "Automatic cloning
@@ -1374,10 +1386,7 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     if not isEmptyRealDir(target):
       return failed("clone-target-occupied",
         "REFUSED: not cloning into " & target & ": it is occupied by " &
-        (if symlinkExists(target): "a symbolic link (or junction)"
-         elif dirExists(target): "a directory that is not a git checkout"
-         else: "a file") &
-        ", which a clone did not create and will not delete. Nothing was " &
+        occupantOf(target) & ", which a clone did not create and will not delete. Nothing was " &
         "changed. Remedy: move it aside (or into the new checkout once it " &
         "exists), then re-run `repro sync`.")
   # An interrupted clone leaves its staging directory behind, and only that:
@@ -1410,13 +1419,16 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
       # The empty directory accepted above. Asked again: something may have
       # been put there while the clone ran, and that is not ours to delete.
       if not isEmptyRealDir(target):
+        let occupant = occupantOf(target)
         discardOwnClone()
-        return "REFUSED: not cloning into " & target & ": it became " &
-          "occupied while the clone ran, and a clone does not delete what it " &
+        return "REFUSED: not cloning into " & target & ": it is now " &
+          occupant & ", and a clone does not delete what it " &
           "did not create. Nothing there was changed. Remedy: move it " &
           "aside, then re-run `repro sync`."
       try:
-        removeDir(target)
+        # Refused by the system itself if something is there by now.
+        if entryExists(target):
+          removeEmptyDirectory(target)
       except OSError as err:
         discardOwnClone()
         return "could not replace the empty directory " & target & ": " &

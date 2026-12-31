@@ -63029,13 +63029,15 @@ proc repoRemovalBlockers(identity: GitToolIdentity;
     # reconstructible from any remote and no probe below applies, so it is a
     # blocker by construction: "we cannot tell" must never collapse into "there
     # is nothing there" when the consequence is a recursive delete.
-    var entries = 0
-    for _ in walkDir(repoDir):
-      inc entries
-      break
-    if entries > 0:
-      return @["not a git checkout, and not empty"]
-    return @[]
+    let contents = directoryContents(repoDir)
+    return case contents.state
+      of dcEmpty: @[]
+      of dcOccupied: @["not a git checkout, and not empty"]
+      of dcUnreadable:
+        @["not known to be a git checkout, and could not be listed (" &
+          contents.reason & "): make it readable, for example with `chmod " &
+          "u+rwx " & remedyPathWord(repoDir) & "`, and run this again " &
+          "(`--force` does not remove what could not be listed)"]
   result.add(uncommittedChangesBlocker(identity, repoDir))
   result.add(unpushedCommitsBlocker(identity, repoDir))
   result.add(stashBlocker(identity, repoDir))
@@ -112635,7 +112637,8 @@ proc runWorkspaceDisableCommand*(c: ReproCommandLineWorkspaceDisable): int =
         blocked.add("  " & path & ": " & blockers.join(", "))
     if blocked.len > 0:
       stderr.writeLine("repro workspace disable: refusing to remove " &
-        $blocked.len & " checkout(s) carrying work that exists nowhere else:")
+        $blocked.len & " checkout(s) that hold, or may hold, work that " &
+        "exists nowhere else:")
       for line in blocked:
         stderr.writeLine(line)
       stderr.writeLine("  active set unchanged. Push or discard the work, " &
