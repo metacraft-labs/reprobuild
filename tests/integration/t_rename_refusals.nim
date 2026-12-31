@@ -14,7 +14,21 @@
 
 import repro_test_support/reasoned_skip
 import std/[json, os, strutils, unittest]
+when defined(posix):
+  from std/posix import geteuid
 import declared_rename_fixture
+
+const
+  RightsReason = "needs POSIX file modes and an account that is not root"
+  Open: set[FilePermission] = {fpUserRead, fpUserWrite, fpUserExec}
+  Unlisted: set[FilePermission] = {fpUserWrite, fpUserExec}
+    ## Its names cannot be listed; its files open by name.
+  Closed: set[FilePermission] = {}
+
+proc modesBind(): bool =
+  ## Whether a file mode keeps this process out of a directory.
+  when defined(posix): geteuid() != 0
+  else: false
 
 suite "declared rename — the pre-flight refusals":
 
@@ -95,6 +109,53 @@ suite "declared rename — the pre-flight refusals":
       # Nothing was deleted, at either end.
       check fileExists(fx.workspaceRoot / "widget-pm" / "notes.txt")
       check dirExists(oldPath / ".git")
+
+  test "t_rename_refuses_a_destination_that_cannot_be_listed":
+    ## The same refusal when it is not known what the destination holds: a
+    ## closed directory (mode 000), and one whose names cannot be listed while
+    ## its files open by name (mode 0300).
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH; this case uses real Git repositories")
+    elif not modesBind():
+      skip(RightsReason)
+    else:
+      for mode in [Unlisted, Closed]:
+        checkpoint("mode " & $mode)
+        let fx = newRenameFixture(gitBin,
+          (if mode == Closed: "closed" else: "unlisted"))
+        let destination = fx.workspaceRoot / "widget-pm"
+        defer:
+          if dirExists(destination):
+            setFilePermissions(destination, Open)
+          removeDir(fx.scratch)
+
+        discard fx.seedOrigin(gitBin, "widget-pm")
+        fx.writeFragment("widget-pm", "widget-pm", "widget-pm",
+          previously = "[{ name = \"widget-specs\", path = \"widget-specs\" }]")
+        fx.writeProject(["widget-pm"])
+        let oldPath = fx.workspaceRoot / "widget-specs"
+        fx.cloneInto(gitBin, "widget-pm", oldPath)
+        discard requireGit(q(gitBin) & " -C " & q(oldPath) &
+          " remote set-url origin " & q(fx.originUrl("widget-specs")))
+        createDir(destination)
+        writeFile(destination / "notes.txt", "someone's notes\n")
+        # A name the checkout has too.
+        writeFile(destination / "README.md", "someone's readme\n")
+        setFilePermissions(destination, mode)
+
+        let res = fx.invokeSync()
+        checkpoint("sync output:\n" & res.output)
+        setFilePermissions(destination, Open)
+        # What was there is there, unchanged, and nothing was added.
+        check fileExists(destination / "notes.txt")
+        check readFile(destination / "README.md") == "someone's readme\n"
+        check not dirExists(destination / ".git")
+        check dirExists(oldPath / ".git")
+        check res.code == 2
+        let entry = fx.readReport().entryFor("widget-pm")
+        check entry.field("relocation") == "destination_occupied"
+        check "could not be listed" in entry.field("relocationDetail")
 
   test "t_rename_refuses_a_candidate_in_a_mid_operation_state":
     ## §4 `candidate_in_progress_operation`. Moving a checkout mid-rebase

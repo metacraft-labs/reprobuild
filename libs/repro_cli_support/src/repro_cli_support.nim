@@ -59853,9 +59853,12 @@ proc describeDirectoryContents(probe: RelocationGitProbe;
     return "nothing"
   if isGitCheckout(probe, dir):
     return "a git checkout"
-  if directoryIsEmpty(dir):
-    return "an empty directory"
-  "a non-empty directory that is not a git checkout"
+  let contents = directoryContents(dir)
+  case contents.state
+  of dcEmpty: "an empty directory"
+  of dcOccupied: "a non-empty directory that is not a git checkout"
+  of dcUnreadable:
+    "a directory that could not be listed (" & contents.reason & ")"
 
 proc relocateDeclaredRenames(identity: GitToolIdentity;
                              workspaceRoot, cacheRoot: string;
@@ -60056,7 +60059,8 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     # behaviour is correct and must survive: a fragment with no `previously`
     # entry reaches the clone path exactly as it does today.
     if fileExists(destination) or
-        (dirExists(destination) and not directoryIsEmpty(destination)):
+        (dirExists(destination) and
+          directoryContents(destination).state != dcEmpty):
       result[repoIdx] = relocationRefusal("destination_occupied",
         "'" & repo.path & "' already holds " &
           describeDirectoryContents(probe, destination) &
