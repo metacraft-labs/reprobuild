@@ -117,6 +117,11 @@ const AuditExemptions = [
   # by a closure lock that ``repro-harvest-apt --emit-lock`` generates, not
   # by a provisioning shape in this module.
   "apt_closure",
+  # ``apt_deb_copy`` is the library beside ``apt_closure`` that keeps the
+  # fleet's copies of a closure lock's ``.deb`` files obtainable from the
+  # binary cache (publish, pin lines, verify). It declares no package of its
+  # own either.
+  "apt_deb_copy",
   # ``cargo`` is the wrapper over ``cargo_cli``, the module that declares
   # the package: it re-exports the package and adds the per-call target
   # directory handling of ``build`` / ``install`` / ``test``, and carries no
