@@ -17,7 +17,7 @@
 ## links the walk follows are gone.
 ##
 ## What a walk cannot find is a process already reparented when the walk
-## starts (a daemon that double-forked). Containment that holds even then
+## starts (a daemon that double-forked before the cancellation). Containment that holds even then
 ## is a cgroup on Linux and a job object on Windows; this is what the
 ## backend has until the host runs operations in one.
 ##
@@ -25,7 +25,7 @@
 ## kept here so the backend does not depend on the distributed worker.
 
 when defined(posix):
-  import std/[os, posix, strutils, tables]
+  import std/[monotimes, os, posix, sets, strutils, tables, times]
 
   import repro_core/ambient_execution
 
@@ -104,37 +104,144 @@ when defined(posix):
     for v in victims:
       discard posix.kill(Pid(v), SIGKILL)
 
+  const GraceTickMs = when defined(linux): 20 else: 50
+    ## Elsewhere than on Linux every look at the process table runs `ps`.
+
+  when defined(linux):
+    var prSetChildSubreaper {.importc: "PR_SET_CHILD_SUBREAPER",
+                              header: "<sys/prctl.h>".}: cint
+    var prGetChildSubreaper {.importc: "PR_GET_CHILD_SUBREAPER",
+                              header: "<sys/prctl.h>".}: cint
+    proc prctlSet(option: cint; value: culong): cint
+      {.importc: "prctl", header: "<sys/prctl.h>", varargs.}
+    proc prctlGet(option: cint; value: ptr cint): cint
+      {.importc: "prctl", header: "<sys/prctl.h>", varargs.}
+
+    proc adoptsOrphans*(): bool =
+      ## Whether an orphan below this process becomes its child, not init's.
+      var on: cint
+      prctlGet(prGetChildSubreaper, addr on) == 0 and on != 0
+
+    proc setAdoptsOrphans(on: bool) =
+      discard prctlSet(prSetChildSubreaper, culong(ord(on)))
+
+  type Watch = object
+    ## Which processes belong to the tree being ended, kept up to date while
+    ## they run: a parent link is lost when the parent exits.
+    tree: HashSet[int]   ## seen in the tree and not seen to have ended
+    seen: HashSet[int]   ## every process ever in `tree`
+    others: HashSet[int] ## below this process, but not in the tree
+
+  proc look(w: var Watch): seq[int] =
+    ## One look at the process table. Returns what joined the tree.
+    var children: Table[int, seq[int]]
+    for (pid, ppid) in parentLinks():
+      children.mgetOrPut(ppid, @[]).add pid
+    proc grow(known: var HashSet[int]; apart: HashSet[int]): seq[int] =
+      var todo: seq[int]
+      for pid in known: todo.add pid
+      while todo.len > 0:
+        for c in children.getOrDefault(todo.pop()):
+          if c notin known and c notin apart:
+            known.incl c
+            result.add c
+            todo.add c
+    discard grow(w.others, w.tree)
+    result = grow(w.tree, w.others)
+    when defined(linux):
+      # An orphan adopted since the last look. The backend starts nothing
+      # while it waits here, so a new child came from below one of its
+      # children; what was seen below another one is not the tree's.
+      var adopted = false
+      for c in children.getOrDefault(getCurrentProcessId()):
+        if c notin w.tree and c notin w.seen and c notin w.others:
+          w.tree.incl c
+          result.add c
+          adopted = true
+      if adopted:
+        result.add grow(w.tree, w.others)
+    for pid in result: w.seen.incl pid
+
+  proc forgetEnded(w: var Watch) =
+    ## A number that has ended may be given to an unrelated process.
+    var ended: seq[int]
+    for pid in w.tree:
+      if gone(pid): ended.add pid
+    for pid in ended: w.tree.excl pid
+
   proc terminateProcessTree*(root: int; graceMs: int) =
     ## Stop the tree, send every process SIGTERM and let it run again for
-    ## up to `graceMs` to exit, then SIGKILL the tree as it is then (what
-    ## was forked meanwhile included). `graceMs <= 0` is `killProcessTree`.
+    ## up to `graceMs` to exit, then SIGKILL the tree as it is then.
+    ## `graceMs <= 0` is `killProcessTree`.
+    ##
+    ## What is forked during the grace belongs to the tree even when its
+    ## parent has exited by the end of it. On Linux this process adopts the
+    ## orphans below it for that time, so none can leave by its parent's
+    ## exit; elsewhere one is missed whose parent forked it and exited
+    ## between two looks at the process table.
+    ##
+    ## Two limits of the adoption, which a cgroup would not have. A process
+    ## that another child of this process starts and orphans between two
+    ## looks (a daemon's double fork is that quick) is taken for the tree's
+    ## and killed. One that is recognised as another child's runs on, but
+    ## stays this process's child: nobody reaps it before this process ends.
     if graceMs <= 0:
       killProcessTree(root)
       return
-    var victims: seq[int]
-    stopTree(root, victims)
-    for v in victims:
+    # From one look, before any adoption: a process orphaned from here on is
+    # not among the others, so it counts as the tree's.
+    var w: Watch
+    block:
+      var children: Table[int, seq[int]]
+      for (pid, ppid) in parentLinks():
+        children.mgetOrPut(ppid, @[]).add pid
+      var todo = @[getCurrentProcessId()]
+      while todo.len > 0:
+        for c in children.getOrDefault(todo.pop()):
+          if c != root and c notin w.others:
+            w.others.incl c
+            todo.add c
+    when defined(linux):
+      let adopted = adoptsOrphans()
+      setAdoptsOrphans(true)
+      defer: setAdoptsOrphans(adopted)
+    var first: seq[int]
+    stopTree(root, first)
+    w.tree = first.toHashSet
+    w.seen = w.tree
+    for v in first:
       discard posix.kill(Pid(v), SIGTERM)
-    for v in victims:
+    for v in first:
       discard posix.kill(Pid(v), SIGCONT)
-    var waited = 0
-    while waited < graceMs:
-      var left = false
-      for v in victims:
-        if not gone(v):
-          left = true
-          break
-      if not left: break
-      sleep(20)
-      waited += 20
-    var rest: seq[int]
-    stopTree(root, rest)
-    for v in victims:
-      if v notin rest and not gone(v):
-        rest.add v
+    let deadline = getMonoTime() + initDuration(milliseconds = graceMs)
+    while getMonoTime() < deadline: # a look takes time as well
+      discard w.look()
+      w.forgetEnded()
+      if w.tree.len == 0: break
+      sleep(GraceTickMs)
+    # Stopped before anything dies, until a look finds nothing new.
+    discard w.look()
+    w.forgetEnded()
+    for v in w.tree:
+      discard posix.kill(Pid(v), SIGSTOP)
+    for _ in 0 ..< 16:
+      let fresh = w.look()
+      for v in fresh:
         discard posix.kill(Pid(v), SIGSTOP)
-    for v in rest:
+      if fresh.len == 0: break
+    for v in w.tree:
       discard posix.kill(Pid(v), SIGKILL)
+    when defined(linux):
+      # The adopted ones are ours to reap; `root` is its starter's.
+      w.seen.excl root
+      for _ in 0 ..< 50:
+        var left = not gone(root) # what it leaves comes to us after it ended
+        for v in w.seen:
+          var status: cint
+          if waitpid(Pid(v), status, WNOHANG) == 0: left = true
+          elif v in w.tree and not gone(v): left = true
+        if not left: break
+        sleep(20)
 
 elif defined(windows):
   import std/osproc

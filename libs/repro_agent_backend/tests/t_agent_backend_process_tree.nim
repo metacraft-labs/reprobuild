@@ -28,6 +28,21 @@ proc alive(pid: int): bool =
     let (state, code) = uncontrolledExecCmdEx(ps & " -o stat= -p " & $pid)
     code == 0 and not state.strip.startsWith("Z")
 
+const GraceMs = 5000 ## time for several shells to start on a busy machine
+
+proc awaitPid(path: string): int =
+  ## The pid a process writes to `path` once it is ready.
+  for _ in 0 ..< 250:
+    if fileExists(path): return parseInt(readFile(path).strip)
+    sleep(20)
+  # Not a failed check: the test would go on and signal process 0.
+  raise newException(IOError, "no pid in " & path)
+
+proc endsSoon(pid: int): bool =
+  for _ in 0 ..< 100:
+    if not alive(pid): return true
+    sleep(20)
+
 suite "M0 — a cancelled operation's process tree is stopped":
   test "descendants that left the process group are stopped too":
     let dir = getTempDir() / "t_ptree_" & $getCurrentProcessId()
@@ -104,3 +119,90 @@ while :; do sleep 1; done
     check fileExists(dir / "cleaned") # the SIGTERM handler ran
     check not alive(stubborn)         # and what ignored it was killed
     removeDir(dir)
+
+  test "what an orphan forks during the grace is stopped too":
+    let dir = getTempDir() / "t_ptree_orphan_" & $getCurrentProcessId()
+    removeDir(dir)
+    createDir(dir)
+    # `middle` exits at SIGTERM. `stays` outlives it, forks `late` once it is
+    # an orphan, and runs on: `late` then hangs below no process of the root.
+    writeFile(dir / "late.sh", """
+trap "" TERM
+echo $$ > "$1/$2.tmp"; mv "$1/$2.tmp" "$1/$2"
+while :; do sleep 1; done
+""")
+    writeFile(dir / "stays.sh", """
+trap 'sleep 0.3; sh "$1/late.sh" "$1" late & ' TERM
+echo $$ > "$1/stays.tmp"; mv "$1/stays.tmp" "$1/stays"
+while :; do sleep 0.1; done
+""")
+    let script = dir / "tree.sh"
+    writeFile(script, """
+trap 'exit 0' TERM
+sh "$1/stays.sh" "$1" &
+while :; do sleep 0.1; done
+""")
+    let p = uncontrolledStartProcess("/bin/sh", args = [script, dir],
+                                     options = {})
+    defer: p.close()
+    let stays = awaitPid(dir / "stays")
+    check alive(stays)
+    terminateProcessTree(p.processID, GraceMs)
+    discard p.waitForExit()
+    let late = awaitPid(dir / "late") # forked, so the case was reached
+    check endsSoon(stays)
+    check endsSoon(late)
+    discard posix.kill(Pid(late), SIGKILL)
+    removeDir(dir)
+
+  when defined(linux):
+    test "an orphan that forks and exits at once leaves nothing behind":
+      let dir = getTempDir() / "t_ptree_adopt_" & $getCurrentProcessId()
+      removeDir(dir)
+      createDir(dir)
+      writeFile(dir / "late.sh", """
+trap "" TERM
+echo $$ > "$1/$2.tmp"; mv "$1/$2.tmp" "$1/$2"
+while :; do sleep 1; done
+""")
+      # Another child of this process, as a preview is: `between` exits
+      # during the grace, and its `worker` must live on.
+      writeFile(dir / "other.sh", """
+sh -c 'sh "$1/late.sh" "$1" worker & while ! [ -e "$1/cleaned" ]; do sleep 0.05; done' sh "$1"
+while :; do sleep 0.1; done
+""")
+      # `brief` starts `late` and is gone before anyone can look.
+      writeFile(dir / "brief.sh", """
+trap 'sh "$1/late.sh" "$1" late & exit 0' TERM
+echo $$ > "$1/brief.tmp"; mv "$1/brief.tmp" "$1/brief"
+while :; do sleep 0.1; done
+""")
+      writeFile(dir / "tree.sh", """
+trap 'echo cleaned > "$1/cleaned"; exit 0' TERM
+sh "$1/brief.sh" "$1" &
+while :; do sleep 0.1; done
+""")
+      let other = uncontrolledStartProcess("/bin/sh",
+        args = [dir / "other.sh", dir], options = {})
+      let p = uncontrolledStartProcess("/bin/sh",
+        args = [dir / "tree.sh", dir], options = {})
+      let worker = awaitPid(dir / "worker")
+      discard awaitPid(dir / "brief")
+      check not adoptsOrphans()
+      terminateProcessTree(p.processID, GraceMs)
+      check not adoptsOrphans() # only for the time of the grace
+      discard p.waitForExit()
+      let late = awaitPid(dir / "late")
+      check endsSoon(late)
+      check not dirExists("/proc/" & $late) # reaped, not left a zombie
+      check alive(other.processID)
+      check alive(worker)
+      check worker notin descendantsOf(other.processID) # `between` is gone
+      for pid in [late, worker, other.processID]:
+        discard posix.kill(Pid(pid), SIGKILL)
+      discard other.waitForExit()
+      var status: cint
+      discard waitpid(Pid(worker), status, 0) # adopted by this process
+      other.close()
+      p.close()
+      removeDir(dir)

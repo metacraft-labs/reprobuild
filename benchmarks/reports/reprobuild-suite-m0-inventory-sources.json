@@ -13155,7 +13155,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_backend/tests/t_agent_backend_process_tree.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 2,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
