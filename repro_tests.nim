@@ -9049,6 +9049,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_dsl_stdlib_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_dsl_stdlib/tests/t_stdlib_nix_expression_files_are_tracked.nim",
+    binary: "build/test-bin/t_stdlib_nix_expression_files_are_tracked",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "its binary is named by tests/unit/test_reprobuild_suite_inventory.py"),
+  TestSpec(
     source: "libs/repro_dsl_stdlib/tests/t_tarball_archive_detail_fields.nim",
     binary: "build/test-bin/t_tarball_archive_detail_fields",
     defines: @[],

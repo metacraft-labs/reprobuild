@@ -2893,19 +2893,28 @@ test "incomplete name" and:
                 "sourceCaseCount": 12,
                 "class": "pure unit",
             },
-            # 16/115, not 15/110: c155b87b8 adds the member
+            # 16/114, not 15/110: c155b87b8 adds the member
             # t_catalog_launcher_toolchain (-> 16/115), then 6585f8e2a (+1),
             # 84145f988 (-4), 152054ffb (+1, through merge 2a12c635d),
-            # 220244c1c (+1) and 8bf5fbc3c (+1).
-            # The class stays "pure unit" and fails for now: the member
-            # t_smoke_catalog_audit_m29 spawns a subprocess (execCmdEx)
-            # since 8bf5fbc3c.
+            # 220244c1c (+1) and 8bf5fbc3c (+1); the git case 8bf5fbc3c
+            # added then moves out of the bundle (-1), because it starts a
+            # process (git check-ignore) and a pure-unit bundle must not.
             "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim": {
                 "binary": "build/test-bin/bundle_repro_dsl_stdlib_catalogs_pure_unit",
                 "language": "nim",
                 "sourceSuiteCount": 16,
-                "sourceCaseCount": 115,
+                "sourceCaseCount": 114,
                 "class": "pure unit",
+            },
+            # The git case moved out of t_smoke_catalog_audit_m29 into its
+            # own binary, under its old suite name.
+            "libs/repro_dsl_stdlib/tests/"
+            "t_stdlib_nix_expression_files_are_tracked.nim": {
+                "binary": "build/test-bin/t_stdlib_nix_expression_files_are_tracked",
+                "language": "nim",
+                "sourceSuiteCount": 1,
+                "sourceCaseCount": 1,
+                "class": "integration",
             },
             "libs/repro_interface_artifacts/tests/"
             "t_multi_package_merge.nim": {
@@ -3195,8 +3204,9 @@ test "incomplete name" and:
             self.assertFalse(spec.requires_repro_binary)
             self.assertEqual(spec.target_os, "soAny")
 
-        # The catalog audit is seven exact cases (five, then 220244c1c and
-        # 8bf5fbc3c add one each), now enumerated by its
+        # The catalog audit is six exact cases (five, then 220244c1c adds
+        # one; 8bf5fbc3c's git case lives in its own binary, checked below),
+        # now enumerated by its
         # declared bundle. Requiring the member and its qualified identities
         # prevents moving it out of the graph or hiding its loss in a total.
         audit_source = "libs/repro_dsl_stdlib/tests/t_smoke_catalog_audit_m29.nim"
@@ -3215,6 +3225,16 @@ test "incomplete name" and:
             "M29 Part B — catalog audit::the shared pin module holds well-formed values",
             "M29 Part B — catalog audit::no duplicate catalog entries (case-folded basename)",
             "M29 Part B — catalog audit::each stdlib Nix expression is a pure locked flake or re-evaluated",
+        })
+        # The git case keeps its qualified name in its own graph binary, so
+        # moving it lost no case.
+        moved_source = (
+            "libs/repro_dsl_stdlib/tests/t_stdlib_nix_expression_files_are_tracked.nim"
+        )
+        self.assertIn(moved_source, graph_sources)
+        self.assertEqual({
+            case["name"] for case in by_source[moved_source]["catalogCases"]
+        }, {
             "M29 Part B — catalog audit::every file of a stdlib Nix expression is tracked, not git-ignored",
         })
 

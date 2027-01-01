@@ -61,15 +61,15 @@
     "catalogs": 5,
     "itemsByKind": {
       "case": 25780,
-      "suite": 5966
+      "suite": 5967
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30660,
+      "nim-unittest": 30661,
       "python-pytest": 7,
       "python-unittest": 1076
     },
-    "itemsTotal": 31746,
+    "itemsTotal": 31747,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -587,21 +587,21 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.29,
+    "caseCoveragePercent": 98.3,
     "caseItemsInCatalog": 25780,
-    "casesAddressableThroughTheSurface": 24404,
+    "casesAddressableThroughTheSurface": 24405,
     "collidingIdentities": 33,
     "distinctCaseIdentities": 25744,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3777,
-      "compared": 3788,
+      "agree": 3778,
+      "compared": 3789,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3788,
+    "sourcesAddressableThroughTheSurface": 3789,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3796,
+    "trackedNimSuiteSources": 3797,
     "trackedStaticCaseCount": 24828
   },
   "schemaVersion": 2,
@@ -1359,6 +1359,7 @@
     "libs/repro_dsl_stdlib/tests/t_solver_inputs_canonical_under_random_permutations.nim",
     "libs/repro_dsl_stdlib/tests/t_solver_inputs_render_order_independent.nim",
     "libs/repro_dsl_stdlib/tests/t_state_dependent_peak_actions.nim",
+    "libs/repro_dsl_stdlib/tests/t_stdlib_nix_expression_files_are_tracked.nim",
     "libs/repro_dsl_stdlib/tests/t_tarball_archive_detail_fields.nim",
     "libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim",
     "libs/repro_dsl_stdlib/tests/t_tool_input_check_policies.nim",
@@ -4431,7 +4432,7 @@
     },
     {
       "detail": "declares no literal suite/test of its own; any cases it contributes are declared in the modules it imports, which are discovered separately under their own identities",
-      "inventoryStaticCaseCount": 115,
+      "inventoryStaticCaseCount": 114,
       "reason": "declares-no-cases-of-its-own",
       "source": "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim"
     },

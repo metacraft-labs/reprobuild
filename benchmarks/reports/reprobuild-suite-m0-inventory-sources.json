@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3796,
+    "nimTestBinaries": 3797,
     "pureUnitConsolidationGroups": 110,
-    "pureUnitTests": 956,
+    "pureUnitTests": 957,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3863
+    "testEntries": 3864
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2126,10 +2126,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2160,
+      "integration": 2161,
       "platform/destructive": 237,
-      "pure unit": 956,
-      "unclassified": 473
+      "pure unit": 957,
+      "unclassified": 472
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2361,9 +2361,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3796,
+    "nimTestBinaryCount": 3797,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3863
+    "testEntryCount": 3864
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -24500,6 +24500,23 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_stdlib_nix_expression_files_are_tracked",
+      "class": "integration",
+      "classificationReason": "subprocess or repro CLI invocation in test body",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_dsl_stdlib",
+      "requiresReproBinary": false,
+      "source": "libs/repro_dsl_stdlib/tests/t_stdlib_nix_expression_files_are_tracked.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_tarball_archive_detail_fields",
       "class": "graph-fixture",
       "classificationReason": "test body compiles or links a helper/fixture artifact",
@@ -43225,8 +43242,8 @@
     },
     {
       "binary": "build/test-bin/bundle_repro_dsl_stdlib_catalogs_pure_unit",
-      "class": "unclassified",
-      "classificationReason": "spawns a subprocess (through `libs/repro_dsl_stdlib/tests/t_smoke_catalog_audit_m29.nim`)",
+      "class": "pure unit",
+      "classificationReason": "no subprocess, network, process-global mutation or unrecognized import",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
@@ -43236,7 +43253,7 @@
       "requiresReproBinary": false,
       "source": "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim",
       "sourceSuiteCount": 16,
-      "staticCaseCount": 115,
+      "staticCaseCount": 114,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
