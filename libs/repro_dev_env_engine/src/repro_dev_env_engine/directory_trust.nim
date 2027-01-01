@@ -9,7 +9,9 @@
 ##
 ## Both the full `repro dev-env export` and the prompt-time fast path call
 ## `directoryTrustState`, and so must every other implicit activation (LSP,
-## MCP): see Shell-Direnv-Hook.md §"Directory Trust Gate".
+## MCP): see Shell-Direnv-Hook.md §"Directory Trust Gate". A process that
+## outlives the command that started it, such as the user daemon, calls
+## `directoryTrustIn` with the records directory it took at its start.
 ##
 ## Record file `$XDG_CONFIG_HOME/repro/allow/<blake3(root)>`:
 ##   line 1: normalized absolute project root
@@ -79,8 +81,15 @@ proc filePart(path: string): string =
   let file = readRegularFile(path)
   path & "\n" & (if file.found: file.content else: "<missing>")
 
+proc allowRecordsDir*(): string =
+  ## Where this process's user keeps the allow records.
+  getConfigDir() / "repro" / "allow"
+
+proc allowRecordPathIn(recordsDir, projectRoot: string): string =
+  recordsDir / hexDigest(projectRoot)
+
 proc allowRecordPath*(projectRoot: string): string =
-  getConfigDir() / "repro" / "allow" / hexDigest(projectRoot)
+  allowRecordPathIn(allowRecordsDir(), projectRoot)
 
 proc joinStatements(source: string): string =
   ## Fold multi-line import statements onto one line, so a hostile module
@@ -196,19 +205,29 @@ proc writeAllowRecord*(projectRoot: string) =
   writeFile(path, projectRoot & "\n" & RecipeKey &
     recipeClosureDigest(projectRoot) & "\n")
 
-proc directoryTrustState*(projectRoot: string): DirectoryTrust =
-  let path = allowRecordPath(projectRoot)
-  if not fileExists(path): return dtUntrusted
+proc directoryTrustIn*(recordsDir, projectRoot: string):
+    tuple[state: DirectoryTrust; recipe: string] =
+  ## Whether the records in ``recordsDir`` allow the project at
+  ## ``projectRoot`` as it is now, and the digest of the recipe closure that
+  ## was judged. ``recipe`` is empty when there is no usable record: nothing
+  ## of the project is read then. Reads no environment variable. Raises as
+  ## ``recipeClosureDigest`` does.
+  let path = allowRecordPathIn(recordsDir, projectRoot)
+  if not fileExists(path): return (dtUntrusted, "")
   var lines: seq[string]
   try: lines = readFile(path).splitLines()
-  except CatchableError: return dtUntrusted
+  except CatchableError: return (dtUntrusted, "")
   if lines.len < 2 or lines[0].strip() != projectRoot or
       not lines[1].startsWith(RecipeKey):
-    return dtUntrusted
-  if lines[1][RecipeKey.len .. ^1].strip() == recipeClosureDigest(projectRoot):
-    dtTrusted
+    return (dtUntrusted, "")
+  let recipe = recipeClosureDigest(projectRoot)
+  if lines[1][RecipeKey.len .. ^1].strip() == recipe:
+    (dtTrusted, recipe)
   else:
-    dtRecipeChanged
+    (dtRecipeChanged, recipe)
+
+proc directoryTrustState*(projectRoot: string): DirectoryTrust =
+  directoryTrustIn(allowRecordsDir(), projectRoot).state
 
 proc implicitActivationAllowed*(projectRoot: string): bool =
   ## Whether a command nobody typed, such as one a shell hook runs, may act

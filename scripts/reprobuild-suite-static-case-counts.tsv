@@ -611,6 +611,7 @@ libs/repro_daemon_core/tests/t_daemon_image_digest_cache.nim	nim	10
 libs/repro_daemon_core/tests/t_daemon_image_path.nim	nim	8
 libs/repro_daemon_core/tests/t_daemon_launchd_label.nim	nim	12
 libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim	nim	5
+libs/repro_daemon_core/tests/t_daemon_lists_only_allowed_projects.nim	nim	18
 libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim	nim	7
 libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim	nim	10
 libs/repro_daemon_core/tests/t_daemon_missing_feature_refusal.nim	nim	2
@@ -2461,6 +2462,7 @@ tests/integration/t_daemon_accept_loop_survives_probe.nim	nim	3
 tests/integration/t_daemon_hosted_build_runs_under_the_callers_cgroup.nim	nim	2
 tests/integration/t_daemon_idle_does_not_reread_its_image.nim	nim	1
 tests/integration/t_daemon_listener_and_lease_egress_surface.nim	nim	1
+tests/integration/t_daemon_lists_only_allowed_recipes.nim	nim	1
 tests/integration/t_daemon_parent_prewarm_e2e.nim	nim	2
 tests/integration/t_daemon_peer_cache_survives_cli_exit.nim	nim	2
 tests/integration/t_dangling_symlink_in_observed_directory_does_not_abort.nim	nim	6

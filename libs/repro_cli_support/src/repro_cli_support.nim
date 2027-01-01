@@ -13506,7 +13506,9 @@ proc mergeProjectExtensions(snapshot: var ProviderGraphSnapshot;
                             projectRoot, originalPackageName: string;
                             mode: ToolProvisioningMode;
                             publicCliPath, workRoot: string;
-                            lowerGraph = true): string
+                            lowerGraph = true;
+                            requireAllowed: UserDaemonRequireAllowed = nil):
+                              string
   ## Workspace-Manifest-Optional MO-6 — forward declaration. Defined
   ## after ``prepareBuildGraphInspection`` (which it reuses to compile +
   ## evaluate each discovered extension recipe). ``executeBuildTarget``
@@ -20693,8 +20695,12 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
                                  includeDevEnvOnlyProvider = false;
                                  lowerGraph = true;
                                  selectedActionOverride = "";
-                                 bypassRunQuotaExplicit = false):
+                                 bypassRunQuotaExplicit = false;
+                                 requireAllowed: UserDaemonRequireAllowed = nil):
                                    BuildGraphInspection
+  ## ``requireAllowed``, given by a caller nobody typed a command for, is
+  ## called for each other project whose recipe the graph needs, before that
+  ## recipe is compiled or run; what it raises ends the inspection.
 
 type
   BuildCommandLineError* = object of ValueError
@@ -20823,11 +20829,14 @@ proc runEdgeExportEntries(publicCliPath: string):
     if pkgCmp != 0: pkgCmp else: cmp(a.name, b.name))
 
 proc inspectDevEnvTasks(selection: DevEnvCliSelection;
-                        publicCliPath: string): seq[DevEnvTaskSummary] =
+                        publicCliPath: string;
+                        requireAllowed: UserDaemonRequireAllowed = nil):
+                          seq[DevEnvTaskSummary] =
   ## Task listing reads provider metadata without provisioning the dev env.
   let info = prepareBuildGraphInspection(selection.selector, tpmPathOnly,
     publicCliPath, selectDefaultAction = false, workRoot = selection.workRoot,
-    includeDevEnvOnlyProvider = true, lowerGraph = false)
+    includeDevEnvOnlyProvider = true, lowerGraph = false,
+    requireAllowed = requireAllowed)
   if info.providerBinaryPath.len == 0 or info.providerArtifactId.len == 0:
     return @[]
 
@@ -39265,7 +39274,8 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
                                  includeDevEnvOnlyProvider = false;
                                  lowerGraph: bool;
                                  selectedActionOverride: string;
-                                 bypassRunQuotaExplicit: bool):
+                                 bypassRunQuotaExplicit: bool;
+                                 requireAllowed: UserDaemonRequireAllowed):
                                    BuildGraphInspection =
   ## ``mergeExtensions`` (MO-6) folds any present ``projectExtension``
   ## sibling's fragments into this project's snapshot before lowering /
@@ -39577,7 +39587,7 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   if mergeExtensions:
     extensionSignature = mergeProjectExtensions(refresh.snapshot, projectRoot,
       artifact.projectInterface.packageName, effectiveMode, publicCliPath,
-      workRoot, lowerGraph = lowerGraph)
+      workRoot, lowerGraph = lowerGraph, requireAllowed = requireAllowed)
   result.snapshot = refresh.snapshot
   result.providerGraphSnapshotPath = refresh.persistedSnapshotPath
   result.providerInvocations = refresh.invoked.len
@@ -39992,7 +40002,9 @@ proc mergeProjectExtensions(snapshot: var ProviderGraphSnapshot;
                             projectRoot, originalPackageName: string;
                             mode: ToolProvisioningMode;
                             publicCliPath, workRoot: string;
-                            lowerGraph: bool): string =
+                            lowerGraph: bool;
+                            requireAllowed: UserDaemonRequireAllowed):
+                              string =
   ## Fold every present ``projectExtension`` sibling's provider-graph
   ## fragments into ``snapshot`` (the target project's graph). Composition
   ## rules (Project-DSL-Composition.md §"Project extensions"):
@@ -40018,6 +40030,9 @@ proc mergeProjectExtensions(snapshot: var ProviderGraphSnapshot;
     originalPackageName)
   if discovered.len == 0:
     return
+  if requireAllowed != nil:
+    for ext in discovered:
+      requireAllowed(projectRootForModule(ext.recipePath))
   # Seed the conflict map with the base project's target names so an
   # extension that collides with a base target is caught too.
   var targetOrigin = initTable[string, string]()
@@ -50249,11 +50264,17 @@ proc actionLooksHcrCapable(action: BuildAction): bool =
       return true
   false
 
-proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
+proc discoverProjectRunnables*(projectRoot, publicCliPath: string;
+                               requireAllowed: UserDaemonRequireAllowed):
     DaemonRunnablesDocument =
   ## Graph-native runnable and target discovery (`runnables-discovery`).
   ## Reads declared targets, run-edges, and dev-env tasks directly through the
   ## build engine's graph inspection rather than a parallel IDE-side DSL parser.
+  ##
+  ## COMPILES AND RUNS THE PROJECT'S RECIPE. The caller has checked that the
+  ## user allowed ``projectRoot``; ``requireAllowed`` is that check for the
+  ## other projects whose recipes the graph needs, and its refusal is the
+  ## one error that is not answered with a shorter list.
   let canonicalRoot = canonicalizeProjectRoot(projectRoot)
   result.projectRoot = canonicalRoot
   var byName = initTable[string, DaemonRunnableEntry]()
@@ -50268,8 +50289,11 @@ proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
       try:
         prepareBuildGraphInspection(canonicalRoot, tpmPathOnly, publicCliPath,
           selectDefaultAction = false, includeDevEnvOnlyProvider = true,
-          lowerGraph = false)
+          lowerGraph = false, requireAllowed = requireAllowed)
+      except UserDaemonProjectNotAllowedError:
+        raise
       except CatchableError:
+        result.incomplete = true
         BuildGraphInspection()
 
     # Mark HCR-capable action ids (direct + transitive inputs).
@@ -50331,8 +50355,11 @@ proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
     let devEnvTasks =
       try:
         inspectDevEnvTasks(DevEnvCliSelection(selector: canonicalRoot),
-          publicCliPath)
+          publicCliPath, requireAllowed)
+      except UserDaemonProjectNotAllowedError:
+        raise
       except CatchableError:
+        result.incomplete = true
         @[]
     for task in devEnvTasks:
       if task.name.len == 0:
@@ -50386,9 +50413,10 @@ proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
   result.runnables = entries
 
 proc installUserDaemonRunnablesResolver() =
-  setUserDaemonRunnablesResolver(proc(projectRoot: string):
-      DaemonRunnablesDocument =
-    discoverProjectRunnables(projectRoot, stablePublicCliPath()))
+  setUserDaemonRunnablesResolver(proc(projectRoot: string;
+      requireAllowed: UserDaemonRequireAllowed): DaemonRunnablesDocument =
+    discoverProjectRunnables(projectRoot, stablePublicCliPath(),
+      requireAllowed))
 
 proc installUserDaemonHcrWatchExecutor() =
   setUserDaemonHcrWatchExecutor(proc(request: DaemonHcrWatchStartRequest;

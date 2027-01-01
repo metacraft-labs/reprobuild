@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25780,
-      "suite": 5967
+      "case": 25799,
+      "suite": 5970
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30661,
+      "nim-unittest": 30683,
       "python-pytest": 7,
       "python-unittest": 1076
     },
-    "itemsTotal": 31747,
+    "itemsTotal": 31769,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -588,21 +588,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.3,
-    "caseItemsInCatalog": 25780,
-    "casesAddressableThroughTheSurface": 24405,
+    "caseItemsInCatalog": 25799,
+    "casesAddressableThroughTheSurface": 24424,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25744,
+    "distinctCaseIdentities": 25763,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3778,
-      "compared": 3789,
+      "agree": 3780,
+      "compared": 3791,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3789,
+    "sourcesAddressableThroughTheSurface": 3791,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3797,
-    "trackedStaticCaseCount": 24828
+    "trackedNimSuiteSources": 3799,
+    "trackedStaticCaseCount": 24847
   },
   "schemaVersion": 2,
   "surface": {
@@ -1209,6 +1209,7 @@
     "libs/repro_daemon_core/tests/t_daemon_image_path.nim",
     "libs/repro_daemon_core/tests/t_daemon_launchd_label.nim",
     "libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim",
+    "libs/repro_daemon_core/tests/t_daemon_lists_only_allowed_projects.nim",
     "libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim",
     "libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim",
     "libs/repro_daemon_core/tests/t_daemon_missing_feature_refusal.nim",
@@ -3059,6 +3060,7 @@
     "tests/integration/t_daemon_hosted_build_runs_under_the_callers_cgroup.nim",
     "tests/integration/t_daemon_idle_does_not_reread_its_image.nim",
     "tests/integration/t_daemon_listener_and_lease_egress_surface.nim",
+    "tests/integration/t_daemon_lists_only_allowed_recipes.nim",
     "tests/integration/t_daemon_parent_prewarm_e2e.nim",
     "tests/integration/t_daemon_peer_cache_survives_cli_exit.nim",
     "tests/integration/t_dangling_symlink_in_observed_directory_does_not_abort.nim",

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3797,
+    "nimTestBinaries": 3799,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 957,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3864
+    "testEntries": 3866
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2126,10 +2126,10 @@
   "static": {
     "classificationCounts": {
       "graph-fixture": 37,
-      "integration": 2161,
+      "integration": 2162,
       "platform/destructive": 237,
       "pure unit": 957,
-      "unclassified": 472
+      "unclassified": 473
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2361,9 +2361,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3797,
+    "nimTestBinaryCount": 3799,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3864
+    "testEntryCount": 3866
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -21616,12 +21616,13 @@
     {
       "binary": "build/test-bin/t_daemon_ide_live_unix_socket",
       "class": "unclassified",
-      "classificationReason": "re-enters its own executable",
+      "classificationReason": "mutates the process environment",
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
         "repro_core",
-        "repro_daemon_core"
+        "repro_daemon_core",
+        "repro_dev_env_engine"
       ],
       "owner": "libs/repro_daemon_core",
       "requiresReproBinary": false,
@@ -21717,6 +21718,26 @@
       "source": "libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_daemon_lists_only_allowed_projects",
+      "class": "unclassified",
+      "classificationReason": "mutates the process environment",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_daemon_core",
+        "repro_dev_env_engine",
+        "repro_test_support"
+      ],
+      "owner": "libs/repro_daemon_core",
+      "requiresReproBinary": false,
+      "source": "libs/repro_daemon_core/tests/t_daemon_lists_only_allowed_projects.nim",
+      "sourceSuiteCount": 2,
+      "staticCaseCount": 18,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -55693,6 +55714,25 @@
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_daemon_listener_and_lease_egress_surface.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 1,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_daemon_lists_only_allowed_recipes",
+      "class": "integration",
+      "classificationReason": "e2e/integration path or requires the repro binary",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_core",
+        "repro_daemon_core",
+        "repro_test_support"
+      ],
+      "owner": "tests/integration",
+      "requiresReproBinary": false,
+      "source": "tests/integration/t_daemon_lists_only_allowed_recipes.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 1,
       "staticallyDetectedRuntimeCompilerFlow": false,
