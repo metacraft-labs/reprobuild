@@ -22253,8 +22253,8 @@ type
       ## ``--http``, or empty for the platform default transport (AF_UNIX
       ## on POSIX, ``127.0.0.1:0`` on Windows); see ``dev_session_access``.
     httpAllowRemote: bool
-      ## ``--http-allow-remote``: the explicit opt-in a non-loopback
-      ## ``--http`` host needs.
+      ## ``--http-allow-remote``: refused whenever given, until the control
+      ## API has a TLS listener (`dev_session_access.refuseNonLoopbackBind`).
     debounceMs: int
     force: bool
     replace: bool
@@ -22303,13 +22303,15 @@ proc devSessionCommandOf(selector: string; activity: openArray[string];
 proc resolveDevSessionCommand(parsed: var ParsedDevSessionCommand) =
   ## The checks every session command makes on its parsed values, then the
   ## selection resolved. The bind restriction is checked here, before any
-  ## session state exists: a non-loopback host needs the explicit opt-in.
+  ## session state exists: a non-loopback host is refused, and so is
+  ## ``--http-allow-remote``, with or without ``--http``.
   if parsed.debounceMs < 0:
     raise newException(ValueError, "--debounce-ms must be non-negative")
-  if parsed.httpBind.len > 0:
-    let parts = parseHttpBind(parsed.httpBind)
-    refuseNonLoopbackBind(parsed.httpBind, parts.host,
-      parsed.httpAllowRemote)
+  if parsed.httpBind.len > 0 or parsed.httpAllowRemote:
+    let host =
+      if parsed.httpBind.len > 0: parseHttpBind(parsed.httpBind).host
+      else: ""
+    refuseNonLoopbackBind(parsed.httpBind, host, parsed.httpAllowRemote)
   parsed.selection.resolveDevEnvSelection()
 
 proc devSessionStartOf[T](conf: T; mode: DevSessionMode):
@@ -24335,6 +24337,11 @@ proc runDevSessionSupervisorHelper[T](c: T; publicCliPath: string): int =
     of "up", "": dsmUp
     else:
       raise newException(ValueError, "unsupported dev session mode: " & c.mode)
+  # The bind restriction before any session state exists, as on the command
+  # line: a caller that starts the supervisor directly is refused the same.
+  if c.http.len > 0 or c.httpAllowRemote:
+    let host = if c.http.len > 0: parseHttpBind(c.http).host else: ""
+    refuseNonLoopbackBind(c.http, host, c.httpAllowRemote)
   let sessionProjectRoot = c.projectRoot
   let config = DevSessionSupervisorConfig(
     sessionId: c.sessionId,

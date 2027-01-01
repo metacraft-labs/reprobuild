@@ -5302,7 +5302,7 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     extraPassL: @[],
     targetOs: soAny,
     selfInterposes: false,
-    group: "t_group_libs_repro_cli_support_tests_g02",
+    group: "t_group_libs_repro_cli_support_tests_g01",
     singleReason: ""),
   TestSpec(
     source: "libs/repro_cli_support/tests/t_lock_binding_governs_per_name.nim",
@@ -5835,6 +5835,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
   TestSpec(
     source: "libs/repro_cli_support/tests/t_test_counts_line.nim",
     binary: "build/test-bin/t_test_counts_line",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_cli_support_tests_g02",
+    singleReason: ""),
+  TestSpec(
+    source: "libs/repro_cli_support/tests/t_the_control_api_listens_only_on_a_bound_loopback_address.nim",
+    binary: "build/test-bin/t_the_control_api_listens_only_on_a_bound_loopback_address",
     defines: @[],
     requiresReproBinary: false,
     requiresMonitorShim: false,
