@@ -34,6 +34,7 @@ when defined(posix):
   import std/posix
 
 import repro_test_support
+import repro_test_support/reasoned_skip
 
 proc reproBinary(): string =
   requireBinary(getCurrentDir() / "build" / "bin" / addFileExt("repro", ExeExt),
@@ -485,26 +486,123 @@ suite "dev_session_control_api_access_control":
       check r.status == 200
       listener.requireNoSideEffect("after the reset connection")
 
-  test "a non-loopback bind is refused unless remote access is asked for":
+  test "remote access is refused until the control API has a TLS listener":
+    # There is no TLS listener yet: a bind beyond loopback would carry the
+    # token in clear text, so the opt-in is refused like the bind itself,
+    # with or without a host, and nothing is published.
     let root = createTempDir("repro-ctl-acl-", "")
     defer: removeDir(root)
-    let sessionDir = root / "session"
-    createDir(sessionDir)
-    let helper = startProcess(reproBinary(), args = @[
-      "__repro-dev-session-http", "--session-dir", sessionDir,
-      "--host", "0.0.0.0", "--port", "0",
-      "--parent-pid", $getCurrentProcessId()],
-      options = {poStdErrToStdOut})
-    defer:
-      if helper.running(): helper.kill()
-      discard helper.waitForExit()
-      helper.close()
-    let exited = helper.exitsSoon()
-    let output = if exited: drainStream(helper.outputStream) else: ""
-    checkpoint("helper on 0.0.0.0 exited: " & $exited & "\n" & output)
-    check exited
-    check output.contains("--http-allow-remote")
-    check not fileExists(sessionDir / "http-ready.json")
+    for i, extra in [
+        @["--host", "0.0.0.0", "--port", "0"],
+        @["--host", "0.0.0.0", "--port", "0", "--http-allow-remote"],
+        @["--host", "127.0.0.1", "--port", "0", "--http-allow-remote"],
+        @["--http-allow-remote"]]:
+      let sessionDir = root / ("session-" & $i)
+      createDir(sessionDir)
+      let helper = startProcess(reproBinary(), args = @[
+        "__repro-dev-session-http", "--session-dir", sessionDir,
+        "--parent-pid", $getCurrentProcessId()] & extra,
+        options = {poStdErrToStdOut})
+      defer:
+        if helper.running(): helper.kill()
+        discard helper.waitForExit()
+        helper.close()
+      let exited = helper.exitsSoon()
+      let output = if exited: drainStream(helper.outputStream) else: ""
+      checkpoint("helper " & extra.join(" ") & " exited: " & $exited & "\n" &
+        output)
+      check exited
+      check output.contains("TLS listener")
+      check output.contains("--http-allow-remote")
+      # Which refusal fired: the opt-in's own, wherever it is given.
+      if "--http-allow-remote" in extra:
+        check output.contains("refusing --http-allow-remote")
+      else:
+        check output.contains("is not a loopback address")
+      check not fileExists(sessionDir / "http-ready.json")
+    # Control: the same helper on a loopback address, without the opt-in,
+    # comes up, so the refusals above are the rule and not a broken helper.
+    var listener = startListener(root / "session-control",
+      ["--host", "127.0.0.1", "--port", "0"])
+    defer: listener.close()
+    check listener.bindValue.startsWith("http://127.0.0.1:")
+
+  when defined(linux):
+    test "a localhost that leads elsewhere is refused by the address it bound":
+      # A user and mount namespace (no privilege) gets its own /etc/hosts and
+      # a network namespace whose loopback device also holds 10.77.0.1, so
+      # `localhost` can be made to resolve to an address that is not a
+      # loopback one and can still be bound. nscd and systemd-resolved, if
+      # any, are hidden, or they would answer from the host's view.
+      # A host where an ordinary user may not open these namespaces cannot
+      # show the rule: the case then says NOT SHOWN with the reason, and is
+      # reported skipped, never passed.
+      let unshare = findExe("unshare")
+      let ip = findExe("ip")
+      var notShown = ""
+      if unshare.len == 0 or ip.len == 0:
+        notShown = "no " & (if unshare.len == 0: "unshare" else: "ip") &
+          " on PATH"
+      else:
+        let probe = execCmdEx(quoteShell(unshare) & " -rmn true")
+        if probe.exitCode != 0:
+          notShown = "an ordinary user may not open user, mount and " &
+            "network namespaces here (unshare -rmn true: exit " &
+            $probe.exitCode & ": " & probe.output.strip() & ")"
+      if notShown.len > 0:
+        echo "NOT SHOWN: a localhost that leads elsewhere: " & notShown
+        skip(notShown)
+      else:
+        let root = createTempDir("repro-ctl-acl-ns-", "")
+        defer: removeDir(root)
+        const script = """
+set -e
+ip link set lo up
+ip addr add 10.77.0.1/32 dev lo
+for d in /run/nscd /var/run/nscd /run/systemd/resolve; do
+  if [ -d "$d" ]; then mount -t tmpfs tmpfs "$d"; fi
+done
+mount --bind "$3" /etc/hosts
+exec "$1" __repro-dev-session-http --session-dir "$2" --host localhost \
+  --port 0 --parent-pid "$4"
+"""
+        proc inNamespace(name, hostsLine: string): tuple[helper: Process;
+            sessionDir: string] =
+          let sessionDir = root / name
+          createDir(sessionDir)
+          writeFile(root / (name & ".hosts"), hostsLine & "\n")
+          let helper = startProcess(unshare, args = @["-rmn", "sh", "-c",
+            script, "sh", reproBinary(), sessionDir, root / (name & ".hosts"),
+            $getCurrentProcessId()], options = {poStdErrToStdOut})
+          (helper, sessionDir)
+
+        # Control: localhost -> 127.0.0.1 in the same kind of namespace.
+        let good = inNamespace("good", "127.0.0.1 localhost")
+        defer:
+          if good.helper.running(): good.helper.kill()
+          discard good.helper.waitForExit()
+          good.helper.close()
+        check waitForReady(good.sessionDir / "http-ready.json", good.helper)
+        # Stopped as its supervisor would stop it, so it removes its own
+        # token and endpoint; killed only if it does not go.
+        if good.helper.running():
+          try: writeFile(good.sessionDir / "stop.request.json", "{}")
+          except IOError: discard
+          for _ in 0 ..< 100:
+            if not good.helper.running(): break
+            sleep(50)
+
+        let bad = inNamespace("bad", "10.77.0.1 localhost")
+        defer:
+          if bad.helper.running(): bad.helper.kill()
+          discard bad.helper.waitForExit()
+          bad.helper.close()
+        let exited = bad.helper.exitsSoon()
+        let output = if exited: drainStream(bad.helper.outputStream) else: ""
+        checkpoint("localhost -> 10.77.0.1 exited: " & $exited & "\n" & output)
+        check exited
+        check output.contains("it bound 10.77.0.1")
+        check not fileExists(bad.sessionDir / "http-ready.json")
 
   when defined(posix):
     test "the default transport is an AF_UNIX socket in a private directory":
@@ -688,6 +786,21 @@ suite "dev_session_control_api_access_control":
       check remote.output.contains("--http-allow-remote")
       let sessionJson = projectRoot / ".repro" / "dev-env" / "default" /
         "session" / "session.json"
+      check not fileExists(sessionJson)
+      if fileExists(sessionJson):
+        discard runRepro(["down", projectRoot, "--force"])
+        reap(projectRoot)
+        removeFile(sessionJson)
+
+      # The opt-in alone, with the default transport, is refused as well.
+      let optIn = runRepro(["up", projectRoot, "--http-allow-remote"])
+      checkpoint("repro up --http-allow-remote -> exit " & $optIn.code &
+        "\n" & optIn.output)
+      check optIn.code != 0
+      check optIn.output.contains("refusing --http-allow-remote")
+      # Refused by the command line itself, before a supervisor was started:
+      # the supervisor refuses too, and would hide a missing first check.
+      check not optIn.output.contains("dev session cannot start")
       check not fileExists(sessionJson)
       if fileExists(sessionJson):
         discard runRepro(["down", projectRoot, "--force"])

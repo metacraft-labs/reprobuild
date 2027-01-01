@@ -13506,7 +13506,9 @@ proc mergeProjectExtensions(snapshot: var ProviderGraphSnapshot;
                             projectRoot, originalPackageName: string;
                             mode: ToolProvisioningMode;
                             publicCliPath, workRoot: string;
-                            lowerGraph = true): string
+                            lowerGraph = true;
+                            requireAllowed: UserDaemonRequireAllowed = nil):
+                              string
   ## Workspace-Manifest-Optional MO-6 — forward declaration. Defined
   ## after ``prepareBuildGraphInspection`` (which it reuses to compile +
   ## evaluate each discovered extension recipe). ``executeBuildTarget``
@@ -20693,8 +20695,12 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
                                  includeDevEnvOnlyProvider = false;
                                  lowerGraph = true;
                                  selectedActionOverride = "";
-                                 bypassRunQuotaExplicit = false):
+                                 bypassRunQuotaExplicit = false;
+                                 requireAllowed: UserDaemonRequireAllowed = nil):
                                    BuildGraphInspection
+  ## ``requireAllowed``, given by a caller nobody typed a command for, is
+  ## called for each other project whose recipe the graph needs, before that
+  ## recipe is compiled or run; what it raises ends the inspection.
 
 type
   BuildCommandLineError* = object of ValueError
@@ -20823,11 +20829,14 @@ proc runEdgeExportEntries(publicCliPath: string):
     if pkgCmp != 0: pkgCmp else: cmp(a.name, b.name))
 
 proc inspectDevEnvTasks(selection: DevEnvCliSelection;
-                        publicCliPath: string): seq[DevEnvTaskSummary] =
+                        publicCliPath: string;
+                        requireAllowed: UserDaemonRequireAllowed = nil):
+                          seq[DevEnvTaskSummary] =
   ## Task listing reads provider metadata without provisioning the dev env.
   let info = prepareBuildGraphInspection(selection.selector, tpmPathOnly,
     publicCliPath, selectDefaultAction = false, workRoot = selection.workRoot,
-    includeDevEnvOnlyProvider = true, lowerGraph = false)
+    includeDevEnvOnlyProvider = true, lowerGraph = false,
+    requireAllowed = requireAllowed)
   if info.providerBinaryPath.len == 0 or info.providerArtifactId.len == 0:
     return @[]
 
@@ -22253,8 +22262,8 @@ type
       ## ``--http``, or empty for the platform default transport (AF_UNIX
       ## on POSIX, ``127.0.0.1:0`` on Windows); see ``dev_session_access``.
     httpAllowRemote: bool
-      ## ``--http-allow-remote``: the explicit opt-in a non-loopback
-      ## ``--http`` host needs.
+      ## ``--http-allow-remote``: refused whenever given, until the control
+      ## API has a TLS listener (`dev_session_access.refuseNonLoopbackBind`).
     debounceMs: int
     force: bool
     replace: bool
@@ -22303,13 +22312,15 @@ proc devSessionCommandOf(selector: string; activity: openArray[string];
 proc resolveDevSessionCommand(parsed: var ParsedDevSessionCommand) =
   ## The checks every session command makes on its parsed values, then the
   ## selection resolved. The bind restriction is checked here, before any
-  ## session state exists: a non-loopback host needs the explicit opt-in.
+  ## session state exists: a non-loopback host is refused, and so is
+  ## ``--http-allow-remote``, with or without ``--http``.
   if parsed.debounceMs < 0:
     raise newException(ValueError, "--debounce-ms must be non-negative")
-  if parsed.httpBind.len > 0:
-    let parts = parseHttpBind(parsed.httpBind)
-    refuseNonLoopbackBind(parsed.httpBind, parts.host,
-      parsed.httpAllowRemote)
+  if parsed.httpBind.len > 0 or parsed.httpAllowRemote:
+    let host =
+      if parsed.httpBind.len > 0: parseHttpBind(parsed.httpBind).host
+      else: ""
+    refuseNonLoopbackBind(parsed.httpBind, host, parsed.httpAllowRemote)
   parsed.selection.resolveDevEnvSelection()
 
 proc devSessionStartOf[T](conf: T; mode: DevSessionMode):
@@ -24335,6 +24346,11 @@ proc runDevSessionSupervisorHelper[T](c: T; publicCliPath: string): int =
     of "up", "": dsmUp
     else:
       raise newException(ValueError, "unsupported dev session mode: " & c.mode)
+  # The bind restriction before any session state exists, as on the command
+  # line: a caller that starts the supervisor directly is refused the same.
+  if c.http.len > 0 or c.httpAllowRemote:
+    let host = if c.http.len > 0: parseHttpBind(c.http).host else: ""
+    refuseNonLoopbackBind(c.http, host, c.httpAllowRemote)
   let sessionProjectRoot = c.projectRoot
   let config = DevSessionSupervisorConfig(
     sessionId: c.sessionId,
@@ -39258,7 +39274,8 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
                                  includeDevEnvOnlyProvider = false;
                                  lowerGraph: bool;
                                  selectedActionOverride: string;
-                                 bypassRunQuotaExplicit: bool):
+                                 bypassRunQuotaExplicit: bool;
+                                 requireAllowed: UserDaemonRequireAllowed):
                                    BuildGraphInspection =
   ## ``mergeExtensions`` (MO-6) folds any present ``projectExtension``
   ## sibling's fragments into this project's snapshot before lowering /
@@ -39570,7 +39587,7 @@ proc prepareBuildGraphInspection(target: string; mode: ToolProvisioningMode;
   if mergeExtensions:
     extensionSignature = mergeProjectExtensions(refresh.snapshot, projectRoot,
       artifact.projectInterface.packageName, effectiveMode, publicCliPath,
-      workRoot, lowerGraph = lowerGraph)
+      workRoot, lowerGraph = lowerGraph, requireAllowed = requireAllowed)
   result.snapshot = refresh.snapshot
   result.providerGraphSnapshotPath = refresh.persistedSnapshotPath
   result.providerInvocations = refresh.invoked.len
@@ -39985,7 +40002,9 @@ proc mergeProjectExtensions(snapshot: var ProviderGraphSnapshot;
                             projectRoot, originalPackageName: string;
                             mode: ToolProvisioningMode;
                             publicCliPath, workRoot: string;
-                            lowerGraph: bool): string =
+                            lowerGraph: bool;
+                            requireAllowed: UserDaemonRequireAllowed):
+                              string =
   ## Fold every present ``projectExtension`` sibling's provider-graph
   ## fragments into ``snapshot`` (the target project's graph). Composition
   ## rules (Project-DSL-Composition.md §"Project extensions"):
@@ -40011,6 +40030,9 @@ proc mergeProjectExtensions(snapshot: var ProviderGraphSnapshot;
     originalPackageName)
   if discovered.len == 0:
     return
+  if requireAllowed != nil:
+    for ext in discovered:
+      requireAllowed(projectRootForModule(ext.recipePath))
   # Seed the conflict map with the base project's target names so an
   # extension that collides with a base target is caught too.
   var targetOrigin = initTable[string, string]()
@@ -50242,11 +50264,17 @@ proc actionLooksHcrCapable(action: BuildAction): bool =
       return true
   false
 
-proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
+proc discoverProjectRunnables*(projectRoot, publicCliPath: string;
+                               requireAllowed: UserDaemonRequireAllowed):
     DaemonRunnablesDocument =
   ## Graph-native runnable and target discovery (`runnables-discovery`).
   ## Reads declared targets, run-edges, and dev-env tasks directly through the
   ## build engine's graph inspection rather than a parallel IDE-side DSL parser.
+  ##
+  ## COMPILES AND RUNS THE PROJECT'S RECIPE. The caller has checked that the
+  ## user allowed ``projectRoot``; ``requireAllowed`` is that check for the
+  ## other projects whose recipes the graph needs, and its refusal is the
+  ## one error that is not answered with a shorter list.
   let canonicalRoot = canonicalizeProjectRoot(projectRoot)
   result.projectRoot = canonicalRoot
   var byName = initTable[string, DaemonRunnableEntry]()
@@ -50261,8 +50289,11 @@ proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
       try:
         prepareBuildGraphInspection(canonicalRoot, tpmPathOnly, publicCliPath,
           selectDefaultAction = false, includeDevEnvOnlyProvider = true,
-          lowerGraph = false)
+          lowerGraph = false, requireAllowed = requireAllowed)
+      except UserDaemonProjectNotAllowedError:
+        raise
       except CatchableError:
+        result.incomplete = true
         BuildGraphInspection()
 
     # Mark HCR-capable action ids (direct + transitive inputs).
@@ -50324,8 +50355,11 @@ proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
     let devEnvTasks =
       try:
         inspectDevEnvTasks(DevEnvCliSelection(selector: canonicalRoot),
-          publicCliPath)
+          publicCliPath, requireAllowed)
+      except UserDaemonProjectNotAllowedError:
+        raise
       except CatchableError:
+        result.incomplete = true
         @[]
     for task in devEnvTasks:
       if task.name.len == 0:
@@ -50379,9 +50413,10 @@ proc discoverProjectRunnables*(projectRoot, publicCliPath: string):
   result.runnables = entries
 
 proc installUserDaemonRunnablesResolver() =
-  setUserDaemonRunnablesResolver(proc(projectRoot: string):
-      DaemonRunnablesDocument =
-    discoverProjectRunnables(projectRoot, stablePublicCliPath()))
+  setUserDaemonRunnablesResolver(proc(projectRoot: string;
+      requireAllowed: UserDaemonRequireAllowed): DaemonRunnablesDocument =
+    discoverProjectRunnables(projectRoot, stablePublicCliPath(),
+      requireAllowed))
 
 proc installUserDaemonHcrWatchExecutor() =
   setUserDaemonHcrWatchExecutor(proc(request: DaemonHcrWatchStartRequest;
@@ -59853,9 +59888,12 @@ proc describeDirectoryContents(probe: RelocationGitProbe;
     return "nothing"
   if isGitCheckout(probe, dir):
     return "a git checkout"
-  if directoryIsEmpty(dir):
-    return "an empty directory"
-  "a non-empty directory that is not a git checkout"
+  let contents = directoryContents(dir)
+  case contents.state
+  of dcEmpty: "an empty directory"
+  of dcOccupied: "a non-empty directory that is not a git checkout"
+  of dcUnreadable:
+    "a directory that could not be listed (" & contents.reason & ")"
 
 proc relocateDeclaredRenames(identity: GitToolIdentity;
                              workspaceRoot, cacheRoot: string;
@@ -60056,7 +60094,8 @@ proc relocateDeclaredRenames(identity: GitToolIdentity;
     # behaviour is correct and must survive: a fragment with no `previously`
     # entry reaches the clone path exactly as it does today.
     if fileExists(destination) or
-        (dirExists(destination) and not directoryIsEmpty(destination)):
+        (dirExists(destination) and
+          directoryContents(destination).state != dcEmpty):
       result[repoIdx] = relocationRefusal("destination_occupied",
         "'" & repo.path & "' already holds " &
           describeDirectoryContents(probe, destination) &
@@ -60557,6 +60596,34 @@ proc resolveSyncBaseProject(args: WorkspaceSyncArgs; command: string;
       resolveProjectSet(args.workspaceRoot, prospectiveProjects)
     else:
       resolveWorkspaceSyncProject(resolveArgs, command)
+
+proc failedActionDiagnostic*(actionId: string; status: ActionStatus;
+                             reason, stderr: string): string =
+  ## The diagnostic a `repro sync` row carries for a checkout action that
+  ## did not succeed.
+  "action " & actionId & " status=" & $status & " reason=" & reason &
+    (if stderr.len > 0: " stderr=" & stderr else: "")
+
+proc forceResetFailureMessage*(path, status, reason,
+                               diagnostic: string): string =
+  ## The report line of a `--force-sync` reset whose row is ``failed`` or
+  ## ``refused``, decided by the status and the executor's ``reason``, not
+  ## by the diagnostic's text. A refused row was refused before the action
+  ## ran, and a reason known to stop before `git reset --hard` means that
+  ## nothing was overwritten. The tracked files were reset and `git clean`
+  ## did not run or failed: it did not finish. Any other reason, also an
+  ## empty one (an exception inside the executor), may have come after the
+  ## reset: the tracked files may have been overwritten.
+  if status == "refused":
+    return "force-sync did NOT overwrite '" & path & "': " & diagnostic
+  case reason
+  of ForceResetTargetNotContainedReason, ForceResetTargetMissingReason,
+      ForceResetNoRevisionReason, ForceResetNestedCheckoutsUnknownReason:
+    "force-sync did NOT overwrite '" & path & "': " & diagnostic
+  of ForceResetCleanNotRunReason, ForceResetCleanFailedReason:
+    "force-sync did not finish '" & path & "': " & diagnostic
+  else:
+    "force-sync may have overwritten '" & path & "': " & diagnostic
 
 proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     prospectiveProjects: seq[string] = @[]): WorkspaceSyncOutcome =
@@ -61284,6 +61351,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
   # ``executeWorkspaceInit``) so the per-repo report is rebuilt
   # independent of the engine's completion order.
   var checkoutStatus = initTable[int, (string, string)]()
+  # The executor's reason for each checkout action that did not succeed,
+  # so the report can tell what a failed force reset did.
+  var checkoutFailReason = initTable[int, string]()
   if checkoutActions.len > 0:
     if emitProgress:
       stderr.writeLine("workspace sync: updating " & $checkoutActions.len &
@@ -61414,10 +61484,9 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
             (if outcome.stderr.len > 0: outcome.stderr.strip()
               else: outcome.reason) & " — remedy: " & remedy)
       else:
-        checkoutStatus[repoIdx] = ("failed",
-          "action " & a.id & " status=" & $outcome.status &
-          " reason=" & outcome.reason &
-          (if outcome.stderr.len > 0: " stderr=" & outcome.stderr else: ""))
+        checkoutStatus[repoIdx] = ("failed", failedActionDiagnostic(
+          a.id, outcome.status, outcome.reason, outcome.stderr))
+        checkoutFailReason[repoIdx] = outcome.reason
 
   # HL-7 (§8.4 capstone) — reconstruct a FRESHLY-CLONED repo AT ITS DURABLE
   # LOCKED REVISION. A ``git clone --branch <branch>`` lands the new checkout on
@@ -61611,10 +61680,11 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
         # `executeForceReset` locates its target relative to the workspace
         # root first, and a target OUTSIDE the workspace is refused outright —
         # and reporting "force-sync overwrote '<path>'" on that row would
-        # describe a destructive act that was deliberately not performed.
-        # Defer to the executor's diagnostic, which names the offender and the
-        # remedy.
-        "force-sync did NOT overwrite '" & decision.path & "': " & diagnostic
+        # describe a destructive act that was deliberately not performed. The
+        # executor's reason says how far it got; its diagnostic names the
+        # offender and the remedy.
+        forceResetFailureMessage(decision.path, status,
+          checkoutFailReason.getOrDefault(repoIdx), diagnostic)
       elif wasForceReset and diagnostic.len > 0:
         # Succeeded, but PARTIALLY: the workspace root repo's tracked set was
         # reset and the `git clean -ffdx` half was skipped on purpose. Saying
@@ -62901,10 +62971,14 @@ proc resolveWorkspacePullProject(parsed: WorkspacePullArgs): ResolvedProject =
 # "We could not tell" and "there is nothing there" must never collapse into
 # the same answer when the consequence is irreversible.
 
-proc uncommittedChangesBlocker(identity: GitToolIdentity;
-                               repoDir: string): seq[string] =
-  let status = gitRunPlainQuery(identity,
-    ["-C", repoDir, "status", "--porcelain"])
+proc uncommittedChangesBlocker(identity: GitToolIdentity; repoDir: string;
+                               deleting = false): seq[string] =
+  ## With ``deleting``, new files and changes inside a submodule count
+  ## whatever the checkout's own git settings hide.
+  var args = @["--no-optional-locks", "-C", repoDir, "status", "--porcelain"]
+  if deleting:
+    args.add(["--untracked-files=normal", "--ignore-submodules=none"])
+  let status = gitRunPlainQuery(identity, args)
   if status.code != 0:
     return @["could not read git status: " & status.diagnostic]
   let body = status.output.strip()
@@ -63007,31 +63081,113 @@ proc stashBlocker(identity: GitToolIdentity; repoDir: string): seq[string] =
     return @[$body.splitLines().len & " stash entr(ies)"]
   @[]
 
-proc repoRemovalBlockers(identity: GitToolIdentity;
-                         repoDir: string): seq[string] =
-  ## Reasons this checkout must not be DELETED without an explicit override.
+proc recoveryRefBlocker(identity: GitToolIdentity;
+                        repoDir: string): seq[string] =
+  ## Commits on no remote that a recovery ref keeps: `refs/repro/…`, which
+  ## Reprobuild writes before it moves a branch. The ref goes with the
+  ## checkout.
+  let kept = gitRunPlainQuery(identity, ["-C", repoDir, "rev-list", "--count",
+    "--glob=refs/repro", "--not", "--remotes"])
+  if kept.code != 0:
+    return @["could not check for commits under a recovery ref: " &
+      kept.diagnostic]
+  try:
+    let n = parseInt(kept.output.strip())
+    if n > 0:
+      return @[$n & " commit(s) under a recovery ref and on no remote " &
+        "(`git for-each-ref refs/repro` lists the refs, `git update-ref -d " &
+        "<ref>` drops one)"]
+  except ValueError:
+    return @["could not check for commits under a recovery ref: " &
+      "unexpected output '" & kept.diagnostic & "'"]
+  @[]
+
+proc notItsOwnRepositoryBlocker(identity: GitToolIdentity;
+                                repoDir: string): seq[string] =
+  ## Whether git answers for `repoDir` itself. For a damaged `.git` it answers
+  ## for the repository around it, or not at all; what the other probes say is
+  ## then about something else.
+  let prefix = gitRunPlainQuery(identity,
+    ["-C", repoDir, "rev-parse", "--show-prefix"])
+  if prefix.code != 0:
+    return @["git cannot read its `.git`: " & prefix.diagnostic]
+  if prefix.output.strip().len > 0:
+    return @["its `.git` is not a repository"]
+  @[]
+
+proc detachedHeadWords(identity: GitToolIdentity; repoDir: string): string =
+  ## Where the detached HEAD is and what was looked at, for a refusal that is
+  ## to be decided and not overridden by habit. Git keeps no record of which
+  ## tags a remote has, so a local tag is named and settles nothing.
+  let at = gitRunPlainQuery(identity,
+    ["-C", repoDir, "rev-parse", "--short", "HEAD"])
+  if at.code != 0: return ""
+  result = " (detached at " & at.output.strip() & ", on no local branch and " &
+    "on no remote branch known here"
+  let tag = gitRunPlainQuery(identity, ["-C", repoDir, "for-each-ref",
+    "--contains", "HEAD", "--count=1", "--format=%(refname:short)",
+    "refs/tags"])
+  if tag.code == 0 and tag.output.strip().len > 0:
+    result.add("; the tag '" & tag.output.strip() & "' has it, and whether " &
+      "a remote has that tag was not asked")
+  result.add(")")
+
+proc repoRemovalBlockers(identity: GitToolIdentity; repoDir: string;
+                         deleting = true): seq[string] =
+  ## Reasons this checkout must not be DELETED without an explicit override:
+  ## the deletion gate of `repro workspace disable` and `repro workspace
+  ## remove` (CLI/workspace.md § "`repro workspace disable`").
   ##
   ## Deleting the tree destroys everything in it, so this composes the widest
-  ## set: work in the working tree, on any local branch, or in the stash. A
-  ## checkout with none of them is reconstructible from its remote, which is
-  ## what makes deleting it a cheap, reversible act rather than data loss.
+  ## set: work in the working tree, on any local branch, at a detached HEAD,
+  ## behind a recovery ref, or in the stash. Everything the specification
+  ## lists; it does not list ignored files, commits that only a local tag
+  ## names, or the branches and stash inside a submodule.
+  ##
+  ## `repro workspace migrate` asks with ``deleting = false``: it moves HEAD,
+  ## which leaves the recovery refs where they are.
+  ##
+  ## A `.git` FILE (a linked worktree, an absorbed submodule) is a checkout
+  ## like any other (``hasGitEntry``).
   if not dirExists(repoDir):
     return @[]
-  if not dirExists(repoDir / ".git"):
+  if not hasGitEntry(repoDir):
     # Occupied, but not a checkout we can reason about. Its contents are not
     # reconstructible from any remote and no probe below applies, so it is a
     # blocker by construction: "we cannot tell" must never collapse into "there
     # is nothing there" when the consequence is a recursive delete.
-    var entries = 0
-    for _ in walkDir(repoDir):
-      inc entries
-      break
-    if entries > 0:
-      return @["not a git checkout, and not empty"]
-    return @[]
-  result.add(uncommittedChangesBlocker(identity, repoDir))
+    let contents = directoryContents(repoDir)
+    return case contents.state
+      of dcEmpty: @[]
+      of dcOccupied: @["not a git checkout, and not empty"]
+      of dcUnreadable:
+        @["not known to be a git checkout, and could not be listed (" &
+          contents.reason & "): make it readable, for example with `chmod " &
+          "u+rwx " & remedyPathWord(repoDir) & "`, and run this again " &
+          "(`--force` does not remove what could not be listed)"]
+  result = notItsOwnRepositoryBlocker(identity, repoDir)
+  if result.len > 0:
+    return
+  result.add(uncommittedChangesBlocker(identity, repoDir, deleting))
   result.add(unpushedCommitsBlocker(identity, repoDir))
+  # Asked only of a detached HEAD: a branch without a commit yet has no HEAD
+  # to count from, and one with commits is covered by the probe above.
+  if gitRunPlainQuery(identity, ["-C", repoDir, "symbolic-ref", "--short",
+      "-q", "HEAD"]).code != 0:
+    let held = detachedHeadOnlyCommits(identity, repoDir)
+    if held.len > 0:
+      result.add(held.join(", ") & detachedHeadWords(identity, repoDir))
+  if deleting:
+    result.add(recoveryRefBlocker(identity, repoDir))
   result.add(stashBlocker(identity, repoDir))
+  if result.len > 0:
+    # A checkout whose shared object cache is gone: say so, and the command
+    # that repairs it, around what the probes said.
+    result = result.mapIt(it.strip().splitLines().join("; "))
+    let explained = poolMissingProbeReason(repoDir, "repro health --fix",
+      result.join(", "))
+    if explained.len > 0:
+      result = @[explained]
 
 proc workspaceRelKey(path: string): string =
   ## A workspace-relative checkout path in one comparable spelling: `/`
@@ -63042,13 +63198,30 @@ proc workspaceRelKey(path: string): string =
   while result.len > 1 and result.endsWith("/"):
     result.setLen(result.len - 1)
 
+proc linkedCheckoutRejection(workspaceRoot, treeRel: string): string =
+  ## Why the tree at `treeRel` may not be deleted because it, or a directory
+  ## on its way from the workspace root, is a link; "" when none is.
+  ## ``removeDir`` empties what a link leads to and then fails on the link
+  ## (``developResetPathRejection``).
+  var at = workspaceRoot
+  for part in workspaceRelKey(treeRel).split('/'):
+    if part.len == 0: continue
+    at = at / part
+    if symlinkExists(at):
+      return "is reached through the link (or junction) '" & at & "', and a " &
+        "checkout is deleted only where it lies, never through a link " &
+        "(`--force` does not override this)"
+  ""
+
 proc nestedSurvivingCheckouts(workspaceRoot, treeRel: string;
-                              removedRels: openArray[string]): seq[string] =
+                              removedRels: openArray[string]):
+    NestedCheckouts =
   ## The checkouts and linked worktrees nested inside the tree at
   ## `treeRel` that are NOT among `removedRels` (the trees this command is
-  ## deleting), as workspace-relative paths. CLI/workspace.md §
-  ## "`repro workspace disable`": "A deleted tree never takes a nested
-  ## checkout with it". A non-empty answer refuses the deletion of that tree,
+  ## deleting), as workspace-relative paths, and what inside it could not be
+  ## read. CLI/workspace.md § "`repro workspace disable`": "A deleted tree
+  ## never takes a nested checkout with it". Either half, when it is not empty
+  ## (`refusesDeletion`), refuses the deletion of that tree,
   ## and `--force` does not override it: `--force` waives the work-loss gate
   ## of the tree being removed, and the nested checkout is not that tree.
   ##
@@ -63077,23 +63250,39 @@ proc nestedSurvivingCheckouts(workspaceRoot, treeRel: string;
     if base in seen:
       continue
     seen.add(base)
-    for rel in nestedCheckoutsWithin(gitBin, workspaceRoot / base):
+    let inside = nestedCheckoutsWithin(gitBin, workspaceRoot / base)
+    result.unread.add(inside.unread)
+    for rel in inside.found:
       let key = workspaceRelKey(base & "/" & rel)
       if key in removed:
         pending.add(key)
-      elif key notin result:
-        result.add(key)
+      elif key notin result.found:
+        result.found.add(key)
 
-proc nestedCheckoutRejection(treeRel: string; nested: seq[string]): string =
+proc refusesDeletion(nested: NestedCheckouts): bool =
+  ## Whether `nestedSurvivingCheckouts`' answer keeps the tree: a checkout
+  ## that stays is inside it, or it is not known whether one is.
+  nested.found.len > 0 or nested.unread.len > 0
+
+proc nestedCheckoutRejection(treeRel: string; inside: NestedCheckouts;
+                             again: string): string =
   ## The refusal for `nestedSurvivingCheckouts`' answer: the fact, then what
   ## to do (RA-28). Phrased to follow "its declared checkout path '<p>' ".
-  "contains the checkout" & (if nested.len > 1: "s " else: " ") &
+  ## `again` is the last step of the remedy for a path that was not read
+  ## (`unreadPathsRefusal`).
+  let nested = inside.found
+  if nested.len == 0:
+    return "is kept, because " & unreadPathsRefusal(inside.unread, again,
+      "`--force` does not override this")
+  result = "contains the checkout" & (if nested.len > 1: "s " else: " ") &
     nested.mapIt("'" & it & "'").join(", ") & " nested inside it, which " &
     (if nested.len > 1: "are" else: "is") & " not being removed, and " &
     "deleting '" & treeRel.strip() & "' would delete " &
     (if nested.len > 1: "them" else: "it") & " with every uncommitted file " &
     "and unpushed commit (`--force` does not override this). Move the " &
     "nested checkout out of the tree, or remove it first"
+  if inside.unread.len > 0:
+    result.add(". Besides, " & unreadPathsRefusal(inside.unread, again))
 
 proc branchConvergenceBlockers(identity: GitToolIdentity;
                                repoDir, branch, remoteName: string):
@@ -97437,8 +97626,8 @@ proc runWorkspaceAddCommand*(c: ReproCommandLineWorkspaceAdd): int =
 # cleans its working tree (keyed by ``path``) and its object store (the
 # per-repo ``.git`` under that path; the shared bare is keyed by fetch URL
 # and SHARED across repos, so it is intentionally NOT deleted here). The
-# removal is DESTRUCTIVE — if the working tree has uncommitted changes it
-# would be discarded — so it is subject to the RA-9 confirmation contract:
+# removal is DESTRUCTIVE — work that no remote has would go with the
+# checkout — so it is subject to the RA-9 confirmation contract:
 # preview the per-repo effect, ``--force`` to opt out, and REFUSE CLEANLY in
 # a non-interactive context without ``--force`` rather than hanging.
 #
@@ -97453,7 +97642,7 @@ type
     workspaceRoot: string
     projectName: string
     target: string       ## repo name (or path) to remove.
-    force: bool          ## ``--force``: opt out of the dirty-discard prompt.
+    force: bool          ## ``--force``: opt out of the confirmation.
     dryRun: bool         ## ``--dry-run``: preview only, mutate nothing.
     json: bool
     toolProvisioning: ToolProvisioningMode
@@ -97614,7 +97803,11 @@ proc undeletableCheckoutDiagnostic(repo: ResolvedRepo; rejection: string;
      else: ", so " & (workspaceRoot / repo.path) &
        " IS the workspace root and removing it would delete the workspace " &
        "itself. ") &
-    "Nothing was removed for this repo. " & remedy
+    "Nothing was removed for this repo. " &
+    # A rejection that ends in a remedy of its own gets this one as the other
+    # way out.
+    (if "Remedy: " in rejection: remedy.replace("Remedy: to ", "Or, to ")
+     else: remedy)
 
 proc executeRemove(parsed: RemoveArgs): RemoveReport =
   result.workspaceRoot = parsed.workspaceRoot
@@ -97693,6 +97886,18 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
         resolved.projectFile, parsed.workspaceRoot, landingStated = true)))
     return
 
+  # Nor through a link that leads to another directory of the workspace. The
+  # NAMED target again: refused before the declaration is touched.
+  let targetLink = linkedCheckoutRejection(parsed.workspaceRoot, target.path)
+  if targetLink.len > 0:
+    result.exitCode = 1
+    result.declarationChanged = false
+    result.repos.add(RemoveRepoEntry(
+      name: target.name, path: target.path, effect: "refused",
+      diagnostic: undeletableCheckoutDiagnostic(target, targetLink,
+        resolved.projectFile, parsed.workspaceRoot, landingStated = true)))
+    return
+
   # RA-22 reachability GC. The removed dependency is the target. The set of
   # checkouts considered for collection (the CANDIDATE set) is the target
   # plus everything in the target's ``depends`` closure. A candidate is GC'd
@@ -97761,20 +97966,22 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
   # the remedy the diagnostic offers, not something to do unasked.
   let targetNested = nestedSurvivingCheckouts(parsed.workspaceRoot,
     target.path, gcPaths)
-  if targetNested.len > 0:
+  if targetNested.refusesDeletion:
     result.exitCode = 1
     result.declarationChanged = false
     result.repos.add(RemoveRepoEntry(
       name: target.name, path: target.path, effect: "refused",
       diagnostic: undeletableCheckoutDiagnostic(target,
-        nestedCheckoutRejection(target.path, targetNested),
+        nestedCheckoutRejection(target.path, targetNested,
+          "run this command again"),
         resolved.projectFile, parsed.workspaceRoot, landingStated = true)))
     return
 
-  # Dirty-detection per GC repo: a working tree with uncommitted changes is
-  # what makes the removal destructive. A missing/clean tree is safe to
-  # remove without a discard. A dirty/unpublished tree is NEVER silently
-  # deleted (RA-9 destructive-command safety).
+  # The deletion gate per GC repo, the one `repro workspace disable` asks
+  # (`repoRemovalBlockers`). A missing tree, or one without a blocker, is
+  # removed without a prompt. One with a blocker is NEVER silently deleted
+  # (RA-9 destructive-command safety; CLI/workspace.md § "`repro workspace
+  # remove`: destructive-command safety").
   var identityResolved = false
   var identity: GitToolIdentity
   proc gitIdentity(): GitToolIdentity =
@@ -97819,28 +98026,29 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
       inc refusedRemovals
       plan.add(GcEntry(repo: repo, rejection: landing, landingStated: true))
       continue
+    let link = linkedCheckoutRejection(parsed.workspaceRoot, normalized)
+    if link.len > 0:
+      inc refusedRemovals
+      plan.add(GcEntry(repo: repo, rejection: link, landingStated: true))
+      continue
     # The swept-in route of the nested-checkout rule: skip this ONE delete
     # and let the rest of the GC stand, as for the rejections above.
     let nested = nestedSurvivingCheckouts(parsed.workspaceRoot, normalized,
       gcPaths)
-    if nested.len > 0:
+    if nested.refusesDeletion:
       inc refusedRemovals
       plan.add(GcEntry(repo: repo,
-        rejection: nestedCheckoutRejection(normalized, nested),
+        rejection: nestedCheckoutRejection(normalized, nested,
+          "run `repro workspace remove " & repo.name & "`"),
         landingStated: true))
       continue
     let repoPath = parsed.workspaceRoot / normalized
     var dirty = false
     var dirtyDiag = ""
-    if dirExists(repoPath / ".git"):
-      let cleanRes = queryGitState(isCleanQuery(repoPath), gitIdentity())
-      if cleanRes.status != gqsOk:
-        dirty = true
-        dirtyDiag = probeFailureReason("clean/dirty", repoPath,
-          cleanRes.diagnostic)
-      elif not cleanRes.isClean:
-        dirty = true
-        dirtyDiag = "working tree has uncommitted changes"
+    if dirExists(repoPath):
+      let blockers = repoRemovalBlockers(gitIdentity(), repoPath)
+      dirty = blockers.len > 0
+      dirtyDiag = blockers.join(", ")
     if dirty: anyDirty = true
     plan.add(GcEntry(repo: repo, dirty: dirty, dirtyDiag: dirtyDiag))
 
@@ -97855,7 +98063,7 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
   for p in plan:
     stderr.writeLine("  " & p.repo.path & " (name=" & p.repo.name & ")" &
       (if p.rejection.len > 0: " [REFUSED — " & p.rejection & "]"
-       elif p.dirty: " [DIRTY — uncommitted changes WILL BE DISCARDED]"
+       elif p.dirty: " [NOT SAFE TO DELETE — " & p.dirtyDiag & "]"
        else: " [clean]"))
 
   if parsed.dryRun:
@@ -97873,20 +98081,21 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
     result.exitCode = if refusedRemovals > 0: 1 else: 0
     return
 
-  # RA-9 confirmation: a DIRTY removal in the GC set needs the destructive
-  # prompt (discarding uncommitted work). A wholly-clean GC set proceeds
+  # RA-9 confirmation: a removal in the GC set that has a blocker needs the
+  # destructive prompt. A GC set without one proceeds
   # without a prompt. The whole removal is gated on a single confirmation so
   # the operator answers once for the destructive batch.
   if anyDirty:
     let decision = confirmDestructive(
       prompt = "Remove " & $(plan.len - refusedRemovals) &
-        " repo(s) and DISCARD uncommitted " &
-        "changes? [y/N] ",
+        " repo(s), and with them what is named " &
+        "above and exists nowhere else? [y/N] ",
       autoYes = parsed.force,
       isTty = isatty(stdin),
       flagName = "--force",
       refuseMessage = "refusing to remove in a non-interactive context " &
-        "without --force (would discard uncommitted changes)",
+        "without --force: what is named above may exist nowhere else; " &
+        "push or discard it first",
       declineMessage = "remove declined; nothing removed")
     if decision != ddConfirmed:
       for p in plan:
@@ -97966,7 +98175,7 @@ proc executeRemove(parsed: RemoveArgs): RemoveReport =
     if dirExists(repoPath):
       removeDir(repoPath)
     var entry = RemoveRepoEntry(name: p.repo.name, path: p.repo.path,
-      dirty: p.dirty, effect: "removed")
+      dirty: p.dirty, effect: "removed", diagnostic: p.dirtyDiag)
     result.repos.add(entry)
   # A refused removal means the run did NOT do what it previewed, so it must
   # not exit 0 — the same convention `repro workspace disable` follows.
@@ -112332,9 +112541,7 @@ proc reconcileRepoLocalState(identity: GitToolIdentity;
       "migrate` to put '" & repo.path & "' back on '" & declared & "')")
     return
 
-  var blockers = repoRemovalBlockers(identity, repoAbs)
-  for extra in detachedHeadOnlyCommits(identity, repoAbs):
-    blockers.add(extra)
+  let blockers = repoRemovalBlockers(identity, repoAbs, deleting = false)
   if blockers.len > 0:
     result.deferrals.add("HEAD is detached, but attaching it to '" & declared &
       "' would put work at risk: " & blockers.join(", "))
@@ -112604,7 +112811,8 @@ proc runWorkspaceDisableCommand*(c: ReproCommandLineWorkspaceDisable): int =
         blocked.add("  " & path & ": " & blockers.join(", "))
     if blocked.len > 0:
       stderr.writeLine("repro workspace disable: refusing to remove " &
-        $blocked.len & " checkout(s) carrying work that exists nowhere else:")
+        $blocked.len & " checkout(s) that hold, or may hold, work that " &
+        "exists nowhere else:")
       for line in blocked:
         stderr.writeLine(line)
       stderr.writeLine("  active set unchanged. Push or discard the work, " &
@@ -112674,6 +112882,15 @@ proc runWorkspaceDisableCommand*(c: ReproCommandLineWorkspaceDisable): int =
         "reprobuild will not delete a directory it cannot prove is the " &
         "repo's own tree.")
       continue
+    let link = linkedCheckoutRejection(workspaceRoot, normalized)
+    if link.len > 0:
+      inc removalFailures
+      stderr.writeLine("repro workspace disable: refusing to remove the " &
+        "declared checkout path '" & path & "' — it " & link & ". The " &
+        "project is still disabled; this one checkout is left in place. " &
+        "Remedy: look at what the link leads to and delete by hand what you " &
+        "mean to.")
+      continue
     if not dirExists(dir):
       continue
     # A checkout nested inside this tree that is not itself being removed
@@ -112682,11 +112899,13 @@ proc runWorkspaceDisableCommand*(c: ReproCommandLineWorkspaceDisable): int =
     # never asked. Refuse this tree and name B; the project is disabled
     # either way, as for the refusals above.
     let nested = nestedSurvivingCheckouts(workspaceRoot, normalized, orphaned)
-    if nested.len > 0:
+    if nested.refusesDeletion:
       inc removalFailures
       stderr.writeLine("repro workspace disable: refusing to remove the " &
         "declared checkout path '" & path & "' — it " &
-        nestedCheckoutRejection(normalized, nested) & ". The project is " &
+        nestedCheckoutRejection(normalized, nested,
+          "look whether a checkout is nested in it and delete '" &
+          normalized & "' by hand") & ". The project is " &
         "still disabled; this one checkout is left in place.")
       continue
     try:

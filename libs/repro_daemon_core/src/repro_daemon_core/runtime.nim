@@ -3,6 +3,7 @@ import std/[algorithm, json, net, options, os, osproc, sets, strtabs, strutils,
 
 import repro_core
 from repro_core/source_root import declareRunningImageSource
+import repro_dev_env_engine/directory_trust
 import blake3
 
 import ./client
@@ -129,6 +130,11 @@ type
       ## servable to peers after the CLI that ran the build exits. The spec
       ## is opaque here; the service that consumes it lives in
       ## ``repro_cli_support``.
+    allowRecordsDir: string
+      ## Where the user's allow records are (``repro allow``), taken from the
+      ## daemon's own environment once, when it starts. Every later question
+      ## whether a directory is allowed reads this, so nothing a client sends
+      ## or a hosted request installs can point it at other records.
     processOwnerToken: string
       ## Internal launch-only copy of ``ReproTestRunnerOwnerTokenEnv``. Never
       ## serialize or log this field, or include it in action environments.
@@ -209,11 +215,22 @@ type
     ## long-lived ``DaemonSubstituteService`` and dispatches the IPC
     ## request through it. The runtime stays cache-client-agnostic.
 
-  UserDaemonRunnablesResolver* = proc(projectRoot: string):
-      DaemonRunnablesDocument
+  UserDaemonProjectNotAllowedError* = object of CatchableError
+    ## The user has not allowed a project a request would evaluate, or its
+    ## recipe changed since. The message names the directory and
+    ## ``repro allow``.
+
+  UserDaemonRequireAllowed* = proc(projectRoot: string)
+    ## Raises ``UserDaemonProjectNotAllowedError`` unless the user allowed
+    ## the project at ``projectRoot`` as it is now.
+
+  UserDaemonRunnablesResolver* = proc(projectRoot: string;
+      requireAllowed: UserDaemonRequireAllowed): DaemonRunnablesDocument
     ## Graph-native runnable/target discovery hook (`runnables-discovery`).
     ## Registered by the full `repro` CLI image so `repro_daemon_core` stays
-    ## engine-free.
+    ## engine-free. It is called only for a ``projectRoot`` the user allowed,
+    ## and calls ``requireAllowed`` for every OTHER project whose recipe the
+    ## list needs, before that recipe is compiled or run.
 
   UserDaemonHcrWatchReady* = proc(listening: bool; watchedPaths: seq[string])
     ## Called by an HCR watch executor once its coordinator socket is bound
@@ -3236,6 +3253,62 @@ proc runHcrWatchWorker(config: UserDaemonConfig; generation: string;
       except CatchableError:
         writeSessionRecord(config, sessionRef[])
 
+type
+  AllowedRecipe = object
+    ## A project and the recipe closure it has, which the user allowed.
+    projectRoot: string
+    recipe: string
+
+proc allowedRecipeOf(config: UserDaemonConfig;
+                     projectRoot: string): AllowedRecipe =
+  ## The project at ``projectRoot`` with the recipe the user allowed. Raises
+  ## ``UserDaemonProjectNotAllowedError`` when there is none.
+  ##
+  ## THE ONE CHECK of the daemon for a request nobody typed a command for
+  ## (Shell-Direnv-Hook.md §"Directory Trust Gate"): a handler calls it with
+  ## the canonical root before anything of the project is compiled or run.
+  proc refuse(why: string) {.noreturn.} =
+    raise newException(UserDaemonProjectNotAllowedError, why &
+      "; run `repro allow " & quoteShell(projectRoot) & "` to allow it")
+  # An empty directory name would be read as the daemon's working directory.
+  if config.allowRecordsDir.len == 0:
+    refuse("directory " & projectRoot & " is not allowed")
+  let trust =
+    try:
+      directoryTrustIn(config.allowRecordsDir, projectRoot)
+    except CatchableError as err:
+      refuse("cannot check whether directory " & projectRoot &
+        " is allowed: " & err.msg)
+  case trust.state
+  of dtTrusted:
+    AllowedRecipe(projectRoot: projectRoot, recipe: trust.recipe)
+  of dtUntrusted:
+    refuse("directory " & projectRoot & " is not allowed")
+  of dtRecipeChanged:
+    refuse("the recipe of directory " & projectRoot &
+      " changed since it was allowed")
+
+proc asksForHotReload(rawArgs: openArray[string]): bool =
+  ## Whether an option of a ``repro watch`` command line is about hot reload:
+  ## ``--hcr`` or any ``--hcr-*``, wherever it stands and however its value is
+  ## attached. The command's parser ignores letter case, underscores, quotes
+  ## round the name and blanks before it, so they are ignored here too. An
+  ## option's value that looks like such an option counts as one.
+  for arg in rawArgs:
+    let name = arg.multiReplace(("_", ""), ("\"", ""), (" ", ""), ("\t", ""))
+    if name.toLowerAscii().startsWith("--hcr"):
+      return true
+  false
+
+const
+  DaemonStartsHotReloadSessions = false
+    ## Whether a request may start a hot-reload session in this daemon. Fixed
+    ## when the daemon is compiled: no option, variable or request changes it.
+    ## Each way to ask looks here before it looks at the request; a watch
+    ## request with a hot-reload option is one of them. ``repro watch`` runs
+    ## such a watch itself and never sends it here.
+  HotReloadStartRefusal = "repro-daemon does not start hot-reload sessions"
+
 proc handleHcrWatchStartCore(config: UserDaemonConfig; generation: string;
                              devRestart: DevRestartState;
                              request: DaemonHcrWatchStartRequest):
@@ -3253,6 +3326,11 @@ proc handleHcrWatchStartCore(config: UserDaemonConfig; generation: string;
     return (400, DaemonHcrWatchStartResponse(
       ok: false,
       reason: "projectRoot directory does not exist: " & canonicalRoot))
+  # An editor starts the session, and its builds compile and run the recipe.
+  try:
+    discard allowedRecipeOf(config, canonicalRoot)
+  except UserDaemonProjectNotAllowedError as err:
+    return (403, DaemonHcrWatchStartResponse(ok: false, reason: err.msg))
   let target = request.target.strip()
   if target.len == 0:
     return (400, DaemonHcrWatchStartResponse(
@@ -3430,8 +3508,28 @@ proc handleHcrWatchStopCore(config: UserDaemonConfig; generation: string;
     state: session.state,
     message: session.message)
 
-proc handleRunnablesQueryCore(projectRoot: string):
+type
+  StoredRunnables = object
+    recipes: seq[AllowedRecipe]
+    runnablesJson: string
+
+const MaxStoredRunnables = 64
+  ## A bound on the daemon's memory, far above the projects one user has open.
+
+var storedRunnables = initTable[string, StoredRunnables]()
+  ## The last complete list of each project, by canonical root, for requests
+  ## that may not start anything. In this process only: every start of the
+  ## daemon begins without one.
+
+proc handleRunnablesQueryCore(config: UserDaemonConfig; projectRoot: string;
+                              mayEvaluate: bool):
     tuple[status: int; response: DaemonRunnablesResponse] =
+  ## The runnables of an allowed project. Nobody typed a command for it, so
+  ## it is an implicit activation (Shell-Direnv-Hook.md §"Directory Trust
+  ## Gate"): the user must have allowed the project, and every other project
+  ## whose recipe the list needs, as they are now. Without ``mayEvaluate``
+  ## nothing is started: the answer is the list an earlier request left, if
+  ## it was made from the recipes that are allowed now.
   let canonicalRoot =
     try:
       canonicalizeProjectRoot(projectRoot)
@@ -3441,23 +3539,74 @@ proc handleRunnablesQueryCore(projectRoot: string):
     return (400, DaemonRunnablesResponse(
       ok: false,
       reason: "projectRoot directory does not exist: " & canonicalRoot))
-  let doc =
+
+  proc failed(status: int; reason: string):
+      tuple[status: int; response: DaemonRunnablesResponse] =
+    (status, DaemonRunnablesResponse(ok: false, reason: reason,
+      projectRoot: canonicalRoot))
+
+  proc stillAllowed(recipes: seq[AllowedRecipe]): bool =
+    ## Whether each project has the very recipe it had. Raises when one is
+    ## not allowed at all.
+    for item in recipes:
+      if allowedRecipeOf(config, item.projectRoot).recipe != item.recipe:
+        return false
+    true
+
+  try:
+    var recipes = @[allowedRecipeOf(config, canonicalRoot)]
+
+    if not mayEvaluate:
+      if canonicalRoot in storedRunnables:
+        let stored = storedRunnables[canonicalRoot]
+        if stillAllowed(stored.recipes):
+          return (200, DaemonRunnablesResponse(ok: true,
+            projectRoot: canonicalRoot, runnablesJson: stored.runnablesJson))
+        storedRunnables.del(canonicalRoot)
+      return failed(404, "no runnables of directory " & canonicalRoot &
+        " are stored for its present recipe, and a read-only token does " &
+        "not start a listing")
+
+    var refusal = ""
+    let requireAllowed: UserDaemonRequireAllowed = proc(projectRoot: string) =
+      try:
+        let other = allowedRecipeOf(config,
+          canonicalizeProjectRoot(projectRoot))
+        if other notin recipes:
+          recipes.add(other)
+      except UserDaemonProjectNotAllowedError as err:
+        refusal = err.msg
+        raise
+    var doc = DaemonRunnablesDocument(runnables: @[])
     if userDaemonRunnablesResolver != nil:
       try:
-        userDaemonRunnablesResolver(canonicalRoot)
+        doc = userDaemonRunnablesResolver(canonicalRoot, requireAllowed)
+      except UserDaemonProjectNotAllowedError:
+        raise
       except CatchableError as err:
-        return (500, DaemonRunnablesResponse(
-          ok: false,
-          reason: "runnables discovery failed: " & err.msg,
-          projectRoot: canonicalRoot))
+        return failed(500, "runnables discovery failed: " & err.msg)
+    # A resolver that carried on after a refusal has a list without the
+    # refused project: refused all the same.
+    if refusal != "":
+      return failed(403, refusal)
+    # The recipes may have been edited while they were being evaluated.
+    if not stillAllowed(recipes):
+      return failed(409, "the recipe of directory " & canonicalRoot &
+        " changed while its runnables were listed; ask again")
+    doc.projectRoot = canonicalRoot
+    let runnablesJson = $runnablesDocumentToJson(doc)
+    if doc.incomplete:
+      storedRunnables.del(canonicalRoot)
     else:
-      DaemonRunnablesDocument(projectRoot: canonicalRoot, runnables: @[])
-  var normalizedDoc = doc
-  normalizedDoc.projectRoot = canonicalRoot
-  (200, DaemonRunnablesResponse(
-    ok: true,
-    projectRoot: canonicalRoot,
-    runnablesJson: $runnablesDocumentToJson(normalizedDoc)))
+      if storedRunnables.len >= MaxStoredRunnables and
+          canonicalRoot notin storedRunnables:
+        storedRunnables.clear()
+      storedRunnables[canonicalRoot] = StoredRunnables(recipes: recipes,
+        runnablesJson: runnablesJson)
+    (200, DaemonRunnablesResponse(ok: true, projectRoot: canonicalRoot,
+      runnablesJson: runnablesJson))
+  except UserDaemonProjectNotAllowedError as err:
+    failed(403, err.msg)
 
 proc capabilitiesJson(config: UserDaemonConfig; startedAt: Time;
                       generation: string; devRestart: DevRestartState): string =
@@ -3575,6 +3724,9 @@ proc handleIdeHttpClient(socket: IpcConn; prefix: openArray[byte];
         sendDaemonHttpJson(socket, 405, "{\"error\":\"POST required\"}",
           extraHeaders = "Allow: POST\r\n")
         return
+      if not DaemonStartsHotReloadSessions:
+        sendDaemonHttpJson(socket, 403, $(%*{"error": HotReloadStartRefusal}))
+        return
       if not daemonHttpIsJsonMediaType(req.headers.headerValues("Content-Type")):
         sendDaemonHttpJson(socket, 415,
           "{\"error\":\"Content-Type: application/json required\"}")
@@ -3648,7 +3800,10 @@ proc handleIdeHttpClient(socket: IpcConn; prefix: openArray[byte];
         sendDaemonHttpJson(socket, 400,
           "{\"error\":\"projectRoot query parameter is required\"}")
         return
-      let (status, resp) = handleRunnablesQueryCore(rootParam.value)
+      # The read token opens only what changes nothing, and listing compiles
+      # and runs the project's recipe.
+      let (status, resp) = handleRunnablesQueryCore(config, rootParam.value,
+        mayEvaluate = accessVerdict.tokenClass == htcControl)
       if not resp.ok:
         sendDaemonHttpJson(socket, status, $(%*{"error": resp.reason}))
         return
@@ -3773,6 +3928,9 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
         "after reconnect where supported"))
       return
     let request = parseWatchRequestBody(frame.body)
+    if not DaemonStartsHotReloadSessions and asksForHotReload(request.rawArgs):
+      socket.writeFrame(udkError, errorBody(HotReloadStartRefusal))
+      return
     # Same decline as a build request, for the same reason: every watch
     # cycle is a build run by this daemon's engine.
     let verdict = foreignEngineVerdict(request.engineDigest,
@@ -3880,6 +4038,10 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
       streamProjectEventsIpc(socket, config, generation, canonicalRoot,
         request.afterEventId)
   of udkHcrWatchStartRequest:
+    if not DaemonStartsHotReloadSessions:
+      socket.writeFrame(udkHcrWatchStartAck, hcrWatchStartResponseBody(
+        DaemonHcrWatchStartResponse(ok: false, reason: HotReloadStartRefusal)))
+      return
     let request =
       try:
         parseHcrWatchStartRequestBody(frame.body)
@@ -3908,7 +4070,8 @@ proc handleClient(socket: IpcConn; config: UserDaemonConfig; startedAt: Time;
         socket.writeFrame(udkError, errorBody(
           "malformed udkRunnablesRequest body: " & err.msg))
         return
-    let (_, resp) = handleRunnablesQueryCore(request.projectRoot)
+    let (_, resp) = handleRunnablesQueryCore(config, request.projectRoot,
+      mayEvaluate = true)
     socket.writeFrame(udkRunnablesResponse, runnablesResponseBody(resp))
   else:
     socket.writeFrame(udkError, errorBody(
@@ -4216,6 +4379,7 @@ proc runUserDaemonForeground*(initialConfig: UserDaemonConfig): int =
   # self-restart starts the successor in the state directory, where they
   # would mean something else.
   var config = withAnchoredDaemonPaths(initialConfig)
+  config.allowRecordsDir = absoluteNormalized(allowRecordsDir())
   config.processOwnerToken = getEnv(ReproTestRunnerOwnerTokenEnv)
   # The OS keeps the exec-time environment used by the test runner to identify
   # this process. Remove the live entry before handling requests so daemon

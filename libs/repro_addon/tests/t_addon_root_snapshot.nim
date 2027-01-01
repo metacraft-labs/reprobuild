@@ -25,8 +25,10 @@
 ## ``e2e_omarchy_addon_root_snapshot_rollback``).
 
 import std/[os, sets, strutils, unittest]
+from std/posix import geteuid
 from std/posix import getuid
 
+import repro_test_support/reasoned_skip
 import repro_infra/addon_diagnostics
 import repro_infra/errors
 import repro_infra/intent
@@ -387,6 +389,33 @@ suite "the orphan sweep (spec §7.2, §13 decision 116)":
     let l2 = sweepOrphanSnapshots(state, "g2", "g3", [state], site, (true, @["g2"]))
     check l2.len == 1 and "deleted the orphan" in l2[0]
     check keysOnHost(site) == @[a.key]
+  test "generations that cannot be listed or asked about: nothing is deleted":
+    if geteuid() == 0:
+      skip("root is not kept out by a file mode")
+    else:
+      const Open = {fpUserRead, fpUserWrite, fpUserExec}
+      let a = takeOne(state, site)
+      let orphan = takeOne(state, site)
+      recordGenerationSnapshot(state, "g1", a.key)
+      let gens = state / "generations"
+      let g1 = gens / "g1"
+      for closeOne in [false, true]:
+        checkpoint("one generation closed: " & $closeOne)
+        if closeOne: setFilePermissions(g1, {})
+        else: setFilePermissions(gens, {fpUserWrite, fpUserExec})
+        var l: seq[string]
+        try:
+          l = sweepOrphanSnapshots(state, "g1", "", [state], site,
+                                   (true, @["g1"]))
+        finally:
+          setFilePermissions(gens, Open)
+          setFilePermissions(g1, Open)
+        check l.len == 1 and "deleted nothing" in l[0]
+        check keysOnHost(site) == @[a.key, orphan.key]
+      # Control: listed again, the orphan goes and the owned one stays.
+      discard sweepOrphanSnapshots(state, "g1", "", [state], site,
+                                   (true, @["g1"]))
+      check keysOnHost(site) == @[a.key]
   test "a retained committed generation owns its snapshot; one retention dropped does not":
     let a = takeOne(state, site)
     let b = takeOne(state, site)

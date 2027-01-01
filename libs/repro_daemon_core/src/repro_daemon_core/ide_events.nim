@@ -69,6 +69,10 @@ type
   DaemonRunnablesDocument* = object
     projectRoot*: string
     runnables*: seq[DaemonRunnableEntry]
+    incomplete*: bool
+      ## Some part of the project could not be read, so entries may be
+      ## missing. Not on the wire: such a document answers the request that
+      ## asked for it and is not kept for later ones.
 
 proc stripAnsi*(text: string): string =
   ## Remove ANSI CSI/OSC escape sequences so structured diagnostic messages

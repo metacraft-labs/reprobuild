@@ -5,9 +5,9 @@
 ##   * verifies capability advertisement via binary IPC (`udkHelloAck`/
 ##     `udkStatus`) and HTTP `GET /v1/capabilities`
 ##   * enforces Control API Access Control (`Host`, `Origin`, Bearer control
-##     vs read-only token, `401`/`403`/`405`/`415`/`400`/`404`)
+##     vs read-only token, `401`/`403`/`405`/`400`/`404`)
 ##   * connects concurrent real SSE clients to `GET /v1/events?projectRoot=...`,
-##     triggers `POST /v1/sessions/hcr-watch` and build/HCR/diagnostic events,
+##     triggers a watch session and build/HCR/diagnostic events,
 ##     verifies strict ordering, monotonic `id:`, exact `event:`/`data:` frames,
 ##     symlink canonicalization, and zero cross-project leakage
 ##   * verifies passive disconnect safety (disconnecting an SSE observer never
@@ -15,8 +15,10 @@
 ##     `replayGap: true` on out-of-range/prior-generation cursors
 ##   * verifies `DELETE /v1/sessions/{id}` idempotency and unknown-id 404
 ##   * verifies `GET /v1/projects/runnables?projectRoot=...` and binary IPC
-##     parity (`requestUserDaemonRunnables`, `requestUserDaemonHcrWatchStart`,
-##     `requestUserDaemonHcrWatchStop`, `requestUserDaemonProjectSubscribe`)
+##     parity (`requestUserDaemonRunnables`, `requestUserDaemonHcrWatchStop`,
+##     `requestUserDaemonProjectSubscribe`)
+##   * verifies that `POST /v1/sessions/hcr-watch` and
+##     `requestUserDaemonHcrWatchStart` start nothing: the daemon refuses both
 
 when not defined(posix):
   import std/[strutils, unittest]
@@ -36,6 +38,7 @@ else:
 
   import repro_core/ambient_execution
   import repro_daemon_core
+  import repro_dev_env_engine/directory_trust
 
   proc serveLiveTestDaemon(endpoint, stateDir, logPath: string): int =
     # Register a real build executor that emits a Clang compiler error and a
@@ -54,29 +57,15 @@ else:
         "error", "{\"target\":" & $(%request.target) & "}")
       1)
 
-    # Register an HCR watch executor that binds the requested AF_UNIX socket,
-    # signals `ready(true, ...)` so `POST /v1/sessions/hcr-watch` answers 201
-    # with `listening: true`, emits canonical `hcr_compiling`,
-    # `hcr_patch_planned`, `hcr_reloaded`, and `hcr_failed` events, and stays
-    # alive in `watching` state until `cancelCheck()` fires.
-    setUserDaemonHcrWatchExecutor(proc(request: DaemonHcrWatchStartRequest;
-        sessionId: string;
+    # Register a watch executor that emits canonical `hcr_compiling`,
+    # `hcr_patch_planned`, `hcr_reloaded`, and `hcr_failed` events, as
+    # `repro watch` with its `--hcr-*` options does, and stays alive in
+    # `watching` state until `cancelCheck()` fires.
+    setUserDaemonWatchExecutor(proc(request: UserDaemonWatchRequest;
         emit: UserDaemonWatchEmit;
         cancelCheck: UserDaemonWatchCancelCheck;
-        ready: UserDaemonHcrWatchReady): int =
-      discard sessionId
-      createDir(parentDir(request.hcrSocketPath))
-      try: removeFile(request.hcrSocketPath) except OSError: discard
-      var hcrSock = newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_NONE)
-      hcrSock.bindUnix(request.hcrSocketPath)
-      hcrSock.listen()
-      defer:
-        try: hcrSock.close() except CatchableError: discard
-        try: removeFile(request.hcrSocketPath) except OSError: discard
-
-      ready(true, @[request.projectRoot / "src"])
-      # Emit canonical HCR lifecycle events once an initial pause allows the
-      # POST response to land cleanly.
+        admitted: UserDaemonWatchAdmitted): int =
+      admitted()
       emit(bekDiagnostic, "hcr compiling", false, 0, "info",
         hcrCompilingPayloadJson(request.target, ["src/flame_sim.cpp"],
           cycleId = 1, generation = 4),
@@ -90,7 +79,7 @@ else:
         hcrReloadedPayloadJson(request.target, "patch-4-9f3a1c",
           generation = 4, changedFiles = ["src/flame_sim.cpp"],
           changedSymbols = ["on_burst_reset"],
-          targetPid = if request.targetPid > 0: request.targetPid else: 48120'i64,
+          targetPid = 48120'i64,
           occurredAtUnixMs = 1765500000123'i64, durationMs = 37,
           objectDigest = "blake3:deadbeef", sourceDigest = "blake3:cafebabe",
           symbolCount = 128),
@@ -110,8 +99,8 @@ else:
       0)
 
     # Register a deterministic runnables resolver returning the full schema.
-    setUserDaemonRunnablesResolver(proc(projectRoot: string):
-        DaemonRunnablesDocument =
+    setUserDaemonRunnablesResolver(proc(projectRoot: string;
+        requireAllowed: UserDaemonRequireAllowed): DaemonRunnablesDocument =
       DaemonRunnablesDocument(
         projectRoot: projectRoot,
         runnables: @[
@@ -147,6 +136,8 @@ else:
   # Self-exec dispatch when invoked as the isolated daemon child.
   if paramCount() == 4 and paramStr(1) == "--serve-live-ide-daemon":
     quit(serveLiveTestDaemon(paramStr(2), paramStr(3), paramStr(4)))
+
+  const NoHotReload = "repro-daemon does not start hot-reload sessions"
 
   type
     RawHttpResponse = object
@@ -287,7 +278,7 @@ else:
 
   suite "live Unix-socket repro-daemon IDE protocol 1.2 integration":
 
-    test "end-to-end capabilities, access control, SSE fan-out, isolation, HCR watch routing, replay, and runnables":
+    test "end-to-end capabilities, access control, SSE fan-out, isolation, no hot-reload start, watch events, replay, and runnables":
       let root = shortTestRoot()
       defer: removeDir(root)
 
@@ -302,6 +293,11 @@ else:
       createSymlink(projectA, projectALink)
       let canonProjectA = canonicalizeProjectRoot(projectA)
       let canonProjectB = canonicalizeProjectRoot(projectB)
+
+      # The daemon and this test's `repro allow` share a configuration
+      # directory of their own. The user allowed project A.
+      putEnv("XDG_CONFIG_HOME", root / "config")
+      writeAllowRecord(canonProjectA)
 
       let daemonProc = uncontrolledStartProcess(
         getAppFilename(),
@@ -391,13 +387,15 @@ else:
       check readPostErr["error"].getStr() == "read-only token"
       check readPostErr["reason"].getStr() == "read-only"
 
-      # Wrong Content-Type with control token -> 415.
+      # The control token starts no hot-reload session either, and the answer
+      # does not depend on what the request holds.
       let badCt = httpRequestUnix(endpoint, "POST", "/v1/sessions/hcr-watch",
         @[("Host", "localhost"),
           ("Authorization", "Bearer " & controlToken),
           ("Content-Type", "text/plain")],
         body = "{}")
-      check badCt.status == 415
+      check badCt.status == 403
+      check parseJson(badCt.body) == %*{"error": NoHotReload}
 
       # Wrong method with control token -> 405.
       let badMethod = httpRequestUnix(endpoint, "GET", "/v1/sessions/hcr-watch",
@@ -449,34 +447,44 @@ else:
       check snapB.event == "snapshot"
       check parseJson(snapB.data)["projectRoot"].getStr() == canonProjectB
 
-      # 4. Trigger REAL POST /v1/sessions/hcr-watch for projectA.
+      # 4. POST /v1/sessions/hcr-watch starts nothing, not even for project A,
+      #    which the user allowed. The events come from a watch session.
       let hcrSockPath = root / "ct-hcr.sock"
-      let startPayload = $(%*{
-        "projectRoot": projectALink,
-        "target": "flame-client",
-        "hcrSocketPath": hcrSockPath,
-        "targetPid": 48120,
-        "debounceMs": 100,
-        "detachOnDisconnect": false,
-        "hcrMode": "direct",
-        "hcrDebug": "embedded"
-      })
       let hcrResp = httpRequestUnix(endpoint, "POST", "/v1/sessions/hcr-watch",
         @[("Host", "localhost"),
           ("Authorization", "Bearer " & controlToken),
           ("Content-Type", "application/json")],
-        body = startPayload)
-      require hcrResp.status == 201
-      let hcrJson = parseJson(hcrResp.body)
-      let sessionId = hcrJson["sessionId"].getStr()
-      check sessionId.startsWith("hcr-")
-      check hcrJson["projectRoot"].getStr() == canonProjectA
-      check hcrJson["target"].getStr() == "flame-client"
-      check hcrJson["hcrSocketPath"].getStr() == hcrSockPath
-      check hcrJson["listening"].getBool() == true
-      check hcrJson["state"].getStr() == "watching"
-      # Verify the HCR coordinator socket is genuinely bound and accepting!
-      check endpointAcceptsConnections(hcrSockPath)
+        body = $(%*{
+          "projectRoot": projectALink,
+          "target": "flame-client",
+          "hcrSocketPath": hcrSockPath,
+          "targetPid": 48120,
+          "debounceMs": 100,
+          "detachOnDisconnect": false,
+          "hcrMode": "direct",
+          "hcrDebug": "embedded"
+        }))
+      check hcrResp.status == 403
+      check parseJson(hcrResp.body) == %*{"error": NoHotReload}
+      check requestUserDaemonSessions(endpoint = endpoint).len == 0
+      check not endpointExistsLocal(hcrSockPath)
+
+      proc startWatch(runId: string): UserDaemonWatchResult =
+        requestUserDaemonWatchStart(
+          UserDaemonWatchRequest(
+            runId: runId,
+            target: "flame-client",
+            workingDir: canonProjectA,
+            projectRoot: canonProjectA,
+            publicCliPath: getAppFilename(),
+            engineDigest: status.runningHash,
+            detached: true),
+          endpoint = endpoint)
+      let watch = startWatch("watch-ide-1")
+      require watch.supported
+      require watch.exitCode == 0
+      let sessionId = watch.sessionId
+      check sessionId == "watch-ide-1"
 
       # 5. Also trigger a real binary IPC build request on projectA to verify
       #    all-initiator fan-out + automatic structured-diagnostic extraction.
@@ -551,7 +559,7 @@ else:
       var leakedFrame: SseFrame
       check not readNextSseFrame(sseB.sock, 400, leakedFrame)
 
-      # 7. Passive observer disconnect MUST NOT mutate or stop the HCR session.
+      # 7. Passive observer disconnect MUST NOT mutate or stop the watch session.
       sseA.sock.close()
       sseA.sock = nil
       sleep(100)
@@ -632,11 +640,12 @@ else:
           ("Authorization", "Bearer " & controlToken)])
       check delUnknown.status == 404
 
-      # 10. Runnables discovery via HTTP GET /v1/projects/runnables and IPC parity.
+      # 10. Runnables discovery via HTTP GET /v1/projects/runnables and IPC
+      #     parity.
       let runHttp = httpRequestUnix(endpoint, "GET",
         "/v1/projects/runnables?projectRoot=" & urlEncodeQuery(projectALink),
         @[("Host", "localhost"),
-          ("Authorization", "Bearer " & readToken)])
+          ("Authorization", "Bearer " & controlToken)])
       require runHttp.status == 200
       let runJson = parseJson(runHttp.body)
       check runJson["schemaId"].getStr() == RunnablesSchemaId
@@ -653,7 +662,16 @@ else:
       check runIpc.projectRoot == canonProjectA
       check parseJson(runIpc.runnablesJson) == runJson
 
-      # 11. IPC parity for passive project-event-subscribe & HCR watch start/stop.
+      # The read token gets the list that is there by now.
+      let runRead = httpRequestUnix(endpoint, "GET",
+        "/v1/projects/runnables?projectRoot=" & urlEncodeQuery(projectALink),
+        @[("Host", "localhost"),
+          ("Authorization", "Bearer " & readToken)])
+      require runRead.status == 200
+      check parseJson(runRead.body) == runJson
+
+      # 11. IPC parity for passive project-event-subscribe & session stop; the
+      #     start of a hot-reload session is refused here too.
       var ipcSnapSeen = false
       let ipcSubEvents = requestUserDaemonProjectSubscribe(
         projectALink,
@@ -676,11 +694,13 @@ else:
           targetPid: 48200,
           debounceMs: 120),
         endpoint = endpoint)
-      check ipcStart.ok
-      check ipcStart.listening
-      check ipcStart.state == "watching"
+      check ipcStart == DaemonHcrWatchStartResponse(ok: false,
+        reason: NoHotReload)
+      check not endpointExistsLocal(hcrSock2)
 
-      let ipcStop = requestUserDaemonHcrWatchStop(ipcStart.sessionId,
+      let ipcWatch = startWatch("watch-ide-2")
+      require ipcWatch.supported
+      let ipcStop = requestUserDaemonHcrWatchStop(ipcWatch.sessionId,
         endpoint = endpoint)
       check ipcStop.ok
       check ipcStop.found

@@ -40,6 +40,7 @@ import std/[os, osproc, strtabs, strutils]
 
 import repro_build_engine
 import repro_core/codec
+import repro_core/directory_listing
 import repro_core/remedy_words
 import repro_core/path_identity
 # ``execCmdExCloseOnce``: ``execCmdEx`` without ``osproc.close``'s double close
@@ -1325,12 +1326,23 @@ proc cloneStagingPath*(target: string): string =
   head / ("." & tail & ".repro-clone-staging")
 
 proc isEmptyRealDir(path: string): bool =
-  ## A real directory (not a link to one) with no entries at all.
+  ## A real directory (not a link to one) that is known to have no entries:
+  ## one that cannot be listed is not.
   if symlinkExists(path) or not dirExists(path):
     return false
-  for _ in walkDir(path, checkDir = false):
-    return false
-  true
+  try: listDirectory(path).len == 0
+  except OSError: false
+
+proc occupantOf(path: string): string =
+  ## What is at an occupied clone target, for its refusal.
+  if symlinkExists(path): return "a symbolic link (or junction)"
+  if not dirExists(path): return "a file"
+  try:
+    discard listDirectory(path)
+    "a directory that is not a git checkout"
+  except OSError as err:
+    "a directory that could not be listed (" &
+      err.msg.splitLines()[0].strip() & ")"
 
 proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResult =
   ## Clone `remoteUrl` to the checkout path. CLI/sync.md § "Automatic cloning
@@ -1374,10 +1386,7 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
     if not isEmptyRealDir(target):
       return failed("clone-target-occupied",
         "REFUSED: not cloning into " & target & ": it is occupied by " &
-        (if symlinkExists(target): "a symbolic link (or junction)"
-         elif dirExists(target): "a directory that is not a git checkout"
-         else: "a file") &
-        ", which a clone did not create and will not delete. Nothing was " &
+        occupantOf(target) & ", which a clone did not create and will not delete. Nothing was " &
         "changed. Remedy: move it aside (or into the new checkout once it " &
         "exists), then re-run `repro sync`.")
   # An interrupted clone leaves its staging directory behind, and only that:
@@ -1410,13 +1419,16 @@ proc executeClone(payload: GitVcsPayload; cwd, receiptPath: string): ActionResul
       # The empty directory accepted above. Asked again: something may have
       # been put there while the clone ran, and that is not ours to delete.
       if not isEmptyRealDir(target):
+        let occupant = occupantOf(target)
         discardOwnClone()
-        return "REFUSED: not cloning into " & target & ": it became " &
-          "occupied while the clone ran, and a clone does not delete what it " &
+        return "REFUSED: not cloning into " & target & ": it is now " &
+          occupant & ", and a clone does not delete what it " &
           "did not create. Nothing there was changed. Remedy: move it " &
           "aside, then re-run `repro sync`."
       try:
-        removeDir(target)
+        # Refused by the system itself if something is there by now.
+        if entryExists(target):
+          removeEmptyDirectory(target)
       except OSError as err:
         discardOwnClone()
         return "could not replace the empty directory " & target & ": " &
@@ -2322,6 +2334,32 @@ proc executeMergeFf(payload: GitVcsPayload;
   writeReceipt(receiptPath, receipt)
   succeeded()
 
+const ForceResetInPart* = "it was overwritten in part: "
+  ## Begins the diagnostic of a force reset whose `git reset --hard` ran and
+  ## whose `git clean` did not finish: text for the operator. The report
+  ## decides its line by the reason, not by this text.
+
+const
+  ForceResetTargetNotContainedReason* = "force-reset-target-not-contained"
+    ## Refused before anything ran: the target contains the workspace root,
+    ## or where it lies could not be resolved.
+  ForceResetTargetMissingReason* = "force-reset-target-missing"
+    ## Stopped before anything ran: the target is not a git working tree.
+  ForceResetNoRevisionReason* = "force-reset-no-revision"
+    ## Stopped before anything ran: no revision to reset to.
+  ForceResetNestedCheckoutsUnknownReason* =
+    "force-reset-nested-checkouts-unknown"
+    ## Stopped before anything ran: a directory inside could not be read.
+  ForceResetFailedReason* = "force-reset-failed"
+    ## `git reset --hard` exited non-zero: it may have changed files already.
+  ForceResetCleanNotRunReason* = "force-reset-clean-not-run"
+    ## The tracked files were reset; `git clean` did not run.
+  ForceResetCleanFailedReason* = "force-reset-clean-failed"
+    ## The tracked files were reset; `git clean` failed.
+  ForceResetHeadProbeFailedReason* = "force-reset-head-probe-failed"
+    ## The reset ran, and the clean too except on the workspace root, where
+    ## it is skipped on purpose; the probe of the result failed.
+
 proc executeForceReset(payload: GitVcsPayload;
                        cwd, receiptPath: string): ActionResult =
   ## RA-16 ``--force-sync`` — OVERWRITE a divergent / dirty / locally
@@ -2389,7 +2427,7 @@ proc executeForceReset(payload: GitVcsPayload;
   # would have taken the whole workspace is skipped and the row says so.
   let contained = containmentInWorkspaceRoot(target, cwd, "force-reset")
   if contained.verdict in {cmContainsWorkspaceRoot, cmUnresolvable}:
-    return failed("force-reset-target-not-contained",
+    return failed(ForceResetTargetNotContainedReason,
       "refusing to force-reset: " & contained.fact &
       ", and `git reset --hard` + `git clean -ffdx` there would overwrite " &
       "and delete the workspace from the outside. Nothing was changed. " &
@@ -2404,15 +2442,25 @@ proc executeForceReset(payload: GitVcsPayload;
   # overwrote and deleted a checkout outside the workspace, untracked files
   # included.
   if not hasGitEntry(target):
-    return failed("force-reset-target-missing",
+    return failed(ForceResetTargetMissingReason,
       "force-reset target is not a git working tree: " & target)
   if payload.revision.len == 0:
-    return failed("force-reset-no-revision",
+    return failed(ForceResetNoRevisionReason,
       "force-reset requires a target revision to reset onto")
+  if not targetIsWorkspaceRoot:
+    # Asked before the reset, so that a refusal leaves the tree as it was,
+    # and asked again after it, because the reset changes which directories
+    # the index records as submodules.
+    let before = nestedCheckoutsWithin(payload.binaryPath, target)
+    if before.unread.len > 0:
+      return failed(ForceResetNestedCheckoutsUnknownReason,
+        "force-reset of " & target & " was refused before anything was " &
+          "changed, because " & unreadPathsRefusal(before.unread,
+            "run the command again"))
   let resetRes = runGit(payload,
     ["-C", target, "reset", "--hard", payload.revision])
   if resetRes.exitCode != 0:
-    return failed("force-reset-failed",
+    return failed(ForceResetFailedReason,
       "git reset --hard " & payload.revision & " exited " &
         $resetRes.exitCode & ": " & resetRes.output.trimmed)
   # Remove untracked and ignored leftovers so the overwrite is complete —
@@ -2442,7 +2490,14 @@ proc executeForceReset(payload: GitVcsPayload;
     # not from the manifests, for the reason the rejected exclusion list
     # above was rejected: the planner does not know every checkout that
     # nests here.
-    let nested = nestedCheckoutsWithin(payload.binaryPath, target)
+    let inside = nestedCheckoutsWithin(payload.binaryPath, target)
+    if inside.unread.len > 0:
+      return failed(ForceResetCleanNotRunReason,
+        ForceResetInPart & "`git reset --hard` set its tracked " &
+          "files to " & payload.revision & ", and repro did not run `git clean -ffdx`, because " &
+          unreadPathsRefusal(inside.unread,
+            "run the command again"))
+    let nested = inside.found
     var cleanArgs = @["-C", target, "clean", "-ffdx"]
     for rel in nested:
       cleanArgs.add("-e")
@@ -2453,12 +2508,12 @@ proc executeForceReset(payload: GitVcsPayload;
         "have deleted: " & nested.join(", ") & ". They were not reset."
     let cleanRes = runGit(payload, cleanArgs)
     if cleanRes.exitCode != 0:
-      return failed("force-reset-clean-failed",
-        "git clean -ffdx exited " & $cleanRes.exitCode & ": " &
+      return failed(ForceResetCleanFailedReason,
+        ForceResetInPart & "git clean -ffdx exited " & $cleanRes.exitCode & ": " &
           cleanRes.output.trimmed)
   let headRes = resolveHeadSha(payload, target)
   if not headRes.ok:
-    return failed("force-reset-head-probe-failed", headRes.diagnostic)
+    return failed(ForceResetHeadProbeFailedReason, headRes.diagnostic)
   let receipt = renderForceResetReceipt(payload, headRes.sha)
   writeReceipt(receiptPath, receipt)
   if notice.len > 0:

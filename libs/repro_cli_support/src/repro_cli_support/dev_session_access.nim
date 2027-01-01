@@ -341,18 +341,64 @@ proc originAccepted*(origin, configuredHost: string; port: int): bool =
   let parts = splitHostPort(rest)
   parts.ok and parts.port == $port and hostAccepted(parts.host, configuredHost)
 
+const NoTlsListener = "the control API has no TLS listener yet, so a " &
+  "bind beyond loopback would carry the session token and every request in " &
+  "clear text to anyone on the path"
+
 proc refuseNonLoopbackBind*(bindValue, host: string; allowRemote: bool) =
   ## Raise, before any session state exists, when ``--http`` names a host
-  ## other than a loopback one and the caller did not opt in.
-  if allowRemote or isLoopbackHost(host):
+  ## other than a loopback one, and whenever ``--http-allow-remote`` is
+  ## given: that opt-in is refused until the control API has a TLS listener.
+  ## The name is only a first check; the listener judges the address it
+  ## actually bound (`refuseNonLoopbackBound`).
+  if allowRemote:
+    raise newException(ValueError,
+      "refusing " & AllowRemoteFlag & ": " & NoTlsListener & ". Bind a " &
+      "loopback address (127.0.0.0/8 or ::1) and reach it from elsewhere " &
+      "through an SSH tunnel")
+  if isLoopbackHost(host):
     return
   raise newException(ValueError,
     "refusing --http " & bindValue & ": " &
     (if host.len > 0: host else: "(empty host)") & " is not a loopback " &
-    "address (127.0.0.0/8, ::1 or localhost). A non-loopback bind exposes " &
-    "the session control API to the network, where the session token is " &
-    "the only thing standing between it and anyone who can reach the port; " &
-    "pass " & AllowRemoteFlag & " as well to accept that")
+    "address (127.0.0.0/8, ::1 or localhost), and " & NoTlsListener &
+    " (" & AllowRemoteFlag & " is refused for the same reason)")
+
+proc isLoopbackAddress*(address: string): bool =
+  ## Whether ``address``, a numeric address as the socket reports it after
+  ## the bind, is a loopback one: ``127.0.0.0/8``, ``::1``, or an IPv4
+  ## loopback address mapped into IPv6 (``::ffff:127.x.y.z``). A name is
+  ## never one: only the bound address counts.
+  var a: IpAddress
+  try:
+    a = parseIpAddress(stripBrackets(address))
+  except ValueError:
+    return false
+  case a.family
+  of IpAddressFamily.IPv4:
+    result = a.address_v4[0] == 127
+  of IpAddressFamily.IPv6:
+    if a == parseIpAddress("::1"):
+      return true
+    for i in 0 .. 9:
+      if a.address_v6[i] != 0'u8:
+        return false
+    result = a.address_v6[10] == 0xff'u8 and a.address_v6[11] == 0xff'u8 and
+      a.address_v6[12] == 127'u8
+
+proc refuseNonLoopbackBound*(bindValue, boundAddress: string) =
+  ## Raise when the address the listener actually bound is not a loopback
+  ## one, whatever ``--http`` called it: a ``localhost`` that the resolver
+  ## maps elsewhere is refused here, after the bind and before ``listen``,
+  ## so no connection is ever accepted on it.
+  if isLoopbackAddress(boundAddress):
+    return
+  raise newException(ValueError,
+    "refusing --http " & bindValue & ": it bound " &
+    (if boundAddress.len > 0: boundAddress else: "(an unknown address)") &
+    ", which is not a loopback address (127.0.0.0/8 or ::1), and " &
+    NoTlsListener & ". Name a loopback address itself, not a host name " &
+    "the resolver may map elsewhere")
 
 type ControlWriter* = proc (data: pointer; size: int): int {.closure.}
   ## One write to a control-API connection: the number of bytes accepted,

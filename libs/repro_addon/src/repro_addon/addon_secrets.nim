@@ -107,6 +107,7 @@
 
 import std/[algorithm, os, posix, strutils]
 
+import repro_core/directory_listing
 import repro_infra/profile
 
 import repro_elevation/nofollow_write
@@ -913,7 +914,9 @@ proc retireCurrentKey*(l: SecretsLayout; resealPaths: openArray[string];
   let newPub = peerAuth.derivePublicKey(newKey)
   for p in resealPaths:
     let (present, env) = readEnvelopeFile(l, p)
-    if not present: continue
+    if not present:
+      if entryExists(p): fail("cannot read the sealed envelope " & p)
+      continue
     var opened: OpenedEnvelope
     if openWith(l, oldKey, env, opened).len > 0:
       continue                     # sealed to the next key already
@@ -984,11 +987,13 @@ proc rotateRecipientKey*(l: SecretsLayout): tuple[publicKeyHex: string; created:
 
 proc commitEnvelope*(l: SecretsLayout; source, generationCopy: string;
                      resealPaths: openArray[string]; ledgerPath: string;
-                     seamStateDir = "") =
+                     seamStateDir = ""; retire = true) =
   ## A generation committed having materialised from ``source``: keep a
   ## copy as the generation's own (``generationCopy``); a staged source
   ## becomes the latest envelope; and when only the next key opens it,
-  ## the old key is retired (``retireCurrentKey``). Idempotent.
+  ## the old key is retired (``retireCurrentKey``), unless ``retire`` is
+  ## false: the caller finishes the rotation itself (``finishRotation``).
+  ## Idempotent.
   if source.len > 0:
     let (present, env) = readEnvelopeFile(l, source)
     if present:
@@ -1002,13 +1007,43 @@ proc commitEnvelope*(l: SecretsLayout; source, generationCopy: string;
           fail("cannot promote the staged envelope: " & errText())
         if fsync(dfd) != 0:
           fail("cannot flush " & l.agentDir & ": " & errText())
-      if keyExists(nextRecipientKeyPath(l)):
+      if retire and keyExists(nextRecipientKeyPath(l)):
         let byNext = openEnvelope(l, env).byNextKey
         if byNext:
           var paths = @resealPaths
           if latestEnvelopePath(l) notin paths: paths.add(latestEnvelopePath(l))
           retireCurrentKey(l, paths, ledgerPath, seamStateDir)
   discard reconcileRotation(l, ledgerPath)
+
+proc envelopeCopies*(stateDir: string): seq[string]
+
+proc finishRotation*(l: SecretsLayout; stateDir, currentCopy,
+                     ledgerPath: string; seamStateDir = ""): string =
+  ## Retire the old key (``retireCurrentKey``) when a rotation is due: a next
+  ## key is there and opens the latest envelope or the current generation's
+  ## copy (``currentCopy``). "" when that is done or nothing is due;
+  ## otherwise why it waits: a staged envelope is there for a switch, or the
+  ## generations' copies cannot all be found (one that is not re-sealed
+  ## could not be opened once the old key is gone). Idempotent.
+  if not entryExists(nextRecipientKeyPath(l)): return
+  if entryExists(stagedEnvelopePath(l)):
+    return "a staged envelope waits for a switch"
+  var due = false
+  for path in [latestEnvelopePath(l), currentCopy]:
+    if path.len == 0 or due: continue
+    let (present, env) = readEnvelopeFile(l, path)
+    if not present: continue
+    try: due = openEnvelope(l, env).byNextKey
+    except AddonSecretsFailed as e: result = e.msg
+  if not due: return
+  result = ""
+  var copies: seq[string]
+  try: copies = envelopeCopies(stateDir)
+  except OSError as e:
+    return "the generations' sealed copies cannot all be found (" &
+      e.msg.splitLines().join(" ").strip() & ")"
+  copies.add(latestEnvelopePath(l))
+  retireCurrentKey(l, copies, ledgerPath, seamStateDir)
 
 # ---------------------------------------------------------------------------
 # Materialisation.
@@ -1449,13 +1484,21 @@ proc runDirMtimes*(l: SecretsLayout; service: string): int64 =
       result = max(result, int64(st.st_mtim.tv_sec))
 
 proc envelopeCopies*(stateDir: string): seq[string] =
-  ## Every generation's own envelope copy under ``stateDir``.
+  ## Every generation's own envelope copy under ``stateDir``. Raises
+  ## ``OSError`` when it cannot be known that these are all of them: a
+  ## rotation re-seals them and then retires the key they are sealed to.
   let gens = stateDir / "generations"
-  if not dirExists(gens): return
-  for kind, d in walkDir(gens):
-    if kind != pcDir: continue
-    let p = generationEnvelopePath(d)
-    if fileExists(p) and not symlinkExists(p): result.add(p)
+  if not entryExists(gens): return
+  for entry in listDirectory(gens):
+    case entry.kind
+    of leOther: continue
+    of leUnknown:
+      raise newException(OSError, "cannot tell what " & gens / entry.name &
+        " is: " & entry.reason)
+    of leDirectory: discard
+    let p = generationEnvelopePath(gens / entry.name)
+    if entryExists(p) and fileExists(p) and not symlinkExists(p):
+      result.add(p)
   result.sort()
 
 proc releaseRunDir*(l: SecretsLayout) =

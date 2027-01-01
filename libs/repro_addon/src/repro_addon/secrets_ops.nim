@@ -383,8 +383,13 @@ proc retryPendingSecretsCommit*(stateDir: string; l: SecretsLayout) =
   ## A committed switch whose secrets were not yet kept (its record is still
   ## there and no switch is pending): keep them now. Runs before a tick
   ## stages a new section over the staged path, and in the re-assert.
-  if not hasPendingMarker(stateDir) and readSecretsSource(stateDir).len > 0:
-    commitSecretsOf(stateDir, l, readCurrentGenerationId(stateDir))
+  ## A rotation that waited for a generation's copy is finished here too.
+  if hasPendingMarker(stateDir): return
+  let current = readCurrentGenerationId(stateDir)
+  if readSecretsSource(stateDir).len > 0:
+    commitSecretsOf(stateDir, l, current)
+  else:
+    finishRotationOf(stateDir, l, current)
 
 proc tickApply*(stateDir: string; l: SecretsLayout; m: DeployManifest;
                 apply: proc(o: AddonApplyOptions): AddonApplyResult):
@@ -473,13 +478,14 @@ proc reassertSecrets*(stateDir: string; l: SecretsLayout): SecretsCheck =
   defer:
     if ownLock: releaseApplyLock(stateDir)
   try:
-    if not hasPendingMarker(stateDir) and
-        readSecretsSource(stateDir).len > 0:
-      # A switch committed and did not keep its secrets (it died, or the
-      # copy failed).
+    if not hasPendingMarker(stateDir):
+      let kept = readSecretsSource(stateDir).len == 0
+      # When a switch committed and did not keep its secrets (it died, or the
+      # copy failed), this keeps them; it also finishes a rotation that waits.
       retryPendingSecretsCommit(stateDir, l)
-      result.notes.add("secrets: retried keeping the committed " &
-                       "generation's envelope")
+      if not kept:
+        result.notes.add("secrets: retried keeping the committed " &
+                         "generation's envelope")
     for line in reconcileRotation(l, ledgerCopyPath(stateDir)):
       result.notes.add("secrets: " & line)
     let profile = currentGenerationProfile(stateDir)
@@ -563,9 +569,13 @@ proc bootSecrets*(stateDir: string; l = defaultSecretsLayout()):
 
 proc hostHasSecrets*(l = defaultSecretsLayout()): bool =
   ## Whether this host keeps any sealed envelope (so an apply or a
-  ## re-assert may open one).
-  fileExists(latestEnvelopePath(l)) or fileExists(stagedEnvelopePath(l)) or
-    envelopeCopies(DefaultStateDir).len > 0
+  ## re-assert may open one). For root it is true as well when the
+  ## generations' copies cannot be listed: there may be one. Another account
+  ## is kept out of the state directory by its mode and opens none.
+  if fileExists(latestEnvelopePath(l)) or fileExists(stagedEnvelopePath(l)):
+    return true
+  try: envelopeCopies(DefaultStateDir).len > 0
+  except OSError: geteuid() == 0
 
 proc reexecInNoSwapScope*(): int =
   ## Re-run this very command (same executable, same arguments, same stdin)

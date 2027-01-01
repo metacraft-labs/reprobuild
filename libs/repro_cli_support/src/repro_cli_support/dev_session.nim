@@ -80,7 +80,8 @@ type
       ## AF_UNIX socket in the per-user endpoint directory on POSIX,
       ## ``127.0.0.1:0`` on Windows (``dev_session_access``).
     httpAllowRemote*: bool
-      ## ``--http-allow-remote``: admit a non-loopback ``httpBind`` host.
+      ## ``--http-allow-remote``: refused until the control API has a TLS
+      ## listener; carried so the listener refuses it too.
     debounceMs*: int
 
   DevSessionHttpConfig* = object
@@ -93,7 +94,7 @@ type
       ## ``DevSessionSupervisorConfig.httpBind``.
     port*: int
     allowRemote*: bool
-      ## Admit a non-loopback ``host``. The listener checks it again, so a
+      ## ``--http-allow-remote``, refused here as on the command line, so a
       ## caller that skipped the CLI's refusal still cannot expose the API.
 
   DevSessionControlClient* = object
@@ -3907,7 +3908,7 @@ proc runDevSessionHttpServer*(config: DevSessionHttpConfig): int =
   # loopback TCP port on Windows.
   let unixTransport = config.host.len == 0 and defined(posix)
   let host = if config.host.len > 0: config.host else: "127.0.0.1"
-  if config.host.len > 0:
+  if config.host.len > 0 or config.allowRemote:
     refuseNonLoopbackBind(config.host & ":" & $config.port, config.host,
       config.allowRemote)
   let parent = openSessionParent(config.parentPid)
@@ -3944,6 +3945,11 @@ proc runDevSessionHttpServer*(config: DevSessionHttpConfig): int =
     server.setSockOpt(OptReuseAddr, true)
     server.bindAddr(Port(config.port), host)
   defer: server.close()
+  if not unixTransport:
+    # Judged by the address bound, not by the name asked for, and before
+    # listen(), so nothing is accepted on a non-loopback address.
+    refuseNonLoopbackBound(host & ":" & $config.port,
+      server.getLocalAddr()[0])
   server.listen()
   if not unixTransport:
     let local = server.getLocalAddr()

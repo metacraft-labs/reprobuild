@@ -21,12 +21,29 @@
 ##   4. ``test_ra9_remove_dry_run_previews_per_repo_effect_no_mutation``
 ##      ``--dry-run`` enumerates the per-repo effect and mutates nothing.
 ##
+##   5. ``test_ra9_remove_refuses_whatever_the_deletion_gate_names``
+##      A clean working tree is not enough: an unpushed commit on a branch, a
+##      commit only at a detached HEAD, one kept only by a recovery ref, a
+##      stash entry, a new file that the checkout's settings hide, a linked
+##      worktree with a new file, a ``.git`` that git cannot read or that is no repository, and a directory that is no
+##      checkout. Each is refused with exit 2 and left whole.
+##   6. ``test_ra9_remove_with_force_deletes_what_the_gate_names``
+##      The same states with ``--force``.
+##   7. ``test_ra9_remove_goes_on_once_the_work_is_published``
+##      The control: pushed, or the stash dropped, no ``--force`` is needed.
+##
+##   8. ``test_ra9_remove_refuses_a_checkout_behind_a_link``
+##      The checkout path, or a directory on its way, is a link to another
+##      directory of the workspace: refused, also with ``--force``, and the
+##      declaration stays.
+##
 ## Skip rule: ``git`` missing on PATH (same convention as the M9–M16 and
 ## RA suites).
 
 import std/[json, os, osproc, strutils, tempfiles, unittest]
 
 import repro_test_support
+import repro_test_support/reasoned_skip
 import repro_workspace_manifests
 
 proc q(value: string): string = quoteShell(value)
@@ -153,6 +170,66 @@ proc invokeRemove(fx: Fixture; extra: seq[string]): tuple[code: int; output: str
   parts.add("--workspace-root=" & q(fx.workspaceRoot))
   runCmd(parts.join(" "))
 
+type HeldWork = enum
+  ## What a checkout can hold that its remote does not.
+  hwUnpushedCommit = "1 unpushed commit(s)"
+  hwDetachedCommit = "1 commit(s) reachable only from the detached HEAD"
+  hwRecoveryRef = "1 commit(s) under a recovery ref and on no remote"
+  hwStash = "1 stash entr(ies)"
+  hwHiddenNewFile = "1 uncommitted change(s)"
+  hwLinkedWorktree = " 1 uncommitted change(s)"
+  hwUnreadableGit = "git cannot read its `.git`"
+  hwNoRepository = "its `.git` is not a repository"
+  hwNoCheckout = "not a git checkout, and not empty"
+
+proc plant(gitBin: string; fx: Fixture; held: HeldWork): string =
+  ## Bring ``lib-b`` into the state ``held``. Returns a file whose survival
+  ## shows that the tree was not deleted.
+  let repo = fx.workspaceRoot / "lib-b"
+  proc git(args: string): string {.discardable.} =
+    requireGit(q(gitBin) & " -C " & q(repo) & " " & args)
+  proc commitOne() =
+    writeFile(repo / "work.txt", "work that exists only here\n")
+    git("add work.txt")
+    git("commit -m local-only")
+  result = repo / "README.md"
+  case held
+  of hwUnpushedCommit: commitOne()
+  of hwDetachedCommit:
+    git("checkout --detach")
+    commitOne()
+  of hwRecoveryRef:
+    commitOne()
+    git("update-ref refs/repro/pre-pull/main/kept HEAD")
+    git("reset --hard origin/main")
+  of hwStash:
+    writeFile(repo / "README.md", "an edit to put away\n")
+    git("stash push")
+  of hwHiddenNewFile:
+    git("config status.showUntrackedFiles no")
+    result = repo / "work.txt"
+    writeFile(result, "a new file\n")
+  of hwLinkedWorktree:
+    removeDir(repo)
+    discard requireGit(q(gitBin) & " -C " & q(fx.workspaceRoot / "lib-a") &
+      " worktree add --detach " & q(repo))
+    result = repo / "work.txt"
+    writeFile(result, "a new file\n")
+  of hwUnreadableGit:
+    removeDir(repo / ".git")
+    writeFile(repo / ".git", "gitdir: " & fx.scratch / "gone" & "\n")
+  of hwNoRepository:
+    # Git then answers for the repository around it, which ignores ``lib-b``.
+    removeDir(repo / ".git")
+    createDir(repo / ".git")
+    discard requireGit(q(gitBin) & " init -b main " & q(fx.workspaceRoot))
+    writeFile(fx.workspaceRoot / ".gitignore", "*\n")
+  of hwNoCheckout: removeDir(repo / ".git")
+  if held in {hwUnpushedCommit, hwDetachedCommit, hwRecoveryRef, hwStash,
+              hwHiddenNewFile}:
+    # The premise: the working tree itself is clean.
+    check git("status --porcelain").strip().len == 0
+
 proc projectStillIncludes(fx: Fixture; fragment: string): bool =
   readFile(fx.projectFile).contains(fragment)
 
@@ -231,6 +308,98 @@ suite "RA-9 — repro ws remove destructive-command safety":
       check not dirExists(cleanRepo)
       check not projectStillIncludes(fx, "repos/lib-b.toml")
       check projectStillIncludes(fx, "repos/lib-a.toml")
+
+  test "test_ra9_remove_refuses_whatever_the_deletion_gate_names":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      for held in HeldWork:
+        let fx = setupFixture(gitBin, "gate")
+        defer: removeDir(fx.scratch)
+        let sign = plant(gitBin, fx, held)
+        let content = readFile(sign)
+
+        let res = invokeRemove(fx, @["lib-b"])
+        checkpoint($held & ", output: " & res.output)
+        check fileExists(sign)
+        check fileExists(sign) and readFile(sign) == content
+        check res.code == 2
+        check res.output.contains("--force")
+        check res.output.contains($held)
+        if held == hwDetachedCommit:
+          check res.output.contains("(detached at ")
+        check projectStillIncludes(fx, "repos/lib-b.toml")
+
+  test "test_ra9_remove_with_force_deletes_what_the_gate_names":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      for held in HeldWork:
+        let fx = setupFixture(gitBin, "gate-force")
+        defer: removeDir(fx.scratch)
+        discard plant(gitBin, fx, held)
+
+        let res = invokeRemove(fx, @["lib-b", "--force"])
+        checkpoint($held & ", output: " & res.output)
+        check res.code == 0
+        # What is lost is named even then.
+        check res.output.contains($held)
+        check not dirExists(fx.workspaceRoot / "lib-b")
+        check not projectStillIncludes(fx, "repos/lib-b.toml")
+        check dirExists(fx.workspaceRoot / "lib-a")
+
+  test "test_ra9_remove_goes_on_once_the_work_is_published":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      for held in [hwUnpushedCommit, hwDetachedCommit, hwRecoveryRef,
+                   hwStash]:
+        let fx = setupFixture(gitBin, "gate-published")
+        defer: removeDir(fx.scratch)
+        discard plant(gitBin, fx, held)
+        let repo = fx.workspaceRoot / "lib-b"
+        discard requireGit(q(gitBin) & " -C " & q(repo) & " " &
+          (case held
+           of hwStash: "stash drop"
+           of hwRecoveryRef:
+             "push origin refs/repro/pre-pull/main/kept:refs/heads/published"
+           else: "push origin HEAD:refs/heads/published"))
+
+        let res = invokeRemove(fx, @["lib-b"])
+        checkpoint($held & ", output: " & res.output)
+        check res.code == 0
+        check not dirExists(repo)
+        check not projectStillIncludes(fx, "repos/lib-b.toml")
+
+  test "test_ra9_remove_refuses_a_checkout_behind_a_link":
+    let gitBin = findExe("git")
+    if gitBin.len == 0:
+      skip("git is not on PATH")
+    else:
+      for onTheWay in [false, true]:
+        let fx = setupFixture(gitBin, "link")
+        defer: removeDir(fx.scratch)
+        let kept = fx.workspaceRoot / "kept"
+        createDir(kept)
+        moveDir(fx.workspaceRoot / "lib-b", kept / "lib-b")
+        if onTheWay:
+          createSymlink(kept, fx.workspaceRoot / "way")
+          let fragment = fx.workspaceRoot / "repos" / "lib-b.toml"
+          writeFile(fragment, readFile(fragment).replace("path = \"lib-b\"",
+            "path = \"way/lib-b\""))
+        else:
+          createSymlink(kept / "lib-b", fx.workspaceRoot / "lib-b")
+
+        let res = invokeRemove(fx, @["lib-b", "--force"])
+        checkpoint("on the way: " & $onTheWay & ", output: " & res.output)
+        check fileExists(kept / "lib-b" / "README.md")
+        check dirExists(kept / "lib-b" / ".git")
+        check projectStillIncludes(fx, "repos/lib-b.toml")
+        check res.output.contains("link")
+        check res.code == 1
 
   test "test_ra9_remove_dry_run_previews_per_repo_effect_no_mutation":
     let gitBin = findExe("git")

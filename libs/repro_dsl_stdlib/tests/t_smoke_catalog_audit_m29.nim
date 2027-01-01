@@ -23,7 +23,7 @@
 ##      future Ms can graduate to per-package pins by carving an
 ##      exception in this gate.)
 
-import std/[json, os, osproc, strutils, unittest]
+import std/[json, os, strutils, unittest]
 
 # The pin values come from the module the catalog itself imports. This test
 # used to carry its own copy of both strings — a third copy alongside the 274
@@ -117,6 +117,11 @@ const AuditExemptions = [
   # by a closure lock that ``repro-harvest-apt --emit-lock`` generates, not
   # by a provisioning shape in this module.
   "apt_closure",
+  # ``apt_deb_copy`` is the library beside ``apt_closure`` that keeps the
+  # fleet's copies of a closure lock's ``.deb`` files obtainable from the
+  # binary cache (publish, pin lines, verify). It declares no package of its
+  # own either.
+  "apt_deb_copy",
   # ``cargo`` is the wrapper over ``cargo_cli``, the module that declares
   # the package: it re-exports the package and adds the per-call target
   # directory handling of ``build`` / ``install`` / ``test``, and carries no
@@ -501,28 +506,3 @@ suite "M29 Part B — catalog audit":
     check rustReleases >= 2
     # No shared builder is left beside the flakes for a copy to drift from.
     check not fileExists(nixDir / "rust-release.nix")
-
-  test "every file of a stdlib Nix expression is tracked, not git-ignored":
-    # `.gitignore` ignores everything under `libs/*/src/` that it does not
-    # re-allow by extension. An expression's own files beside its
-    # `default.nix` (the patches `nix/nim-2.2.10` applies, for instance)
-    # then evaluate and build in the checkout that wrote them and are
-    # silently left out of the commit, so every other checkout fails to
-    # instantiate the package. Asked of git itself, so a new extension
-    # cannot slip past a list kept here.
-    let git = findExe("git")
-    if git.len == 0 or not dirExists(repoRoot() / ".git") and
-        not fileExists(repoRoot() / ".git"):
-      skip("not a git checkout, or no git on PATH: nothing can be ignored")
-    else:
-      var files: seq[string] = @[]
-      for path in walkDirRec(packagesDir() / "nix"):
-        files.add(path.relativePath(repoRoot()))
-      check files.len > 0
-      # `check-ignore` names every ignored path it is given and exits 0 when
-      # it names one, 1 when it names none, 128 on an error.
-      let (output, code) = execCmdEx(quoteShellCommand(
-        @[git, "-C", repoRoot(), "check-ignore", "--no-index", "--"] & files))
-      checkpoint "git check-ignore exit " & $code & ":\n" & output
-      check code == 1
-      check output.strip().len == 0

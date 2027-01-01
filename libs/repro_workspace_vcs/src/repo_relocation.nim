@@ -69,6 +69,7 @@ import std/[algorithm, os, sets, strutils, times]
 when defined(posix):
   import std/posix
 import git_tool
+import repro_core/directory_listing
 import repro_core/remedy_words
 
 proc cRename(oldname, newname: cstring): cint
@@ -299,16 +300,22 @@ proc isGitCheckout*(probe: RelocationGitProbe; dir: string): bool =
   except ValueError, OSError:
     false
 
-proc directoryIsEmpty*(dir: string): bool =
-  ## True when `dir` holds no entries at all. Used only to tell "nothing is
-  ## there" apart from "something the tool could not identify", which are
-  ## different notices.
+type
+  DirectoryContents* = enum
+    dcEmpty
+    dcOccupied
+    dcUnreadable    ## it could not be listed: nothing is known about it
+
+proc directoryContents*(dir: string):
+    tuple[state: DirectoryContents; reason: string] =
+  ## Whether `dir` holds any entry. `reason` says why it could not be listed.
+  ## "Nothing is there", "something is there" and "it could not be asked" are
+  ## different notices, and only the first lets a move use the directory.
   try:
-    for _ in walkDir(dir):
-      return false
-  except OSError:
-    return false
-  true
+    if listDirectory(dir).len == 0: (dcEmpty, "")
+    else: (dcOccupied, "")
+  except OSError as err:
+    (dcUnreadable, err.msg.splitLines()[0].strip())
 
 proc captureCheckoutState*(probe: RelocationGitProbe;
                            dir: string): CheckoutCapture =
@@ -930,8 +937,9 @@ proc copyTreeInto(source, destination: string)
   ## A directory's own mode is applied AFTER its contents, so a read-only
   ## directory can still be filled.
   createDir(destination)
-  for _, path in walkDir(source, skipSpecial = false):
-    let target = destination / path.extractFilename
+  for entry in listDirectory(source):
+    let path = source / entry.name
+    let target = destination / entry.name
     case treeEntryKind(path)
     of tekDirectory:
       copyTreeInto(path, target)
@@ -970,8 +978,10 @@ proc grantOwnerAccessToDirectories(dir: string) =
   ## permission, without following symlinks. `copyTreeInto` applies a
   ## directory's own mode only after its contents, so a read-only directory it
   ## completed before failing would otherwise stop `removeDir` half-way and
-  ## leave a partial checkout at the declared path. Only ever called on the
-  ## destination this module just created, never on the source.
+  ## leave a partial checkout at the declared path. Only ever called on a
+  ## destination that `relocateCheckout` made in the same call
+  ## (`claimDestination`), never on the source and never on a directory that
+  ## was there before.
   when defined(posix):
     try:
       if treeEntryKind(dir) != tekDirectory:
@@ -979,6 +989,8 @@ proc grantOwnerAccessToDirectories(dir: string) =
       let mode = entryMode(dir)
       if (mode and 0o700) != 0o700:
         setEntryMode(dir, mode or 0o700)
+      # silent-walk-ok: what it misses keeps its mode, and `removeDir` then
+      # stops at it.
       for _, path in walkDir(dir, skipSpecial = false):
         if treeEntryKind(path) == tekDirectory:
           grantOwnerAccessToDirectories(path)
@@ -988,8 +1000,8 @@ proc grantOwnerAccessToDirectories(dir: string) =
     discard
 
 proc sortedEntryNames(dir: string): seq[string] {.raises: [OSError].} =
-  for _, path in walkDir(dir, relative = true, skipSpecial = false):
-    result.add(path)
+  for entry in listDirectory(dir):
+    result.add(entry.name)
   result.sort()
 
 proc sameFileContent(a, b: string): bool {.raises: [IOError].} =
@@ -1141,6 +1153,33 @@ proc retainedSourcePath*(source: string; stamp: DateTime): string =
     result = base & "-" & $counter
     inc counter
 
+proc claimDestination(destination: string):
+    tuple[made: bool; refusal: string] =
+  ## Make the directory a copy goes into. `made` is true only when this call
+  ## made it: `mkdir` itself says so, in the step that makes it. One that was
+  ## there before may be used when it is certainly empty, and is not `made`;
+  ## otherwise `refusal` says why nothing may be copied into it.
+  if symlinkExists(destination):
+    return (false, "'" & destination & "' is a symbolic link")
+  try:
+    result.made = not existsOrCreateDir(destination)
+  except IOError:
+    return (false, "'" & destination & "' is there and is no directory")
+  except CatchableError as err:
+    return (false, "'" & destination & "' could not be made: " &
+      err.msg.splitLines()[0].strip())
+  if result.made:
+    return
+  let contents = directoryContents(destination)
+  case contents.state
+  of dcEmpty:
+    discard
+  of dcOccupied:
+    result.refusal = "'" & destination & "' holds something already"
+  of dcUnreadable:
+    result.refusal = "'" & destination & "' could not be listed (" &
+      contents.reason & "), so it may hold something"
+
 proc relocateCheckout*(probe: RelocationGitProbe;
                        source, destination: string;
                        before: CheckoutCapture): RelocationMoveResult =
@@ -1192,6 +1231,12 @@ proc relocateCheckout*(probe: RelocationGitProbe;
         "): a copy that cannot be VERIFIED must not be followed by deleting " &
         "the source")
 
+  let claimed = claimDestination(destination)
+  if claimed.refusal.len > 0:
+    return RelocationMoveResult(ok: false,
+      diagnostic: "rename failed (" & renameDiagnostic &
+        ") and nothing was copied: " & claimed.refusal)
+
   let copied = copyTreeVerbatim(source, destination)
   if not copied.ok:
     # Nothing is half-moved: the source is untouched, and whatever the copy
@@ -1199,10 +1244,15 @@ proc relocateCheckout*(probe: RelocationGitProbe;
     # destination and mistake it for an occupied one. The copy's read-only
     # directories are made writable first, or the removal stops at the first
     # one. If the removal still fails, the report says a partial copy is
-    # there rather than letting it pass as nothing.
+    # there rather than letting it pass as nothing. A destination that was
+    # there before is not this move's to remove, so the partial copy stays in
+    # it and the report says that too.
     var leftover = ""
     try:
-      if dirExists(destination):
+      if not claimed.made:
+        leftover = "; '" & destination & "' was there before and was not " &
+          "removed: empty it of what the copy wrote before re-running"
+      elif dirExists(destination):
         grantOwnerAccessToDirectories(destination)
         removeDir(destination)
     except CatchableError as err:

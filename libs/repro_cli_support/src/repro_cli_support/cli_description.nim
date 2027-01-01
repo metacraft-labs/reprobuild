@@ -170,8 +170,8 @@ proc devSessionStartFlags(): NimNode {.compileTime.} =
       help = "Serve the control API over TCP at `HOST:PORT` (default: a " &
         "Unix-domain socket on POSIX, `127.0.0.1:0` on Windows)"
     boolFlag httpAllowRemote is bool,
-      help = "Permit a non-loopback `--http` host; the session token is " &
-        "then the only barrier"
+      help = "Refused: the control API has no TLS listener yet, so it " &
+        "listens on loopback only"
     flag readyTimeout is Option[int],
       help = "Wait at most this many milliseconds for the session to come " &
         "up (default: derived from the services' readiness timeouts; " &
@@ -2227,7 +2227,7 @@ proc devSessionSupervisorParams(): NimNode {.compileTime.} =
     flag debounceMs is int, default = 250,
       help = "How long a change waits for the next one, in milliseconds"
     boolFlag httpAllowRemote is bool,
-      help = "Let the control API listen beyond loopback"
+      help = "Refused until the control API has a TLS listener"
     boolFlag foreground is bool, help = "Stay attached to the caller"
 
 proc devSessionHttpParams(): NimNode {.compileTime.} =
@@ -2240,7 +2240,8 @@ proc devSessionHttpParams(): NimNode {.compileTime.} =
     flag sessionDir is string, help = "The session's directory"
     flag host is string, help = "The address to listen on"
     flag port is int, help = "The port to listen on (0: any)"
-    boolFlag httpAllowRemote is bool, help = "Listen beyond loopback"
+    boolFlag httpAllowRemote is bool,
+      help = "Refused until the control API has a TLS listener"
 
 proc cmakeRegenerateParams(): NimNode {.compileTime.} =
   ## The CMake regeneration edge's child.

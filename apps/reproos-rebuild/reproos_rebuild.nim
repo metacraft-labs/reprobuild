@@ -304,7 +304,9 @@ proc switchAdvice(purpose, stateDir: string; generation: int): string =
   ## How to stage ``generation`` for the next boot, and whether that works.
   result = purpose & ", run '" & ToolName & " switch " & $generation &
     " --force-reboot' and reboot."
-  if unbootableEntries(enumerateGenerations(stateDir)).len > 0:
+  let refused = try: unbootableEntries(enumerateGenerations(stateDir)).len > 0
+                except OSError, IOError: false   # the command itself will say
+  if refused:
     result.add " That is refused while a recorded generation has no real " &
       "kernel and initramfs, as now."
 
@@ -312,6 +314,14 @@ proc dropAdvice(confirmed: int): string =
   ## How to undo a staging. Without a confirmed generation there is no way.
   if confirmed > 0:
     result = " To drop it, run '" & ToolName & " switch " & $confirmed & "'."
+
+proc dropAdviceFor(stateDir: string): string =
+  ## ``dropAdvice`` for what is confirmed in ``stateDir``; nothing when that
+  ## cannot be read.
+  try:
+    result = dropAdvice(readCurrentGeneration(stateDir))
+  except OSError, IOError:
+    result = ""
 
 proc cmdApply(args: ParsedArgs): int =
   let cp = resolveConfigPath(args)
@@ -341,6 +351,8 @@ proc cmdApply(args: ParsedArgs): int =
         echo "It is neither confirmed nor staged. " &
           switchAdvice("To boot it", ctx.options.stateDir, s.number)
     return 0
+  # The boot menu is made from all of them; ask before anything is recorded.
+  discard enumerateGenerations(ctx.options.stateDir)
   let diff = planTransitions(ctx.previousManifest, cfg)
   echo "Planned transitions:"
   echo renderDiff(diff)
@@ -387,10 +399,10 @@ proc cmdApply(args: ParsedArgs): int =
       let unread = unreadMenuWarning(grubCfgPath,
         recorded.manifest.generationNumber)
       if unread.len > 0: stderr.writeLine ToolName & ": " & unread
-  except OSError as e:
+  except OSError, IOError:
     stderr.writeLine ToolName &
       ": warning: could not write grub.cfg at " & grubCfgPath &
-      ": " & e.msg
+      ": " & getCurrentExceptionMsg()
   0
 
 proc cmdPlan(args: ParsedArgs): int =
@@ -440,7 +452,7 @@ proc cmdConfirm(args: ParsedArgs): int =
     switchAdvice("To try it again", resolveStateDirFor(args),
       outcome.generationNumber)
   template drop: string =
-    dropAdvice(readCurrentGeneration(resolveStateDirFor(args)))
+    dropAdviceFor(resolveStateDirFor(args))
   case outcome.kind
   of ckPromoted:
     echo "confirmed generation " & staged
@@ -696,5 +708,17 @@ proc dispatch(): int =
     stderr.writeLine Usage
     return 2
 
+proc run(): int =
+  ## ``dispatch``; what could not be read or written ends a command with 4.
+  try: dispatch()
+  except ELockTimeout as e:   # an IOError: the lock of the whole host
+    stderr.writeLine ToolName & ": " & e.msg
+    6
+  except OSError, IOError:
+    # The system's errors have a second line.
+    stderr.writeLine ToolName & ": " &
+      getCurrentExceptionMsg().strip().splitLines().join("; ")
+    4
+
 when isMainModule:
-  quit dispatch()
+  quit run()

@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25747,
-      "suite": 5964
+      "case": 25827,
+      "suite": 5972
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30625,
+      "nim-unittest": 30713,
       "python-pytest": 7,
       "python-unittest": 1076
     },
-    "itemsTotal": 31711,
+    "itemsTotal": 31799,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -587,22 +587,22 @@
     }
   ],
   "reconciliation": {
-    "caseCoveragePercent": 98.29,
-    "caseItemsInCatalog": 25747,
-    "casesAddressableThroughTheSurface": 24371,
+    "caseCoveragePercent": 98.3,
+    "caseItemsInCatalog": 25827,
+    "casesAddressableThroughTheSurface": 24452,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25711,
+    "distinctCaseIdentities": 25791,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3775,
-      "compared": 3786,
+      "agree": 3782,
+      "compared": 3793,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3786,
+    "sourcesAddressableThroughTheSurface": 3793,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3794,
-    "trackedStaticCaseCount": 24795
+    "trackedNimSuiteSources": 3801,
+    "trackedStaticCaseCount": 24875
   },
   "schemaVersion": 2,
   "surface": {
@@ -1094,6 +1094,7 @@
     "libs/repro_cli_support/tests/t_sub_tool_link_channels.nim",
     "libs/repro_cli_support/tests/t_system_rollback_accept_booting.nim",
     "libs/repro_cli_support/tests/t_test_counts_line.nim",
+    "libs/repro_cli_support/tests/t_the_control_api_listens_only_on_a_bound_loopback_address.nim",
     "libs/repro_cli_support/tests/t_the_lock_writers_move_the_companion_solve_files.nim",
     "libs/repro_cli_support/tests/t_trust_profiles_and_pinned_host_keys.nim",
     "libs/repro_cli_support/tests/t_unasked_commands_take_pins_only_from_an_allowed_project.nim",
@@ -1161,6 +1162,7 @@
     "libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim",
     "libs/repro_core/tests/t_canonical_work_dir.nim",
     "libs/repro_core/tests/t_deps_refresh_check.nim",
+    "libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim",
     "libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim",
     "libs/repro_core/tests/t_engine_build_info.nim",
     "libs/repro_core/tests/t_exit_status_is_not_narrowed.nim",
@@ -1209,6 +1211,7 @@
     "libs/repro_daemon_core/tests/t_daemon_image_path.nim",
     "libs/repro_daemon_core/tests/t_daemon_launchd_label.nim",
     "libs/repro_daemon_core/tests/t_daemon_lease_reaper_hung_sweep.nim",
+    "libs/repro_daemon_core/tests/t_daemon_lists_only_allowed_projects.nim",
     "libs/repro_daemon_core/tests/t_daemon_log_is_bounded_by_rotation.nim",
     "libs/repro_daemon_core/tests/t_daemon_missing_feature_diagnostic.nim",
     "libs/repro_daemon_core/tests/t_daemon_missing_feature_refusal.nim",
@@ -1359,6 +1362,7 @@
     "libs/repro_dsl_stdlib/tests/t_solver_inputs_canonical_under_random_permutations.nim",
     "libs/repro_dsl_stdlib/tests/t_solver_inputs_render_order_independent.nim",
     "libs/repro_dsl_stdlib/tests/t_state_dependent_peak_actions.nim",
+    "libs/repro_dsl_stdlib/tests/t_stdlib_nix_expression_files_are_tracked.nim",
     "libs/repro_dsl_stdlib/tests/t_tarball_archive_detail_fields.nim",
     "libs/repro_dsl_stdlib/tests/t_target_refuses_a_constructor_that_does_not_thread_it.nim",
     "libs/repro_dsl_stdlib/tests/t_tool_input_check_policies.nim",
@@ -2166,6 +2170,7 @@
     "libs/repro_workspace_snapshot/tests/t_workspace_snapshot_export_and_materialize.nim",
     "libs/repro_workspace_vcs/tests/t_clone_integrity_reads_and_rewrites_a_stale_multi_pack_index.nim",
     "libs/repro_workspace_vcs/tests/t_lock_fetch_url_is_canonical.nim",
+    "libs/repro_workspace_vcs/tests/t_nested_checkouts_name_what_could_not_be_read.nim",
     "libs/repro_workspace_vcs/tests/t_published_detached_sibling_at_ancestor.nim",
     "libs/repro_workspace_vcs/tests/t_shared_bare_refresh_advances_refs_and_wiring_compares_paths.nim",
     "libs/repro_workspace_vcs/tests/t_workspace_sibling_ignore_set.nim",
@@ -3057,6 +3062,7 @@
     "tests/integration/t_daemon_hosted_build_runs_under_the_callers_cgroup.nim",
     "tests/integration/t_daemon_idle_does_not_reread_its_image.nim",
     "tests/integration/t_daemon_listener_and_lease_egress_surface.nim",
+    "tests/integration/t_daemon_lists_only_allowed_recipes.nim",
     "tests/integration/t_daemon_parent_prewarm_e2e.nim",
     "tests/integration/t_daemon_peer_cache_survives_cli_exit.nim",
     "tests/integration/t_dangling_symlink_in_observed_directory_does_not_abort.nim",
@@ -4169,6 +4175,7 @@
     "tests/unit/t_false_declares_absence.nim",
     "tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim",
     "tests/unit/t_flake_lock_names_no_private_input.nim",
+    "tests/unit/t_force_reset_report_says_what_the_reset_did.nim",
     "tests/unit/t_fragment_beats_profile_beats_default_profile.nim",
     "tests/unit/t_fribidi_dev_stub.nim",
     "tests/unit/t_from_source_cabal_recognition.nim",
@@ -4429,7 +4436,7 @@
     },
     {
       "detail": "declares no literal suite/test of its own; any cases it contributes are declared in the modules it imports, which are discovered separately under their own identities",
-      "inventoryStaticCaseCount": 115,
+      "inventoryStaticCaseCount": 114,
       "reason": "declares-no-cases-of-its-own",
       "source": "tests/bundles/bundle_repro_dsl_stdlib_catalogs_pure_unit.nim"
     },
