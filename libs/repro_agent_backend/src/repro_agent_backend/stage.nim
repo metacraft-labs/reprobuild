@@ -70,6 +70,10 @@ method switchTo*(d: GenerationDriver; change: StagedChange): string {.base.} =
   ## Make current a generation that uses `change.prefixPath` for
   ## `change.package`; return its id.
   raise newException(StageError, "this host has no generation driver")
+method uses*(d: GenerationDriver; package, prefixPath: string): bool {.base.} =
+  ## Whether the current generation runs `package` from `prefixPath`. Asked
+  ## after a crash, when the id `switchTo` would have returned is not known.
+  raise newException(StageError, "this host has no generation driver")
 method rollbackTo*(d: GenerationDriver; generation: string) {.base.} =
   raise newException(StageError, "this host has no generation driver")
 method launcherDir*(d: GenerationDriver): string {.base.} =

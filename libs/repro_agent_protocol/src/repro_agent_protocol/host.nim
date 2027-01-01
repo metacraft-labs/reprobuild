@@ -60,6 +60,18 @@ type
       ## The running operation passed its commit point: a cancellation is
       ## now `too-late`.
     pump: Pump
+    earlier*: string
+      ## What `commit` or `progress` saved for an earlier operation that has
+      ## not come to its end, "" for none.
+    keep: proc (recovery: string; required: bool) {.gcsafe.}
+      ## Saves what a later host needs to finish the running operation, ""
+      ## for nothing. When it cannot be saved and is `required`, it refuses.
+
+  Unfinished = object
+    ## An operation past its commit point whose end is not known: what the
+    ## backend needs to finish it, and what its audit record names.
+    sessionId, planId, kind: string
+    recovery: string ## the backend's own, opaque to the host; "" for none
 
   OperationCancelled* = object of CatchableError
     ## Raised by `checkpoint` users and `commit` when the executing plan
@@ -155,6 +167,8 @@ type
     executing: Execution
       ## The one plan executing on this host, nil when none is. Execution
       ## is serialised host-wide: a second `execute` refuses `busy`.
+    unfinished: Unfinished
+      ## Persisted, so that the next host can finish it.
 
   Connection* = ref object
     ## One accepted socket connection. `channel` is fixed by which socket
@@ -237,6 +251,13 @@ method generation*(b: Backend; ws: Workspace; op: Operation): OpResult {.base.} 
   ## Stage, activate or roll back. `ws.id` is empty for activate and
   ## rollback, whose target is a generation id.
   OpResult(status: osFailed, detail: "generations are not supported")
+method recover*(b: Backend; recovery: string;
+                progress: proc (recovery: string)): string {.base.} =
+  ## Finish the operation a host that ended left past its commit point,
+  ## from what the backend gave to `commit` or `progress`. Returns what
+  ## became of it, for the audit log. Raises when it could not be finished:
+  ## the next start then tries again, with what `progress` saved last.
+  raise newException(OSError, "this backend finishes no operation")
 method remix*(b: Backend; ws: Workspace; op: Operation): OpResult {.base.} =
   OpResult(status: osFailed, detail: "remix is not supported")
 
@@ -263,18 +284,37 @@ proc raiseCancelled*(b: Backend) {.noreturn.} =
   raise newException(OperationCancelled,
     if b.execution.isNil: "cancelled" else: b.execution.cancelledBy)
 
-proc commit*(b: Backend) =
+proc commit*(b: Backend; recovery = "") =
   ## Cross the running operation's commit point: the step after which the
   ## operation completes or rolls back but is never abandoned (for
   ## `generation.activate`, the switch of the active generation). Raises
   ## `OperationCancelled` when a cancellation came first, so nothing was
   ## committed; afterwards every cancellation is answered `too-late`.
+  ##
+  ## `recovery` is what `recover` needs to finish the operation if this host
+  ## ends before the backend calls `settled`. It is saved first; when that
+  ## fails the operation is refused and nothing was committed.
   let e = b.execution
   if e.isNil:
     return
   if e.cancelledBy.len > 0:
     b.raiseCancelled()
+  if recovery.len > 0 and not e.keep.isNil:
+    e.keep(recovery, required = true)
   e.committed = true
+
+proc progress*(b: Backend; recovery: string) =
+  ## Replace what `commit` saved by what is known now. The operation is
+  ## past its commit point and goes on: what cannot be written now is
+  ## written with the next change of the state.
+  let e = b.execution
+  if not e.isNil and not e.keep.isNil:
+    e.keep(recovery, required = false)
+
+proc settled*(b: Backend) =
+  ## The operation came to its end, completed or taken back: a later host
+  ## has nothing to finish.
+  b.progress("")
 
 # ---------------------------------------------------------------------
 # Construction and helpers.
@@ -320,7 +360,11 @@ proc encodeState(h: Host): seq[byte] =
   encodeDeterministic(cMap([tp("version", cUInt(StateVersion)),
     tp("sessions", cArray(sessions)),
     tp("workspaces", cArray(workspaces)), tp("intents", cArray(intents)),
-    tp("admitted", cArray(admitted)), tp("counter", cUInt(uint64(h.counter)))]))
+    tp("admitted", cArray(admitted)), tp("counter", cUInt(uint64(h.counter))),
+    tp("unfinished", cMap([tp("session", cText(h.unfinished.sessionId)),
+      tp("plan", cText(h.unfinished.planId)),
+      tp("kind", cText(h.unfinished.kind)),
+      tp("recovery", cText(h.unfinished.recovery))]))]))
 
 proc contextDir(h: Host): string =
   ## Where captured items' bytes are stored, one file per item named by
@@ -435,6 +479,13 @@ proc loadState(h: Host): seq[tuple[session, intent, item, grant: string]] =
   for p in asArray(v.field("admitted"), "admitted", high(int)):
     h.admitted.incl asText(p, "provider")
   h.counter = int(asUInt(v.field("counter"), "counter"))
+  let u = v.field("unfinished")
+  if not u.isNil:
+    h.unfinished = Unfinished(
+      sessionId: asText(u.field("session"), "session"),
+      planId: asText(u.field("plan"), "plan"),
+      kind: asText(u.field("kind"), "kind"),
+      recovery: asText(u.field("recovery"), "recovery"))
 
 proc dropContextItems(h: Host; s: Session; only = "") =
   ## Forget a session's captured items (all, or the one of grant `only`)
@@ -466,6 +517,42 @@ proc replayRevocations(h: Host) =
     elif r.kind == "revoke-grant":
       s.grants.keepItIf($it != r.grant)
 
+proc keepUnfinished(h: Host; u: Unfinished; required: bool) =
+  ## Save `u` durably. When that fails and it is `required`, refuse and
+  ## leave what was saved before.
+  if not required:
+    h.unfinished = u
+    h.persistBestEffort()
+    return
+  let before = h.unfinished
+  h.unfinished = u
+  try:
+    h.persist()
+  except IOError, OSError:
+    h.unfinished = before
+    refuse(arOperationFailed, "the host could not save the operation")
+
+proc finishUnfinished(h: Host) =
+  ## Finish what the previous host left past its commit point (§"Crash
+  ## recovery"). Runs before the host serves anyone.
+  let u = h.unfinished
+  if u.recovery.len == 0:
+    return
+  var became = "failed"
+  try:
+    became = h.backend.recover(u.recovery, proc (recovery: string) =
+      h.unfinished.recovery = recovery
+      h.persistBestEffort())
+    h.unfinished = Unfinished()
+  except CatchableError as e:
+    became.add ": " & e.msg # kept: the next start tries again
+  discard h.audit.appendWithdrawal(AuditRecord(time: h.clock(),
+    sessionId: u.sessionId,
+    provider: (if h.sessions.hasKey(u.sessionId):
+                 h.sessions[u.sessionId].provider else: ""),
+    family: "generation", kind: u.kind, decision: "recover",
+    reason: became, planId: u.planId))
+
 proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
               clock: Clock = systemClock; statePath = ""): Host =
   ## A host. `workspacesRoot` is created and resolved to its symlink-free
@@ -474,7 +561,10 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
   ## state resumes it the way §"Crash recovery" requires: every live session
   ## comes back SUSPENDED with its epoch advanced, so it must be re-attached
   ## with its secret, and every approval of the previous run is void (the
-  ## boot key that MACed them is gone).
+  ## boot key that MACed them is gone). An activation that the previous host
+  ## left past its commit point is finished first, which can take as long as
+  ## its health checks; so `backend` is given ready to use, and no other
+  ## host may be running over the same state.
   createDir(workspacesRoot)
   result = Host(clock: clock, backend: backend,
                 audit: newAuditLog(auditPath),
@@ -509,6 +599,7 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
         discard result.audit.appendWithdrawal(AuditRecord(time: clock(),
           sessionId: id, provider: s.provider, family: "session",
           kind: "restart", decision: "recover"))
+    result.finishUnfinished()
     # A record that is still owed exists only in memory. Until it is
     # written, the state keeps naming what could not be restored.
     if not result.audit.owes:
@@ -1321,9 +1412,17 @@ proc execute*(h: Host; conn: Connection; planIdHex: string;
     result.planId = p.id
     s.lastResults = @[]
     let ex = Execution(planIdHex: planIdHex, sessionId: s.id, pump: h.pump)
+    if h.statePath.len > 0:
+      ex.earlier = h.unfinished.recovery
+      ex.keep = proc (recovery: string; required: bool) {.gcsafe.} =
+        h.keepUnfinished(
+          if recovery.len == 0: Unfinished()
+          else: Unfinished(sessionId: ex.sessionId, planId: ex.planIdHex,
+                           kind: $ex.op.kind, recovery: recovery), required)
     h.executing = ex
     h.backend.execution = ex
     defer:
+      ex.keep = nil
       h.executing = nil
       h.backend.execution = nil
     var failed = false

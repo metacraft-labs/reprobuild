@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3793,
+    "nimTestBinaries": 3794,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 958,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3860
+    "testEntries": 3861
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2131,7 +2131,7 @@
       "integration": 2159,
       "platform/destructive": 237,
       "pure unit": 958,
-      "unclassified": 469
+      "unclassified": 470
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2363,9 +2363,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3793,
+    "nimTestBinaryCount": 3794,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3860
+    "testEntryCount": 3861
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13138,6 +13138,26 @@
       "source": "libs/repro_addon/tests/t_system_activity_selects_its_store_packages.nim",
       "sourceSuiteCount": 1,
       "staticCaseCount": 5,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
+      "binary": "build/test-bin/t_agent_activation_recovery",
+      "class": "unclassified",
+      "classificationReason": "imports `posix`, which grants out-of-process reach",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_agent_backend",
+        "repro_agent_protocol",
+        "repro_peer_cache",
+        "repro_remix"
+      ],
+      "owner": "libs/repro_agent_backend",
+      "requiresReproBinary": false,
+      "source": "libs/repro_agent_backend/tests/t_agent_activation_recovery.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 15,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

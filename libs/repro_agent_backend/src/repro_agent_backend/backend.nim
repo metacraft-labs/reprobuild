@@ -15,7 +15,7 @@
 ## Every child runs without a shell, with a bounded wall time, and with
 ## its output captured.
 
-import std/[algorithm, os, osproc, posix, sets, strtabs, strutils, tables, times]
+import std/[algorithm, json, os, osproc, posix, sets, strtabs, strutils, tables, times]
 
 import repro_core/ambient_execution
 import repro_agent_protocol
@@ -394,23 +394,123 @@ proc stageChange(b: ReprobuildBackend; ws: Workspace; op: Operation): OpResult =
   OpResult(status: osCompleted, detail: "release=" & toHex(rid) &
     " prefix=" & rel, output: patch, release: toHex(rid))
 
+proc verifiedAt(path: string): tuple[bytes: string; release: VerifiedManifest] =
+  ## The signed release stored at `path`, checked, with the bytes checked.
+  result.bytes = readFile(path)
+  result.release = decodeAndVerify(
+    result.bytes.toOpenArrayByte(0, result.bytes.high))
+
+type Activation = object
+  ## An activation past its commit point, as a later host needs it.
+  release, manifestPath: string
+  package, prefixPath: string
+  base: string     ## the generation it started from
+  previous: string ## the generation to go back to, `base` as a rule
+  next: string     ## the generation switched to, "" until it is known
+  checking: bool   ## a later host has begun to run the checks
+
+proc encode(a: Activation): string = $(%*{"release": a.release,
+  "manifest": a.manifestPath, "package": a.package, "prefix": a.prefixPath,
+  "base": a.base, "previous": a.previous, "next": a.next,
+  "checking": a.checking})
+
+proc decodeActivation(s: string): Activation =
+  let j = parseJson(s)
+  Activation(release: j["release"].getStr, manifestPath: j["manifest"].getStr,
+    package: j["package"].getStr, prefixPath: j["prefix"].getStr,
+    base: j["base"].getStr, previous: j["previous"].getStr,
+    next: j["next"].getStr, checking: j["checking"].getBool)
+
+proc keepIfHealthy(b: ReprobuildBackend; checks: seq[HealthCheck];
+                   previous: string): string =
+  ## Run the checks against the generation switched to. The first that fails,
+  ## or cannot be run, makes `previous` current again; returns why, "" for a
+  ## healthy generation. Raises when the way back fails too.
+  for h in checks:
+    try:
+      let (ok, why) = b.runHealthCheck(h)
+      if not ok: result = why
+    except CatchableError as e:
+      result = "a health check could not run: " & e.msg
+    if result.len > 0:
+      b.driver.rollbackTo(previous)
+      return
+
 proc activate(b: ReprobuildBackend; op: Operation): OpResult =
   if not b.staged.hasKey(op.target):
     return failed("no staged change " & op.target)
   let change = b.staged[op.target]
-  let previous = b.driver.current()
+  let base = b.driver.current()
+  # A generation that failed its checks and could not be left is no place to
+  # go back to: this activation then goes back where that one had to.
+  var previous = base
+  if not b.execution.isNil and b.execution.earlier.len > 0:
+    let owed = decodeActivation(b.execution.earlier)
+    if owed.next == base: previous = owed.previous
+  var act = Activation(release: op.target, manifestPath: change.manifestPath,
+    package: change.package, prefixPath: change.prefixPath,
+    base: base, previous: previous)
   # The commit point (§"Cancellation"): cancelled before it, the active
-  # generation is untouched; after it, the switch completes or rolls back.
-  b.commit()
-  let next = b.driver.switchTo(change)
-  for h in change.healthChecks:
-    let (ok, why) = b.runHealthCheck(h)
-    if not ok:
+  # generation is untouched; after it, the switch completes or rolls back,
+  # in this host or, after a crash, in the next (`recover`).
+  b.commit(act.encode)
+  try:
+    act.next = b.driver.switchTo(change)
+  except CatchableError as e:
+    act.next = b.driver.current()
+    if act.next != previous:
+      b.progress(act.encode)
       b.driver.rollbackTo(previous)
-      return failed("health check failed (" & why & "); rolled back to " &
-        "generation " & previous)
-  OpResult(status: osCompleted, detail: "generation=" & next &
-    " previous=" & previous, generation: next, previous: previous)
+    b.settled()
+    return failed("the switch failed: " & e.msg)
+  b.progress(act.encode)
+  let why = b.keepIfHealthy(change.healthChecks, previous)
+  b.settled()
+  if why.len > 0:
+    return failed("health check failed (" & why & "); rolled back to " &
+      "generation " & previous)
+  OpResult(status: osCompleted, detail: "generation=" & act.next &
+    " previous=" & previous, generation: act.next, previous: previous)
+
+method recover*(b: ReprobuildBackend; recovery: string;
+                progress: proc (recovery: string)): string =
+  ## Finish an activation a crash interrupted (§"Crash recovery").
+  if b.driver.isNil:
+    raise newException(StageError, "this host has no generation driver")
+  var act = decodeActivation(recovery)
+  let now = b.driver.current()
+  if now == act.previous:
+    # Before the switch, or the way back was taken already.
+    return if act.next.len == 0: "abandoned" else: "rolled-back"
+  if act.next.len == 0 and now == act.base:
+    b.driver.rollbackTo(act.previous) # still owed from the one before
+    return "rolled-back"
+  let candidate =
+    if act.next.len > 0: now == act.next
+    else: b.driver.uses(act.package, act.prefixPath)
+  if not candidate:
+    return "superseded" # another generation was made current since
+  if act.checking:
+    # An earlier start ended while it ran the checks, perhaps by them. The
+    # host must come up for the user to reach it.
+    b.driver.rollbackTo(act.previous)
+    return "rolled-back"
+  act.next = now
+  act.checking = true
+  progress(act.encode)
+  # The checks of the release the user approved. Without them nothing shows
+  # that the generation is healthy.
+  var checks: seq[HealthCheck]
+  try:
+    let stored = verifiedAt(act.manifestPath).release
+    if toHex(Digest32(stored.id)) != act.release:
+      raise newException(StageError, "not the approved release")
+    checks = stored.manifest.healthChecks
+  except CatchableError:
+    b.driver.rollbackTo(act.previous)
+    return "rolled-back"
+  if b.keepIfHealthy(checks, act.previous).len > 0: "rolled-back"
+  else: "completed"
 
 method generation*(b: ReprobuildBackend; ws: Workspace;
                    op: Operation): OpResult =
@@ -423,18 +523,13 @@ method generation*(b: ReprobuildBackend; ws: Workspace;
     of okGenerationRollback:
       let previous = b.driver.current()
       b.driver.rollbackTo(op.target)
+      b.settled() # the user chose: no earlier activation is to be undone
       let now = b.driver.current()
       OpResult(status: osCompleted, detail: "generation=" & now,
                generation: now, previous: previous)
     else: failed("not a generation operation")
   except StageError, CheckoutError, RemixError, KeyError, OSError:
     failed(getCurrentExceptionMsg())
-
-proc verifiedAt(path: string): tuple[bytes: string; release: VerifiedManifest] =
-  ## The signed release stored at `path`, checked, with the bytes checked.
-  result.bytes = readFile(path)
-  result.release = decodeAndVerify(
-    result.bytes.toOpenArrayByte(0, result.bytes.high))
 
 proc strOf(b: openArray[byte]): string =
   result = newString(b.len)

@@ -60,16 +60,16 @@
   "counts": {
     "catalogs": 5,
     "itemsByKind": {
-      "case": 25730,
-      "suite": 5963
+      "case": 25745,
+      "suite": 5964
     },
     "itemsByProvider": {
       "assembly-fallback": 3,
-      "nim-unittest": 30607,
+      "nim-unittest": 30623,
       "python-pytest": 7,
       "python-unittest": 1076
     },
-    "itemsTotal": 31693,
+    "itemsTotal": 31709,
     "responseDiagnostics": {
       "info": 1,
       "warning": 33
@@ -588,21 +588,21 @@
   ],
   "reconciliation": {
     "caseCoveragePercent": 98.29,
-    "caseItemsInCatalog": 25730,
-    "casesAddressableThroughTheSurface": 24354,
+    "caseItemsInCatalog": 25745,
+    "casesAddressableThroughTheSurface": 24369,
     "collidingIdentities": 33,
-    "distinctCaseIdentities": 25694,
+    "distinctCaseIdentities": 25709,
     "groundTruth": "benchmarks/reports/reprobuild-suite-m0-inventory-sources.json",
     "perSourceCaseCountAgreement": {
-      "agree": 3774,
-      "compared": 3785,
+      "agree": 3775,
+      "compared": 3786,
       "disagree": 11
     },
     "sourceCoveragePercent": 99.79,
-    "sourcesAddressableThroughTheSurface": 3785,
+    "sourcesAddressableThroughTheSurface": 3786,
     "sourcesNotAddressable": 8,
-    "trackedNimSuiteSources": 3793,
-    "trackedStaticCaseCount": 24778
+    "trackedNimSuiteSources": 3794,
+    "trackedStaticCaseCount": 24793
   },
   "schemaVersion": 2,
   "surface": {
@@ -762,6 +762,7 @@
     "libs/repro_addon/tests/t_full_host_secrets_materialise_from_the_latest_envelope.nim",
     "libs/repro_addon/tests/t_rdmf_v3_closure_digests_are_enforced.nim",
     "libs/repro_addon/tests/t_system_activity_selects_its_store_packages.nim",
+    "libs/repro_agent_backend/tests/t_agent_activation_recovery.nim",
     "libs/repro_agent_backend/tests/t_agent_backend_process_tree.nim",
     "libs/repro_agent_backend/tests/t_agent_draft_manifest.nim",
     "libs/repro_agent_backend/tests/t_agent_ownership_and_checkout.nim",

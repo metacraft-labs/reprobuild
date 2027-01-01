@@ -1885,6 +1885,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_addon_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_agent_backend/tests/t_agent_activation_recovery.nim",
+    binary: "build/test-bin/t_agent_activation_recovery",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_agent_backend_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_agent_backend/tests/t_agent_backend_process_tree.nim",
     binary: "build/test-bin/t_agent_backend_process_tree",
     defines: @[],
