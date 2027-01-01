@@ -561,7 +561,7 @@ libs/repro_core/tests/t_another_checkout_of_the_same_repository.nim	nim	3
 libs/repro_core/tests/t_bounded_lock_refuses_at_its_deadline_on_every_platform.nim	nim	4
 libs/repro_core/tests/t_canonical_work_dir.nim	nim	26
 libs/repro_core/tests/t_deps_refresh_check.nim	nim	5
-libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim	nim	7
+libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim	nim	9
 libs/repro_core/tests/t_durable_replace_gives_the_mode_last.nim	nim	2
 libs/repro_core/tests/t_engine_build_info.nim	nim	5
 libs/repro_core/tests/t_exit_status_is_not_narrowed.nim	nim	4
@@ -3574,7 +3574,7 @@ tests/unit/t_failed_action_headline.nim	nim	3
 tests/unit/t_false_declares_absence.nim	nim	1
 tests/unit/t_flake_lock_has_no_competing_reprobuild_pin.nim	nim	2
 tests/unit/t_flake_lock_names_no_private_input.nim	nim	10
-tests/unit/t_force_reset_report_says_what_the_reset_did.nim	nim	3
+tests/unit/t_force_reset_report_says_what_the_reset_did.nim	nim	4
 tests/unit/t_fragment_beats_profile_beats_default_profile.nim	nim	1
 tests/unit/t_fribidi_dev_stub.nim	nim	1
 tests/unit/t_from_source_cabal_recognition.nim	nim	8

@@ -56,14 +56,22 @@ suite "a directory listing is complete or an error":
     except OSError as err:
       check missing in err.msg
 
-  test "what is there, what is not, and what the system will not say":
+  test "what is there and what is not":
     let dir = createTempDir("repro-listing-", "")
     writeFile(dir / "inside", "")
     check entryExists(dir)
     check entryExists(dir / "inside")
     check not entryExists(dir / "absent")
     check not entryExists(dir / "inside" / "below-a-file")
-    if modesBind():
+    removeDir(dir)
+
+  test "a dangling link is there, and what the system will not say raises":
+    if not modesBind():
+      skip("the dangling link and the unreadable directory need POSIX " &
+        "file modes and an account that is not root")
+    else:
+      let dir = createTempDir("repro-listing-", "")
+      writeFile(dir / "inside", "")
       createSymlink(dir / "nowhere", dir / "dangling")
       check entryExists(dir / "dangling")
       setFilePermissions(dir, {})
@@ -72,10 +80,7 @@ suite "a directory listing is complete or an error":
           discard entryExists(dir / "inside")
       finally:
         setFilePermissions(dir, {fpUserRead, fpUserWrite, fpUserExec})
-    else:
-      skip("the dangling link and the unreadable directory need POSIX " &
-        "file modes and an account that is not root")
-    removeDir(dir)
+      removeDir(dir)
 
   test "only an empty directory is removed":
     let dir = createTempDir("repro-listing-", "")
@@ -86,18 +91,25 @@ suite "a directory listing is complete or an error":
     check not dirExists(dir / "empty")
     expect OSError:
       removeEmptyDirectory(dir / "full")
-    if modesBind():
+    check fileExists(dir / "full" / "inside")
+    removeDir(dir)
+
+  test "a directory that cannot be listed is not removed":
+    if not modesBind():
+      skip("the directory that cannot be listed needs POSIX file modes and " &
+        "an account that is not root")
+    else:
+      let dir = createTempDir("repro-listing-", "")
+      createDir(dir / "full")
+      writeFile(dir / "full" / "inside", "")
       setFilePermissions(dir / "full", {fpUserWrite, fpUserExec})
       try:
         expect OSError:
           removeEmptyDirectory(dir / "full")
       finally:
         setFilePermissions(dir / "full", {fpUserRead, fpUserWrite, fpUserExec})
-    else:
-      skip("the directory that cannot be listed needs POSIX file modes and " &
-        "an account that is not root")
-    check fileExists(dir / "full" / "inside")
-    removeDir(dir)
+      check fileExists(dir / "full" / "inside")
+      removeDir(dir)
 
   test "a directory that cannot be opened is an error that names it":
     if not modesBind():

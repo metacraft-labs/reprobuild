@@ -2336,10 +2336,20 @@ proc executeMergeFf(payload: GitVcsPayload;
 
 const ForceResetInPart* = "it was overwritten in part: "
   ## Begins the diagnostic of a force reset whose `git reset --hard` ran and
-  ## whose `git clean` did not finish, so that its report does not say that
-  ## nothing was overwritten.
+  ## whose `git clean` did not finish: text for the operator. The report
+  ## decides its line by the reason, not by this text.
 
 const
+  ForceResetTargetNotContainedReason* = "force-reset-target-not-contained"
+    ## Refused before anything ran: the target contains the workspace root,
+    ## or where it lies could not be resolved.
+  ForceResetTargetMissingReason* = "force-reset-target-missing"
+    ## Stopped before anything ran: the target is not a git working tree.
+  ForceResetNoRevisionReason* = "force-reset-no-revision"
+    ## Stopped before anything ran: no revision to reset to.
+  ForceResetNestedCheckoutsUnknownReason* =
+    "force-reset-nested-checkouts-unknown"
+    ## Stopped before anything ran: a directory inside could not be read.
   ForceResetFailedReason* = "force-reset-failed"
     ## `git reset --hard` exited non-zero: it may have changed files already.
   ForceResetCleanNotRunReason* = "force-reset-clean-not-run"
@@ -2347,7 +2357,8 @@ const
   ForceResetCleanFailedReason* = "force-reset-clean-failed"
     ## The tracked files were reset; `git clean` failed.
   ForceResetHeadProbeFailedReason* = "force-reset-head-probe-failed"
-    ## The reset and the clean ran; the probe of the result failed.
+    ## The reset ran, and the clean too except on the workspace root, where
+    ## it is skipped on purpose; the probe of the result failed.
 
 proc executeForceReset(payload: GitVcsPayload;
                        cwd, receiptPath: string): ActionResult =
@@ -2416,7 +2427,7 @@ proc executeForceReset(payload: GitVcsPayload;
   # would have taken the whole workspace is skipped and the row says so.
   let contained = containmentInWorkspaceRoot(target, cwd, "force-reset")
   if contained.verdict in {cmContainsWorkspaceRoot, cmUnresolvable}:
-    return failed("force-reset-target-not-contained",
+    return failed(ForceResetTargetNotContainedReason,
       "refusing to force-reset: " & contained.fact &
       ", and `git reset --hard` + `git clean -ffdx` there would overwrite " &
       "and delete the workspace from the outside. Nothing was changed. " &
@@ -2431,10 +2442,10 @@ proc executeForceReset(payload: GitVcsPayload;
   # overwrote and deleted a checkout outside the workspace, untracked files
   # included.
   if not hasGitEntry(target):
-    return failed("force-reset-target-missing",
+    return failed(ForceResetTargetMissingReason,
       "force-reset target is not a git working tree: " & target)
   if payload.revision.len == 0:
-    return failed("force-reset-no-revision",
+    return failed(ForceResetNoRevisionReason,
       "force-reset requires a target revision to reset onto")
   if not targetIsWorkspaceRoot:
     # Asked before the reset, so that a refusal leaves the tree as it was,
@@ -2442,7 +2453,7 @@ proc executeForceReset(payload: GitVcsPayload;
     # the index records as submodules.
     let before = nestedCheckoutsWithin(payload.binaryPath, target)
     if before.unread.len > 0:
-      return failed("force-reset-nested-checkouts-unknown",
+      return failed(ForceResetNestedCheckoutsUnknownReason,
         "force-reset of " & target & " was refused before anything was " &
           "changed, because " & unreadPathsRefusal(before.unread,
             "run the command again"))

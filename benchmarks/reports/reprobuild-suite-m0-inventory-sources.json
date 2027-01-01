@@ -20862,7 +20862,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_core/tests/t_directory_listing_is_complete_or_an_error.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 7,
+      "staticCaseCount": 9,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -75956,7 +75956,7 @@
       "requiresReproBinary": false,
       "source": "tests/unit/t_force_reset_report_says_what_the_reset_did.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

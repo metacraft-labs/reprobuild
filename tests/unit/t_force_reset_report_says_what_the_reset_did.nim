@@ -11,8 +11,10 @@
 ## line from the reason and that text.
 ##
 ## The table must name every `failed(` in `executeForceReset`: a new way to
-## fail that the table does not name turns this red, so it cannot be
-## reported as "did NOT overwrite" without a decision.
+## fail that the table does not name turns this red. A reason the report does
+## not know, also an empty one (an exception inside the executor comes back
+## with no reason), is reported as "may have overwritten"; a refused row as
+## "did NOT overwrite".
 
 import std/[os, strutils, unittest]
 
@@ -26,11 +28,12 @@ type Known = enum
   inPart = "force-sync did not finish '"
 
 const Rows: array[8, (string, string, Known)] = [
-  ("force-reset-target-not-contained",
-    "the target is outside the workspace", notOverwritten),
-  ("force-reset-target-missing", "the target does not exist", notOverwritten),
-  ("force-reset-no-revision", "no revision was declared", notOverwritten),
-  ("force-reset-nested-checkouts-unknown",
+  (ForceResetTargetNotContainedReason,
+    "the target contains the workspace root", notOverwritten),
+  (ForceResetTargetMissingReason, "the target is not a git working tree",
+    notOverwritten),
+  (ForceResetNoRevisionReason, "no revision was declared", notOverwritten),
+  (ForceResetNestedCheckoutsUnknownReason,
     "a directory inside could not be read", notOverwritten),
   (ForceResetFailedReason,
     "git reset --hard 0123abc exited 128: fatal: unable to write", mayHaveBeen),
@@ -43,6 +46,15 @@ const Rows: array[8, (string, string, Known)] = [
     mayHaveBeen),
 ]
 
+# Rows no `failed(` of the executor makes: (status, reason, stderr, line).
+const OtherRows: array[3, (string, string, string, Known)] = [
+  ("failed", "", "cannot write the receipt: No space left on device",
+    mayHaveBeen),
+  ("failed", "force-reset-a-reason-nobody-knows", "", mayHaveBeen),
+  ("refused", "", "the checkout path goes through a symbolic link",
+    notOverwritten),
+]
+
 proc executorFailureReasons(): seq[string] =
   ## The reasons `executeForceReset` passes to `failed(`, read from its
   ## source: a literal, or one of the exported reason constants.
@@ -53,6 +65,11 @@ proc executorFailureReasons(): seq[string] =
   let stop = source.find("\nproc ", start + 1)
   let body = source[start ..< (if stop < 0: source.len else: stop)]
   const named = [
+    ("ForceResetTargetNotContainedReason", ForceResetTargetNotContainedReason),
+    ("ForceResetTargetMissingReason", ForceResetTargetMissingReason),
+    ("ForceResetNoRevisionReason", ForceResetNoRevisionReason),
+    ("ForceResetNestedCheckoutsUnknownReason",
+      ForceResetNestedCheckoutsUnknownReason),
     ("ForceResetFailedReason", ForceResetFailedReason),
     ("ForceResetCleanNotRunReason", ForceResetCleanNotRunReason),
     ("ForceResetCleanFailedReason", ForceResetCleanFailedReason),
@@ -89,8 +106,17 @@ suite "a failed force reset is reported by what it did":
       let diagnostic = failedActionDiagnostic("force-reset-app-1", asFailed,
         reason, stderrText)
       check diagnostic.startsWith("action force-reset-app-1 status=")
-      let line = forceResetFailureMessage("app", reason, diagnostic)
+      let line = forceResetFailureMessage("app", "failed", reason, diagnostic)
       checkpoint reason & " -> " & line
+      check line.startsWith($known & "app': ")
+      check line.endsWith(diagnostic)
+
+  test "an empty, an unknown and a refused row":
+    for (status, reason, stderrText, known) in OtherRows:
+      let diagnostic = failedActionDiagnostic("force-reset-app-1", asFailed,
+        reason, stderrText)
+      let line = forceResetFailureMessage("app", status, reason, diagnostic)
+      checkpoint status & " '" & reason & "' -> " & line
       check line.startsWith($known & "app': ")
       check line.endsWith(diagnostic)
 
@@ -98,6 +124,6 @@ suite "a failed force reset is reported by what it did":
     # The marker in a diagnostic of another reason is text, not a fact about
     # the checkout: the reason decides.
     let diagnostic = failedActionDiagnostic("force-reset-app-1", asFailed,
-      "force-reset-target-missing", ForceResetInPart & "quoted")
-    check forceResetFailureMessage("app", "force-reset-target-missing",
-      diagnostic).startsWith($notOverwritten)
+      ForceResetTargetMissingReason, ForceResetInPart & "quoted")
+    check forceResetFailureMessage("app", "failed",
+      ForceResetTargetMissingReason, diagnostic).startsWith($notOverwritten)

@@ -60569,20 +60569,26 @@ proc failedActionDiagnostic*(actionId: string; status: ActionStatus;
   "action " & actionId & " status=" & $status & " reason=" & reason &
     (if stderr.len > 0: " stderr=" & stderr else: "")
 
-proc forceResetFailureMessage*(path, reason, diagnostic: string): string =
-  ## The report line of a `--force-sync` reset that failed or was refused,
-  ## decided by the executor's ``reason``, not by the diagnostic's text:
-  ## the reset itself failed, or the probe after it did, so the tracked
-  ## files may have been overwritten; the tracked files were reset and
-  ## `git clean` did not run or failed; or it stopped before `git reset
-  ## --hard` ran, so nothing was overwritten.
+proc forceResetFailureMessage*(path, status, reason,
+                               diagnostic: string): string =
+  ## The report line of a `--force-sync` reset whose row is ``failed`` or
+  ## ``refused``, decided by the status and the executor's ``reason``, not
+  ## by the diagnostic's text. A refused row was refused before the action
+  ## ran, and a reason known to stop before `git reset --hard` means that
+  ## nothing was overwritten. The tracked files were reset and `git clean`
+  ## did not run or failed: it did not finish. Any other reason, also an
+  ## empty one (an exception inside the executor), may have come after the
+  ## reset: the tracked files may have been overwritten.
+  if status == "refused":
+    return "force-sync did NOT overwrite '" & path & "': " & diagnostic
   case reason
+  of ForceResetTargetNotContainedReason, ForceResetTargetMissingReason,
+      ForceResetNoRevisionReason, ForceResetNestedCheckoutsUnknownReason:
+    "force-sync did NOT overwrite '" & path & "': " & diagnostic
   of ForceResetCleanNotRunReason, ForceResetCleanFailedReason:
     "force-sync did not finish '" & path & "': " & diagnostic
-  of ForceResetFailedReason, ForceResetHeadProbeFailedReason:
-    "force-sync may have overwritten '" & path & "': " & diagnostic
   else:
-    "force-sync did NOT overwrite '" & path & "': " & diagnostic
+    "force-sync may have overwritten '" & path & "': " & diagnostic
 
 proc executeWorkspaceSync(args: WorkspaceSyncArgs;
     prospectiveProjects: seq[string] = @[]): WorkspaceSyncOutcome =
@@ -61642,7 +61648,7 @@ proc executeWorkspaceSync(args: WorkspaceSyncArgs;
         # describe a destructive act that was deliberately not performed. The
         # executor's reason says how far it got; its diagnostic names the
         # offender and the remedy.
-        forceResetFailureMessage(decision.path,
+        forceResetFailureMessage(decision.path, status,
           checkoutFailReason.getOrDefault(repoIdx), diagnostic)
       elif wasForceReset and diagnostic.len > 0:
         # Succeeded, but PARTIALLY: the workspace root repo's tracked set was
