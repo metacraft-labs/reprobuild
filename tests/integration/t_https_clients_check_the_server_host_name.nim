@@ -28,7 +28,7 @@
 ##
 ## Build with `-d:ssl`.
 
-import std/[atomics, httpclient, monotimes, net, os, osproc, strutils,
+import std/[asyncdispatch, atomics, httpclient, monotimes, net, os, osproc, strutils,
             tempfiles, times, unittest, uri]
 
 import nimcrypto/sha2
@@ -40,6 +40,7 @@ import repro_core/tls_peer_name_errors
 import repro_deploy_agent/agent
 import repro_nimble_fetch/https_get
 import repro_nimble_generator/egress
+import repro_remix_registry/submission
 
 const
   PublicAddress = "93.184.216.34"
@@ -56,6 +57,7 @@ type
     cert, key: string
     location: string   ## when set, answers with a redirect there
     delayMs: int       ## waits this long before it answers
+    breaks: bool       ## reads one byte of the body, then breaks the TLS stream
     requests: Atomic[int]
     stopping: Atomic[bool]
     thread: Thread[ptr Server]
@@ -81,6 +83,12 @@ proc serve(server: ptr Server) {.thread.} =
       if first.len > 0:
         server.requests.atomicInc
         sleep(server.delayMs)
+        if server.breaks:
+          discard connection.recv(1, timeout = 5000)
+          newSocket(connection.getFd, buffered = false).send(
+            "\x17\x03\x03\x00\x20" & repeat('x', 32))
+          connection.close()
+          continue
         connection.send(
           if server.location.len > 0:
             "HTTP/1.1 302 Found\r\nLocation: " & server.location &
@@ -134,8 +142,10 @@ suite "https clients check the server host name":
   toItself.location = "https://127.0.0.1:" & toItself.port & "/again"
   toItself.delayMs = 400
   let stranger = start(dir, "stranger", "DNS:localhost")
+  let breaker = start(dir, "breaker", "DNS:localhost")
+  breaker.breaks = true
   let servers = [right, other, nameOnly, toAddress, toOther, toItself,
-    stranger]
+    stranger, breaker]
 
   # All but the stranger's certificate are trusted, so nothing but the name
   # can refuse one of them.
@@ -266,6 +276,25 @@ suite "https clients check the server host name":
     let looked = cacheLookup(repeat('a', 64))
     delEnv("REPRO_BINARY_CACHE_URL")
     check looked == 3
+
+  test "the client that hands a release to a registry":
+    checkClient Client(address: "127.0.0.1", get: proc (url: string) =
+      let registry = openRegistry(url[0 ..< url.rfind('/')], anchors)
+      let answer = registry.sendRecord("release", "x",
+        proc (ms: int) = poll(ms), seconds = 5)
+      # Refused in the handshake, the record has certainly not been sent.
+      check answer.reached == (answer.problem.len == 0)
+      if answer.problem.len > 0:
+        raise newException(IOError, answer.problem))
+
+  test "a registry that breaks the connection may have the release":
+    # It reads the whole request and then sends bytes that are no TLS.
+    let answer = openRegistry("https://localhost:" & breaker.port, anchors)
+      .sendRecord("release", "x", proc (ms: int) = poll(ms), seconds = 5)
+    checkpoint answer.problem
+    check breaker.requests.load == 1
+    check answer.reached
+    check answer.status == 0 and answer.problem.len > 0
 
   test "the fetcher of Nimble packages":
     checkClient Client(address: PublicAddress, get: proc (url: string) =

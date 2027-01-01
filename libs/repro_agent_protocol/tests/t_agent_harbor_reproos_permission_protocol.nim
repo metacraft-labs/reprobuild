@@ -624,6 +624,75 @@ suite "M0 — privilege escalation":
     refuses(arCapabilityNotHeld): discard f.host.execute(conn, ok.planId.hex)
     check f.backend.calls == @["checkout hello"]
 
+  test "a submission names its registry, account and release in one form":
+    let f = newFixture("submit-args")
+    let (sid, _, conn) = f.session(EditGrants & @["remix.publish:private"])
+    let intent = f.host.captureIntent(f.consent, sid, "x")
+    let ws = f.checkout(sid, conn, intent)
+    let id = repeat("0a", 32)
+    let good = {"release": id, "registry": "https://remix.example.org",
+                "account": id, "name": "alice/tabs", "version": "1.0.0",
+                "license": "MIT", "credential": "remix-1"}
+    proc submission(args: openArray[(string, string)]): Plan =
+      f.planFor(sid, intent, @[op(okRemixSubmit, ws, args)],
+                @["remix.publish:marketplace", "credentials.use:remix-1"])
+    proc changed(name, value: string): seq[(string, string)] =
+      for (n, v) in good: result.add (n, if n == name: value else: v)
+    # Controls: the plain form, a port, and a registry on this machine.
+    for origin in ["https://remix.example.org", "https://remix.example.org:8443",
+                   "http://127.0.0.1:8080", "http://[::1]:8080"]:
+      checkpoint origin
+      check f.host.submitPlan(conn, submission(changed("registry", origin)))
+        .approvalRequired == @[0]
+    for (name, values) in {
+        "registry": @["", "metacraft", "https://metacraft",
+          "remix.example.org",
+          "http://remix.example.org", "https://remix.example.org/",
+          "https://remix.example.org/eu", "https://remix.example.org?x",
+          "https://remix.example.org#x", "https://Remix.example.org",
+          "https://me@remix.example.org", "https://remix.example.org:443",
+          "https://remix.example.org:", "https://remix.example.org:080",
+          "https://remix.example.org:65536", "https://remix.example.org.",
+          "https://remix..org", "https://127.1", "https://0x7f.1",
+          "https://127.0.0.1", "https://2130706433", "https://-a.org",
+          "http://127.0.0.1", "http://127.0.0.1:80", "http://127.0.0.1:8080/",
+          "http://127.0.0.1.example.org:80", "http://localhost:8080",
+          "https://remix.example.org\n", "https://r\xC3\xA9mix.example.org"],
+        "account": @["", "alice", "Alice Smith", id[0 .. 62], id & "0",
+          repeat("0A", 32)],
+        "name": @["", "alice", "alice/", "/tabs", "Alice/tabs", "alice/tabs/x",
+          "alice/ta bs", "local/tabs"],
+        "version": @["", "1.0 0", "1.0\n"],
+        "license": @["", " MIT", "MIT  X", "MIT\nX"],
+        "release": @["", "latest", id[1 .. ^1]]}:
+      for v in values:
+        checkpoint name & "=" & v.escape
+        let plan = submission(changed(name, v))
+        refuses(arMalformed): discard f.host.submitPlan(conn, plan)
+    # An argument left out, and one the host does not know.
+    for (name, _) in good:
+      checkpoint "no " & name
+      let plan = submission(good.filterIt(it[0] != name))
+      refuses(arMalformed): discard f.host.submitPlan(conn, plan)
+    refuses(arMalformed): discard f.host.submitPlan(conn,
+      submission(@good & @{"registryName": "metacraft"}))
+    refuses(arMalformed): discard f.host.submitPlan(conn,
+      submission(@good & @{"registry": "https://other.example.org"}))
+    # A release for a registry needs a name, a version and a license.
+    proc capture(args: openArray[(string, string)]): Plan =
+      f.planFor(sid, intent, @[op(okRemixCapture, ws, @{"release": id} & @args)],
+                @["remix.publish:private"])
+    discard f.host.submitPlan(conn, capture([]))
+    discard f.host.submitPlan(conn, capture(
+      {"name": "alice/tabs", "version": "1.0.0", "license": "MIT"}))
+    for args in [@{"name": "alice/tabs"},
+                 @{"name": "alice/tabs", "version": "1.0.0", "license": ""},
+                 @{"name": "local/tabs", "version": "1.0.0", "license": "MIT"},
+                 @{"name": "tabs", "version": "1.0.0", "license": "MIT"}]:
+      let plan = capture(args)
+      refuses(arMalformed): discard f.host.submitPlan(conn, plan)
+    check f.backend.calls == @["checkout hello"]
+
   test "sessions cannot hold approval-only, unknown or ill-scoped grants":
     let f = newFixture("grants")
     for bad in ["system.generation:activate", "network.egress:any",

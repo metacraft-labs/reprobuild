@@ -4,7 +4,7 @@
 ## Spec: reprobuild-pm `spec/ReproOS-Agent-Integration-Protocol.md`.
 
 import ./repro_agent_protocol/[types, capabilities, canonical, paths, audit,
-                               host, wire, surface, desktop]
+                               host, wire, surface, desktop, remix_args]
 
 export types, capabilities, canonical, paths, audit, host, wire, surface,
-       desktop
+       desktop, remix_args

@@ -1,11 +1,11 @@
 {
   "observedStructuralFacts": {
     "graphOwnedHelperArtifacts": 38,
-    "nimTestBinaries": 3792,
+    "nimTestBinaries": 3793,
     "pureUnitConsolidationGroups": 110,
     "pureUnitTests": 958,
     "staticallyDetectedRuntimeCompilerFlowTests": 178,
-    "testEntries": 3859
+    "testEntries": 3860
   },
   "pureUnitConsolidationCandidates": [
     {
@@ -2131,7 +2131,7 @@
       "integration": 2159,
       "platform/destructive": 237,
       "pure unit": 958,
-      "unclassified": 468
+      "unclassified": 469
     },
     "graphOwnedTestArtifacts": [
       {
@@ -2363,9 +2363,9 @@
         "source": "apps/repro-trampoline/repro_trampoline.nim"
       }
     ],
-    "nimTestBinaryCount": 3792,
+    "nimTestBinaryCount": 3793,
     "pythonTestFileCount": 67,
-    "testEntryCount": 3859
+    "testEntryCount": 3860
   },
   "staticallyDetectedRuntimeCompilerFlows": [
     {
@@ -13213,6 +13213,27 @@
       "targetOs": "soAny"
     },
     {
+      "binary": "build/test-bin/t_agent_remix_submission",
+      "class": "unclassified",
+      "classificationReason": "creates threads",
+      "defines": [],
+      "language": "nim",
+      "localDependencyShape": [
+        "repro_agent_backend",
+        "repro_agent_protocol",
+        "repro_peer_cache",
+        "repro_remix",
+        "repro_remix_registry"
+      ],
+      "owner": "libs/repro_agent_backend",
+      "requiresReproBinary": false,
+      "source": "libs/repro_agent_backend/tests/t_agent_remix_submission.nim",
+      "sourceSuiteCount": 1,
+      "staticCaseCount": 6,
+      "staticallyDetectedRuntimeCompilerFlow": false,
+      "targetOs": "soAny"
+    },
+    {
       "binary": "build/test-bin/t_agent_harbor_reproos_permission_protocol",
       "class": "unclassified",
       "classificationReason": "creates threads",
@@ -13225,7 +13246,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
       "sourceSuiteCount": 8,
-      "staticCaseCount": 36,
+      "staticCaseCount": 37,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -58958,13 +58979,14 @@
         "repro_core",
         "repro_deploy_agent",
         "repro_nimble_fetch",
-        "repro_nimble_generator"
+        "repro_nimble_generator",
+        "repro_remix_registry"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": false,
       "source": "tests/integration/t_https_clients_check_the_server_host_name.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 9,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

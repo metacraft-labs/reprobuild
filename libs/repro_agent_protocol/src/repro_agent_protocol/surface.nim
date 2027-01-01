@@ -26,6 +26,9 @@ type
   PendingApproval* = object
     planId*: string
     operations*: seq[string]   ## operation kinds, in plan order
+    arguments*: seq[seq[OpArg]]
+      ## Each operation's arguments, exactly as the plan has them: for
+      ## `remix.submit` they say what goes where, and as whom.
     capabilities*: seq[string] ## what approving confers
 
   SurfaceView* = object
@@ -62,6 +65,7 @@ proc surfaceViewOf*(h: Host; sessionId: string): SurfaceView =
     var pa = PendingApproval(planId: pid)
     for op in plan.operations:
       pa.operations.add $op.kind
+      pa.arguments.add op.args
     for g in plan.declaredCapabilities:
       pa.capabilities.add $g
     result.pending.add pa

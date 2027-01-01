@@ -168,7 +168,8 @@ libs/repro_agent_backend/tests/t_agent_backend_process_tree.nim	nim	2
 libs/repro_agent_backend/tests/t_agent_draft_manifest.nim	nim	1
 libs/repro_agent_backend/tests/t_agent_ownership_and_checkout.nim	nim	7
 libs/repro_agent_backend/tests/t_agent_preview_strategy.nim	nim	3
-libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim	nim	36
+libs/repro_agent_backend/tests/t_agent_remix_submission.nim	nim	6
+libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim	nim	37
 libs/repro_agent_protocol/tests/t_agent_protocol_cancellation.nim	nim	14
 libs/repro_agent_protocol/tests/t_agent_protocol_conformance_vectors.nim	nim	5
 libs/repro_agent_protocol/tests/t_agent_protocol_socket_transport.nim	nim	9
@@ -2639,7 +2640,7 @@ tests/integration/t_hooks_record_store_cleanup_preserves_chained_user_hook.nim	n
 tests/integration/t_host_binary_format_is_proven_before_execution.nim	nim	7
 tests/integration/t_hpke_rejects_wrong_recipient.nim	nim	12
 tests/integration/t_hpke_rfc9180_vectors.nim	nim	8
-tests/integration/t_https_clients_check_the_server_host_name.nim	nim	9
+tests/integration/t_https_clients_check_the_server_host_name.nim	nim	11
 tests/integration/t_implicit_test_aggregate_is_certificate_producing.nim	nim	1
 tests/integration/t_import_of_a_moved_stdlib_module_names_the_new_home.nim	nim	3
 tests/integration/t_impure_nix_expression_reevaluates_every_build.nim	nim	1

@@ -22,11 +22,18 @@ import repro_agent_protocol
 import repro_project_dsl/install_mirror_resolver
 
 import repro_remix
+from std/asyncdispatch import poll
+import repro_remix_registry/submission
 import repro_peer_cache/auth as peerAuth
 
 import ./[ownership, checkout, preview_strategy, process_tree, stage]
 
 type
+  NamedRelease* = object
+    ## A release `remix.capture` made for a registry.
+    draft*: string          ## hex release id of the staged change
+    manifestPath*: string
+
   ReprobuildBackend* = ref object of Backend
     reproExe*: string
       ## The `repro` binary of the active generation.
@@ -50,7 +57,17 @@ type
       ## patch blobs) are kept, private to this machine.
     remixKey*: PeerKeypair
       ## The local author key staged overlays are signed with.
+    remixAccount*: Digest32
+      ## The `PrincipalId` `remixKey` belongs to: the account releases are
+      ## submitted as. The id of the key itself, unless the key was added
+      ## to an older account.
+    catalogSources*: Table[string, CatalogSource]
+      ## Recipes root -> where it comes from. A release for a registry
+      ## names its original by it; without an entry none is made.
     staged*: Table[string, StagedChange] ## by hex release id
+    named*: Table[string, NamedRelease] ## by hex release id
+    submitSeconds*: int = 60
+      ## How long a registry may take for one record, connecting included.
     blocked*: HashSet[string]
       ## Hex release ids under a blocking verdict or revocation (Remix
       ## Invariant I-7), as trust policy reports them.
@@ -362,11 +379,17 @@ proc stageChange(b: ReprobuildBackend; ws: Workspace; op: Operation): OpResult =
                         currentRealizationPlatformTag(), health,
                         keyIdOf(b.remixKey), parents)
   let (rid, path) = writeOverlay(b.overlayRoot, m, patch, b.remixKey)
-  let change = StagedChange(package: co.ownership.recipeName,
+  var change = StagedChange(package: co.ownership.recipeName,
     baseGeneration: b.activeGeneration(), patch: patch,
+    catalogRoot: co.ownership.catalogRoot,
+    workspaceRoots: @[ws.root],
     changedPaths: changedPathsOf(diff), prefixRel: rel,
     prefixPath: b.storeRoot / rel, releaseId: rid, manifestPath: path,
     healthChecks: m.healthChecks)
+  if b.staged.hasKey(toHex(rid)):
+    # The same change from another workspace is the same release.
+    for root in b.staged[toHex(rid)].workspaceRoots:
+      if root notin change.workspaceRoots: change.workspaceRoots.add root
   b.staged[toHex(rid)] = change
   OpResult(status: osCompleted, detail: "release=" & toHex(rid) &
     " prefix=" & rel, output: patch, release: toHex(rid))
@@ -407,29 +430,148 @@ method generation*(b: ReprobuildBackend; ws: Workspace;
   except StageError, CheckoutError, RemixError, KeyError, OSError:
     failed(getCurrentExceptionMsg())
 
+proc verifiedAt(path: string): tuple[bytes: string; release: VerifiedManifest] =
+  ## The signed release stored at `path`, checked, with the bytes checked.
+  result.bytes = readFile(path)
+  result.release = decodeAndVerify(
+    result.bytes.toOpenArrayByte(0, result.bytes.high))
+
+proc strOf(b: openArray[byte]): string =
+  result = newString(b.len)
+  for i, x in b: result[i] = char(x)
+
+proc overlayDir(b: ReprobuildBackend; rid: string): string =
+  b.staged[rid].manifestPath.parentDir
+
+proc nameRelease(b: ReprobuildBackend; op: Operation): OpResult =
+  ## `remix.capture` with a name: the staged change as a release of its own.
+  let draftId = op.arg("release")
+  let change = b.staged[draftId]
+  let stored = verifiedAt(change.manifestPath).release
+  if toHex(Digest32(stored.id)) != draftId:
+    return failed("the stored change is not " & draftId)
+  let draft = stored.manifest
+  if draft.parents.len > 0:
+    return failed("this change was composed from releases on this machine, " &
+      "which no registry has")
+  let m = registryManifest(draft, op.arg("name"), op.arg("version"),
+    op.arg("license"), b.catalogSources.getOrDefault(change.catalogRoot))
+  let (rid, path) = writeOverlay(b.overlayRoot, m, change.patch, b.remixKey)
+  b.named[toHex(rid)] = NamedRelease(draft: draftId, manifestPath: path)
+  # What publishing would make public, for the user to read before that.
+  # Free text is quoted, so it can't pass for another line.
+  let original = m.targets[0].original
+  var text = "name=" & m.remixName & "\nversion=" & m.version &
+    "\nlicense=" & m.license & "\noriginal=" & original.package & " from " &
+    original.catalogRemote & " at " & original.catalogRevision &
+    "\nintent=" & m.intent.escape & "\n"
+  for h in m.healthChecks:
+    text.add "health=" & $h.kind & " " & h.target.escape & "\n"
+  OpResult(status: osCompleted, detail: "release=" & toHex(rid),
+           output: text & "\n" & change.patch, release: toHex(rid))
+
+proc accountId(b: ReprobuildBackend): string =
+  toHex(if b.remixAccount == default(Digest32): Digest32(keyIdOf(b.remixKey))
+        else: b.remixAccount)
+
+proc submitRelease(b: ReprobuildBackend; ws: Workspace; op: Operation): OpResult =
+  ## `remix.submit`: hand exactly the approved release to exactly the
+  ## registry the plan names. The host keeps no registry credential yet, so
+  ## a registry that asks for one refuses.
+  let rid = op.arg("release")
+  if not b.named.hasKey(rid):
+    return failed("no release " & rid & " was made for a registry")
+  let r = b.named[rid]
+  if ws.root notin b.staged[r.draft].workspaceRoots:
+    return failed("release " & rid & " is not of this workspace")
+  if op.arg("account") != b.accountId:
+    return failed("this host holds no key of account " & op.arg("account"))
+  if rid in b.blocked or r.draft in b.blocked:
+    return failed("release " & rid & " is blocked")
+  let dir = r.manifestPath.parentDir
+  let registry = op.arg("registry")
+  # The bytes are checked again as they leave: the id the user approved is
+  # the id of what is sent.
+  let (envelope, verified) = verifiedAt(r.manifestPath)
+  if toHex(Digest32(verified.id)) != rid:
+    return failed("the stored release is not " & rid)
+  if verified.authors != @[keyIdOf(b.remixKey)]:
+    return failed("release " & rid & " was signed with another key than " &
+      "the one this host holds for the account")
+  let m = verified.manifest
+  for (name, value) in {"name": m.remixName, "version": m.version,
+                        "license": m.license}:
+    if value != op.arg(name):
+      return failed("the " & name & " of release " & rid & " is " & value)
+  var records: seq[(string, string)]
+  for p in m.patches:
+    let blob = readFile(dir / "blobs" / toHex(p.blob.id))
+    if blobId(blob.toOpenArrayByte(0, blob.high)) != p.blob.id:
+      return failed("a stored patch of " & rid & " has changed")
+    records.add ("blob", blob)
+  records.add ("release", envelope)
+  let target =
+    try: openRegistry(registry)
+    except CatchableError as e:
+      return failed("nothing was sent to " & registry & ": " & e.msg.tail(512))
+  # The commit point (§"Cancellation"): cancelled before it, nothing has
+  # been sent; a record that is on its way can't be taken back.
+  b.commit()
+  let e = b.execution
+  let wait = proc (ms: int) =
+    # The host's own loop where there is one, so that it goes on serving.
+    if e.isNil or not e.hasPump: poll(ms)
+    else: discard b.checkpoint(ms)
+  for i, (kind, bytes) in records:
+    let a = target.sendRecord(kind, bytes, wait, b.submitSeconds)
+    if a.status == 202:
+      continue
+    let http = " (HTTP " & $a.status & ")"
+    var said =
+      if not a.reached:
+        "the " & kind & " was not sent to " & registry & ": " & a.problem.tail(512)
+      elif a.status == 0:
+        "no answer from " & registry & " for the " & kind &
+          ", which may have arrived: " & a.problem.tail(512)
+      elif a.status in 300 .. 399:
+        registry & " points to another address, which is not followed" & http
+      elif a.status in [401, 403]:
+        registry & " wants a credential, and this host has none for it" & http
+      elif a.status in 400 .. 499:
+        registry & " refused the " & kind & http
+      else:
+        registry & " did not confirm the " & kind & ", which may have arrived" & http
+    if i > 0:
+      said.add "; it had received " & $i & " of " & $records.len & " records before"
+    return failed(said)
+  OpResult(status: osCompleted, detail: "received=" & rid,
+           output: registry & " received the release and has yet to check " &
+             "it; it is published once it appears there.\n")
+
 method remix*(b: ReprobuildBackend; ws: Workspace; op: Operation): OpResult =
   ## `remix.capture` keeps the staged overlay private (staging already
-  ## stored it); `remix.export` writes its detached export bundle beside it.
-  ## `remix.submit` needs the registry client and the user's credential
-  ## handle, which this backend is not wired to.
+  ## stored it) or, given a name, makes a release for a registry from it;
+  ## `remix.export` writes a detached export bundle beside it;
+  ## `remix.submit` sends a named release to the registry the plan names.
   try:
+    if op.kind == okRemixSubmit:
+      return b.submitRelease(ws, op)
     let rid = op.arg("release")
     if not b.staged.hasKey(rid):
       return failed("no staged change " & rid)
-    let dir = b.staged[rid].manifestPath.parentDir
+    let dir = b.overlayDir(rid)
     case op.kind
     of okRemixCapture:
-      OpResult(status: osCompleted, detail: "overlay=" & dir)
+      if not op.hasArg("name"):
+        OpResult(status: osCompleted, detail: "overlay=" & dir)
+      elif ws.root notin b.staged[rid].workspaceRoots:
+        failed("release " & rid & " is not of this workspace")
+      else: b.nameRelease(op)
     of okRemixExport:
-      let bundle = exportOverlay(dir)
-      var s = newString(bundle.len)
-      for i, x in bundle: s[i] = char(x)
-      writeFile(dir / "export.bundle", s)
+      writeFile(dir / "export.bundle", strOf(exportOverlay(dir)))
       OpResult(status: osCompleted, detail: "bundle=" & dir / "export.bundle")
-    of okRemixSubmit:
-      failed("registry submission is not wired to this backend")
     else: failed("not a remix operation")
-  except RemixError, OSError, IOError:
+  except RemixError, StageError, OSError, IOError:
     failed(getCurrentExceptionMsg())
 
 method reapplyCheckout*(b: ReprobuildBackend; package, root: string;

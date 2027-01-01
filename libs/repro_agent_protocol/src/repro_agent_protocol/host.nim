@@ -21,7 +21,7 @@ import nimcrypto/[hmac, sha2, sysrand]
 
 import repro_core/durable_replace
 
-import ./[types, capabilities, canonical, audit, paths]
+import ./[types, capabilities, canonical, audit, paths, remix_args]
 
 type
   Clock* = proc (): int64 {.gcsafe, raises: [].}
@@ -254,6 +254,10 @@ proc checkpoint*(b: Backend; waitMs = 10): bool =
   else:
     e.pump(waitMs)
   not e.isNil and e.cancelledBy.len > 0
+
+proc hasPump*(e: Execution): bool =
+  ## Whether `checkpoint` runs the host's own loop while it waits.
+  not e.pump.isNil
 
 proc raiseCancelled*(b: Backend) {.noreturn.} =
   raise newException(OperationCancelled,
@@ -1017,6 +1021,7 @@ proc checkPlan(h: Host; conn: Connection; s: Session;
         refuse(arPathEscape, "operation path " & p.escape)
     if op.kind == okSourceWrite and op.arg("content").len > MaxSourceWriteBytes:
       refuse(arBoundsExceeded, "source write larger than 1 MiB")
+    checkRemixArgs(op)
   let declared = sortedUnique(plan.declaredCapabilities)
   for g in declared:
     validateGrant(g)
@@ -1394,7 +1399,8 @@ proc cancel*(h: Host; conn: Connection; planIdHex: string): string =
       return "cancelling"
     if running and e.committed:
       refuse(arTooLate, $e.op.kind & " passed its commit point; " &
-        "roll back instead")
+        (if e.op.kind == okRemixSubmit: "what was sent cannot be taken back"
+         else: "roll back instead"))
     let saved = conn.sessionId
     conn.sessionId = sid
     h.recordWithdrawal(conn, "plan", "cancel", "cancel", reason = by,

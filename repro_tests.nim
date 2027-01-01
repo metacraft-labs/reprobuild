@@ -1933,6 +1933,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_agent_backend_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_agent_backend/tests/t_agent_remix_submission.nim",
+    binary: "build/test-bin/t_agent_remix_submission",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "t_group_libs_repro_agent_backend_tests_g01",
+    singleReason: ""),
+  TestSpec(
     source: "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
     binary: "build/test-bin/t_agent_harbor_reproos_permission_protocol",
     defines: @[],

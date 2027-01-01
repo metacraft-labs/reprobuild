@@ -50,6 +50,15 @@ type
     releaseId*: Digest32
     manifestPath*: string   ## the signed envelope in the overlay directory
     healthChecks*: seq[HealthCheck]
+    catalogRoot*: string    ## the recipes root the original came from
+    workspaceRoots*: seq[string] ## the workspaces it was staged from
+
+  CatalogSource* = object
+    ## Where a recipes root of the active generation comes from, as the
+    ## generation records it. A published release names its original by it.
+    workspace*: string
+    remote*: string         ## `https://…`
+    revision*: string       ## full-width commit id
 
   GenerationDriver* = ref object of RootObj
     ## The generation system a backend activates changes in. A driver
@@ -174,6 +183,28 @@ proc draftManifest*(rec: OwnershipRecord; identity: InterfaceIdentity;
     healthChecks: healthChecks,
     parents: sortedParents(parents),
     authors: @[Digest32(author)])
+
+proc registryManifest*(draft: Manifest; name, version, license: string;
+                       catalog: CatalogSource): Manifest =
+  ## `draft` as a release a registry can take: the same change to the same
+  ## original, under the name, version and license the plan gives, with the
+  ## original named where others find it instead of by this machine's
+  ## recipes directory. The name is part of a release's identity, so this
+  ## is a release of its own, made before the user is asked to publish it.
+  if not catalog.remote.startsWith("https://") or
+      catalog.remote.contains({'@', '?', '#', '\\', ' '}) or
+      catalog.workspace.len == 0 or
+      catalog.revision.len == 0:
+    raise newException(StageError, "this host knows no public address for " &
+      "the catalog of " & draft.targets[0].original.package)
+  result = draft
+  result.remixName = name
+  result.version = version
+  result.license = license
+  for t in result.targets.mitems:
+    t.original.catalogWorkspace = catalog.workspace
+    t.original.catalogRemote = catalog.remote
+    t.original.catalogRevision = catalog.revision
 
 proc writeOverlay*(overlayRoot: string; m: Manifest; patch: string;
                    key: PeerKeypair): tuple[releaseId: Digest32; path: string] =
