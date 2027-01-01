@@ -13157,7 +13157,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_backend/tests/t_agent_activation_recovery.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 15,
+      "staticCaseCount": 16,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -13266,7 +13266,7 @@
       "requiresReproBinary": false,
       "source": "libs/repro_agent_protocol/tests/t_agent_harbor_reproos_permission_protocol.nim",
       "sourceSuiteCount": 8,
-      "staticCaseCount": 37,
+      "staticCaseCount": 38,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

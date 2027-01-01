@@ -396,6 +396,7 @@ suite "M0 — crash recovery":
     let backend = FixtureBackend(active: "gen-1")
     var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                     clock = testClock, statePath = dir / "state.cbor")
+    defer: h.close()
     let consent = newConnection(chConsent)
     discard h.hello(consent, ProtocolVersion, AllFamilies)
     let (sid, secret) = h.createSession(consent, "agent-harbor",
@@ -414,6 +415,7 @@ suite "M0 — crash recovery":
     let r = h.submitPlan(conn, stagePlan)
     let approval = h.approvePlan(consent, r.planId.hex)
     # The host process dies here. A new one starts over the same state.
+    h.close()
     h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                 clock = testClock, statePath = dir / "state.cbor")
     check h.sessionState(sid) == ssSuspended
@@ -818,6 +820,7 @@ suite "M0 — privilege escalation":
     writeFile(notes, "as selected")
     var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                     clock = testClock, statePath = dir / "state.cbor")
+    defer: h.close()
     let consent = newConnection(chConsent).tap(h)
     let (sid, secret) = h.createSession(consent, "agent-harbor",
                                         @[g("context.file:" & notes)])
@@ -832,6 +835,7 @@ suite "M0 — privilege escalation":
       asked.add text
     check "as selected" notin readFile(dir / "state.cbor")
     writeFile(notes, "changed while the host was down")
+    h.close()
     h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                 clock = testClock, statePath = dir / "state.cbor")
     let conn = newConnection(chProvider).tap(h)
@@ -852,6 +856,7 @@ suite "M0 — privilege escalation":
     createDir(dir)
     var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                     clock = testClock, statePath = statePath)
+    defer: h.close()
     let consent = newConnection(chConsent).tap(h)
     let (sid, secret) = h.createSession(consent, "agent-harbor",
                                         @[g("context.selection")])
@@ -875,6 +880,7 @@ suite "M0 — privilege escalation":
     let bytes = encodeDeterministic(state)
     check bytes.len > MaxFrameBytes
     writeFile(statePath, bytes.toStr)
+    h.close()
     h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                 clock = testClock, statePath = statePath)
     let conn = newConnection(chProvider).tap(h)
@@ -887,6 +893,7 @@ suite "M0 — privilege escalation":
     proc notRestored(h: Host): seq[string] =
       h.audit.records.filterIt(it.decision == "not-restored").mapIt(it.intentId)
     check h.notRestored == @[ids[0].text]
+    h.close()
     h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                 clock = testClock, statePath = statePath)
     check h.notRestored == @[ids[0].text]
@@ -903,6 +910,7 @@ suite "M0 — privilege escalation":
     createDir(dir)
     var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                     clock = testClock, statePath = statePath)
+    defer: h.close()
     let consent = newConnection(chConsent).tap(h)
     let (ended, _) = h.createSession(consent, "agent-harbor", @[])
     h.revokeSession(consent, ended)
@@ -921,6 +929,7 @@ suite "M0 — privilege escalation":
         tp("expires", one.field("expires"))])
     writeFile(statePath, encodeDeterministic(state).toStr)
     for restart in 1 .. 2:
+      h.close()
       h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                   clock = testClock, statePath = statePath)
       let conn = newConnection(chProvider).tap(h)
@@ -941,6 +950,7 @@ suite "M0 — privilege escalation":
       newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
               clock = testClock, statePath = statePath)
     var h = start()
+    defer: h.close()
     let consent = newConnection(chConsent).tap(h)
     let (whole, wholeSecret) = h.createSession(consent, "agent-harbor", @[held])
     let (part, partSecret) = h.createSession(consent, "agent-harbor",
@@ -958,6 +968,7 @@ suite "M0 — privilege escalation":
         ("revoke-grant", part, "agent-harbor")]
     check h.audit.records.filterIt(it.family == "context").mapIt(
       it.sessionId) == @[whole, part]
+    h.close()
     h = start()
     refuses(arSessionNotLive):
       h.attach(newConnection(chProvider).tap(h), whole, wholeSecret)
@@ -981,6 +992,7 @@ suite "M0 — privilege escalation":
       newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
               clock = testClock, statePath = statePath)
     var h = start()
+    defer: h.close()
     let consent = newConnection(chConsent).tap(h)
     let (sid, secret) = h.createSession(consent, "agent-harbor",
                                         @[g("context.file:" & notes)])
@@ -996,6 +1008,7 @@ suite "M0 — privilege escalation":
       tp("admitted", state.field("admitted")),
       tp("counter", state.field("counter"))])).toStr)
     for restart in 1 .. 2:
+      h.close()
       h = start()
       h.attach(newConnection(chProvider).tap(h), sid, secret)
       check h.audit.records.filterIt(it.decision == "not-restored").mapIt(
@@ -1042,6 +1055,7 @@ suite "M0 — privilege escalation":
       let h = newHost(backend, dir / "workspaces",
                       auditPath = dir / "audit.log", clock = testClock,
                       statePath = statePath)
+      defer: h.close()
       let consent = newConnection(chConsent).tap(h)
       let (sid, _) = h.createSession(consent, "agent-harbor", @[])
       let saved = readFile(statePath)
@@ -1077,6 +1091,66 @@ suite "M0 — privilege escalation":
       discard newHost(backend, dir / "workspaces", clock = testClock,
                       statePath = statePath)
     check readFile(statePath) == later # nor written over
+    removeFile(statePath)
+    # The host that did not start left the state free.
+    newHost(backend, dir / "workspaces", clock = testClock,
+            statePath = statePath).close()
+
+  test "one host runs over a state at a time":
+    let dir = scratch / "two-hosts"
+    let statePath = dir / "state.cbor"
+    let auditPath = dir / "audit.log"
+    let notes = dir / "notes.txt"
+    createDir(dir)
+    writeFile(notes, "as selected")
+    proc start(workspaces: string): Host =
+      newHost(FixtureBackend(active: "gen-1"), workspaces,
+              auditPath = auditPath, clock = testClock, statePath = statePath)
+    let first = start(dir / "workspaces")
+    let consent = newConnection(chConsent).tap(first)
+    let (sid, secret) = first.createSession(consent, "agent-harbor",
+                                            @[g("context.file:" & notes)])
+    let conn = newConnection(chProvider).tap(first)
+    first.attach(conn, sid, secret)
+    let state = readFile(statePath)
+    let audit = readFile(auditPath)
+    var why = ""
+    try: discard start(dir / "other-workspaces")
+    except OSError as e: why = e.msg
+    check stateLockPath(statePath) in why
+    check readFile(statePath) == state
+    check readFile(auditPath) == audit
+    check not dirExists(dir / "other-workspaces")
+    # The first goes on, its session still active.
+    discard first.captureIntent(consent, sid, "go on")
+    check first.attachedIntents(conn).len == 1
+    first.close()
+    let second = start(dir / "workspaces")
+    defer: second.close()
+    first.close() # nor does it once the second runs
+    check second.sessionState(sid) == ssSuspended
+    second.attach(newConnection(chProvider).tap(second), sid, secret)
+    let item = second.captureContextFile(newConnection(chConsent).tap(second),
+      sid, notes, "as selected".toBytes)
+    let stored = statePath & ".context" / contextItemId(item).hex
+    let taken = readFile(statePath)
+    let logged = readFile(auditPath)
+    # The closed one serves nothing and writes into nothing that is now the
+    # second's.
+    refuses(arOperationFailed):
+      discard first.captureIntent(consent, sid, "too late")
+    refuses(arOperationFailed):
+      discard first.execute(conn, default(Digest32).hex)
+    refuses(arOperationFailed):
+      discard first.captureContextFile(consent, sid, notes,
+                                       "as selected".toBytes)
+    refuses(arOperationFailed): first.revokeSession(consent, sid)
+    first.disconnect(conn)
+    check readFile(statePath) == taken
+    check readFile(auditPath) == logged
+    check fileExists(stored)
+    # It did not take the second's lock with it either.
+    expect OSError: discard start(dir / "workspaces")
 
   test "a change the host cannot save is refused and has no effect":
     let dir = scratch / "unsaved"
@@ -1087,6 +1161,7 @@ suite "M0 — privilege escalation":
     writeFile(notes, "as selected")
     var h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                     clock = testClock, statePath = statePath)
+    defer: h.close()
     let consent = newConnection(chConsent).tap(h)
     let (sid, secret) = h.createSession(consent, "agent-harbor",
                                         @[g("context.file:" & notes)])
@@ -1121,6 +1196,7 @@ suite "M0 — privilege escalation":
     # The same requests are served once the state can be written.
     discard h.captureContextFile(consent, sid, notes, "as selected".toBytes)
     discard h.captureIntent(consent, sid, "later")
+    h.close()
     h = newHost(backend, dir / "workspaces", auditPath = dir / "audit.log",
                 clock = testClock, statePath = statePath)
     let back = newConnection(chProvider).tap(h)

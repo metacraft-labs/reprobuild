@@ -19,7 +19,7 @@ import cbor
 
 import nimcrypto/[hmac, sha2, sysrand]
 
-import repro_core/durable_replace
+import repro_core/[durable_replace, file_lock]
 
 import ./[types, capabilities, canonical, audit, paths, remix_args]
 
@@ -158,6 +158,9 @@ type
       ## Where sessions, workspaces and admissions are persisted ("" for
       ## an in-memory host). Approvals and plans are never persisted: a
       ## restart voids them by construction (§"Crash recovery").
+    stateLock: ReproFileLock
+      ## `stateLockPath`, held from before the state is read until `close`.
+    closed: bool
     admitted: HashSet[string]
       ## Providers a session may be created for. Agent Harbor is admitted
       ## by default; any other provider only after `admitProvider`.
@@ -553,6 +556,22 @@ proc finishUnfinished(h: Host) =
     family: "generation", kind: u.kind, decision: "recover",
     reason: became, planId: u.planId))
 
+proc stateLockPath*(statePath: string): string = statePath & ".lock"
+  ## The lock the host over `statePath` holds (spec §"Crash recovery").
+
+proc close*(h: Host) =
+  ## The host's end: another may start over its state. A closed host refuses
+  ## every request that is audited and writes neither its state nor its
+  ## audit log. Stop its server first (`transport.stop`). While a plan
+  ## executes this raises IOError and changes nothing: cancel the plan and
+  ## wait for its end. A process that ends without `close` gives the state
+  ## free as well.
+  if not h.executing.isNil:
+    raise newException(IOError, "plan " & h.executing.planIdHex &
+      " is executing")
+  h.closed = true
+  releaseExclusiveFileLock(h.stateLock)
+
 proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
               clock: Clock = systemClock; statePath = ""): Host =
   ## A host. `workspacesRoot` is created and resolved to its symlink-free
@@ -563,13 +582,26 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
   ## with its secret, and every approval of the previous run is void (the
   ## boot key that MACed them is gone). An activation that the previous host
   ## left past its commit point is finished first, which can take as long as
-  ## its health checks; so `backend` is given ready to use, and no other
-  ## host may be running over the same state.
+  ## its health checks; so `backend` is given ready to use.
+  ##
+  ## One host per state: it holds `stateLockPath` until `close`. While
+  ## another holds it, this raises OSError and has read and changed nothing.
+  var lock: ReproFileLock
+  if statePath.len > 0:
+    let held =
+      try: tryAcquireExclusiveFileLock(stateLockPath(statePath), lock)
+      except IOError as e: raise newException(OSError, e.msg)
+    if not held:
+      raise newException(OSError, "another integration host runs over " &
+        statePath & " (it holds " & stateLockPath(statePath) & ")")
+  var started = false
+  defer:
+    if not started: releaseExclusiveFileLock(lock)
   createDir(workspacesRoot)
   result = Host(clock: clock, backend: backend,
                 audit: newAuditLog(auditPath),
                 workspacesRoot: expandFilename(workspacesRoot),
-                statePath: statePath,
+                statePath: statePath, stateLock: lock,
                 admitted: toHashSet([DefaultProvider]))
   if randomBytes(result.bootKey) != result.bootKey.len:
     raise newException(OSError, "system random source failed")
@@ -604,6 +636,7 @@ proc newHost*(backend: Backend; workspacesRoot: string; auditPath = "";
     # written, the state keeps naming what could not be restored.
     if not result.audit.owes:
       result.persistBestEffort()
+  started = true
 
 proc newConnection*(channel: AgentChannel): Connection =
   Connection(channel: channel)
@@ -671,7 +704,9 @@ template audited(h: Host; conn: Connection; family, kind: string;
   ## Run `body`; a refusal it raises is recorded before it propagates, so
   ## every refused request is in the audit log (I-AGT-6). A refusal the log
   ## cannot take (it is down to its reserve, or owes a withdrawal) is still
-  ## answered.
+  ## answered. A closed host refuses without a record: the log may be the
+  ## next host's by now.
+  if h.closed: refuse(arOperationFailed, "the host is closed")
   try:
     body
   except AgentRefusal as e:
@@ -1543,7 +1578,7 @@ proc disconnect*(h: Host; conn: Connection) =
   ## connection that was replaced is already detached and changes nothing.
   if conn.channel != chProvider or conn.sessionId.len == 0:
     return
-  if h.sessions.hasKey(conn.sessionId):
+  if h.sessions.hasKey(conn.sessionId) and not h.closed:
     let s = h.sessions[conn.sessionId]
     if s.attachment == conn:
       s.attachment = nil

@@ -20,6 +20,7 @@ import repro_peer_cache/auth as peerAuth
 const
   PatchText = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
   Crashed = 9
+  Refused = 7
 
 type
   CrashPoint = enum
@@ -91,6 +92,7 @@ method launcherDir(d: DirDriver): string =
 proc startHost(f: var Fixture) =
   ## A host over the state and the generations on disk, as after a restart:
   ## its backend remembers nothing.
+  if not f.host.isNil: f.host.close()
   let overlays = f.root / "overlays"
   f.driver = DirDriver(root: f.root / "generations", fresh: "g2")
   if crashInChecks:
@@ -113,7 +115,9 @@ proc newFixture(): Fixture =
   result.prefix = "/store/change"
   result.startHost()
 
-proc close(f: Fixture) = removeDir(f.root)
+proc close(f: Fixture) =
+  f.host.close()
+  removeDir(f.root)
 
 proc current(f: Fixture): string = expandSymlink(f.root / "generations/current")
 
@@ -373,6 +377,7 @@ suite "M0 — an interrupted activation is finished at the next start":
     var f = newFixture()
     defer: f.close()
     f.crashDuringActivation(cpInCheck)
+    f.host.close()
     let pid = fork()
     if pid == 0:
       crashInChecks = true
@@ -386,3 +391,37 @@ suite "M0 — an interrupted activation is finished at the next start":
     f.startHost()
     check f.current == "g1"
     check f.recovered == @["rolled-back"]
+
+  test "a second host leaves an activation that is still running alone":
+    var f = newFixture()
+    defer: f.close()
+    let saved = [f.root / "state" / "host.state", f.root / "audit.log"]
+    var second: cint = -1
+    var before, after: seq[string]
+    var closed = true
+    f.driver.onCheck = proc () =
+      # Nor can the first host give the state up before the end.
+      try: f.host.close()
+      except IOError: closed = false
+      for p in saved: before.add readFile(p)
+      let pid = fork()
+      if pid == 0:
+        try:
+          discard newHost(f.backend, f.root / "workspaces",
+                          auditPath = saved[1], statePath = saved[0])
+        except OSError: exitnow(Refused)
+        except CatchableError: discard
+        exitnow(1)
+      doAssert pid > 0, "fork failed"
+      doAssert waitpid(pid, second, 0) == pid
+      for p in saved: after.add readFile(p)
+    let r = f.activate()
+    checkpoint r.detail
+    check WIFEXITED(second) and WEXITSTATUS(second) == Refused
+    check not closed
+    check before.len == 2 and before == after
+    check r.status == osCompleted
+    check f.current == "g2"
+    f.driver.onCheck = nil
+    f.startHost()
+    check f.recovered.len == 0

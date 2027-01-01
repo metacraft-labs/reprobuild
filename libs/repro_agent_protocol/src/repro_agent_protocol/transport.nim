@@ -467,6 +467,10 @@ proc startServer*(h: Host; dir: string;
   asyncCheck result.acceptLoop(result.consent, chConsent)
 
 proc stop*(s: HostServer) =
+  ## Ends the service: no new connection is accepted. Requests already
+  ## queued on an open one can still be served until `host.close`, which the
+  ## caller calls next; the host goes on, and holds its state, until then.
+  ## That is so after a `startServer` that failed, too.
   s.closed = true
   s.host.pump = nil
   s.provider.close()
