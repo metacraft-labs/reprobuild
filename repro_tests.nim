@@ -11677,6 +11677,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_local_store_tests_g01",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_local_store/tests/t_store_gc_leaves_an_identity_a_build_holds.nim",
+    binary: "build/test-bin/t_store_gc_leaves_an_identity_a_build_holds",
+    defines: @[],
+    requiresReproBinary: false,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_local_store/tests/t_store_index_gains_additive_schema_on_every_open.nim",
     binary: "build/test-bin/t_store_index_gains_additive_schema_on_every_open",
     defines: @[],
