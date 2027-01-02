@@ -5,10 +5,22 @@
 ## the unreferenced prefix moves to `gc/pending-deletion/`, the
 ## `gc_audit` row records the decision, and post-grace-period unlink
 ## reclaims the directory.
+##
+## Also through the public CLI: a pin root whose project lock is there but
+## does not parse is kept, reported in `repro store gc`'s output, and its
+## version survives the sweep; once the lock reads again without the pin,
+## the same command drops the root and reclaims the version (the control).
+## The pin root is set up with the real `repro_selfhost` installer and a real
+## lock written by `repro_lock`; the image is a directory tree the test never
+## runs, so its content is irrelevant.
 
-import std/[os, osproc, sequtils, strutils, tempfiles, times, unittest]
+import std/[os, osproc, sequtils, strutils, tables, tempfiles, times, unittest]
 
+import repro_core/cli_images
 import repro_local_store
+import repro_lock
+import repro_selfhost
+import repro_selfhost/install
 # Only ``requireBinary`` is pulled in from the test-support library: the
 # module also exports a ``shellCommand`` that returns a ``CmdSpec``, which
 # would clash with this file's local string-returning ``shellCommand`` helper.
@@ -59,6 +71,28 @@ proc realizeSimple(store: var Store; packageName, version: string;
       createDir(stagingDir / "bin")
       writeFile(stagingDir / "bin" / "tool", payload)
       mechanism = "directory")
+
+const PinPlatform = "amd64-linux"
+
+proc lockPinningReprobuild(version: string): string =
+  ## A committed lock pinning `reprobuild <version>` with a store
+  ## coordinate, written by the real lock writer.
+  var sol = UnifiedSolution(variants: initTable[string, string](),
+    packages: initTable[string, string](), optimal: true)
+  sol.packages["reprobuild"] = version
+  var ld = lockedDepsFromSolved(solutionToLock(sol, PinPlatform, ""))
+  for i in 0 ..< ld.packages.len:
+    if ld.packages[i].name == "reprobuild":
+      ld.packages[i].source = "store"
+  ld.deps = lockedDepsFromPackages(ld.packages, PinPlatform)
+  serializeLockedDependencies(ld)
+
+proc lockPinningNoReprobuild(): string =
+  var sol = UnifiedSolution(variants: initTable[string, string](),
+    packages: initTable[string, string](), optimal: true)
+  sol.packages["nim"] = "2.2.0"
+  serializeLockedDependencies(lockedDepsFromSolved(
+    solutionToLock(sol, PinPlatform, "")))
 
 suite "integration_local_store_gc":
 
@@ -218,3 +252,63 @@ suite "integration_local_store_gc":
     var verifier = openStore(storeRoot)
     defer: verifier.close()
     check verifier.listPrefixes().len == 0
+
+  test "public_cli_repro_store_gc_keeps_and_reports_a_pin_root_with_an_unparseable_lock":
+    let root = createTempDir("repro-gc-unparseable-lock-", "")
+    defer:
+      try: removeDir(root) except OSError: discard
+    let reproBin = reproBinary()
+    let storeRoot = root / "store"
+    let project = root / "project"
+    createDir(storeRoot)
+    createDir(project)
+    let lockPath = project / "repro.lock"
+    writeFile(lockPath, lockPinningReprobuild("0.1.5"))
+    let image = root / "image"
+    createDir(image / "bin")
+    for name in [selfExecutableName(), reprobuildEngineExeName(),
+                 reprobuildHelperExeName()]:
+      writeFile(image / "bin" / name, "image " & name & "\n")
+    discard installSelfImage(storeRoot, "0.1.5", PinPlatform, image)
+    let pin = selfPinForProject(project)
+    require pin.state == spsPinned
+    require attachPinRoot(storeRoot, project, selfPrefixId(pin))
+    let rootId = pinRootIdFor(project)
+
+    # A torn write: the lock is there, and empty.
+    writeFile(lockPath, "")
+    let gcEnv = "REPROBUILD_ACTION_CACHE_ROOT=" & root / "action-cache"
+    # The budget collector re-derives the pin roots too; it reports a kept
+    # root on stderr (execCmdEx folds it into the output) and evicts nothing
+    # under a budget far above this store's size.
+    let budget = execCmdEx(shellCommand(["env", gcEnv, reproBin, "store",
+      "gc", "--store-root=" & storeRoot, "--budget=1G"]))
+    checkpoint(budget.output)
+    check budget.exitCode == 0
+    check budget.output.contains("repro store gc: pin root " & rootId &
+      " kept: ")
+    check listSelfPrefixes(storeRoot).len == 1
+    let kept = execCmdEx(shellCommand(["env", gcEnv, reproBin, "store", "gc",
+      "--store-root=" & storeRoot, "--grace-seconds=0"]))
+    checkpoint(kept.output)
+    check kept.exitCode == 0
+    check kept.output.contains("kept with an unreadable lock: 1")
+    check kept.output.contains(rootId & " praKeptUnreadable")
+    check kept.output.contains("could not be read")
+    check kept.output.contains("\nquarantined: 0\n")
+    block:
+      var verifier = openStore(storeRoot)
+      defer: verifier.close()
+      check verifier.prefixesHeldByRoot(rootId) == @[selfPrefixId(pin)]
+    check listSelfPrefixes(storeRoot).len == 1
+
+    # Control: the lock reads again and no longer pins; the same command
+    # drops the root and reclaims the version.
+    writeFile(lockPath, lockPinningNoReprobuild())
+    let dropped = execCmdEx(shellCommand(["env", gcEnv, reproBin, "store",
+      "gc", "--store-root=" & storeRoot, "--grace-seconds=0"]))
+    checkpoint(dropped.output)
+    check dropped.exitCode == 0
+    check dropped.output.contains("(dropped: 1)")
+    check dropped.output.contains(rootId & " praDropped")
+    check listSelfPrefixes(storeRoot).len == 0

@@ -18,6 +18,20 @@
 ## also asserts the OTHER version survives — and a control case asserts that
 ## with BOTH pins in place gc collects NOTHING.
 ##
+## A LOCK THAT IS THERE BUT CANNOT BE READ OR PARSED says nothing about the
+## pin (docs/user-guide/pinning-reprobuild-itself.md, "Removing a pin"): its
+## root is kept as it was and reported, and the other roots are still
+## re-derived. A pass that read such a lock as "no longer pinned" drops the
+## root, and gc then reclaims a version the project still pins. Each case's
+## control re-writes the lock without the pin and sees the root dropped, so
+## the keep is the unreadable lock's and not a prune that keeps everything.
+## A lock that is ABSENT is still dropped (the case "deleting the project
+## entirely drops its pin root too"); whether it should be is open. A lock
+## with merge-conflict markers whose sides do not collide parses, so it is
+## recognised by the markers; a
+## write torn exactly at a line boundary parses as a shorter lock and is not
+## recognised (the format has no end marker), so no case claims it.
+##
 ## Test-double policy: no mocks and no fakes of the store. A real
 ## `repro_local_store` on a real temp directory, real `repro.lock` documents
 ## written by the real `repro_lock` writer, real `installSelfImage` /
@@ -34,6 +48,7 @@ import repro_lock
 import repro_local_store
 import repro_selfhost
 import repro_selfhost/install
+import repro_test_support/reasoned_skip
 
 const Platform = "amd64-linux"
 
@@ -239,6 +254,142 @@ suite "removing a pin makes its version collectable":
     check report.quarantined.len == 1
     check report.quarantined[0].version == "0.1.5"
     check residentVersions(s.store) == @["0.1.4"]
+
+proc outcomesFor(outcomes: seq[PinRootOutcome];
+                 rootId: string): seq[PinRootOutcome] =
+  ## Every outcome for ``rootId``; a case checks there is exactly one, so a
+  ## missing outcome is not read as the enum's first value.
+  for o in outcomes:
+    if o.rootId == rootId:
+      result.add(o)
+
+template checkAction(outcomes: seq[PinRootOutcome]; rootId: string;
+                     expected: PinRootAction) =
+  let hits = outcomesFor(outcomes, rootId)
+  check hits.len == 1
+  if hits.len == 1:
+    check hits[0].action == expected
+
+template checkDroppedOnceItReadsAgain(s: Scenario) =
+  ## The control: the same root IS dropped once the lock reads again and no
+  ## longer pins, and gc then reclaims exactly that version.
+  writeFile(s.projB / "repro.lock", lockPinningNothing())
+  checkAction(prunePinRoots(s.store), pinRootIdFor(s.projB), praDropped)
+  block:
+    var store = openStore(s.store)
+    let report = store.gc(graceSeconds = 0)
+    store.close()
+    check report.quarantined.len == 1
+    if report.quarantined.len == 1:
+      check report.quarantined[0].version == "0.1.5"
+
+suite "a lock that cannot be read or parsed keeps its pin root":
+
+  test "a torn lock keeps its root, and the version it holds survives gc":
+    let s = newScenario()
+    defer: removeDir(s.root)
+    let pinB = selfPinForProject(s.projB)
+    let bPrefix = selfPrefixId(pinB)
+    let bPath = selfPrefixRelativePath(pinB)
+    # A write torn after the truncation and before the new bytes.
+    writeFile(s.projB / "repro.lock", "")
+    # Anti-vacuity: the fixture really is a lock that is there and does not
+    # parse, not one that parses to "no pin".
+    let torn = selfPinForProject(s.projB)
+    require torn.lockUnreadable
+    require torn.state == spsNoProject
+
+    let outcomes = prunePinRoots(s.store)
+    checkAction(outcomes, pinRootIdFor(s.projB), praKeptUnreadable)
+    for b in outcomesFor(outcomes, pinRootIdFor(s.projB)):
+      check b.reason.contains("could not be read")
+      # The path is spelled as the root names it (normalised on Windows).
+      check b.reason.contains("repro.lock")
+      check b.prefixIdHex == prefixIdHex(bPrefix)
+    # The other project's root is re-derived as usual.
+    checkAction(outcomes, pinRootIdFor(s.projA), praKept)
+
+    var store = openStore(s.store)
+    check store.prefixesHeldByRoot(pinRootIdFor(s.projB)) == @[bPrefix]
+    let report = store.gc(graceSeconds = 0)
+    store.close()
+    check report.quarantined.len == 0
+    check dirExists(s.store / bPath)
+    check residentVersions(s.store).len == 2
+
+    checkDroppedOnceItReadsAgain(s)
+
+  test "a lock left with merge-conflict markers keeps its root":
+    let s = newScenario()
+    defer: removeDir(s.root)
+    let pinB = selfPinForProject(s.projB)
+    let bPrefix = selfPrefixId(pinB)
+    # Ours pins reprobuild 0.1.4 (installed, A's); theirs pins nothing. The
+    # two sides do not collide, so the document parses -- as 0.1.4, which
+    # would repoint B's root.
+    let conflicted = "<<<<<<< HEAD\n" & lockPinning("0.1.4") &
+      "\n=======\n" & lockPinningNothing() & "\n>>>>>>> theirs\n"
+    writeFile(s.projB / "repro.lock", conflicted)
+    # Anti-vacuity: such a lock PARSES (the parser skips the markers) and
+    # reads as a pin of 0.1.4, so the keep is the marker check's, not a
+    # parse failure's.
+    let parsed = selfPinForProject(s.projB)
+    check not parsed.lockUnreadable
+    check parsed.state == spsPinned
+    check parsed.version == "0.1.4"
+    check hasMergeConflictMarkers(conflicted)
+    check not hasMergeConflictMarkers(lockPinning("0.1.5"))
+
+    let outcomes = prunePinRoots(s.store)
+    checkAction(outcomes, pinRootIdFor(s.projB), praKeptUnreadable)
+    for b in outcomesFor(outcomes, pinRootIdFor(s.projB)):
+      check b.reason.contains("merge-conflict markers")
+    var store = openStore(s.store)
+    check store.prefixesHeldByRoot(pinRootIdFor(s.projB)) == @[bPrefix]
+    let report = store.gc(graceSeconds = 0)
+    store.close()
+    check report.quarantined.len == 0
+    check residentVersions(s.store).len == 2
+
+    checkDroppedOnceItReadsAgain(s)
+
+  test "a lock that cannot be read is this root's outcome, not the pass's":
+    when defined(windows):
+      skip("Windows: this case needs POSIX file modes")
+    else:
+      let s = newScenario()
+      defer:
+        setFilePermissions(s.projB / "repro.lock",
+          {fpUserRead, fpUserWrite})
+        removeDir(s.root)
+      let pinB = selfPinForProject(s.projB)
+      let bPrefix = selfPrefixId(pinB)
+      setFilePermissions(s.projB / "repro.lock", {})
+      var readable = true
+      try:
+        discard readFile(s.projB / "repro.lock")
+      except IOError:
+        readable = false
+      if readable:
+        # A superuser reads it anyway; there is no read error to test.
+        skip("run as a superuser, who reads the lock anyway: no read error to test")
+      else:
+        var outcomes: seq[PinRootOutcome]
+        var raised = ""
+        try:
+          outcomes = prunePinRoots(s.store)
+        except CatchableError as err:
+          raised = err.msg
+        check raised == ""
+        checkAction(outcomes, pinRootIdFor(s.projB), praKeptUnreadable)
+        for b in outcomesFor(outcomes, pinRootIdFor(s.projB)):
+          check b.reason.contains("could not be read")
+        checkAction(outcomes, pinRootIdFor(s.projA), praKept)
+        var store = openStore(s.store)
+        check store.prefixesHeldByRoot(pinRootIdFor(s.projB)) == @[bPrefix]
+        store.close()
+        setFilePermissions(s.projB / "repro.lock", {fpUserRead, fpUserWrite})
+        checkDroppedOnceItReadsAgain(s)
 
 suite "an installed image is refused when it is not an image":
 

@@ -52,13 +52,19 @@ type
     praKept        ## re-derived to the same prefix it already held
     praRepointed   ## the project now pins a different prefix
     praDropped     ## the project no longer pins an installable reprobuild
+    praKeptUnreadable
+      ## the project's lock is there but could not be read or parsed: it says
+      ## nothing about the pin, so the root is kept exactly as it was, and a
+      ## later pass decides once the lock reads again
 
   PinRootOutcome* = object
     rootId*: string
     projectRoot*: string
     action*: PinRootAction
     prefixIdHex*: string
-      ## The prefix the root holds AFTER the pass; "" when dropped.
+      ## The prefix the root holds AFTER the pass; "" when dropped. For
+      ## ``praKeptUnreadable``, the prefix it still holds when it holds
+      ## exactly one, else "".
     reason*: string
 
 proc pinnedStoreReceiptHint(pkg: PinnedPackage;
@@ -248,6 +254,20 @@ proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
   ## unreachable in the same command that collects it. Roots belonging to
   ## other kinds are untouched, and so are pin roots for packages nothing
   ## here knows how to re-derive.
+  ##
+  ## A lock that is there but cannot be read or parsed keeps its root as it
+  ## was (``praKeptUnreadable``), with the reason in the outcome: a torn
+  ## write or a merge conflict says nothing about the pin. A lock with
+  ## merge-conflict markers is recognised by its markers before it is
+  ## parsed: the parser skips the marker lines, so a conflict whose two
+  ## sides do not collide (say one side adds a pin) would otherwise parse. A write torn
+  ## exactly at a line boundary leaves a lock that parses as a shorter one,
+  ## and is NOT recognised: the format has no end marker. A read error used
+  ## to abort the whole pass; it is now this entry's outcome, and the other
+  ## roots are still re-derived. A lock that is ABSENT is still read as "no
+  ## longer pinned" and dropped, and so is a root whose project directory
+  ## is absent: this pass does not yet tell an unmounted volume from a
+  ## deleted project.
   var store = openStore(storeRoot)
   defer: store.close()
   var pending: seq[tuple[rootId, projectRoot: string; pkg: PinnedPackage]] =
@@ -265,7 +285,36 @@ proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
     var outcome = PinRootOutcome(rootId: entry.rootId,
       projectRoot: entry.projectRoot)
     let held = store.prefixesHeldByRoot(entry.rootId)
-    let pin = selfPinForProject(entry.projectRoot, entry.pkg)
+    var pin: SelfPin
+    var unreadable = ""
+    # The lock is read ONCE, and the marker scan and the parse see the same
+    # bytes. An absent lock goes through ``selfPinForProject`` as before.
+    let lockPath = entry.projectRoot / CommittedLockFileName
+    try:
+      if fileExists(lockPath):
+        let text = readFile(lockPath)
+        if hasMergeConflictMarkers(text):
+          unreadable = "the committed lock at " & lockPath &
+            " could not be read (it carries merge-conflict markers)"
+        else:
+          pin = pinFromLockText(text, lockPath, entry.projectRoot, entry.pkg)
+          if pin.lockUnreadable:
+            unreadable = pin.detail
+      else:
+        pin = selfPinForProject(entry.projectRoot, entry.pkg)
+    except IOError, OSError:
+      unreadable = "the committed lock at " &
+        (entry.projectRoot / CommittedLockFileName) & " could not be read (" &
+        getCurrentExceptionMsg() & ")"
+    if unreadable.len > 0:
+      # Nothing is deleted or re-registered: the root keeps what it held.
+      outcome.action = praKeptUnreadable
+      outcome.reason = unreadable &
+        "; the pin root is kept as it was until the lock reads again"
+      if held.len == 1:
+        outcome.prefixIdHex = prefixIdHex(held[0])
+      result.add(outcome)
+      continue
     store.deleteRoot(entry.rootId)
     if pin.state != spsPinned:
       outcome.action = praDropped

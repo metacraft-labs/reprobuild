@@ -1448,7 +1448,7 @@ libs/repro_selfhost/tests/t_a_pin_root_and_prefix_are_named_by_arithmetic.nim	ni
 libs/repro_selfhost/tests/t_a_pin_root_holds_only_what_its_project_pins.nim	nim	8
 libs/repro_selfhost/tests/t_an_install_refuses_an_image_it_could_not_run.nim	nim	7
 libs/repro_selfhost/tests/t_each_pin_is_read_for_its_own_package_and_project.nim	nim	11
-libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim	nim	7
+libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim	nim	10
 libs/repro_selfhost/tests/t_self_store_root_matches_the_store.nim	nim	7
 libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim	nim	10
 libs/repro_selfhost/tests/t_the_hand_over_recognizes_the_pinned_image_by_identity.nim	nim	10
@@ -2689,7 +2689,7 @@ tests/integration/t_integration_hcr_linux_patch_body_with_unapplied_relocations_
 tests/integration/t_integration_hcr_linux_static_local_symbol_ambiguity_refused.nim	nim	2
 tests/integration/t_integration_hcr_reference_corpus_and_object_inputs.nim	nim	1
 tests/integration/t_integration_launch_plan_binding_strategies.nim	nim	21
-tests/integration/t_integration_local_store_gc.nim	nim	3
+tests/integration/t_integration_local_store_gc.nim	nim	4
 tests/integration/t_integration_local_store_layout_and_atomic_writes.nim	nim	5
 tests/integration/t_integration_provider_fragment_refresh_and_pruning.nim	nim	3
 tests/integration/t_integration_recipe_consumes_interface.nim	nim	4

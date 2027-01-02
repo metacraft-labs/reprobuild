@@ -207,6 +207,12 @@ type
     detail*: string
       ## A one-sentence explanation for the non-``spsPinned`` states, written
       ## for whoever has to act on it.
+    lockUnreadable*: bool
+      ## The committed lock is THERE but could not be parsed (a torn write
+      ## that cut a line). Such a lock says nothing about the pin, so
+      ## ``prunePinRoots`` keeps the root it names instead of reading the
+      ## ``spsNoProject`` state as "no longer pinned". The state itself is
+      ## unchanged, so the launcher reports it as before.
     package*: string
       ## Which pinnable package this pin is for (``SelfPackageName`` or
       ## ``ProviderNimPackageName``). Empty means reprobuild, so a value built
@@ -420,9 +426,23 @@ proc pinFromParsed*(ld: LockedDependencies; lockPath, projectRoot: string;
 proc unreadableLockPin(lockPath, projectRoot, why: string;
                        pkg: PinnedPackage): SelfPin =
   SelfPin(state: spsNoProject, projectRoot: projectRoot, lockPath: lockPath,
-    package: pkg.name,
+    package: pkg.name, lockUnreadable: true,
     detail: "the committed lock at " & lockPath & " could not be read (" &
       why & "); regenerate it with `repro lock refresh`")
+
+proc hasMergeConflictMarkers*(text: string): bool =
+  ## Whether ``text`` carries the line markers git leaves in a file with an
+  ## unresolved merge conflict (``<<<<<<< ``, ``=======``, ``>>>>>>> ``; see
+  ## https://git-scm.com/docs/git-merge#_how_conflicts_are_presented). The
+  ## lock parser skips such lines, so a conflicted lock whose two sides do not
+  ## collide PARSES; a caller that must not read it as a statement about the
+  ## pin asks this first.
+  for line in text.splitLines():
+    if line.startsWith("<<<<<<< ") or line == "<<<<<<<" or
+        line == "=======" or line.startsWith(">>>>>>> ") or
+        line == ">>>>>>>":
+      return true
+  false
 
 proc pinFromLockText*(text, lockPath, projectRoot: string;
                       pkg: PinnedPackage): SelfPin =

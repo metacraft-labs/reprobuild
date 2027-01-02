@@ -49011,7 +49011,13 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
         # the pin roots are re-derived first for the same reason as below:
         # a version whose pin was removed must be evictable.
         if not dryRun:
-          discard cli_selfhost.prunePinRootsForGc(root)
+          # A root kept because its lock could not be read is reported on
+          # stderr, so the budget report on stdout (JSON or text) is
+          # unchanged.
+          for outcome in cli_selfhost.prunePinRootsForGc(root):
+            if outcome.action == praKeptUnreadable:
+              stderr.writeLine("repro store gc: pin root " & outcome.rootId &
+                " kept: " & outcome.reason)
         let report = budgetGc(root, BudgetGcPolicy(
           budgetBytes: budgetBytes, targetBytes: targetBytes,
           keepRecentSeconds: keepRecentSeconds, graceSeconds: graceSeconds,
@@ -49023,9 +49029,12 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
         return 0
       let pinOutcomes = cli_selfhost.prunePinRootsForGc(root)
       var droppedPins = 0
+      var keptUnreadablePins = 0
       for outcome in pinOutcomes:
         if outcome.action == praDropped:
           inc droppedPins
+        elif outcome.action == praKeptUnreadable:
+          inc keptUnreadablePins
       var store = openStore(root)
       defer: store.close()
       # Hermetic-Builds-And-Path-Independence.md §"Per-computation output
@@ -49052,11 +49061,16 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
         for path in orphanSweep.deferred:
           echo "  - " & path
       echo "pin roots re-derived: " & $pinOutcomes.len &
-        " (dropped: " & $droppedPins & ")"
+        " (dropped: " & $droppedPins &
+        (if keptUnreadablePins > 0:
+           ", kept with an unreadable lock: " & $keptUnreadablePins
+         else: "") & ")"
       for outcome in pinOutcomes:
         echo "  - " & outcome.rootId & " " & $outcome.action &
           (if outcome.prefixIdHex.len > 0: " -> " & outcome.prefixIdHex
            else: "")
+        if outcome.action == praKeptUnreadable:
+          echo "    " & outcome.reason
       echo "quarantined: " & $report.quarantined.len
       for row in report.quarantined:
         echo "  - " & row.adapter & " " & row.packageName & " " &

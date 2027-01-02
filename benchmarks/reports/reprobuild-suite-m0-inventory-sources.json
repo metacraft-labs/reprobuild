@@ -1291,11 +1291,12 @@
         "repro_core",
         "repro_local_store",
         "repro_lock",
-        "repro_selfhost"
+        "repro_selfhost",
+        "repro_test_support"
       ],
       "owner": "libs/repro_selfhost",
       "sources": [
-        "libs/repro_selfhost/tests/t_a_pin_root_holds_only_what_its_project_pins.nim",
+        "libs/repro_selfhost/tests/t_a_pin_root_and_prefix_are_named_by_arithmetic.nim",
         "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim"
       ],
       "targetOs": "soAny"
@@ -37274,13 +37275,14 @@
         "repro_core",
         "repro_local_store",
         "repro_lock",
-        "repro_selfhost"
+        "repro_selfhost",
+        "repro_test_support"
       ],
       "owner": "libs/repro_selfhost",
       "requiresReproBinary": false,
       "source": "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim",
-      "sourceSuiteCount": 3,
-      "staticCaseCount": 7,
+      "sourceSuiteCount": 4,
+      "staticCaseCount": 10,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -59878,14 +59880,17 @@
       "defines": [],
       "language": "nim",
       "localDependencyShape": [
+        "repro_core",
         "repro_local_store",
+        "repro_lock",
+        "repro_selfhost",
         "repro_test_support"
       ],
       "owner": "tests/integration",
       "requiresReproBinary": true,
       "source": "tests/integration/t_integration_local_store_gc.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 3,
+      "staticCaseCount": 4,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
