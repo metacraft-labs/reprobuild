@@ -25,8 +25,10 @@
 ## root, and gc then reclaims a version the project still pins. Each case's
 ## control re-writes the lock without the pin and sees the root dropped, so
 ## the keep is the unreadable lock's and not a prune that keeps everything.
-## A lock that is ABSENT is still dropped (the case "deleting the project
-## entirely drops its pin root too"); whether it should be is open. A lock
+## A PROJECT DIRECTORY THAT IS NOT THERE keeps its root as well: a deleted
+## project and a volume that is not mounted look the same to the pass. Its
+## control puts the directory back without a lock, which pins nothing, and
+## sees the root dropped. A lock
 ## with merge-conflict markers whose sides do not collide parses, so it is
 ## recognised by the markers; a
 ## write torn exactly at a line boundary parses as a shorter lock and is not
@@ -215,24 +217,6 @@ suite "removing a pin makes its version collectable":
     check dirExists(s.store / aPath)
     check residentVersions(s.store) == @["0.1.4"]
 
-  test "deleting the project entirely drops its pin root too":
-    ## A pin root names a path; a project that is gone pins nothing.
-    let s = newScenario()
-    defer: removeDir(s.root)
-    removeDir(s.projB)
-    let outcomes = prunePinRoots(s.store)
-    var dropped = false
-    for o in outcomes:
-      if o.rootId == pinRootIdFor(s.projB):
-        check o.action == praDropped
-        dropped = true
-    check dropped
-    var store = openStore(s.store)
-    let report = store.gc(graceSeconds = 0)
-    store.close()
-    check report.quarantined.len == 1
-    check report.quarantined[0].version == "0.1.5"
-
   test "moving a pin to another version repoints the root":
     let s = newScenario()
     defer: removeDir(s.root)
@@ -390,6 +374,56 @@ suite "a lock that cannot be read or parsed keeps its pin root":
         store.close()
         setFilePermissions(s.projB / "repro.lock", {fpUserRead, fpUserWrite})
         checkDroppedOnceItReadsAgain(s)
+
+suite "a pin root whose project directory is not there":
+
+  test "a project directory that is not there keeps its root and its version":
+    let s = newScenario()
+    defer: removeDir(s.root)
+    let pinB = selfPinForProject(s.projB)
+    let bPrefix = selfPrefixId(pinB)
+    let bPath = selfPrefixRelativePath(pinB)
+    # A deleted project, or a volume that is not mounted: the same to gc.
+    removeDir(s.projB)
+    require not dirExists(s.projB)
+
+    let outcomes = prunePinRoots(s.store)
+    checkAction(outcomes, pinRootIdFor(s.projB), praKeptProjectAbsent)
+    for b in outcomesFor(outcomes, pinRootIdFor(s.projB)):
+      check b.reason.contains("is not there")
+      check b.prefixIdHex == prefixIdHex(bPrefix)
+    # The other project's root is re-derived as usual.
+    checkAction(outcomes, pinRootIdFor(s.projA), praKept)
+
+    var store = openStore(s.store)
+    check store.prefixesHeldByRoot(pinRootIdFor(s.projB)) == @[bPrefix]
+    let report = store.gc(graceSeconds = 0)
+    store.close()
+    check report.quarantined.len == 0
+    check dirExists(s.store / bPath)
+    check residentVersions(s.store).len == 2
+
+    # The control: the directory is back and pins nothing, and the same
+    # root is dropped, so the keep above is the absent directory's.
+    createDir(s.projB)
+    checkDroppedOnceItReadsAgain(s)
+
+  test "a project directory that is there with no lock drops its root":
+    let s = newScenario()
+    defer: removeDir(s.root)
+    removeFile(s.projB / "repro.lock")
+    require dirExists(s.projB)
+    require not fileExists(s.projB / "repro.lock")
+    let outcomes = prunePinRoots(s.store)
+    checkAction(outcomes, pinRootIdFor(s.projB), praDropped)
+    checkAction(outcomes, pinRootIdFor(s.projA), praKept)
+    var store = openStore(s.store)
+    let report = store.gc(graceSeconds = 0)
+    store.close()
+    check report.quarantined.len == 1
+    if report.quarantined.len == 1:
+      check report.quarantined[0].version == "0.1.5"
+    check residentVersions(s.store) == @["0.1.4"]
 
 suite "an installed image is refused when it is not an image":
 

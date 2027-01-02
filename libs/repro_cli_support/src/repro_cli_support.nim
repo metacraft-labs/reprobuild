@@ -49011,11 +49011,11 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
         # the pin roots are re-derived first for the same reason as below:
         # a version whose pin was removed must be evictable.
         if not dryRun:
-          # A root kept because its lock could not be read is reported on
-          # stderr, so the budget report on stdout (JSON or text) is
-          # unchanged.
+          # A root kept because its lock could not be read, or because its
+          # project directory is not there, is reported on stderr, so the
+          # budget report on stdout (JSON or text) is unchanged.
           for outcome in cli_selfhost.prunePinRootsForGc(root):
-            if outcome.action == praKeptUnreadable:
+            if outcome.action in {praKeptUnreadable, praKeptProjectAbsent}:
               stderr.writeLine("repro store gc: pin root " & outcome.rootId &
                 " kept: " & outcome.reason)
         let report = budgetGc(root, BudgetGcPolicy(
@@ -49030,11 +49030,14 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
       let pinOutcomes = cli_selfhost.prunePinRootsForGc(root)
       var droppedPins = 0
       var keptUnreadablePins = 0
+      var keptAbsentPins = 0
       for outcome in pinOutcomes:
         if outcome.action == praDropped:
           inc droppedPins
         elif outcome.action == praKeptUnreadable:
           inc keptUnreadablePins
+        elif outcome.action == praKeptProjectAbsent:
+          inc keptAbsentPins
       var store = openStore(root)
       defer: store.close()
       # Hermetic-Builds-And-Path-Independence.md §"Per-computation output
@@ -49064,12 +49067,15 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
         " (dropped: " & $droppedPins &
         (if keptUnreadablePins > 0:
            ", kept with an unreadable lock: " & $keptUnreadablePins
+         else: "") &
+        (if keptAbsentPins > 0:
+           ", kept with the project directory absent: " & $keptAbsentPins
          else: "") & ")"
       for outcome in pinOutcomes:
         echo "  - " & outcome.rootId & " " & $outcome.action &
           (if outcome.prefixIdHex.len > 0: " -> " & outcome.prefixIdHex
            else: "")
-        if outcome.action == praKeptUnreadable:
+        if outcome.action in {praKeptUnreadable, praKeptProjectAbsent}:
           echo "    " & outcome.reason
       echo "quarantined: " & $report.quarantined.len
       for row in report.quarantined:

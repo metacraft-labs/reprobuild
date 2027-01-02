@@ -37281,8 +37281,8 @@
       "owner": "libs/repro_selfhost",
       "requiresReproBinary": false,
       "source": "libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim",
-      "sourceSuiteCount": 4,
-      "staticCaseCount": 10,
+      "sourceSuiteCount": 5,
+      "staticCaseCount": 11,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },
@@ -59890,7 +59890,7 @@
       "requiresReproBinary": true,
       "source": "tests/integration/t_integration_local_store_gc.nim",
       "sourceSuiteCount": 1,
-      "staticCaseCount": 4,
+      "staticCaseCount": 5,
       "staticallyDetectedRuntimeCompilerFlow": false,
       "targetOs": "soAny"
     },

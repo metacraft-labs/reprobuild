@@ -275,6 +275,10 @@ project no longer pins what it holds, and then reclaims what nothing holds.
 A lock that is there but cannot be read or parsed (a torn write, a merge
 conflict) says nothing about the pin: its root is kept and reported, and a
 later `repro store gc` decides once the lock reads again.
+A project directory that is not there at all keeps its root too, and every
+run reports it as unverified: a deleted project looks the same as one on a
+volume that is not mounted. A directory that is there with no `repro.lock`
+pins nothing, and its root is dropped.
 So deleting the pin is all it takes — there is no second bookkeeping step to
 forget:
 

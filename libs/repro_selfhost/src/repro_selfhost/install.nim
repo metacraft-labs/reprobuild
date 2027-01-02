@@ -56,6 +56,10 @@ type
       ## the project's lock is there but could not be read or parsed: it says
       ## nothing about the pin, so the root is kept exactly as it was, and a
       ## later pass decides once the lock reads again
+    praKeptProjectAbsent
+      ## the project directory is not there: a deleted project and a volume
+      ## that is not mounted look the same, so the root is kept exactly as it
+      ## was, and a later pass decides once the directory is back
 
   PinRootOutcome* = object
     rootId*: string
@@ -63,8 +67,8 @@ type
     action*: PinRootAction
     prefixIdHex*: string
       ## The prefix the root holds AFTER the pass; "" when dropped. For
-      ## ``praKeptUnreadable``, the prefix it still holds when it holds
-      ## exactly one, else "".
+      ## ``praKeptUnreadable`` and ``praKeptProjectAbsent``, the prefix it
+      ## still holds when it holds exactly one, else "".
     reason*: string
 
 proc pinnedStoreReceiptHint(pkg: PinnedPackage;
@@ -264,10 +268,12 @@ proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
   ## exactly at a line boundary leaves a lock that parses as a shorter one,
   ## and is NOT recognised: the format has no end marker. A read error used
   ## to abort the whole pass; it is now this entry's outcome, and the other
-  ## roots are still re-derived. A lock that is ABSENT is still read as "no
-  ## longer pinned" and dropped, and so is a root whose project directory
-  ## is absent: this pass does not yet tell an unmounted volume from a
-  ## deleted project.
+  ## roots are still re-derived. A root whose project directory is not
+  ## there is kept as it was too (``praKeptProjectAbsent``): from here a
+  ## deleted project and a volume that is not mounted look the same, and
+  ## dropping the root of one that is only not mounted would let gc reclaim
+  ## a version the project still pins. A directory that is there with no
+  ## lock in it pins nothing, and its root is dropped.
   var store = openStore(storeRoot)
   defer: store.close()
   var pending: seq[tuple[rootId, projectRoot: string; pkg: PinnedPackage]] =
@@ -285,6 +291,17 @@ proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
     var outcome = PinRootOutcome(rootId: entry.rootId,
       projectRoot: entry.projectRoot)
     let held = store.prefixesHeldByRoot(entry.rootId)
+    if not dirExists(entry.projectRoot):
+      # Nothing is deleted or re-registered: the root keeps what it held.
+      outcome.action = praKeptProjectAbsent
+      outcome.reason = "the project directory " & entry.projectRoot &
+        " is not there (a deleted project and a volume that is not" &
+        " mounted look the same); the pin root is kept as it was," &
+        " unverified, until the directory is back"
+      if held.len == 1:
+        outcome.prefixIdHex = prefixIdHex(held[0])
+      result.add(outcome)
+      continue
     var pin: SelfPin
     var unreadable = ""
     # The lock is read ONCE, and the marker scan and the parse see the same

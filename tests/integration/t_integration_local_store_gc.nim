@@ -312,3 +312,57 @@ suite "integration_local_store_gc":
     check dropped.output.contains("(dropped: 1)")
     check dropped.output.contains(rootId & " praDropped")
     check listSelfPrefixes(storeRoot).len == 0
+
+  test "public_cli_repro_store_gc_keeps_and_reports_a_pin_root_whose_project_is_not_there":
+    let root = createTempDir("repro-gc-absent-project-", "")
+    defer:
+      try: removeDir(root) except OSError: discard
+    let reproBin = reproBinary()
+    let storeRoot = root / "store"
+    let project = root / "project"
+    createDir(storeRoot)
+    createDir(project)
+    let lockPath = project / "repro.lock"
+    writeFile(lockPath, lockPinningReprobuild("0.1.5"))
+    let image = root / "image"
+    createDir(image / "bin")
+    for name in [selfExecutableName(), reprobuildEngineExeName(),
+                 reprobuildHelperExeName()]:
+      writeFile(image / "bin" / name, "image " & name & "\n")
+    discard installSelfImage(storeRoot, "0.1.5", PinPlatform, image)
+    let pin = selfPinForProject(project)
+    require pin.state == spsPinned
+    require attachPinRoot(storeRoot, project, selfPrefixId(pin))
+    let rootId = pinRootIdFor(project)
+
+    # A deleted project, or a volume that is not mounted: the same to gc.
+    removeDir(project)
+    require not dirExists(project)
+    let gcEnv = "REPROBUILD_ACTION_CACHE_ROOT=" & root / "action-cache"
+    let budget = execCmdEx(shellCommand(["env", gcEnv, reproBin, "store",
+      "gc", "--store-root=" & storeRoot, "--budget=1G"]))
+    checkpoint(budget.output)
+    check budget.exitCode == 0
+    check budget.output.contains("repro store gc: pin root " & rootId &
+      " kept: ")
+    check listSelfPrefixes(storeRoot).len == 1
+    let kept = execCmdEx(shellCommand(["env", gcEnv, reproBin, "store", "gc",
+      "--store-root=" & storeRoot, "--grace-seconds=0"]))
+    checkpoint(kept.output)
+    check kept.exitCode == 0
+    check kept.output.contains("kept with the project directory absent: 1")
+    check kept.output.contains(rootId & " praKeptProjectAbsent")
+    check kept.output.contains("is not there")
+    check kept.output.contains("\nquarantined: 0\n")
+    check listSelfPrefixes(storeRoot).len == 1
+
+    # Control: the directory is back with no lock in it, which pins
+    # nothing; the same command drops the root and reclaims the version.
+    createDir(project)
+    let dropped = execCmdEx(shellCommand(["env", gcEnv, reproBin, "store",
+      "gc", "--store-root=" & storeRoot, "--grace-seconds=0"]))
+    checkpoint(dropped.output)
+    check dropped.exitCode == 0
+    check dropped.output.contains("(dropped: 1)")
+    check dropped.output.contains(rootId & " praDropped")
+    check listSelfPrefixes(storeRoot).len == 0
