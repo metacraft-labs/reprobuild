@@ -47,7 +47,10 @@
 ##
 ## Prefixes go through `gcPrefix`, which refuses one a root has started
 ## holding, or a prefix has started referencing, since the measurement; action-cache entries and blobs are removed
-## directly. An action-cache entry or a blob that a concurrent writer is
+## directly. An action-cache entry that owns a recipe-compile computation
+## directory is removed only under that identity's lock, never waited for
+## (`retireCacheEntry`); while a build holds it, the entry is left for a later
+## run and reported in `deferred`. An action-cache entry or a blob that a concurrent writer is
 ## reusing has its use recorded first, and the blob is re-checked just before
 ## it is unlinked, so the window in which a build can lose a blob it is
 ## adopting is the few instructions between that check and the unlink.
@@ -104,6 +107,12 @@ type
     refusedPrefixes*: int
       ## Prefixes `gcPrefix` refused because a root held them, or a prefix
       ## referenced them, by then.
+    deferred*: seq[string]
+      ## `<edge>/<record>` of each action-cache entry chosen for eviction but
+      ## left because the lock of an identity whose computation directory it
+      ## owns was held (a build is using it) or could not be taken safely.
+      ## Hermetic-Builds-And-Path-Independence.md §"Ownership and cleanup":
+      ## a later run collects it. Its bytes are not freed.
     unreachable*: bool
       ## Over budget after the run: everything left is held, inside the keep
       ## window, or (without `evictCas`) CAS.
@@ -312,7 +321,13 @@ proc budgetGc*(storeRoot: string; policy: BudgetGcPolicy): BudgetGcReport =
             inc order
       of bokActionEntry:
         let e = entries[c.index]
-        if not policy.dryRun and not removeCacheEntry(e):
+        case retireCacheEntry(e, policy.dryRun)
+        of cerRemoved:
+          discard
+        of cerDeferred:
+          result.deferred.add(e.weakDirName & "/" & e.strongHex)
+          continue
+        of cerFailed:
           continue
         result.freedBytes += e.recordBytes
         result.evicted.add(BudgetEviction(kind: bokActionEntry,
@@ -378,6 +393,12 @@ proc renderBudgetGcText*(r: BudgetGcReport; storeRoot: string): string =
     " bytes")
   if r.refusedPrefixes > 0:
     lines.add("refused: " & $r.refusedPrefixes & " prefixes a root took hold of")
+  if r.deferred.len > 0:
+    lines.add("left for a later run: " & $r.deferred.len &
+      " action-cache entries whose recipe-compile identity a build holds " &
+      "(or whose identity lock could not be taken)")
+    for id in r.deferred:
+      lines.add("  - " & id)
   if r.unreachable:
     lines.add("target unreachable: everything left is held by a root, " &
       (if r.stoppedAtKeepWindow: "used within the keep window" else: "not evictable") &
@@ -392,8 +413,11 @@ proc renderBudgetGcJson*(r: BudgetGcReport; storeRoot: string): string =
       ",\"bytes\":" & $e.bytes & ",\"lastUsedUnix\":" & $e.lastUsedUnix & "}")
   var roots: seq[string] = @[]
   for x in r.expiredRoots: roots.add(esc(x))
+  var deferred: seq[string] = @[]
+  for x in r.deferred: deferred.add(esc(x))
   "{\"storeRoot\":" & esc(storeRoot) & ",\"dryRun\":" & $r.dryRun &
     ",\"ranAt\":" & $r.ranAt & ",\"budgetBytes\":" & $r.budgetBytes &
+    ",\"deferred\":[" & deferred.join(",") & "]" &
     ",\"targetBytes\":" & $r.targetBytes & ",\"bytesBefore\":" &
     $r.bytesBefore & ",\"bytesAfter\":" & $r.bytesAfter & ",\"freedBytes\":" &
     $r.freedBytes & ",\"prefixBytes\":" & $r.prefixBytes &

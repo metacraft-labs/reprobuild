@@ -14216,7 +14216,7 @@ proc acquireRecipeCompileIdentityLock(identityDir: string): ReproFileLock =
   ## The per-identity lock: one writer of `staging/`, and no promotion or
   ## copy-out racing another, for every computation of the identity.
   createDir(extendedPath(identityDir))
-  acquireExclusiveFileLock(identityDir / "identity.lock")
+  acquireExclusiveFileLock(identityDir / RecipeCompileIdentityLockName)
 
 proc resetRecipeCompileStaging(identityDir: string) =
   ## Empty the staging directory (a run whose publish was withheld, or one
@@ -49045,6 +49045,12 @@ proc runStoreCommand*(conf: ReproCommandLineStore): int =
         echo "  recipe-compile sweep skipped: " & orphanSweep.refused
       for path in orphanSweep.orphaned:
         echo "  - " & path
+      if orphanSweep.deferred.len > 0:
+        echo "recipe-compile directories left for a later run (a build " &
+          "holds their identity, or its lock could not be taken): " &
+          $orphanSweep.deferred.len
+        for path in orphanSweep.deferred:
+          echo "  - " & path
       echo "pin roots re-derived: " & $pinOutcomes.len &
         " (dropped: " & $droppedPins & ")"
       for outcome in pinOutcomes:

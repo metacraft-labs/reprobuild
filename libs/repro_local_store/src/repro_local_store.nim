@@ -43,6 +43,8 @@ import repro_core/evidence_source
 import repro_core/input_check_policy
 import repro_core/link_target
 import repro_core/relocation
+from repro_core/file_lock import ReproFileLock, tryAcquireExclusiveFileLock,
+  releaseExclusiveFileLock
 import repro_hash
 
 # Re-export the new M56 content-addressed local store API. The pre-M56
@@ -4016,6 +4018,12 @@ proc outputStateCheckStats*(): tuple[calls: int; nanos: int64;
 const
   ComputationStagingDirName* = "staging"
     ## The directory an executing per-computation action writes into.
+  RecipeCompileIdentityLockName* = "identity.lock"
+    ## The per-identity lock file, `<identity>/identity.lock`. An edge holds
+    ## it from before its lookup until its caller has copied the outputs
+    ## out, and every removal of one of the identity's computation
+    ## directories, or of a record that names one, happens under it
+    ## (Hermetic-Builds-And-Path-Independence.md §"Ownership and cleanup").
   ComputationDirNameLen = 32
     ## Hex digits of the strong fingerprint in a computation directory's
     ## name: 128 bits, short enough for deep cache roots.
@@ -8336,6 +8344,11 @@ type
     bytesAfter*: int64
     evicted*: seq[string]        ## `<weakDirName>/<strongHex>`
     releasedBlobs*: seq[string]  ## CAS digests the evicted entries referenced
+    deferred*: seq[string]
+      ## `<weakDirName>/<strongHex>` of each entry this pass would have
+      ## evicted but left, because the lock of an identity whose computation
+      ## directory it owns was held (`retireCacheEntry`). A later pass
+      ## collects it. Not counted in `expiredEvicted` or `sizeEvicted`.
     orderViolation*: bool
       ## Set if the size pass was ever about to evict an unexpired entry
       ## while an expired one was still on disk. It must never be true; the
@@ -8454,11 +8467,95 @@ proc removeEntry(entry: CacheEntryRef): bool =
   except OSError:
     false
 
+type
+  IdentityLockProbe = enum
+    ilpTaken     ## the lock is held by the caller (dry run: no holder exists)
+    ilpHeld      ## another holder has it
+    ilpRefused   ## not a lock the GC may take: a link stands at its path, or
+                 ## opening it failed
+
+  CacheEntryRemoval* = enum
+    cerRemoved   ## the entry is gone (in a dry run: it would be removed)
+    cerFailed    ## its `.rec` could not be unlinked; it is still live
+    cerDeferred  ## an identity lock it needs was held, or could not be
+                 ## taken safely: nothing was removed, a later pass decides
+
+proc probeIdentityLockForRemoval(identityDir: string; dryRun: bool;
+                                 lock: var ReproFileLock): IdentityLockProbe =
+  ## Take `<identityDir>/identity.lock` without waiting, for a collector that
+  ## is about to remove one of the identity's computation directories
+  ## (Hermetic-Builds-And-Path-Independence.md §"Ownership and cleanup": a
+  ## GC that finds the lock held leaves the identity for a later pass and
+  ## never waits for it).
+  ##
+  ## * A link where the lock file should be is refused, not followed: taking
+  ##   it would lock, or create, a file somewhere else, and the edge that
+  ##   locks the identity would not be excluded by it.
+  ## * A dry run removes nothing, so it only asks whether a holder exists. It
+  ##   creates no lock file: when there is none, nobody holds the lock,
+  ##   because every holder creates the file before it locks it. When there
+  ##   is one it is taken and released at once.
+  ## * A real run creates the file when it is missing, as every engine user
+  ##   of the lock does. Otherwise an edge could create and lock it just after
+  ##   this check and then copy out of a directory being removed.
+  let lockPath = identityDir / RecipeCompileIdentityLockName
+  if symlinkExists(extendedPath(lockPath)):
+    return ilpRefused
+  if dryRun and not fileExists(extendedPath(lockPath)):
+    return ilpTaken
+  try:
+    if not tryAcquireExclusiveFileLock(lockPath, lock):
+      return ilpHeld
+  except IOError, OSError:
+    return ilpRefused
+  if dryRun:
+    releaseExclusiveFileLock(lock)
+  ilpTaken
+
+proc retireCacheEntry*(entry: CacheEntryRef;
+                       dryRun = false): CacheEntryRemoval =
+  ## Remove one action-cache entry for a collector (`runRetentionGc`, the
+  ## store's budget GC), with the identity lock of every computation
+  ## directory it owns held for the whole removal: its sidecars, its `.rec`
+  ## and the directories. Hermetic-Builds-And-Path-Independence.md
+  ## §"Ownership and cleanup": an edge holds that lock from before its
+  ## lookup until its caller has copied the outputs out, so a removal under
+  ## it never starts between an edge's in-place check and the end of its
+  ## copy-out.
+  ##
+  ## The locks are tried in sorted order and never waited for. When one is
+  ## held, or cannot be taken safely (`probeIdentityLockForRemoval`), the
+  ## locks already taken are released, nothing is removed, and the answer is
+  ## `cerDeferred`. An entry that owns no computation directory needs no
+  ## lock. A dry run probes the same locks and removes nothing.
+  ##
+  ## Per-edge eviction (`MaxRecFilesPerEdge`) does not come here: it runs
+  ## inside a publish whose caller already holds the identity's lock.
+  var identities: seq[string] = @[]
+  for dir in entry.computationDirs:
+    let identity = parentDir(dir)
+    if identity notin identities:
+      identities.add(identity)
+  identities.sort()
+  var held: seq[ReproFileLock] = @[]
+  try:
+    for identity in identities:
+      var lock: ReproFileLock
+      if probeIdentityLockForRemoval(identity, dryRun, lock) != ilpTaken:
+        return cerDeferred
+      held.add(lock)
+    if dryRun:
+      return cerRemoved
+    result = if removeEntry(entry): cerRemoved else: cerFailed
+  finally:
+    for lock in held.mitems:
+      releaseExclusiveFileLock(lock)
+
 proc removeCacheEntry*(entry: CacheEntryRef): bool =
-  ## `removeEntry` for the store's budget GC
-  ## (`repro_local_store/budget_gc`), which evicts entries by last use
-  ## across the whole store root rather than through `runRetentionGc`.
-  removeEntry(entry)
+  ## `retireCacheEntry`, answering only whether the entry is gone: false
+  ## when it is still live, including when an identity lock it needs was
+  ## held.
+  retireCacheEntry(entry) == cerRemoved
 
 proc runRetentionGc*(cache: ActionCache;
                      policy: RetentionGcPolicy): RetentionGcReport =
@@ -8485,9 +8582,17 @@ proc runRetentionGc*(cache: ActionCache;
   result.bytesAfter = result.bytesBefore
 
   var survivors: seq[CacheEntryRef] = @[]
+  var expiredDeferred = false
   for entry in entries:
     if not entry.expired:
       survivors.add(entry)
+      continue
+    # An entry whose identity is in use is left for a later pass, by the
+    # dry run too (`retireCacheEntry`).
+    let retirement = retireCacheEntry(entry, policy.dryRun)
+    if retirement == cerDeferred:
+      result.deferred.add(entry.weakDirName & "/" & entry.strongHex)
+      expiredDeferred = true
       continue
     if policy.dryRun:
       inc result.expiredEvicted
@@ -8499,7 +8604,7 @@ proc runRetentionGc*(cache: ActionCache;
       # preview nobody can act on.
       result.bytesAfter -= entry.recordBytes + entry.payloadBytes
       continue
-    if removeEntry(entry):
+    if retirement == cerRemoved:
       inc result.expiredEvicted
       result.bytesAfter -= entry.recordBytes + entry.payloadBytes
       result.evicted.add(entry.weakDirName & "/" & entry.strongHex)
@@ -8520,6 +8625,14 @@ proc runRetentionGc*(cache: ActionCache;
     if entry.expired:
       result.orderViolation = true
       return
+  # An expired entry left above (its identity is held) is still on disk too,
+  # so the size pass would make the same inversion. That is not a violation --
+  # the entry was deferred, not lost -- so the pass simply does not run now; a
+  # later pass, once the build is done, retires the expired entry first and
+  # then sizes. Checked after the invariant, so that a deferral never hides
+  # an expired entry whose removal failed.
+  if expiredDeferred:
+    return
 
   survivors.sort(proc (a, b: CacheEntryRef): int =
     # Primary key is the `.rec` file's mtime, when the entry was written.
@@ -8539,12 +8652,16 @@ proc runRetentionGc*(cache: ActionCache;
   for entry in survivors:
     if result.bytesAfter <= policy.softCapBytes:
       break
+    let retirement = retireCacheEntry(entry, policy.dryRun)
+    if retirement == cerDeferred:
+      result.deferred.add(entry.weakDirName & "/" & entry.strongHex)
+      continue
     if policy.dryRun:
       inc result.sizeEvicted
       result.evicted.add(entry.weakDirName & "/" & entry.strongHex)
       result.bytesAfter -= entry.recordBytes + entry.payloadBytes
       continue
-    if removeEntry(entry):
+    if retirement == cerRemoved:
       inc result.sizeEvicted
       result.bytesAfter -= entry.recordBytes + entry.payloadBytes
       result.evicted.add(entry.weakDirName & "/" & entry.strongHex)
@@ -8575,6 +8692,10 @@ type
     quarantined*: seq[string]   ## where each moved orphan now lives
     removedInPlace*: seq[string]
     skippedYoung*: int          ## orphans still inside the grace period
+    deferred*: seq[string]
+      ## Orphans past the grace period left for a later pass, because their
+      ## identity's lock was held or could not be taken safely. Not in
+      ## `orphaned`.
     refused*: string
       ## Non-empty when the sweep did nothing because a record could not be
       ## read: it could name any directory, so nothing is provably orphaned.
@@ -8657,6 +8778,9 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
   ## (the store's `gc/pending-deletion/`, whose own sweep unlinks it after the
   ## grace period). Removed in place when it cannot be moved there. `staging/`
   ## is never touched: it belongs to whichever run holds the identity lock.
+  ## Each orphan is moved or removed while the sweep holds its identity's
+  ## lock, taken without waiting; one whose lock is held is left for a later
+  ## pass (`deferred`). A dry run probes the lock the same way.
   ## Only the `RecipeCompileKinds` children of `recipe-compiles/` are read:
   ## anything else there, such as the provider compile's shared nimcache under
   ## `cache-home/`, is not a computation directory, so a record that does not
@@ -8730,6 +8854,14 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
         if age < graceSeconds:
           inc result.skippedYoung
           continue
+        var identityLock: ReproFileLock
+        if probeIdentityLockForRemoval(identityDir, dryRun, identityLock) !=
+            ilpTaken:
+          result.deferred.add(entry)
+          continue
+        # Held until this orphan has been moved or removed: the rest of the
+        # loop body is the `try` this `defer` closes.
+        defer: releaseExclusiveFileLock(identityLock)
         result.orphaned.add(entry)
         if dryRun:
           continue
