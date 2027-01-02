@@ -28,6 +28,8 @@
 ## bookkeeping step a user can forget.
 
 import std/[os, strutils]
+when not defined(windows):
+  from std/posix import ENOENT
 
 import repro_core/cli_images
 import repro_local_store
@@ -249,6 +251,45 @@ proc dropPinRoot*(pkg: PinnedPackage; storeRoot, projectRoot: string) =
 proc dropPinRoot*(storeRoot, projectRoot: string) =
   dropPinRoot(reprobuildPin(), storeRoot, projectRoot)
 
+type CommittedLockPresence = enum
+  clpPresent    ## the lock is there as a file: read it
+  clpAbsent     ## the filesystem answered that no lock is there
+  clpUncertain  ## anything else: the root is kept, ``why`` says why
+
+proc committedLockPresence(lockPath: string;
+                           why: var string): CommittedLockPresence =
+  ## Whether a project's committed lock is there, told apart from "it could
+  ## not be checked". ``fileExists`` answers false for EVERY failed
+  ## ``stat``: a project directory without its search bit, an I/O error on a
+  ## network mount, or a lock that is a link onto a volume that is not
+  ## mounted would all read as "no lock", and the pin root would be dropped
+  ## while the project still pins its version. Only "not found" is absence;
+  ## a dangling link, a lock that is not a file and every other error keep
+  ## the root, as an unreadable lock does.
+  try:
+    let info = getFileInfo(lockPath, followSymlink = true)
+    if info.kind == pcFile:
+      return clpPresent
+    why = "the committed lock at " & lockPath & " is not a file (" &
+      $info.kind & ")"
+    return clpUncertain
+  except OSError as e:
+    if symlinkExists(lockPath):
+      why = "the committed lock at " & lockPath &
+        " is a link whose target cannot be reached (" & e.msg & ")"
+      return clpUncertain
+    let notFound =
+      when defined(windows):
+        # ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND
+        e.errorCode == 2'i32 or e.errorCode == 3'i32
+      else:
+        e.errorCode == int32(ENOENT)
+    if notFound:
+      return clpAbsent
+    why = "the committed lock at " & lockPath & " could not be checked (" &
+      e.msg & ")"
+    return clpUncertain
+
 proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
   ## Re-derive every ``pin:reprobuild:*`` and ``pin:nim:*`` root from the
   ## lock it names.
@@ -308,7 +349,8 @@ proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
     # bytes. An absent lock goes through ``selfPinForProject`` as before.
     let lockPath = entry.projectRoot / CommittedLockFileName
     try:
-      if fileExists(lockPath):
+      let presence = committedLockPresence(lockPath, unreadable)
+      if presence == clpPresent:
         let text = readFile(lockPath)
         if hasMergeConflictMarkers(text):
           unreadable = "the committed lock at " & lockPath &
@@ -317,8 +359,9 @@ proc prunePinRoots*(storeRoot: string): seq[PinRootOutcome] =
           pin = pinFromLockText(text, lockPath, entry.projectRoot, entry.pkg)
           if pin.lockUnreadable:
             unreadable = pin.detail
-      else:
+      elif presence == clpAbsent:
         pin = selfPinForProject(entry.projectRoot, entry.pkg)
+      # clpUncertain: ``unreadable`` already says why, and the root is kept.
     except IOError, OSError:
       unreadable = "the committed lock at " &
         (entry.projectRoot / CommittedLockFileName) & " could not be read (" &

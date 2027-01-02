@@ -425,6 +425,85 @@ suite "a pin root whose project directory is not there":
       check report.quarantined[0].version == "0.1.5"
     check residentVersions(s.store) == @["0.1.4"]
 
+  # Only "not found" is a lock that is not there. A lock whose presence
+  # cannot be checked keeps its root, like a lock that cannot be read:
+  # otherwise the next sweep reclaims a version the project still pins.
+
+  test "a lock behind a directory that cannot be searched keeps its root":
+    when defined(windows):
+      skip("Windows: this case needs POSIX file modes")
+    else:
+      let s = newScenario()
+      defer:
+        setFilePermissions(s.projB,
+          {fpUserRead, fpUserWrite, fpUserExec})
+        removeDir(s.root)
+      let pinB = selfPinForProject(s.projB)
+      let bPrefix = selfPrefixId(pinB)
+      # Read and write stay, search goes: the directory is there, and
+      # ``stat`` of anything inside it fails with EACCES.
+      setFilePermissions(s.projB, {fpUserRead, fpUserWrite})
+      var searchable = true
+      try:
+        discard getFileInfo(s.projB / "repro.lock")
+      except OSError:
+        searchable = false
+      if searchable:
+        # A superuser searches it anyway; there is no failed check to test.
+        skip("run as a superuser, who searches the directory anyway: no failed check to test")
+      else:
+        require dirExists(s.projB)
+        let outcomes = prunePinRoots(s.store)
+        checkAction(outcomes, pinRootIdFor(s.projB), praKeptUnreadable)
+        for b in outcomesFor(outcomes, pinRootIdFor(s.projB)):
+          check b.reason.contains("could not be checked")
+          check b.prefixIdHex == prefixIdHex(bPrefix)
+        checkAction(outcomes, pinRootIdFor(s.projA), praKept)
+        var store = openStore(s.store)
+        check store.prefixesHeldByRoot(pinRootIdFor(s.projB)) == @[bPrefix]
+        let report = store.gc(graceSeconds = 0)
+        store.close()
+        check report.quarantined.len == 0
+        check residentVersions(s.store).len == 2
+        # The control: searchable again and pinning nothing, the same root
+        # is dropped, so the keep above is the failed check's.
+        setFilePermissions(s.projB, {fpUserRead, fpUserWrite, fpUserExec})
+        checkDroppedOnceItReadsAgain(s)
+
+  test "a lock that is a link onto a volume that is not there keeps its root":
+    when defined(windows):
+      skip("Windows: this case needs a POSIX symbolic link")
+    else:
+      let s = newScenario()
+      defer: removeDir(s.root)
+      let pinB = selfPinForProject(s.projB)
+      let bPrefix = selfPrefixId(pinB)
+      # The lock lives on a volume that is not mounted: the link is there,
+      # its target is not.
+      let gone = s.root / "unmounted-volume" / "repro.lock"
+      require not dirExists(s.root / "unmounted-volume")
+      removeFile(s.projB / "repro.lock")
+      createSymlink(gone, s.projB / "repro.lock")
+      require symlinkExists(s.projB / "repro.lock")
+      require not fileExists(s.projB / "repro.lock")
+
+      let outcomes = prunePinRoots(s.store)
+      checkAction(outcomes, pinRootIdFor(s.projB), praKeptUnreadable)
+      for b in outcomesFor(outcomes, pinRootIdFor(s.projB)):
+        check b.reason.contains("cannot be reached")
+        check b.prefixIdHex == prefixIdHex(bPrefix)
+      checkAction(outcomes, pinRootIdFor(s.projA), praKept)
+      var store = openStore(s.store)
+      check store.prefixesHeldByRoot(pinRootIdFor(s.projB)) == @[bPrefix]
+      let report = store.gc(graceSeconds = 0)
+      store.close()
+      check report.quarantined.len == 0
+      check residentVersions(s.store).len == 2
+      # The control: the link replaced by a lock that pins nothing drops the
+      # same root.
+      removeFile(s.projB / "repro.lock")
+      checkDroppedOnceItReadsAgain(s)
+
 suite "an installed image is refused when it is not an image":
 
   test "a source tree with no bin/repro is refused, not realized":

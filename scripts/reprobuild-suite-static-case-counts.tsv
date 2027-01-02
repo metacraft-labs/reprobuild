@@ -1448,7 +1448,7 @@ libs/repro_selfhost/tests/t_a_pin_root_and_prefix_are_named_by_arithmetic.nim	ni
 libs/repro_selfhost/tests/t_a_pin_root_holds_only_what_its_project_pins.nim	nim	8
 libs/repro_selfhost/tests/t_an_install_refuses_an_image_it_could_not_run.nim	nim	7
 libs/repro_selfhost/tests/t_each_pin_is_read_for_its_own_package_and_project.nim	nim	11
-libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim	nim	11
+libs/repro_selfhost/tests/t_removing_the_pin_makes_the_version_collectable.nim	nim	13
 libs/repro_selfhost/tests/t_self_store_root_matches_the_store.nim	nim	7
 libs/repro_selfhost/tests/t_the_bootstrap_hands_over_only_to_a_different_pin.nim	nim	10
 libs/repro_selfhost/tests/t_the_hand_over_recognizes_the_pinned_image_by_identity.nim	nim	10
