@@ -1,5 +1,6 @@
 import std/[algorithm, monotimes, nativesockets, options, os, sets,
             strutils, tables, times]
+from std/unicode import Rune, runes, validateUtf8
 
 when defined(posix):
   import std/posix
@@ -4028,12 +4029,282 @@ proc computationDirFor*(stagingDir: string; strong: ContentDigest): string =
   ## The computation directory beside `stagingDir` for the record `strong`.
   parentDir(os.normalizedPath(stagingDir)) / computationDirName(strong)
 
+type
+  StorePathSpelling* = object
+    ## An absolute path read component by component, for comparing two
+    ## spellings of a location (`storePathSpelling`).
+    ok*: bool
+      ## false: the path could not be read reliably (see
+      ## `storePathSpelling`). A caller deciding what may be deleted treats
+      ## such a path as naming anything.
+    root*: string
+      ## "/" (POSIX), "x:" (a Windows drive, lower case), "//" (a Windows UNC
+      ## path), "" for a relative path, or "?" for a Windows path that is
+      ## rooted but names no drive or share (always with `ok` false).
+    parts*: seq[string]  ## the components, as spelled
+    keys*: seq[string]   ## the components as compared: case-folded on Windows
+
+proc storePathSpelling*(path: string;
+                        windowsPaths = defined(windows)): StorePathSpelling =
+  ## `path` as a root and a list of components, for comparing two spellings
+  ## of a location LEXICALLY. Nothing is resolved on disk, so spellings that
+  ## only the filesystem can relate (a symbolic link or junction, a `subst`
+  ## or mapped drive against its target, case on a case-insensitive POSIX
+  ## volume) read as different locations. Where a lexical reading may be
+  ## wrong about Windows names, it says so (`matchComponent`), rather than
+  ## calling them different.
+  ##
+  ## With `windowsPaths` (the default on Windows; a parameter so the rules
+  ## are tested on every host):
+  ## - `\` and `/` both separate. `os.normalizedPath` writes `\` there, and
+  ##   records, configuration and users write either.
+  ## - Components compare case-insensitively (`keys` are lower-case ASCII),
+  ##   the drive letter included: NTFS names are case-insensitive by default.
+  ## - `\\?\` (an extended-length path) and `\\?\UNC\` are read as the
+  ##   path they prefix
+  ##   (https://learn.microsoft.com/windows/win32/fileio/naming-a-file).
+  ##   Any other `\\?\` or `\\.\` path (a device, a volume GUID,
+  ##   `GLOBALROOT`) cannot be compared with a drive path: not `ok`.
+  ## - A rooted path with no drive (`\x`) names a directory on whichever
+  ##   drive is current, so it cannot be compared: not `ok`.
+  ## - `..` never climbs out of a UNC path's `\\server\share`: not `ok`.
+  ## Without it only `/` separates, and `\` is part of a name, as on POSIX.
+  ##
+  ## Everywhere: empty components and `.` are dropped (so a trailing or doubled
+  ## separator changes nothing), `..` removes the component before it and
+  ## stays at the root above it (the kernel's reading of `/..`), and a NUL
+  ## byte, which no filesystem path can hold, makes the path not `ok`.
+  ##
+  ## The root is read before anything can make the path not `ok`, so a
+  ## caller can tell a relative path (`root` "") from one it cannot place,
+  ## whatever else is wrong with it.
+  result.ok = true
+  var rest = path
+  if windowsPaths:
+    let sep = {'\\', '/'}
+    let prefixed = rest.len >= 4 and rest[0] in sep and rest[1] in sep and
+      rest[2] in {'?', '.'} and rest[3] in sep
+    if prefixed and rest[2] == '?' and rest.len >= 8 and
+        rest[4 .. 6].toLowerAscii == "unc" and rest[7] in sep:
+      result.root = "//"
+      rest = rest[8 .. ^1]
+    elif prefixed and not (rest[2] == '?' and rest.len >= 6 and
+        rest[4] in Letters and rest[5] == ':' and
+        (rest.len == 6 or rest[6] in sep)):
+      # A device or volume namespace path: no drive to compare with.
+      result.root = "?"
+      result.ok = false
+      return
+    else:
+      if prefixed:
+        rest = rest[4 .. ^1]
+      if rest.len >= 2 and rest[0] in {'\\', '/'} and rest[1] in {'\\', '/'}:
+        result.root = "//"
+        rest = rest[2 .. ^1]
+      elif rest.len >= 2 and rest[0] in Letters and rest[1] == ':':
+        if rest.len == 2 or rest[2] in {'\\', '/'}:
+          result.root = $rest[0].toLowerAscii & ":"
+          rest = rest[2 .. ^1]
+        # else drive-relative (`c:x`): relative to that drive's current
+        # directory, so read as a relative path.
+      elif rest.len >= 1 and rest[0] in {'\\', '/'}:
+        result.root = "?"
+        result.ok = false
+        return
+  elif rest.startsWith("/"):
+    result.root = "/"
+  if '\0' in rest:
+    result.ok = false
+    return
+  let separators = if windowsPaths: {'\\', '/'} else: {'/'}
+  for part in rest.split(separators):
+    if part.len == 0 or part == ".":
+      continue
+    if part == "..":
+      if result.root == "//" and result.parts.len <= 2:
+        # Out of `\\server\share`, or out of a path that never named one.
+        result.ok = false
+        return
+      if result.parts.len > 0:
+        result.parts.setLen(result.parts.len - 1)
+        result.keys.setLen(result.keys.len - 1)
+      elif result.root.len == 0:
+        # Above the start of a relative path: where it points depends on
+        # where it is resolved.
+        result.ok = false
+        return
+      continue
+    result.parts.add(part)
+    result.keys.add(if windowsPaths: part.toLowerAscii else: part)
+
+proc isAsciiText(text: string): bool =
+  for ch in text:
+    if ord(ch) > 127:
+      return false
+  true
+
+proc mayBeShortName(name: string): bool =
+  ## Whether `name` may be an 8.3 short name (`RUNNER~1`): Windows answers
+  ## for a long name under its short alias, so the two are one entry that
+  ## no lexical comparison relates.
+  ## (https://learn.microsoft.com/windows/win32/fileio/naming-a-file#short-vs-long-names)
+  let tilde = name.find('~')
+  tilde >= 0 and tilde + 1 < name.len and name[tilde + 1] in Digits
+
+proc hasWin32Trim(name: string): bool =
+  ## Whether the Win32 layer opens `name` as another name: it strips
+  ## trailing dots and spaces.
+  name.len > 0 and name[^1] in {'.', ' '}
+
+proc windowsNameIsUncertain(name: string): bool =
+  ## Whether a lexical reading of the Windows name `name` may disagree with
+  ## the filesystem: a non-ASCII name (its case table covers more than
+  ## ASCII), a possible short name, or a trailing dot or space.
+  not name.isAsciiText or name.mayBeShortName or name.hasWin32Trim
+
+proc utf16Units(name: string; units: var seq[int]): bool =
+  ## The UTF-16 code units of the UTF-8 `name`, which is how NTFS stores
+  ## and compares a name. false: `name` is not valid UTF-8, or holds a code
+  ## point that is not a Unicode scalar value (past U+10FFFF, or a
+  ## surrogate), which the OS would not store as written.
+  units.setLen(0)
+  if validateUtf8(name) >= 0:
+    return false
+  for rune in name.runes:
+    let code = int(rune)
+    if code > 0x10FFFF or
+        (code >= 0xD800 and code <= 0xDFFF):
+      # Not a Unicode scalar value: the OS would store something else.
+      return false
+    if code > 0xFFFF:
+      units.add(0xD800 + ((code - 0x10000) shr 10))
+      units.add(0xDC00 + ((code - 0x10000) and 0x3FF))
+    else:
+      units.add(code)
+  true
+
+proc windowsNamesMayBeEqual(a, b: string): bool =
+  ## Whether NTFS may treat the different names `a` and `b` as one entry.
+  ##
+  ## NTFS compares names unit by unit after mapping each UTF-16 unit
+  ## through the volume's upcase table, which maps each unit to a single
+  ## unit (`$UpCase`, written when the volume is formatted). So
+  ## names of different UTF-16 lengths, and names with a position where the
+  ## two units cannot upcase alike, are different. This reader carries the
+  ## table only for what it can be sure of: two ASCII units upcase as ASCII
+  ## does, and the only non-ASCII units whose upcase is ASCII are U+0131
+  ## (dotless i, to I) and U+017F (long s, to S). Two different non-ASCII
+  ## units may still upcase alike, so a pair of those leaves the answer
+  ## "maybe".
+  ##
+  ## A possible short name, a trailing dot or space, or a name that is not
+  ## UTF-8 or not Unicode scalar values (`utf16Units`) can stand for
+  ## another name whatever its letters: always "maybe".
+  ##
+  ## This is NTFS's rule. A server that compares by Unicode case folding
+  ## and normalisation (an SMB share served from APFS, or from a Linux
+  ## casefold directory) can treat more pairs as one name; `matchComponent`
+  ## keeps every non-ASCII difference uncertain under a UNC root for that
+  ## reason. A mapped drive letter hides such a server, and is not covered.
+  if a.mayBeShortName or b.mayBeShortName or a.hasWin32Trim or
+      b.hasWin32Trim:
+    return true
+  var ua, ub: seq[int]
+  if not utf16Units(a, ua) or not utf16Units(b, ub):
+    return true
+  if ua.len != ub.len:
+    return false
+  for i in 0 ..< ua.len:
+    let x = ua[i]
+    let y = ub[i]
+    if x == y:
+      continue
+    if x < 128 and y < 128:
+      if char(x).toUpperAscii != char(y).toUpperAscii:
+        return false
+    elif x < 128 or y < 128:
+      let ascii = char(min(x, y)).toUpperAscii
+      let other = max(x, y)
+      if not ((other == 0x131 and ascii == 'I') or
+          (other == 0x17F and ascii == 'S')):
+        return false
+    else:
+      continue  # two non-ASCII units: they may upcase alike
+  true
+
+type ComponentMatch = enum cmSame, cmDifferent, cmUncertain
+
+proc matchComponent(a, b: StorePathSpelling; i: int;
+                    windowsPaths: bool): ComponentMatch =
+  ## Whether component `i` of `a` and of `b` name the same entry. On Windows
+  ## two different names that the filesystem may still treat as one
+  ## (`windowsNamesMayBeEqual`) are uncertain, never "different".
+  if a.keys[i] == b.keys[i]:
+    cmSame
+  elif windowsPaths and (windowsNamesMayBeEqual(a.parts[i], b.parts[i]) or
+      (a.root == "//" and
+        not (a.parts[i].isAsciiText and b.parts[i].isAsciiText))):
+    # Under a UNC root the server may not be NTFS
+    # (`windowsNamesMayBeEqual`): any non-ASCII difference is uncertain.
+    cmUncertain
+  else:
+    cmDifferent
+
+type
+  StorePathPlace* = enum
+    sppOutside    ## not under the root
+    sppUnder      ## the root itself or below it; `rest` says where
+    sppUncertain  ## cannot be told: treat it as naming anything under the root
+
+proc placeUnder*(root, path: StorePathSpelling;
+                 windowsPaths = defined(windows)):
+    tuple[place: StorePathPlace; rest: seq[int]] =
+  ## Where `path` is relative to `root`. For `sppUnder`, `rest` holds the
+  ## indices into `path.parts` below the root (empty: the root itself). A
+  ## path that is an ANCESTOR of the root is `sppUnder` with `rest` empty:
+  ## it names the root's directory and everything in it.
+  if not root.ok or not path.ok or root.root.len == 0:
+    return (sppUncertain, @[])
+  if path.root.len == 0 or path.root != root.root:
+    return (sppOutside, @[])
+  for i in 0 ..< root.parts.len:
+    if i >= path.parts.len:
+      return (sppUnder, @[])
+    case matchComponent(root, path, i, windowsPaths)
+    of cmSame: discard
+    of cmDifferent: return (sppOutside, @[])
+    of cmUncertain: return (sppUncertain, @[])
+  for i in root.parts.len ..< path.parts.len:
+    result.rest.add(i)
+  result.place = sppUnder
+
 proc rebindComputationOutputs*(outputs: openArray[string];
-                               stagingDir, computationDir: string):
+                               stagingDir, computationDir: string;
+                               windowsPaths = defined(windows)):
     seq[string] =
   ## `outputs` with the `stagingDir` prefix replaced by `computationDir`.
   ## A path outside the staging directory is returned unchanged, so it still
   ## fails the owned-outputs comparison it would fail without binding.
+  ##
+  ## On Windows the comparison reads both separators and ignores case
+  ## (`storePathSpelling`): `os.normalizedPath` writes `\` there, so a test
+  ## for `staging & "/"` never matched and no output was ever bound.
+  if windowsPaths:
+    let staging = storePathSpelling(stagingDir, windowsPaths = true)
+    for path in outputs:
+      let spelled = storePathSpelling(path, windowsPaths = true)
+      let place = placeUnder(staging, spelled, windowsPaths = true)
+      if place.place != sppUnder or
+          spelled.parts.len < staging.parts.len:
+        # Outside, an ancestor of staging, or not readable: unchanged.
+        result.add(path)
+      else:
+        var bound = computationDir
+        for i in place.rest:
+          bound.add('\\')
+          bound.add(spelled.parts[i])
+        result.add(bound)
+    return
   let staging = os.normalizedPath(stagingDir)
   for path in outputs:
     let normalized = os.normalizedPath(path)
@@ -8308,15 +8579,73 @@ type
       ## Non-empty when the sweep did nothing because a record could not be
       ## read: it could name any directory, so nothing is provably orphaned.
 
-proc recipeCompileEntryOf(recipeRoot, path: string): string =
-  ## The `<recipeRoot>/<kind>/<identity>/<entry>` prefix of `path`, or "".
-  let normalized = os.normalizedPath(path)
-  if not normalized.startsWith(recipeRoot & "/"):
-    return ""
-  let parts = normalized[recipeRoot.len + 1 .. ^1].split('/')
-  if parts.len < 3:
-    return ""
-  recipeRoot / parts[0] / parts[1] / parts[2]
+type
+  RecipeCompilePathKind* = enum
+    rcpOutside      ## names nothing under `recipe-compiles/<kind>/`
+    rcpEntry        ## names (something in) one computation directory
+    rcpAncestor     ## names a directory that holds computation directories
+    rcpUnparseable  ## cannot be placed: may name any of them
+  RecipeCompilePath* = object
+    kind*: RecipeCompilePathKind
+    key*: string
+      ## `<kind>/<identity>/<entry>` for `rcpEntry`; for `rcpAncestor` the
+      ## prefix of that it names ("" for `recipe-compiles` itself or above
+      ## it). Components are compared as `recipeCompileKey` spells them.
+
+proc recipeCompileKey*(components: openArray[string];
+                       windowsPaths = defined(windows)): string =
+  ## The key of a `<kind>[/<identity>[/<entry>]]` prefix, compared the way
+  ## the filesystem compares the names.
+  for i, component in components:
+    if i > 0:
+      result.add('/')
+    result.add(if windowsPaths: component.toLowerAscii else: component)
+
+proc classifyRecipeCompilePath*(recipeRoot, path: string;
+                                windowsPaths = defined(windows)):
+    RecipeCompilePath =
+  ## What a record output `path` says about the computation directories
+  ## under `recipeRoot` (`<R>/recipe-compiles`), for the orphan sweep.
+  ##
+  ## The sweep deletes what no live record names, so every doubt here
+  ## resolves toward "names it": a path that cannot be read, or that may be
+  ## a different spelling of a directory under the root, is
+  ## `rcpUnparseable`, and a path naming a directory above computation
+  ## directories is `rcpAncestor`. A relative path is `rcpOutside`: a
+  ## computation's outputs are absolute (`recordComputationDir`).
+  let root = storePathSpelling(recipeRoot, windowsPaths)
+  let spelled = storePathSpelling(path, windowsPaths)
+  if spelled.root.len == 0:
+    # Relative, whatever else it holds (`../out`, a NUL byte): it names no
+    # computation directory, as before this reader existed.
+    return RecipeCompilePath(kind: rcpOutside)
+  if not spelled.ok:
+    return RecipeCompilePath(kind: rcpUnparseable)
+  let place = placeUnder(root, spelled, windowsPaths)
+  case place.place
+  of sppOutside:
+    return RecipeCompilePath(kind: rcpOutside)
+  of sppUncertain:
+    return RecipeCompilePath(kind: rcpUnparseable)
+  of sppUnder:
+    discard
+  var rest: seq[string] = @[]
+  for i in place.rest:
+    if rest.len == 3:
+      break
+    # A name the filesystem may read as another one (a non-ASCII name, a
+    # possible short name, a trailing dot or space): not placed.
+    if windowsPaths and spelled.parts[i].windowsNameIsUncertain:
+      return RecipeCompilePath(kind: rcpUnparseable)
+    rest.add(spelled.parts[i])
+  if rest.len > 0 and recipeCompileKey([rest[0]], windowsPaths) notin
+      RecipeCompileKinds:
+    # `cache-home/` and anything else beside the kinds: not a computation
+    # directory, and the sweep does not read it.
+    return RecipeCompilePath(kind: rcpOutside)
+  RecipeCompilePath(
+    kind: (if rest.len == 3: rcpEntry else: rcpAncestor),
+    key: recipeCompileKey(rest, windowsPaths))
 
 proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
                                  graceSeconds: int64;
@@ -8337,6 +8666,10 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
   if not dirExists(extendedPath(recipeRoot)):
     return
   var live = initHashSet[string]()
+    ## `recipeCompileKey` of each computation directory a record names.
+  var liveAncestors = initHashSet[string]()
+    ## Keys of directories a record names that hold computation directories:
+    ## everything under each one is live.
   let hotRoot = actionCacheRoot / "action-cache" / "hot-records"
   if dirExists(extendedPath(hotRoot)):
     for edgeKind, edgeDir in walkDir(extendedPath(hotRoot)):
@@ -8357,10 +8690,17 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
         for record in records:
           inc result.scannedRecords
           for output in record.outputs:
-            if output.path.isAbsolute:
-              let entry = recipeCompileEntryOf(recipeRoot, output.path)
-              if entry.len > 0:
-                live.incl(entry)
+            let placed = classifyRecipeCompilePath(recipeRoot, output.path)
+            case placed.kind
+            of rcpOutside: discard
+            of rcpEntry: live.incl(placed.key)
+            of rcpAncestor: liveAncestors.incl(placed.key)
+            of rcpUnparseable:
+              result.refused = "cannot place output path " &
+                output.path.escape & " of cache record " & path &
+                " relative to " & recipeRoot & "; it may name any " &
+                "recipe-compile directory, so none is collected"
+              return
   result.liveDirs = live.len
   let now = if nowUnix != 0: nowUnix else: toUnix(getTime())
   var serial = 0
@@ -8376,7 +8716,11 @@ proc sweepOrphanComputationDirs*(actionCacheRoot, pendingRoot: string;
           continue
         let entry = recipeRoot / extractFilename(kindDir) /
           extractFilename(identityDir) / extractFilename(entryDir)
-        if entry in live:
+        let names = [extractFilename(kindDir), extractFilename(identityDir),
+          extractFilename(entryDir)]
+        if recipeCompileKey(names) in live or "" in liveAncestors or
+            recipeCompileKey(names[0 .. 0]) in liveAncestors or
+            recipeCompileKey(names[0 .. 1]) in liveAncestors:
           continue
         var age = int64.high
         try:
