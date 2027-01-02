@@ -3673,6 +3673,18 @@ const reprobuildTestSpecs*: seq[TestSpec] = @[
     group: "t_group_libs_repro_build_engine_tests_g02",
     singleReason: ""),
   TestSpec(
+    source: "libs/repro_build_engine/tests/t_runquota_helper_output_is_read_while_it_runs.nim",
+    binary: "build/test-bin/t_runquota_helper_output_is_read_while_it_runs",
+    defines: @[],
+    requiresReproBinary: true,
+    requiresMonitorShim: false,
+    extraPassC: @[],
+    extraPassL: @[],
+    targetOs: soAny,
+    selfInterposes: false,
+    group: "",
+    singleReason: "self-spawn marker getAppFilename"),
+  TestSpec(
     source: "libs/repro_build_engine/tests/t_scratch_dirs.nim",
     binary: "build/test-bin/t_scratch_dirs",
     defines: @[],

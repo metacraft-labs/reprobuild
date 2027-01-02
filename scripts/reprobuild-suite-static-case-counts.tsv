@@ -313,6 +313,7 @@ libs/repro_build_engine/tests/t_relocatable_record_follows_the_working_tree.nim	
 libs/repro_build_engine/tests/t_remove_before_run.nim	nim	5
 libs/repro_build_engine/tests/t_renamed_away_paths_are_changes.nim	nim	3
 libs/repro_build_engine/tests/t_run_build_returns_its_results_without_copying.nim	nim	1
+libs/repro_build_engine/tests/t_runquota_helper_output_is_read_while_it_runs.nim	nim	2
 libs/repro_build_engine/tests/t_scratch_dirs.nim	nim	10
 libs/repro_build_engine/tests/t_self_written_set_is_derived.nim	nim	8
 libs/repro_build_engine/tests/t_shipped_macos_tools.nim	nim	2

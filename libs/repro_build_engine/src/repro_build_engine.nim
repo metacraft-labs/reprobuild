@@ -136,6 +136,9 @@ from repro_core/process_streams import drainStream
 # child it starts — converters, RunQuota helpers — is released through
 # ``closeProcessOnce``. See ``repro_core/process_close``.
 from repro_core/process_close import closeProcessOnce
+# The RunQuota helper's merged stdout/stderr is read while the scheduler
+# waits for it, never only after it exits: see ``repro_core/child_output_pump``.
+import repro_core/child_output_pump
 import repro_depfile
 import repro_hash
 import repro_local_store
@@ -3080,6 +3083,10 @@ type
     queuedRunQuotaProcess: ReproRunQuotaQueuedProcess
     inlineFailure: ActionResult
     resultPath: string
+    helperOutput: ChildOutputPump
+      ## ``rpkHelperProcess`` only: the helper's merged output pipe, read on
+      ## every pass of the scheduler's wait. A helper whose output nobody
+      ## reads blocks once the pipe is full and never exits.
     queuedAtMs: int
       ## When a candidate's offer came back QUEUED (engine monotonic ms);
       ## how long it waited is what sizes the advertised frontier.
@@ -22339,7 +22346,9 @@ proc helperRefusedMemoryCapFlag*(helperOutput: string): bool =
   ## built from the revision before the flag).
   "unknown flag '--memory-cap'" in helperOutput
 
-proc finishRunQuotaProcess(id: string; process: Process; resultPath: string;
+proc finishRunQuotaProcess(id: string; process: Process;
+                           helperPipe: var ChildOutputPump;
+                           resultPath: string;
                            cacheRoot: string;
                            memoryCapPassed = false): ActionResult =
   ## ``memoryCapPassed``: the helper was started with ``--memory-cap``
@@ -22348,35 +22357,29 @@ proc finishRunQuotaProcess(id: string; process: Process; resultPath: string;
     id: id,
     launched: true,
     runQuotaBackend: "runquota-helper")
-  # N51 triage: LEFT AS `readAll` DELIBERATELY (a declared waiver of
-  # scripts/check_process_stream_readall.py). This IS short-read-prone on
-  # Windows, but the child is the RunQuota helper — a process supervisor
-  # (`repro internal runquota-helper`) whose own children are the build actions
-  # it launched. Draining to EOF here means waiting for every descendant that
-  # inherited the helper's stdout to close it, which is exactly the class of
-  # wait this call must not make: the outcome is carried by the result FILE
-  # parsed below, not by this string. `helperOutput` only ever decorates
-  # `result.stderr` — on the "helper wrote no result" path just below, and
-  # AGAIN on the normal path after the result file parses — so a short one
-  # costs a truncated note appended to a diagnostic, never a wrong verdict.
-  # Trading that for a possible hang in the engine's completion path is the
-  # wrong trade. The bounded remedy is `tools/test-runner`'s deadline-driven
-  # `drainProbePipe`, not `drainStream`.
+  # READ WHILE WAITING, AND STOP AT THE HELPER'S EXIT. The helper's merged
+  # stdout/stderr has been read on every pass of the scheduler's wait
+  # (``helperPipe.pumpAvailable``), and is read here until the helper exits.
+  # Waiting first and reading after deadlocks once the helper has written
+  # more than the pipe holds: it blocks in ``write``, so it never exits.
+  # That is not a 64 KiB question: a user past ``fs.pipe-user-pages-soft``
+  # gets 8 KiB pipes on Linux 5.14 and later, 4 KiB on older kernels.
   #
-  # SECOND RESIDUAL, pre-existing and also left alone: this waits BEFORE it
-  # reads. That is the ordering `runConverter` above was fixed out of, and it
-  # deadlocks the same way if the helper — or a descendant holding the
-  # inherited write end — ever fills the ~64 KiB pipe buffer: the writer
-  # blocks, so the helper cannot exit, so `waitForExit` never returns. It has
-  # not been observed, because the helper's own chatter is a few lines and the
-  # action's real output goes into the result JSON rather than down this pipe.
-  # Reordering to read-then-wait would fix that, but only with a BOUNDED read:
-  # an unbounded one reintroduces the descendant wait this annotation exists
-  # to refuse. Named here so the next reader need not rediscover it.
-  let helperExit = process.waitForExit()
-  var helperOutput = ""
-  if process.outputStream != nil:
-    helperOutput = process.outputStream.readAll() # readall-ok: see N51 note above; EOF could outlast a descendant
+  # NOT TO EOF. The helper supervises the build action, and a descendant that
+  # inherited the write end can hold the pipe open long after the helper has
+  # exited. What the helper wrote is queued by the time it exits, so the pump
+  # takes that and stops (``pumpUntilExit``). Nor unbounded: the pump keeps
+  # the head and the tail of the output. This string only decorates
+  # ``result.stderr``; the verdict is the result FILE parsed below.
+  var helperExit: int
+  try:
+    helperExit = helperPipe.pumpUntilExit(process)
+  except OSError:
+    # The pipe could not be read: wait without it. The helper can then
+    # still block on a full pipe, exactly as before this pump existed, so
+    # this is a fallback for a broken descriptor, not a second design.
+    helperExit = process.waitForExit()
+  let helperOutput = helperPipe.text()
   if not fileExists(extendedPath(resultPath)):
     result.status = asFailed
     result.exitCode = if helperExit == 0: 1 else: helperExit
@@ -32211,6 +32214,8 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         when defined(posix):
           if not bypassRunQuota and not plan.hostInProcess:
             runningAction.processGroupPid = assignProcessGroup(process)
+        if processKind == rpkHelperProcess:
+          runningAction.helperOutput = initChildOutputPump(process)
         running.add(runningAction)
         recordCanonicalTree(id,
           case processKind
@@ -32515,6 +32520,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # entries are not handle-based and the OS won't wake us for them.
         # Inline-RunQuota processes do their own pipe / handle wait in
         # `pollCompletion`, which is non-blocking here.
+        var helperOutputFlowing = false
         for j in 0 ..< running.len:
           case running[j].processKind
           of rpkInlineRunQuotaPending:
@@ -32535,8 +32541,17 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
               runIndex = j
               break
           of rpkHelperProcess:
+            # Read what the helper has written before asking whether it has
+            # exited: a helper blocked on a full output pipe never exits.
+            try:
+              if running[j].helperOutput.pumpAvailable() > 0:
+                helperOutputFlowing = true
+            except OSError:
+              # Reading failed; the pipe is left to the finish, which reads
+              # it once the helper has exited.
+              discard
             when defined(windows):
-              # Handled by the event-driven block below; skip here.
+              # Exit is handled by the event-driven block below.
               discard
             else:
               if running[j].process.peekExitCode() != -1:
@@ -32552,7 +32567,10 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
         # spin loop had. We cap the timeout so the loop still revisits
         # inline-runquota grants and pending-queued state periodically.
         let timeoutMs =
-          if hasPendingInlineRunQuota(): 25
+          # A helper that is writing gets its pipe read again at once, not
+          # after the longer wait below (Windows: up to 250 ms per pipe-full).
+          if helperOutputFlowing: 1
+          elif hasPendingInlineRunQuota(): 25
           elif anyInlineRunQuotaProcess(): 50
           else:
             let nextTickInMs = int((lastTickTime + 0.1 - epochTime()) * 1000.0)
@@ -32609,6 +32627,7 @@ proc runBuild*(g: BuildGraph; config: BuildEngineConfig): BuildRunResult =
           finishRunQuotaProcess(
             runningItem.id,
             runningItem.process,
+            runningItem.helperOutput,
             runningItem.resultPath,
             cacheRoot,
             memoryCapPassed = runResult.memoryCap.active)

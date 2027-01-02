@@ -24,11 +24,11 @@ answer does not depend on how the child chunked its writes.
 A site that must NOT wait for end of input (a descendant of the child may
 hold the pipe's write end open) cannot use ``readAll`` as a bounded read
 either, since that is only cut short on one platform. It uses a bounded read
-(``tools/test-runner``'s ``drainProbePipe``) or, where that is not
-worth it, declares the waiver on the line, or in a whole-line comment
-directly above it::
+(``repro_core/child_output_pump``, or ``tools/test-runner``'s
+``drainProbePipe``) or, where that is not worth it, declares the waiver on
+the line, or in a whole-line comment directly above it::
 
-    helperOutput = process.outputStream.readAll() # readall-ok: <reason>
+    output = process.outputStream.readAll() # readall-ok: <reason>
 
 The reason is mandatory.
 
