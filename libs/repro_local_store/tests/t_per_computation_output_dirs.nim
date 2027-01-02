@@ -132,7 +132,7 @@ suite "per-computation output directories (cache layer)":
     check not dirExists(fx.staging)
     check fileExists(expected / "provider" / "project-provider")
     for output in record.outputs:
-      check output.path.startsWith(expected & "/")
+      check output.path.startsWith(expected & DirSep)
     check computationDirName(record.strongFingerprint).len == 32
 
   test "a deferred publish leaves staging in place until the caller moves it":
@@ -158,7 +158,7 @@ suite "per-computation output directories (cache layer)":
     let expected = fx.identityDir / computationDirName(record.strongFingerprint)
     check recordComputationDir(record) == expected
     for output in record.outputs:
-      check output.path.startsWith(expected & "/")
+      check output.path.startsWith(expected & DirSep)
       check output.metadata.kind == ffkRegular
     check dirExists(fx.staging)
     check not dirExists(expected)
@@ -170,7 +170,7 @@ suite "per-computation output directories (cache layer)":
     let hit = fx.lookupInPlace(weak, "X")
     check hit.status in {aclHit, aclHybridCutoff}
     for output in hit.record.outputs:
-      check output.path.startsWith(expected & "/")
+      check output.path.startsWith(expected & DirSep)
 
   test "alternating computations each keep their outputs and hit in place":
     var fx = newFixture("percomp-alternate-")
@@ -193,13 +193,13 @@ suite "per-computation output directories (cache layer)":
     # carries no strong fingerprint, so it is what says WHICH computation hit.
     check again.record.outputs.len == x.outputs.len
     for output in again.record.outputs:
-      check output.path.startsWith(recordComputationDir(x) & "/")
+      check output.path.startsWith(recordComputationDir(x) & DirSep)
     let andY = fx.lookupInPlace(weak, "Y")
     check andY.status in {aclHit, aclHybridCutoff}
     check andY.record.strongFingerprint == y.strongFingerprint
     check andY.record.outputs.len == y.outputs.len
     for output in andY.record.outputs:
-      check output.path.startsWith(recordComputationDir(y) & "/")
+      check output.path.startsWith(recordComputationDir(y) & DirSep)
 
   test "a computation directory that was removed is a miss, not a stale hit":
     var fx = newFixture("percomp-removed-")
@@ -273,7 +273,7 @@ suite "per-computation output directories (cache layer)":
     check dirExists(keptDir)
     check dirExists(fx.staging)
     for moved in sweep.quarantined:
-      check moved.startsWith(pending & "/")
+      check moved.startsWith(pending & DirSep)
       check dirExists(moved)
     # The live record still hits after the sweep.
     let hit = fx.lookupInPlace(weak, "kept")
@@ -305,6 +305,82 @@ suite "per-computation output directories (cache layer)":
     check sweep.orphaned == @[fx.identityDir / "work"]
     check sweep.skippedYoung == 0
     check fileExists(nimcache / "@mproject_provider.nim.c")
+
+  test "a record naming an identity directory keeps every directory under it":
+    ## A record whose output is the `<kind>/<identity>` directory itself
+    ## names everything in it. The sweep used to read such a path as naming
+    ## no computation directory, and collected them all.
+    var fx = newFixture("percomp-ancestor-")
+    defer: fx.close()
+    let weak = weakOf("edge-ancestor")
+    let kept = fx.runComputation(weak, "kept", "binary-kept")
+    let keptDir = recordComputationDir(kept)
+    var naming = kept
+    naming.outputs.setLen(1)
+    naming.outputs[0].path = fx.identityDir
+    fx.cache.writePerEdgeRecords(weak, [naming])
+    createDir(fx.identityDir / "work")
+    # Another identity no record names: still collected, so the case cannot
+    # pass by the sweep collecting nothing.
+    let otherOrphan = fx.root / RecipeCompilesDirName / "provider" /
+      "fedcba9876543210" / "work"
+    createDir(otherOrphan)
+    let pending = fx.root / "gc" / "pending-deletion"
+    let sweep = sweepOrphanComputationDirs(fx.root, pending, 60,
+      nowUnix = toUnix(getTime()) + 3600)
+    checkpoint("orphaned: " & $sweep.orphaned)
+    check sweep.refused == ""
+    check sweep.orphaned == @[otherOrphan]
+    check dirExists(keptDir)
+    check dirExists(fx.identityDir / "work")
+    check not dirExists(otherOrphan)
+
+  test "a relative output path that climbs neither keeps nor stops anything":
+    ## A record may declare an output relative to its action's directory,
+    ## such as `../../build/tool.bin`. It names no computation directory:
+    ## the sweep still collects orphans.
+    var fx = newFixture("percomp-relative-")
+    defer: fx.close()
+    let weak = weakOf("edge-relative")
+    let kept = fx.runComputation(weak, "kept", "binary-kept")
+    let keptDir = recordComputationDir(kept)
+    var naming = kept
+    naming.outputs.add(naming.outputs[0])
+    naming.outputs[^1].path = "../../build/tool.bin"
+    fx.cache.writePerEdgeRecords(weak, [naming])
+    let orphan = fx.identityDir / "work"
+    createDir(orphan)
+    let pending = fx.root / "gc" / "pending-deletion"
+    let sweep = sweepOrphanComputationDirs(fx.root, pending, 60,
+      nowUnix = toUnix(getTime()) + 3600)
+    checkpoint("refused: " & sweep.refused & "; orphaned: " & $sweep.orphaned)
+    check sweep.refused == ""
+    check sweep.orphaned == @[orphan]
+    check dirExists(keptDir)
+
+  test "an output path the sweep cannot place stops it collecting anything":
+    ## No filesystem path holds a NUL byte, so this output cannot be placed
+    ## relative to `recipe-compiles`. It may name any computation directory,
+    ## so the sweep collects none, as it does for a record it cannot read.
+    var fx = newFixture("percomp-unplaceable-")
+    defer: fx.close()
+    let weak = weakOf("edge-unplaceable")
+    let kept = fx.runComputation(weak, "kept", "binary-kept")
+    let keptDir = recordComputationDir(kept)
+    var naming = kept
+    naming.outputs.setLen(1)
+    naming.outputs[0].path = fx.identityDir / ("bad\0name") / "out"
+    fx.cache.writePerEdgeRecords(weak, [naming])
+    let orphan = fx.identityDir / "work"
+    createDir(orphan)
+    let pending = fx.root / "gc" / "pending-deletion"
+    let sweep = sweepOrphanComputationDirs(fx.root, pending, 60,
+      nowUnix = toUnix(getTime()) + 3600)
+    checkpoint("refused: " & sweep.refused & "; orphaned: " & $sweep.orphaned)
+    check sweep.refused.len > 0
+    check sweep.orphaned.len == 0
+    check dirExists(keptDir)
+    check dirExists(orphan)
 
 suite "a record cannot have a directory outside recipe-compiles deleted":
   ## reprobuild-pm issue
